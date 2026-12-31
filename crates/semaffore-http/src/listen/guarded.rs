@@ -303,6 +303,44 @@ impl<S: Socket> Guarded<S> {
     }
 }
 
+impl<S: AsyncRead + Socket + Unpin> Guarded<S> {
+    /// The read of an HTTP/2 connection: once it has opened, the socket is read as it is.
+    fn poll_read_http2(
+        &mut self,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        let Some(seen) = self.opening else {
+            return Pin::new(&mut self.inner).poll_read(cx, buf);
+        };
+        let before = buf.filled().len();
+        match Pin::new(&mut self.inner).poll_read(cx, buf) {
+            Poll::Ready(read) => {
+                self.opened(seen, buf.filled().get(before..).unwrap_or_default());
+                Poll::Ready(read)
+            }
+            Poll::Pending if self.poll_deadline(cx) => {
+                Poll::Ready(Err(std::io::ErrorKind::TimedOut.into()))
+            }
+            Poll::Pending => Poll::Pending,
+        }
+    }
+
+    /// Takes the bytes of a request read: the first of a connection say what it speaks, and they start the time of the
+    /// request head.
+    fn read_came(&mut self, got: &[u8]) {
+        if self.h2.is_none() {
+            self.sniff(got);
+        }
+        if self.phase == Phase::Waiting && self.h2 != Some(true) {
+            self.phase = Phase::Reading;
+            self.requests.mark_read_from(tokio::time::Instant::now());
+            let header = self.limits.read_header;
+            self.arm(header);
+        }
+    }
+}
+
 impl<S: AsyncRead + Socket + Unpin> AsyncRead for Guarded<S> {
     fn poll_read(
         mut self: Pin<&mut Self>,
@@ -310,20 +348,7 @@ impl<S: AsyncRead + Socket + Unpin> AsyncRead for Guarded<S> {
         buf: &mut ReadBuf<'_>,
     ) -> Poll<std::io::Result<()>> {
         if self.h2 == Some(true) {
-            let Some(seen) = self.opening else {
-                return Pin::new(&mut self.inner).poll_read(cx, buf);
-            };
-            let before = buf.filled().len();
-            return match Pin::new(&mut self.inner).poll_read(cx, buf) {
-                Poll::Ready(read) => {
-                    self.opened(seen, buf.filled().get(before..).unwrap_or_default());
-                    Poll::Ready(read)
-                }
-                Poll::Pending if self.poll_deadline(cx) => {
-                    Poll::Ready(Err(std::io::ErrorKind::TimedOut.into()))
-                }
-                Poll::Pending => Poll::Pending,
-            };
+            return self.poll_read_http2(cx, buf);
         }
         self.requests.reader.register(cx.waker());
         if self.requests.active.load(Ordering::Acquire) > 0 {
@@ -345,16 +370,7 @@ impl<S: AsyncRead + Socket + Unpin> AsyncRead for Guarded<S> {
         match Pin::new(&mut self.inner).poll_read(cx, buf) {
             Poll::Ready(read) => {
                 if buf.filled().len() > before {
-                    if self.h2.is_none() {
-                        let got = buf.filled().get(before..).unwrap_or_default().to_vec();
-                        self.sniff(&got);
-                    }
-                    if self.phase == Phase::Waiting && self.h2 != Some(true) {
-                        self.phase = Phase::Reading;
-                        self.requests.mark_read_from(tokio::time::Instant::now());
-                        let header = self.limits.read_header;
-                        self.arm(header);
-                    }
+                    self.read_came(buf.filled().get(before..).unwrap_or_default());
                 }
                 Poll::Ready(read)
             }
