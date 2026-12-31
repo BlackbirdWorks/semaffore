@@ -14,7 +14,6 @@ const LIMIT: Duration = Duration::from_secs(20);
 /// The stack of a tokio worker thread, where the OFREP handlers and the flag loader run.
 const STACK: usize = 2 * 1024 * 1024;
 
-/// Texts that crashed or hung a run, by name.
 /// Parse `text` both ways and evaluate it against `context`; the answers must be the same twice.
 fn exercise(text: String, context: Map<String, Value>) {
     gofuzz::bounded(LIMIT, STACK, move || {

@@ -30,7 +30,6 @@ mod rows {
     const LIMIT: Duration = Duration::from_secs(20);
     const STACK: usize = 2 * 1024 * 1024;
 
-    /// Header lines that crashed or hung a run, by name.
     struct Answer {
         status: StatusCode,
         etag: Option<HeaderValue>,

@@ -1,6 +1,6 @@
 //! Property tests of the bootstrap YAML reader (`FuzzParseConfig` in semaphore reads the flag file; the bootstrap file
 //! has the same exposure: text from outside): no panic, no hang, and a document that was read is read the same twice.
-//! A crash found by a run becomes a `#[case]` of the marker table and a row of `REGRESSIONS`.
+//! A crash found by a run becomes a `#[case]` of the regression table.
 
 use crate::secrets;
 
@@ -17,42 +17,6 @@ const STACK: usize = 2 * 1024 * 1024;
 /// The longest run of openers tried: the input cap of the fuzz targets' engine (fuzz/targets.yaml).
 const NESTING_BYTES: usize = 64 * 1024;
 const OPENERS: [&str; 4] = ["[", "{a: ", "- ", "? "];
-
-/// the reader refuses it and names the key; the fuzz target took that name for a secret it had written
-const THE_MARKER_WORD_IS_A_KEY_OF_THE_FILE: (&str, &str) = (
-    "the_marker_word_is_a_key_of_the_file",
-    include_str!("../../../../fuzz/corpus/bootstrap_yaml/the_marker_word_is_a_key_of_the_file"),
-);
-
-/// the fuzz target wrote its marker as a key of the `client` block, where a key is a setting and is told
-const A_KEY_WRITTEN_INTO_THE_CLIENT_BLOCK: (&str, &str) = (
-    "a_key_written_into_the_client_block",
-    include_str!("../../../../fuzz/corpus/bootstrap_yaml/a_key_written_into_the_client_block"),
-);
-
-/// the owner's name `client` is no `client` block: the target wrote its marker into the entry's `tls`
-const A_VALKEY_CONNECTION_NAMED_CLIENT_WITH_TLS: (&str, &str) = (
-    "a_valkey_connection_named_client_with_tls",
-    include_str!(
-        "../../../../fuzz/corpus/bootstrap_yaml/a_valkey_connection_named_client_with_tls"
-    ),
-);
-
-/// the same, into the `credentials` of the entry
-const AN_S3_CONNECTION_NAMED_CLIENT_WITH_CREDENTIALS: (&str, &str) = (
-    "an_s3_connection_named_client_with_credentials",
-    include_str!(
-        "../../../../fuzz/corpus/bootstrap_yaml/an_s3_connection_named_client_with_credentials"
-    ),
-);
-
-/// Documents that crashed or hung a run, by name.
-const REGRESSIONS: &[(&str, &str)] = &[
-    THE_MARKER_WORD_IS_A_KEY_OF_THE_FILE,
-    A_KEY_WRITTEN_INTO_THE_CLIENT_BLOCK,
-    A_VALKEY_CONNECTION_NAMED_CLIENT_WITH_TLS,
-    AN_S3_CONNECTION_NAMED_CLIENT_WITH_CREDENTIALS,
-];
 
 /// Read `text`; true when it was accepted. A document read twice gives the same answer.
 fn read(text: String) -> bool {
@@ -184,23 +148,42 @@ fn a_nesting_of_the_longest_length_is_bounded(#[case] open: &str) {
     ));
 }
 
-/// What the `bootstrap_yaml` target checks of a marker written into each regression.
+/// The documents that crashed or hung a run, or failed a check of the `bootstrap_yaml` target: each is read, and
+/// passes the marker check of the target.
 #[rstest]
-#[case::the_marker_word_is_a_key_of_the_file(THE_MARKER_WORD_IS_A_KEY_OF_THE_FILE)]
-#[case::a_key_written_into_the_client_block(A_KEY_WRITTEN_INTO_THE_CLIENT_BLOCK)]
-#[case::a_valkey_connection_named_client_with_tls(A_VALKEY_CONNECTION_NAMED_CLIENT_WITH_TLS)]
-#[case::an_s3_connection_named_client_with_credentials(
-    AN_S3_CONNECTION_NAMED_CLIENT_WITH_CREDENTIALS
-)]
-fn a_regression_tells_no_marker_the_fuzz_target_writes(#[case] regression: (&str, &str)) {
+// the reader refuses it and names the key; the fuzz target took that name for a secret it had written
+#[case::the_marker_word_is_a_key_of_the_file((
+    "the_marker_word_is_a_key_of_the_file",
+    include_str!("../../../../fuzz/corpus/bootstrap_yaml/the_marker_word_is_a_key_of_the_file"),
+))]
+// the fuzz target wrote its marker as a key of the `client` block, where a key is a setting and is told
+#[case::a_key_written_into_the_client_block((
+    "a_key_written_into_the_client_block",
+    include_str!("../../../../fuzz/corpus/bootstrap_yaml/a_key_written_into_the_client_block"),
+))]
+// the owner's name `client` is no `client` block: the target wrote its marker into the entry's `tls`
+#[case::a_valkey_connection_named_client_with_tls((
+    "a_valkey_connection_named_client_with_tls",
+    include_str!(
+        "../../../../fuzz/corpus/bootstrap_yaml/a_valkey_connection_named_client_with_tls"
+    ),
+))]
+// the same, into the `credentials` of the entry
+#[case::an_s3_connection_named_client_with_credentials((
+    "an_s3_connection_named_client_with_credentials",
+    include_str!(
+        "../../../../fuzz/corpus/bootstrap_yaml/an_s3_connection_named_client_with_credentials"
+    ),
+))]
+fn a_regression_is_read_and_tells_no_marker(#[case] regression: (&str, &str)) {
     let (name, text) = regression;
+    read(text.to_owned());
     secrets::check_markers(name, text);
 }
 
 #[rstest]
-fn the_seeds_and_the_regressions_never_panic() {
+fn the_seeds_never_panic() {
     let mut texts = seeds();
-    texts.extend(REGRESSIONS.iter().map(|(_, text)| (*text).to_owned()));
     let go = include_str!("../fuzz_seeds/FuzzParseConfig-159b86cba7016a58");
     texts.extend(
         gofuzz::bytes(go)
