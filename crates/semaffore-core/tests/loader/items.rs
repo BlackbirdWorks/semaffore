@@ -213,23 +213,60 @@ fn idle_place(#[case] default: Option<DefaultSet>, #[case] want: Option<usize>) 
 }
 
 #[rstest]
-#[case::none_without_a_reload(false)]
-#[case::the_one_given(true)]
-fn with_reload(#[case] given: bool) {
+#[case::a_place_named_by_a_reload_is_read(true)]
+#[case::without_one_it_is_not(false)]
+#[tokio::test]
+async fn with_reload(#[case] follows: bool) -> Result<(), Box<dyn std::error::Error>> {
+    let (places, watched) = watch::channel(ReloadedPlaces::default());
+    let registry = Arc::new(Registry::default());
+    let held = Files(BTreeMap::from([
+        (
+            "sets/a.yaml",
+            "public: true\nflags:\n  - {key: flags/f.yaml}\n".to_owned(),
+        ),
+        (
+            "new/b.yaml",
+            "public: true\nflags:\n  - {key: flags/g.yaml}\n".to_owned(),
+        ),
+        ("flags/f.yaml", PLAIN.to_owned()),
+        ("flags/g.yaml", PLAIN.replace("f:", "g:")),
+    ]));
+    let mut loader = loader_over(Arc::new(held), &registry);
+    if follows {
+        loader = loader.with_reload(watched);
+    }
+    let waits = Arc::new(Waits::default());
+    let (seen, served) = (Arc::clone(&waits), Arc::clone(&registry));
+    let asked = AtomicBool::new(false);
+    run_until(loader, waits, move || {
+        if seen.0.lock().unwrap().is_empty() {
+            return false;
+        }
+        if !asked.swap(true, Ordering::SeqCst) {
+            // nothing receives it in the row without a reload
+            _ = places.send(ReloadedPlaces {
+                set_sources: vec![source("sets/"), source("new/")],
+                default_set: None,
+            });
+        }
+        !follows || served.load().told_set("b").is_some()
+    })
+    .await?;
+    assert_eq!(registry.load().told_set("b").is_some(), follows);
+    Ok(())
+}
+
+#[rstest]
+#[case::nothing_without_a_reload(false, [false, false])]
+#[case::the_places_are_taken_once(true, [true, false])]
+fn take_reload(#[case] given: bool, #[case] want: [bool; 2]) {
     let (_places, watched) = watch::channel(ReloadedPlaces::default());
     let mut loader = rig(PLAIN).loader;
     if given {
         loader = loader.with_reload(watched);
     }
-    assert_eq!(loader.take_reload().is_some(), given);
-}
-
-#[rstest]
-fn take_reload() {
-    let (_places, watched) = watch::channel(ReloadedPlaces::default());
-    let mut loader = rig(PLAIN).loader.with_reload(watched);
-    assert!(loader.take_reload().is_some());
-    assert!(loader.take_reload().is_none(), "the places are taken once");
+    let got = [loader.take_reload(), loader.take_reload()].map(|taken| taken.is_some());
+    assert_eq!(got, want);
 }
 
 #[rstest]
@@ -401,7 +438,7 @@ impl Waiter for Waits {
 async fn run_until(
     loader: Loader,
     waits: Arc<Waits>,
-    done: impl Fn() -> bool,
+    done: impl Fn() -> bool + Send + Sync,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let schedule = Schedule {
         settings: PollSettings::default(),
