@@ -298,40 +298,7 @@ impl Loader {
                 },
                 |own| Some(&own.files),
             );
-            let first = build.records.len();
-            for entry in &def.segment_entries {
-                let connection = entry.connection.as_ref().unwrap_or(&def.connection);
-                let named = |key: &str| {
-                    entry.key.as_deref().map_or_else(
-                        || entry.prefix.as_deref().is_some_and(|p| key.starts_with(p)),
-                        |one| one == key,
-                    )
-                };
-                for ((of, key), copy) in good.into_iter().flatten() {
-                    if def.may_take(copy.keyed)
-                        && of == connection
-                        && named(key)
-                        && let Some((body, modified)) = &copy.body
-                    {
-                        build.records.push(ObjectRecord {
-                            segments: true,
-                            connection: of.clone(),
-                            key: key.clone(),
-                            body: Arc::clone(body),
-                            modified: *modified,
-                        });
-                    }
-                }
-            }
-            // in the order of the build of the provider, which the entries may have left: the first definition of a
-            // name stands, also in a relay restored from the copy
-            if let Some(records) = build.records.get_mut(first..) {
-                records.sort_by_key(|o| {
-                    provider
-                        .files
-                        .find(&format!("{}\n{}:", o.connection, o.key))
-                });
-            }
+            records_of_good(def, good, &provider, &mut build.records);
         }
         // their content stays what was served, also that of the entries listed above
         let handle = provider.handle.clone();
@@ -404,15 +371,8 @@ impl Loader {
                     continue;
                 }
             };
-            if let Some(key) = entry.key.as_deref().filter(|_| objects.is_empty())
-                && let Some(copy) =
-                    self.missing_segments_file(owner, &connection, key, &mut build.lacks)
-            {
-                let id = (connection.clone(), key.to_owned());
-                if gathered.used.insert(id.clone()) {
-                    gathered.take(&id, &copy);
-                    Self::record_segments(id, copy, build);
-                }
+            if let Some(key) = entry.key.as_deref().filter(|_| objects.is_empty()) {
+                self.take_missing(owner, (&connection, key), build, &mut gathered);
             }
             let taken = (&mut *failures, &mut *build, &mut gathered);
             self.take_listed(owner, &connection, &objects, taken).await;
@@ -444,6 +404,25 @@ impl Loader {
             self.provide(owner, parts, (versions.join("\n"), keyed), &mut build.made)
                 .await,
         )
+    }
+
+    /// Take the last good content of a segments file that is named by its key and that the store does not give.
+    fn take_missing(
+        &mut self,
+        owner: &Owner<'_>,
+        (connection, key): (&str, &str),
+        build: &mut BuildState,
+        gathered: &mut Gathered,
+    ) {
+        let Some(copy) = self.missing_segments_file(owner, connection, key, &mut build.lacks)
+        else {
+            return;
+        };
+        let id = (connection.to_owned(), key.to_owned());
+        if gathered.used.insert(id.clone()) {
+            gathered.take(&id, &copy);
+            Self::record_segments(id, copy, build);
+        }
     }
 
     /// Read the listed files of a segments entry and take what each gives.
@@ -539,5 +518,49 @@ impl Loader {
         made.provider = Some((provider.clone(), rejected));
         made.segments = Some(provider);
         handle
+    }
+}
+
+/// Add the records of the segments files of `def` from the last good content `good`, in the order of the build of
+/// `provider`.
+fn records_of_good(
+    def: &SetDef,
+    good: Option<&BTreeMap<ObjectId, SegmentCopy>>,
+    provider: &Provider,
+    records: &mut Vec<ObjectRecord>,
+) {
+    let first = records.len();
+    for entry in &def.segment_entries {
+        let connection = entry.connection.as_ref().unwrap_or(&def.connection);
+        let named = |key: &str| {
+            entry.key.as_deref().map_or_else(
+                || entry.prefix.as_deref().is_some_and(|p| key.starts_with(p)),
+                |one| one == key,
+            )
+        };
+        for ((of, key), copy) in good.into_iter().flatten() {
+            if def.may_take(copy.keyed)
+                && of == connection
+                && named(key)
+                && let Some((body, modified)) = &copy.body
+            {
+                records.push(ObjectRecord {
+                    segments: true,
+                    connection: of.clone(),
+                    key: key.clone(),
+                    body: Arc::clone(body),
+                    modified: *modified,
+                });
+            }
+        }
+    }
+    // in the order of the build of the provider, which the entries may have left: the first definition of a
+    // name stands, also in a relay restored from the copy
+    if let Some(records) = records.get_mut(first..) {
+        records.sort_by_key(|o| {
+            provider
+                .files
+                .find(&format!("{}\n{}:", o.connection, o.key))
+        });
     }
 }

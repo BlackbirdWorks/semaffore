@@ -43,7 +43,9 @@ pub use environment::{expected_allocator, expected_allocator_from};
 pub use eval_forms::prepare_flag;
 pub use helpers::{NoSpan, announced, count, lookup_spec, segment_setup, segments_on, write_file};
 pub use helpers::{make_fifo, make_socket, yield_until};
-pub use logs::{LogBuffer, LogCapture, capture_all_logs, capture_logs, install_logs};
+pub use logs::{
+    LogBuffer, LogCapture, capture_all_logs, capture_logs, install_logs, panic_at_logs,
+};
 pub use memory_usage_sink::MemoryUsageSink;
 pub use port::free_port;
 pub use sample::sample;

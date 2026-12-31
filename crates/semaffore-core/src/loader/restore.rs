@@ -87,6 +87,21 @@ impl RestoredDef {
 /// Saved flag sets that the lane of a flag set source has not listed yet, by record id.
 pub(super) type Unlisted = HashMap<String, (Arc<SetRecord>, Rebuilt)>;
 
+/// What a restore gave a lane of a flag set source that waits for a listing: kept for the lane that takes its place.
+pub(crate) struct Unconfirmed {
+    unlisted: Unlisted,
+    defs: HashMap<String, RestoredDef>,
+}
+
+impl Unconfirmed {
+    /// Keep the flag set files in `ghosts`, the ones no place has confirmed yet; false when none is left.
+    pub(crate) fn retain(&mut self, ghosts: &BTreeSet<String>) -> bool {
+        self.unlisted.retain(|id, _| ghosts.contains(id));
+        self.defs.retain(|id, _| ghosts.contains(id));
+        !self.defs.is_empty()
+    }
+}
+
 impl Loader {
     /// What this lane brings back from the cache directory (semaphore `Consumer.Seed`): the flag set `default` is its
     /// answer until the first pass; a flag set of a flag set file is unconfirmed, and known to every source of its
@@ -103,20 +118,9 @@ impl Loader {
         };
         let mut entries = Vec::new();
         for record in records {
-            // a flag set file's copy is given back to a source that covers the one it was read from, as a reload hands
-            // a flag set on
-            let mine = match &key {
-                LaneKey::Default(_) => record.connection == BOOTSTRAP_CONNECTION,
-                LaneKey::Source(spec) => record
-                    .source
-                    .as_ref()
-                    .is_some_and(|read| spec.covers(&record.connection, read)),
-            };
-            // only a copy of this place is judged: the others are not said to be refused
-            let Some(record) = mine.then(|| under_keys(&key, record)).flatten() else {
+            let Some(record) = &saved_for(&key, record) else {
                 continue;
             };
-            let record = &record;
             // the lanes of a connection share one build: its segments are built, and read from the store, once
             let first = !built.built.contains_key(&record.id);
             if first {
@@ -201,6 +205,31 @@ impl Loader {
         restored
     }
 
+    /// What the restore gave this lane that waits for a listing.
+    pub(crate) fn unconfirmed(&self) -> Unconfirmed {
+        Unconfirmed {
+            unlisted: self.unclaimed.clone(),
+            defs: self.restored.clone(),
+        }
+    }
+
+    /// Give a lane that takes over a place what the lane before had of the restore and no place has confirmed.
+    pub(crate) fn take_unconfirmed(&mut self, kept: &Unconfirmed, ghosts: &BTreeSet<String>) {
+        let mut kept = Unconfirmed {
+            unlisted: kept.unlisted.clone(),
+            defs: kept.defs.clone(),
+        };
+        if kept.retain(ghosts) {
+            self.mark_place_read();
+            (self.unclaimed, self.restored) = (kept.unlisted, kept.defs);
+        }
+    }
+
+    /// The place of this lane was read, or restored: a listing that fails is not of a place never read.
+    pub(crate) fn mark_place_read(&mut self) {
+        self.spec_read.fill(true);
+    }
+
     /// Make what a removed place served what this lane served last: a file that cannot be read yet, or that the
     /// request limit left out, keeps the flag set as it keeps one of this lane.
     pub(crate) fn take_held(&mut self, held: Vec<(Arc<LaneEntry>, Option<jiff::Timestamp>)>) {
@@ -223,9 +252,8 @@ impl Loader {
                 .sets
                 .hold(&entry.name, FileKey::of(entry.file.as_ref()));
             held.modified = date.or(held.modified);
-            if entry.file.is_some() {
-                held.taken = Some(entry.files);
-            }
+            // the `flags` block has no flag set file; its flag files stand in all the same
+            held.taken = Some(entry.files);
             // the place number inside this lane, as `discover` gives it to the definitions
             held.last.commit(Commit {
                 place: 0,
@@ -548,4 +576,19 @@ impl Loader {
             listed
         });
     }
+}
+
+/// The record as the lane `key` restores it, when it is of the place of that lane.
+fn saved_for(key: &LaneKey, record: &Arc<SetRecord>) -> Option<Arc<SetRecord>> {
+    // a flag set file's copy is given back to a source that covers the one it was read from, as a reload hands a flag
+    // set on
+    let mine = match key {
+        LaneKey::Default(_) => record.connection == BOOTSTRAP_CONNECTION,
+        LaneKey::Source(spec) => record
+            .source
+            .as_ref()
+            .is_some_and(|read| spec.covers(&record.connection, read)),
+    };
+    // only a copy of this place is judged: the others are not said to be refused
+    mine.then(|| under_keys(key, record)).flatten()
 }

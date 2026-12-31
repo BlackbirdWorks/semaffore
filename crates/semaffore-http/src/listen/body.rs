@@ -413,6 +413,25 @@ impl Sent {
             one_at_a_time,
         }
     }
+
+    /// Whether the last frame of an HTTP/1.1 [`Streamed`] answer has not left yet; the task is woken when it has.
+    fn waits_for_flush(&self, cx: &Context<'_>) -> bool {
+        self.one_at_a_time.as_ref().is_some_and(|connection| {
+            // registered before the look, so a flush between the two is not lost
+            connection.flushed.register(cx.waker());
+            connection.unflushed.load(Ordering::Acquire)
+        })
+    }
+
+    /// Hold back the last byte of a data frame of more than one byte, for HTTP/2.
+    fn hold_last(&mut self, polled: &mut Poll<Option<Result<Frame<Bytes>, axum::Error>>>) {
+        if let Poll::Ready(Some(Ok(frame))) = polled
+            && let Some(data) = frame.data_mut()
+            && data.len() > 1
+        {
+            self.last = Some(data.split_off(data.len().saturating_sub(1)));
+        }
+    }
 }
 
 impl Body for Sent {
@@ -431,12 +450,8 @@ impl Body for Sent {
         if let Some(last) = this.last.take() {
             return Poll::Ready(Some(Ok(Frame::data(last))));
         }
-        if let Some(connection) = &this.one_at_a_time {
-            // registered before the look, so a flush between the two is not lost
-            connection.flushed.register(cx.waker());
-            if connection.unflushed.load(Ordering::Acquire) {
-                return Poll::Pending;
-            }
+        if this.waits_for_flush(cx) {
+            return Poll::Pending;
         }
         if this.each.is_some() {
             // `hyper` comes for the next frame once the last byte of the one before has a window
@@ -468,12 +483,8 @@ impl Body for Sent {
             this.enter = None;
             this.until = None;
         }
-        if this.h2
-            && let Poll::Ready(Some(Ok(frame))) = &mut polled
-            && let Some(data) = frame.data_mut()
-            && data.len() > 1
-        {
-            this.last = Some(data.split_off(data.len().saturating_sub(1)));
+        if this.h2 {
+            this.hold_last(&mut polled);
         }
         polled.map(|frame| frame.map(|frame| frame.map_err(SentError::Body)))
     }

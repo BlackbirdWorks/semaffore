@@ -7,7 +7,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
 
 use super::{
-    BreakerState, BreakerTuning, ConnState, FileId, Members, MetaFault, MetaStatus,
+    BreakerState, BreakerTuning, ConnState, FileId, LookupSegment, Members, MetaFault, MetaStatus,
     SegmentConflict, Segments, SettingMismatch, SnapshotSegment, SnapshotVersion, Store,
 };
 
@@ -129,10 +129,6 @@ pub struct Bindings {
     listed: HashSet<(usize, usize)>,
     held_members: usize,
     lookups: Vec<LookupEntries>,
-    /// The caches whose answers are in `cache_entries`, by address.
-    cached: HashSet<usize>,
-    cache_entries: BTreeMap<String, usize>,
-    snapshot_sets: usize,
 }
 
 impl Bindings {
@@ -144,64 +140,53 @@ impl Bindings {
                 .iter()
                 .map(|check| (check.file.clone(), check.connection.clone())),
         );
-        // what a binding holds that no flag set does is in memory too, until the watcher releases it
-        let holders: Vec<&Segments> = if segments.units.is_empty() {
-            vec![segments]
-        } else {
-            segments.units.iter().map(AsRef::as_ref).collect()
-        };
-        for holder in &holders {
-            for (name, seg) in &holder.lookups {
-                // a definition that every flag set skips, for an earlier one of its name, is not loaded: no row. Two
-                // contents of a file that share a cache and a breaker are one row
-                let breaker = seg.breaker.as_ref().map_or(0, |b| Arc::as_ptr(b).addr());
-                if !holder.shared || Arc::strong_count(seg) > 1 {
-                    let cache = Arc::as_ptr(&seg.kept).addr();
-                    if self.listed.insert((cache, breaker)) {
-                        self.lookups.push(LookupEntries {
-                            connection: seg.spec.connection.clone(),
-                            name: name.clone(),
-                            entries: seg.cache.len(),
-                            breaker: seg.breaker.as_ref().map(|b| b.tuning()),
-                        });
-                    }
-                    if self.cached.insert(cache) {
-                        let sum = self
-                            .cache_entries
-                            .entry(seg.spec.connection.clone())
-                            .or_default();
-                        *sum = sum.saturating_add(seg.cache.len());
-                    }
-                }
-                if self.sampled.insert(Arc::as_ptr(&seg.kept).addr())
-                    && let Some(held) = (**seg.held.load()).as_ref()
-                {
-                    self.held_members = self.held_members.saturating_add(held.members.len());
-                }
-            }
-            for snap in holder.snapshots.values() {
-                // by the segment, which a refresh between two flag sets may have handed other members, and then by the
-                // members held: the old and the new content of a file share a set that did not change
-                let members = snap.members.load();
-                if let Some(set) = (**members).as_ref()
-                    && self.sampled.insert(Arc::as_ptr(snap).addr())
-                    && self.sampled.insert(Arc::as_ptr(&members).addr())
-                {
-                    self.held_members = self.held_members.saturating_add(set.len());
-                }
-            }
+        for holder in holders(segments) {
+            self.list_lookups(holder);
+            self.sample(holder);
         }
         for snap in segments.snapshots.values() {
             // by the set held: the bindings of an earlier and a new content of a file share one (semaphore `Bindings`)
             if self.counted.insert(Arc::as_ptr(&snap.set).addr()) {
                 let into = self.snapshots.entry(snap.spec.connection.clone());
                 snap.count(into.or_default());
-                self.snapshot_sets = self.snapshot_sets.saturating_add(
-                    super::lock(&snap.set.generations)
-                        .iter()
-                        .filter(|set| set.strong_count() > 0)
-                        .count(),
-                );
+            }
+        }
+    }
+
+    /// A row for each lookup cache of `holder` that has none yet.
+    fn list_lookups(&mut self, holder: &Segments) {
+        for (name, seg) in loaded_lookups(holder) {
+            // two contents of a file that share a cache and a breaker are one row
+            let breaker = seg.breaker.as_ref().map_or(0, |b| Arc::as_ptr(b).addr());
+            if self.listed.insert((Arc::as_ptr(&seg.kept).addr(), breaker)) {
+                self.lookups.push(LookupEntries {
+                    connection: seg.spec.connection.clone(),
+                    name: name.clone(),
+                    entries: seg.cache.len(),
+                    breaker: seg.breaker.as_ref().map(|b| b.tuning()),
+                });
+            }
+        }
+    }
+
+    /// Count the members of `holder` that were not counted yet.
+    fn sample(&mut self, holder: &Segments) {
+        for seg in holder.lookups.values() {
+            if self.sampled.insert(Arc::as_ptr(&seg.kept).addr())
+                && let Some(held) = (**seg.held.load()).as_ref()
+            {
+                self.held_members = self.held_members.saturating_add(held.members.len());
+            }
+        }
+        for snap in holder.snapshots.values() {
+            // by the segment, which a refresh between two flag sets may have handed other members, and then by the
+            // members held: the old and the new content of a file share a set that did not change
+            let members = snap.members.load();
+            if let Some(set) = (**members).as_ref()
+                && self.sampled.insert(Arc::as_ptr(snap).addr())
+                && self.sampled.insert(Arc::as_ptr(&members).addr())
+            {
+                self.held_members = self.held_members.saturating_add(set.len());
             }
         }
     }
@@ -235,17 +220,34 @@ impl Bindings {
         self.held_members
     }
 
-    /// How many sets of snapshot segments are in memory: one for each loaded segment, more while something keeps a set
-    /// that a newer one replaced.
+    /// How many sets of snapshot segments the flag sets of `segments` hold in memory: one for each loaded segment,
+    /// more while something keeps a set that a newer one replaced. Not part of [`Bindings::add`]: only the metrics ask,
+    /// and it takes a lock of each set.
     ///
     /// ```
     /// use semaffore_core::Bindings;
     ///
-    /// assert_eq!(Bindings::default().snapshot_sets(), 0);
+    /// assert_eq!(Bindings::snapshot_sets([]), 0);
     /// ```
     #[must_use]
-    pub const fn snapshot_sets(&self) -> usize {
-        self.snapshot_sets
+    pub fn snapshot_sets<'a>(segments: impl IntoIterator<Item = &'a Segments>) -> usize {
+        let mut counted = HashSet::new();
+        let mut sets = 0_usize;
+        for snap in segments
+            .into_iter()
+            .flat_map(|flag_set| flag_set.snapshots.values())
+        {
+            // by the set held, as `add` counts it
+            if counted.insert(Arc::as_ptr(&snap.set).addr()) {
+                sets = sets.saturating_add(
+                    super::lock(&snap.set.generations)
+                        .iter()
+                        .filter(|set| set.strong_count() > 0)
+                        .count(),
+                );
+            }
+        }
+        sets
     }
 
     /// The cache of each lookup segment, one that flag sets share once for each breaker it has, in no order.
@@ -261,16 +263,28 @@ impl Bindings {
     }
 
     /// The answers held in the caches of the lookup segments of each connection, by name. A cache is counted once,
-    /// also when it has a row for each of two breakers in [`Bindings::lookups`].
+    /// also when it has a row for each of two breakers in [`Bindings::lookups`]. Not part of [`Bindings::add`]: only the
+    /// metrics ask.
     ///
     /// ```
     /// use semaffore_core::Bindings;
     ///
-    /// assert!(Bindings::default().cache_entries().is_empty());
+    /// assert!(Bindings::cache_entries([]).is_empty());
     /// ```
     #[must_use]
-    pub const fn cache_entries(&self) -> &BTreeMap<String, usize> {
-        &self.cache_entries
+    pub fn cache_entries<'a>(
+        segments: impl IntoIterator<Item = &'a Segments>,
+    ) -> BTreeMap<String, usize> {
+        let mut counted = HashSet::new();
+        let mut entries = BTreeMap::<String, usize>::new();
+        let holders = segments.into_iter().flat_map(holders);
+        for (_, seg) in holders.flat_map(loaded_lookups) {
+            if counted.insert(Arc::as_ptr(&seg.kept).addr()) {
+                let sum = entries.entry(seg.spec.connection.clone()).or_default();
+                *sum = sum.saturating_add(seg.cache.len());
+            }
+        }
+        entries
     }
 
     /// The number of bindings in use.
@@ -284,6 +298,23 @@ impl Bindings {
     pub const fn snapshots(&self) -> &BTreeMap<String, HeldSets> {
         &self.snapshots
     }
+}
+
+/// What holds the segments of one flag set: what a binding holds that no flag set does is in memory too, until the
+/// watcher releases it.
+fn holders(segments: &Segments) -> Vec<&Segments> {
+    if segments.units.is_empty() {
+        vec![segments]
+    } else {
+        segments.units.iter().map(AsRef::as_ref).collect()
+    }
+}
+
+/// The lookup segments of `holder` that are loaded: a definition that every flag set skips, for an earlier one of its
+/// name, is not.
+fn loaded_lookups(holder: &Segments) -> impl Iterator<Item = (&String, &Arc<LookupSegment>)> {
+    let lookups = holder.lookups.iter();
+    lookups.filter(|(_, seg)| !holder.shared || Arc::strong_count(seg) > 1)
 }
 
 impl SnapshotSegment {

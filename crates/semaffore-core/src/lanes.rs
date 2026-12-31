@@ -406,6 +406,8 @@ struct Slots {
     ghosts: Vec<Ghost>,
     /// The connections whose flag set sources a restored copy covered (semaphore `Consumer.cached`).
     cached: BTreeSet<String>,
+    /// The places whose lane was started again and has not listed them yet ([`hold_for_restarted`]).
+    restarted: Vec<LaneKey>,
     /// The read of the `flags` block that the start bound cut, as `/info` names it; none once the block answers or
     /// goes. Set only for a block that nothing was restored for.
     cut: Option<String>,
@@ -505,7 +507,7 @@ fn place_name(source: &SetSource) -> String {
 }
 
 /// The name of a place, as `/info` and the metrics say it.
-fn source_name(key: &LaneKey) -> String {
+pub(crate) fn source_name(key: &LaneKey) -> String {
     match key {
         LaneKey::Source(source) => place_name(source),
         // semaphore `BootstrapConnection`
@@ -548,6 +550,28 @@ fn error_of(report: &PlaceReport) -> String {
             ))
         })
         .unwrap_or_else(|| "the pass did not read everything".to_owned())
+}
+
+/// What the answer `out` of a place serves. A build that no merge served was never there to take over: what was served
+/// before it is.
+fn served_of(
+    out: Option<LaneOut>,
+) -> impl Iterator<Item = (Arc<LaneEntry>, Option<jiff::Timestamp>)> {
+    out.into_iter()
+        .flat_map(|out| {
+            let modified = out.modified;
+            out.entries.into_iter().map(move |entry| {
+                let date = modified.get(&entry.name).copied();
+                (entry, date)
+            })
+        })
+        .filter_map(|(entry, date)| match &entry.unkept {
+            Some(unkept) => unkept
+                .kept
+                .as_deref()
+                .map(|(kept, date)| (Arc::new(kept.clone()), *date)),
+            None => Some((entry, date)),
+        })
 }
 
 /// The entry that the place of `prefix` takes over: its copy is restored under that prefix from now on.
@@ -732,6 +756,7 @@ impl Gather {
                 order,
                 outs,
                 held,
+                restarted: Vec::new(),
                 readers: None,
                 ghosts: Vec::new(),
                 cached: BTreeSet::new(),
@@ -962,6 +987,10 @@ impl Gather {
             out.entries.clone_from(&before.entries);
             out.modified.clone_from(&before.modified);
         }
+        // a failed pass offers the old answer, which says nothing of what the new lane knows: the hold waits
+        if offers {
+            hold_for_restarted(&mut slots, key, index, &out);
+        }
         if let Some(held) = slots.held.get_mut(index).filter(|held| !held.is_empty()) {
             drop_superseded(held, &out);
         }
@@ -1141,6 +1170,32 @@ impl Gather {
         held
     }
 
+    /// The lane of the place `key` was started again: it knows no flag set file that it has not read, so what is served
+    /// of the place is held until it reads the file or finds it gone ([`hold_for_restarted`]).
+    pub(crate) fn lane_restarted(&self, key: &LaneKey) {
+        let mut slots = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        if !slots.restarted.contains(key) {
+            slots.restarted.push(key.clone());
+        }
+        drop(slots);
+    }
+
+    /// The flag set files ([`set_id`]) of the restored flag sets that no place has confirmed yet.
+    pub(crate) fn unconfirmed(&self) -> BTreeSet<String> {
+        let slots = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        slots.ghosts.iter().map(|ghost| ghost.id.clone()).collect()
+    }
+
+    /// What the merge serves of the place `key`, for a lane that takes the place over.
+    pub(crate) fn served_by(
+        &self,
+        key: &LaneKey,
+    ) -> Vec<(Arc<LaneEntry>, Option<jiff::Timestamp>)> {
+        let mut held = self.held_for(key);
+        held.extend(served_of(self.answer_of(key)));
+        held
+    }
+
     /// The answer the merge holds for the place `key`: what was taken from its lane, under the API keys in force now.
     /// An answer that was dropped is not in it.
     pub(crate) fn answer_of(&self, key: &LaneKey) -> Option<LaneOut> {
@@ -1265,22 +1320,7 @@ impl Gather {
             held.push(kept_held);
         }
         for ((_, out), gone_held) in before.into_iter().flatten() {
-            let served = out.into_iter().flat_map(|out| {
-                let modified = out.modified;
-                out.entries.into_iter().map(move |entry| {
-                    let date = modified.get(&entry.name).copied();
-                    (entry, date)
-                })
-            });
-            // a build that no merge served was never there to take over: what was served before it is
-            let served = served.filter_map(|(entry, date)| match &entry.unkept {
-                Some(unkept) => unkept
-                    .kept
-                    .as_deref()
-                    .map(|(kept, date)| (Arc::new(kept.clone()), *date)),
-                None => Some((entry, date)),
-            });
-            for (entry, date) in served.chain(gone_held) {
+            for (entry, date) in served_of(out).chain(gone_held) {
                 let owner = entry.file.as_ref().and_then(|file| {
                     order.iter().position(|(key, _)| match key {
                         LaneKey::Source(source) => source.covers(&file.0, &file.1),
@@ -1320,6 +1360,8 @@ impl Gather {
         notices.retain(|place, _| order.iter().any(|(_, of)| of == place));
         let claimed = std::mem::take(&mut slots.claimed);
         let claim_moves = slots.claim_moves;
+        let mut restarted = std::mem::take(&mut slots.restarted);
+        restarted.retain(|known| order.iter().any(|(key, _)| key == known));
         let sources = std::mem::take(&mut slots.sources);
         *slots = Slots {
             order,
@@ -1328,6 +1370,7 @@ impl Gather {
             readers,
             ghosts,
             cached,
+            restarted,
             cut,
             counter,
             sources,
@@ -1762,6 +1805,23 @@ impl Gather {
             ((lost, losers), (served, files), public),
             (stood, claimed),
         )
+    }
+}
+
+/// The first answer that a pass of a restarted lane offers and that listed its place replaces the answer of the ended one: the flag sets of
+/// that one are held, as for a removed place, and [`drop_superseded`] then drops what the new answer has read. An
+/// answer whose listing failed holds what the lane was given, so it waits.
+fn hold_for_restarted(slots: &mut Slots, key: &LaneKey, index: usize, out: &LaneOut) {
+    if out.listing == Listing::Failed {
+        return;
+    }
+    let Some(at) = slots.restarted.iter().position(|known| known == key) else {
+        return;
+    };
+    slots.restarted.swap_remove(at);
+    let before = slots.outs.get(index).cloned().flatten();
+    if let Some(held) = slots.held.get_mut(index) {
+        held.extend(served_of(before).filter(|(entry, _)| entry.file.is_some()));
     }
 }
 

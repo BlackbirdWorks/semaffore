@@ -49,6 +49,7 @@ const fn yes_or_no(found: bool) -> Match {
 }
 
 proptest! {
+    #![proptest_config(semaffore_testhelpers::proptest_config!(256))]
     #[test]
     fn integers_answer_as_a_walk(list in prop::collection::vec(0_i64..16, 1..40), value in 0_i64..20) {
         let want = (yes_or_no(list.contains(&value)), list.len().saturating_add(1));

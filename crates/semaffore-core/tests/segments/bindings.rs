@@ -212,8 +212,8 @@ async fn cache_entries(#[case] ids: &[&str], #[case] want: usize) {
     for id in ids {
         segments.prefetch_traced(&[("l", *id)], &Trace::off()).await;
     }
-    let bindings = bound(&[&segments, &segments]);
-    assert_eq!(bindings.cache_entries().get("v"), Some(&want));
+    let entries = Bindings::cache_entries([&segments, &segments]);
+    assert_eq!(entries.get("v"), Some(&want));
 }
 
 // `flag_sets`: each with its own loaded set of the snapshot segment.
@@ -227,5 +227,5 @@ async fn snapshot_sets(#[case] flag_sets: usize) {
         all.push(used(false).await);
     }
     let sets: Vec<&Segments> = all.iter().map(Arc::as_ref).collect();
-    assert_eq!(bound(&sets).snapshot_sets(), flag_sets);
+    assert_eq!(Bindings::snapshot_sets(sets), flag_sets);
 }
