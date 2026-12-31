@@ -1,6 +1,7 @@
 //! A background task that goes on after a panic.
 
 use std::any::Any;
+use std::cell::Cell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -115,11 +116,18 @@ impl Drop for Chain {
     }
 }
 
-/// A chain without an end. It holds nothing, so the link that is leaked is no allocation.
+thread_local! {
+    /// The drops of [`Endless`] on the thread of the one row that throws it.
+    static ENDLESS_DROPS: Cell<usize> = const { Cell::new(0) };
+}
+
+/// A chain without an end. It holds nothing, so the link that is leaked is no allocation; its drops are counted
+/// beside it, on the thread of the test.
 struct Endless;
 
 impl Drop for Endless {
     fn drop(&mut self) {
+        ENDLESS_DROPS.with(|drops| drops.set(drops.get().saturating_add(1)));
         std::panic::resume_unwind(Box::new(Self));
     }
 }
@@ -129,7 +137,7 @@ impl Drop for Endless {
 #[case::a_payload_that_panics_once_as_it_is_dropped(Some(1), 2)]
 #[case::a_chain_shorter_than_the_bound(Some(5), 6)]
 #[case::a_chain_as_long_as_the_bound(Some(7), 8)]
-#[case::a_chain_longer_than_the_bound(None, 0)]
+#[case::a_chain_longer_than_the_bound(None, 8)]
 fn discard_panic(#[case] links: Option<u8>, #[case] dropped: usize) {
     let drops = Arc::new(AtomicUsize::new(0));
     let payload: Box<dyn Any + Send> = match links {
@@ -145,7 +153,11 @@ fn discard_panic(#[case] links: Option<u8>, #[case] dropped: usize) {
         discarded.map_err(std::mem::forget).is_ok(),
         "a panic got out"
     );
-    assert_eq!(drops.load(Ordering::SeqCst), dropped);
+    let endless = ENDLESS_DROPS.with(Cell::get);
+    assert_eq!(
+        drops.load(Ordering::SeqCst).saturating_add(endless),
+        dropped
+    );
     assert_eq!(
         Arc::strong_count(&drops),
         1,
