@@ -24,7 +24,11 @@ impl SegmentSetup {
     /// use semaffore_config::Bootstrap;
     /// use semaffore_core::SegmentSetup;
     ///
-    /// let bootstrap = Bootstrap::from_yaml_with("version: 2\n", &Default::default()).unwrap();
+    /// let bootstrap = Bootstrap::from_yaml_with(
+    ///     "version: 2\nconnections:\n  one: {type: file, path: .}\nflagSets:\n  sources:\n    - {connection: one, prefix: src}\n",
+    ///     &Default::default(),
+    /// )
+    /// .unwrap();
     /// let setup = SegmentSetup::from_bootstrap(&bootstrap, Default::default(), Default::default());
     /// assert_eq!((setup.max_id, setup.stores.len()), (0, 0));
     /// ```
@@ -64,7 +68,11 @@ impl SegmentSetup {
     /// use semaffore_config::Bootstrap;
     /// use semaffore_core::{DEFAULT_CALL_TIMEOUT, SegmentSetup};
     ///
-    /// let bootstrap = Bootstrap::from_yaml_with("version: 2\n", &Default::default()).unwrap();
+    /// let bootstrap = Bootstrap::from_yaml_with(
+    ///     "version: 2\nconnections:\n  one: {type: file, path: .}\nflagSets:\n  sources:\n    - {connection: one, prefix: src}\n",
+    ///     &Default::default(),
+    /// )
+    /// .unwrap();
     /// assert_eq!(SegmentSetup::call_timeout_of(&bootstrap), DEFAULT_CALL_TIMEOUT);
     /// ```
     #[must_use]
