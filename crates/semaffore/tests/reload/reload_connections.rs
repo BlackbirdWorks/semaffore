@@ -7,66 +7,70 @@ use semaffore_config::{ConfigError, Overrides};
 
 const RUNNING: &str = "version: 2\nconnections:\n  fs: {type: file, path: data}\n  store: {type: valkey, addresses: [\"127.0.0.1:1\"]}\n  db: {type: redis}\nflags:\n  sources: [{connection: fs, key: a.yaml}]\n";
 
-// `want_refused` is the setting the refusal names, none when the reload is taken
-#[rstest]
-#[case::the_same_file(RUNNING, None)]
-#[case::a_new_connection_used_by_the_flag_sources(
-    "version: 2\nconnections:\n  fs: {type: file, path: data}\n  more: {type: file, path: other}\nflags:\n  sources: [{connection: more, key: a.yaml}]\n",
-    Some("flags.sources")
-)]
-#[case::a_new_connection_used_only_by_the_segments_of_the_default_flag_set(
-    "version: 2\nconnections:\n  fs: {type: file, path: data}\n  more: {type: file, path: other}\nflags:\n  sources: [{connection: fs, key: a.yaml}]\n  segments: [{connection: more, key: s.yaml}]\n",
-    Some("flags.segments")
-)]
-#[case::flags_on_a_connection_that_runs_as_a_segment_store(
-    "version: 2\nconnections:\n  fs: {type: file, path: data}\n  store: {type: file, path: other}\nflags:\n  sources: [{connection: store, key: a.yaml}]\n",
-    Some("flags.sources")
-)]
-#[case::segments_on_a_connection_that_runs_as_a_segment_store(
-    "version: 2\nconnections:\n  fs: {type: file, path: data}\n  store: {type: file, path: other}\nflags:\n  sources: [{connection: fs, key: a.yaml}]\n  segments: [{connection: store, key: s.yaml}]\n",
-    Some("flags.segments")
-)]
-#[case::flags_on_a_connection_that_started_with_a_type_with_no_adapter(
-    "version: 2\nconnections:\n  fs: {type: file, path: data}\n  db: {type: file, path: other}\nflags:\n  sources: [{connection: db, key: a.yaml}]\n",
-    Some("flags.sources")
-)]
-#[case::flag_sets_on_a_connection_that_started_with_a_type_with_no_adapter(
-    "version: 2\nconnections:\n  fs: {type: file, path: data}\n  db: {type: file, path: other}\nflagSets:\n  sources: [{connection: db, prefix: sets/}]\n",
-    Some("flagSets.sources")
-)]
-#[case::segments_on_a_connection_that_runs(
-    "version: 2\nconnections:\n  fs: {type: file, path: data}\nflags:\n  sources: [{connection: fs, key: a.yaml}]\n  segments: [{connection: fs, key: s.yaml}]\n",
-    None
-)]
-#[case::a_new_connection_used_by_the_flag_sets(
-    "version: 2\nconnections:\n  fs: {type: file, path: data}\n  more: {type: file, path: other}\nflagSets:\n  sources: [{connection: more, prefix: sets/}]\n",
-    Some("flagSets.sources")
-)]
-#[tokio::test]
-async fn a_reload_that_names_a_new_connection_is_refused(
-    #[case] next: &str,
-    #[case] want_refused: Option<&str>,
-) {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("bootstrap.yaml");
-    std::fs::write(&path, next).unwrap();
-    let running = semaffore_testhelpers::bootstrap(RUNNING).unwrap();
-    let got = read_again(&path, &Overrides::default(), &running, &|_| None).await;
-    let refused = match &got {
-        Err(semaffore::app::RunError::Config(ConfigError::Invalid { path, .. })) => {
-            Some(path.as_str())
+mod read_again {
+    use super::{ConfigError, Outcome, Overrides, RUNNING, read_again, rstest};
+
+    // `want_refused` is the setting the refusal names, none when the reload is taken
+    #[rstest]
+    #[case::the_same_file(RUNNING, None)]
+    #[case::a_new_connection_used_by_the_flag_sources(
+        "version: 2\nconnections:\n  fs: {type: file, path: data}\n  more: {type: file, path: other}\nflags:\n  sources: [{connection: more, key: a.yaml}]\n",
+        Some("flags.sources")
+    )]
+    #[case::a_new_connection_used_only_by_the_segments_of_the_default_flag_set(
+        "version: 2\nconnections:\n  fs: {type: file, path: data}\n  more: {type: file, path: other}\nflags:\n  sources: [{connection: fs, key: a.yaml}]\n  segments: [{connection: more, key: s.yaml}]\n",
+        Some("flags.segments")
+    )]
+    #[case::flags_on_a_connection_that_runs_as_a_segment_store(
+        "version: 2\nconnections:\n  fs: {type: file, path: data}\n  store: {type: file, path: other}\nflags:\n  sources: [{connection: store, key: a.yaml}]\n",
+        Some("flags.sources")
+    )]
+    #[case::segments_on_a_connection_that_runs_as_a_segment_store(
+        "version: 2\nconnections:\n  fs: {type: file, path: data}\n  store: {type: file, path: other}\nflags:\n  sources: [{connection: fs, key: a.yaml}]\n  segments: [{connection: store, key: s.yaml}]\n",
+        Some("flags.segments")
+    )]
+    #[case::flags_on_a_connection_that_started_with_a_type_with_no_adapter(
+        "version: 2\nconnections:\n  fs: {type: file, path: data}\n  db: {type: file, path: other}\nflags:\n  sources: [{connection: db, key: a.yaml}]\n",
+        Some("flags.sources")
+    )]
+    #[case::flag_sets_on_a_connection_that_started_with_a_type_with_no_adapter(
+        "version: 2\nconnections:\n  fs: {type: file, path: data}\n  db: {type: file, path: other}\nflagSets:\n  sources: [{connection: db, prefix: sets/}]\n",
+        Some("flagSets.sources")
+    )]
+    #[case::segments_on_a_connection_that_runs(
+        "version: 2\nconnections:\n  fs: {type: file, path: data}\nflags:\n  sources: [{connection: fs, key: a.yaml}]\n  segments: [{connection: fs, key: s.yaml}]\n",
+        None
+    )]
+    #[case::a_new_connection_used_by_the_flag_sets(
+        "version: 2\nconnections:\n  fs: {type: file, path: data}\n  more: {type: file, path: other}\nflagSets:\n  sources: [{connection: more, prefix: sets/}]\n",
+        Some("flagSets.sources")
+    )]
+    #[tokio::test]
+    async fn a_reload_that_names_a_new_connection_is_refused(
+        #[case] next: &str,
+        #[case] want_refused: Option<&str>,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bootstrap.yaml");
+        std::fs::write(&path, next).unwrap();
+        let running = semaffore_testhelpers::bootstrap(RUNNING).unwrap();
+        let got = read_again(&path, &Overrides::default(), &running, &|_| None).await;
+        let refused = match &got {
+            Err(semaffore::app::RunError::Config(ConfigError::Invalid { path, .. })) => {
+                Some(path.as_str())
+            }
+            _ => None,
+        };
+        assert_eq!(refused, want_refused, "{got:?}");
+        if want_refused.is_none() {
+            assert!(
+                matches!(
+                    got.as_ref().map(|read| &read.outcome),
+                    Ok(Outcome::Unchanged | Outcome::NeedsRestart(_))
+                ),
+                "{got:?}"
+            );
         }
-        _ => None,
-    };
-    assert_eq!(refused, want_refused, "{got:?}");
-    if want_refused.is_none() {
-        assert!(
-            matches!(
-                got.as_ref().map(|read| &read.outcome),
-                Ok(Outcome::Unchanged | Outcome::NeedsRestart(_))
-            ),
-            "{got:?}"
-        );
     }
 }
 
