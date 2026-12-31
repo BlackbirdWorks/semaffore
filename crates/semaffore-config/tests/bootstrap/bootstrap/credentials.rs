@@ -22,11 +22,12 @@ use semaffore_config::ConfigError;
     "{type: chain, stsEndpoint: 'https://sts.example.com'}",
     Some("connections.store.credentials.stsEndpoint")
 )]
-fn sts_endpoint_is_an_http_url_of_the_types_that_ask_the_token_service(
+fn from_yaml_with_sts_endpoint_is_an_http_url_of_the_types_that_ask_the_token_service(
     #[case] credentials: &str,
     #[case] refused: Option<&str>,
 ) {
-    let yaml = include_str!("../fixtures/credentials_01.txt").replace("@credentials@", credentials);
+    let yaml =
+        include_str!("../../fixtures/credentials_01.txt").replace("@credentials@", credentials);
     let got = match semaffore_testhelpers::bootstrap(&yaml) {
         Ok(_) => None,
         Err(ConfigError::Invalid { path, .. }) => Some(path),

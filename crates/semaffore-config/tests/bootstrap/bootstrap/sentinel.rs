@@ -13,7 +13,10 @@ use semaffore_config::ConfigError;
     "{type: valkey, addresses: ['127.0.0.1:6379'], sentinel: {addresses: ['127.0.0.1:26379'], masterName: m}}",
     true
 )]
-fn sentinel_is_refused_naming_the_limit(#[case] connection: &str, #[case] refused: bool) {
+fn from_yaml_with_sentinel_is_refused_naming_the_limit(
+    #[case] connection: &str,
+    #[case] refused: bool,
+) {
     let yaml = format!(
         "version: 2\nconnections:\n  vk: {connection}\nflagSets:\n  sources:\n    - {{connection: vk}}\n"
     );
@@ -39,7 +42,7 @@ fn sentinel_is_refused_naming_the_limit(#[case] connection: &str, #[case] refuse
 #[case::send_to_replicas("SendToReplicas: true")]
 #[case::replica_selector("ReplicaSelector: true")]
 #[case::read_node_selector("ReadNodeSelector: true")]
-fn replica_read_settings_of_the_client_block_are_refused(#[case] setting: &str) {
+fn from_yaml_with_replica_read_settings_of_the_client_block_are_refused(#[case] setting: &str) {
     let yaml = format!(
         "version: 2\nconnections:\n  vk: {{type: valkey, addresses: ['127.0.0.1:6379'], client: {{{setting}}}}}\nflagSets:\n  sources:\n    - {{connection: vk}}\n"
     );

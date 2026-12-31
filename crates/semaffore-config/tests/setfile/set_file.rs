@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use rstest::rstest;
 use semaffore_config::{ConfigError, FlagSetDocument, SetFile};
+use semaffore_testhelpers::set_file_from_yaml;
 
 /// The refused connection `a b`, told as `<one>`.
 fn told() -> BTreeMap<String, String> {
@@ -23,6 +24,9 @@ fn read(text: &str) -> SetFile {
 #[case::a_name("team", "team/")]
 #[case::a_folder_stays("team/", "team/")]
 #[case::the_whole_connection("", "")]
+#[case::a_nested_name("a/b", "a/b/")]
+#[case::the_root("/", "/")]
+#[case::a_doubled_slash_stays("team//", "team//")]
 fn as_folder(#[case] prefix: &str, #[case] want: &str) {
     let mut prefix = prefix.to_owned();
     semaffore_config::as_folder(&mut prefix);
@@ -73,7 +77,7 @@ fn partial(#[case] text: &str, #[case] want: (bool, Option<&str>)) {
 
 /// The connection of the first flag entry after the names that nobody declared are told by their place.
 fn connection_as_told(text: &str) -> Option<String> {
-    let mut set = semaffore_testhelpers::set_file_from_yaml(text).expect("the file decodes");
+    let mut set = set_file_from_yaml(text).expect("the file decodes");
     let entries = set.flags.iter_mut().enumerate();
     let entries = entries.map(|(at, entry)| ("flags", at, entry));
     SetFile::tell_undeclared(text, entries, |name| name == "files");
@@ -190,5 +194,59 @@ fn from_yaml(#[case] text: &str, #[case] want: Result<usize, &str>) {
     assert_eq!(
         got.as_ref().map_err(String::as_str),
         want.as_ref().map_err(|path| *path)
+    );
+}
+
+/// How the Go relay reads it: refused as a set file, refused as no YAML at all, or a set file with nothing in it.
+enum Read {
+    Refused,
+    NotYaml,
+    Empty,
+}
+
+/// Set files without a document are refused; a null document is a set file with nothing in it.
+#[rstest]
+#[case::no_bytes("", Read::Refused)]
+#[case::blank_lines("\n\n", Read::Refused)]
+#[case::spaces("   ", Read::Refused)]
+#[case::a_byte_order_mark("\u{feff}", Read::Refused)]
+#[case::a_comment("# c\n", Read::Refused)]
+#[case::comments_ended_by_cr("# c\r\r# d\r", Read::Refused)]
+#[case::comments_ended_by_cr_lf("# c\r\n# d\r\n", Read::Refused)]
+#[case::a_next_line_character("\u{85}", Read::Refused)]
+#[case::a_line_separator("\u{2028}", Read::Refused)]
+#[case::a_null_document("~\n", Read::Empty)]
+// `yaml.v3` takes no tab where a node could start: a syntax error, not an empty file
+#[case::a_tab("\t\n", Read::NotYaml)]
+fn from_yaml_a_set_file_without_a_document_is_read_as_the_go_relay_reads_it(
+    #[case] input: &str,
+    #[case] want: Read,
+) {
+    let got = set_file_from_yaml(input);
+    match want {
+        Read::Empty => assert!(
+            matches!(&got, Ok(file) if *file == SetFile::default()),
+            "{got:?}"
+        ),
+        Read::NotYaml => assert!(matches!(got, Err(ConfigError::Yaml(_))), "{got:?}"),
+        Read::Refused => assert!(
+            matches!(&got, Err(ConfigError::Invalid { path, .. }) if path == "flag set file"),
+            "{got:?}"
+        ),
+    }
+}
+
+/// CR, NEL, LS and PS end a comment as LF does: what follows it is the document.
+#[rstest]
+#[case::cr("# c\rname: s\r")]
+#[case::cr_lf("# c\r\nname: s\r\n")]
+#[case::nel("# c\u{85}name: s\u{85}")]
+#[case::ls("# c\u{2028}name: s")]
+#[case::ps("# c\u{2029}name: s")]
+fn from_yaml_a_set_file_behind_a_comment_is_read_with_every_line_break(#[case] input: &str) {
+    let got = set_file_from_yaml(input);
+    assert!(
+        matches!(&got, Ok(file) if file.name.as_deref() == Some("s")),
+        "{got:?}"
     );
 }

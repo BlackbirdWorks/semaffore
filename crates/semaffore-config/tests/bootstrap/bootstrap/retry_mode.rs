@@ -19,7 +19,10 @@ fn with_client(client: &str) -> Result<Bootstrap, ConfigError> {
 #[case::null_is_the_default("{retryMode: null}", None)]
 #[case::unknown_loads_and_the_build_refuses_it("{retryMode: bogus}", None)]
 #[case::not_a_string_loads_and_the_build_refuses_it("{retryMode: 3}", None)]
-fn a_file_with_any_retry_mode_loads(#[case] client: &str, #[case] want: Option<&str>) {
+fn from_yaml_with_a_file_with_any_retry_mode_loads(
+    #[case] client: &str,
+    #[case] want: Option<&str>,
+) {
     let got = with_client(client).err().map(|e| e.to_string());
     assert_eq!(got.as_deref(), want);
 }

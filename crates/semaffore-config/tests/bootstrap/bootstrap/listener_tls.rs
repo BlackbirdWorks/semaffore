@@ -12,7 +12,7 @@ fn listener(role: &str, extra: &str) -> Result<Bootstrap, ConfigError> {
         ""
     };
     semaffore_testhelpers::bootstrap(
-        &include_str!("../fixtures/listener_tls_01.txt")
+        &include_str!("../../fixtures/listener_tls_01.txt")
             .replace("@role@", role)
             .replace("@extra@", extra)
             .replace("@api@", api),
@@ -38,7 +38,10 @@ fn refused_key(result: Result<Bootstrap, ConfigError>) -> Option<String> {
 #[case::h2_alone_is_tls_with_a_generated_certificate("protocols: [http1, h2]")]
 #[case::tls_with_h2("protocols: [h2], tls: {selfSigned: {}}")]
 #[case::h2_with_files("protocols: [h2], tls: {certFile: a.pem, keyFile: b.pem}")]
-fn a_main_or_ops_listener_with_tls_loads(#[case] extra: &str, #[values("api", "ops")] role: &str) {
+fn from_yaml_with_a_main_or_ops_listener_with_tls_loads(
+    #[case] extra: &str,
+    #[values("api", "ops")] role: &str,
+) {
     assert_eq!(refused_key(listener(role, extra)), None);
 }
 
@@ -103,7 +106,7 @@ fn a_main_or_ops_listener_with_tls_loads(#[case] extra: &str, #[values("api", "o
     "tls: {selfSigned: {hosts: [a1,a2,a3,a4,a5,a6,a7,a8,a9,b1,b2,b3,b4,b5,b6,b7,b8,b9,c1,c2,c3,c4,c5,c6,c7,c8,c9,d1,d2,d3,d4,d5,d6]}}",
     "server.listeners[0].tls.selfSigned.hosts: expected at most 32 hosts"
 )]
-fn a_bad_tls_setting_is_refused_with_its_key_and_reason(
+fn from_yaml_with_a_bad_tls_setting_is_refused_with_its_key_and_reason(
     #[case] extra: &str,
     #[case] want: &str,
     #[values("api", "ops")] role: &str,
@@ -116,12 +119,15 @@ fn a_bad_tls_setting_is_refused_with_its_key_and_reason(
 #[case::no_block("")]
 #[case::http1("protocols: [http1]")]
 #[case::h2c("protocols: [h2c]")]
-fn a_listener_without_tls_loads(#[case] extra: &str, #[values("api", "ops")] role: &str) {
+fn from_yaml_with_a_listener_without_tls_loads(
+    #[case] extra: &str,
+    #[values("api", "ops")] role: &str,
+) {
     assert_eq!(refused_key(listener(role, extra)), None);
 }
 
 #[rstest]
-fn the_text_names_the_key_and_no_value() {
+fn from_yaml_with_the_text_names_the_key_and_no_value() {
     let error = listener("ops", "tls: {key: {fromEnv: SECRET_NAME_MARKER}}").err();
     let text = error.map_or_default(|e| e.to_string());
     assert!(text.contains("server.listeners[0].tls.cert"), "{text}");
@@ -131,7 +137,10 @@ fn the_text_names_the_key_and_no_value() {
 #[rstest]
 #[case::unix_socket("unixSocketPath: /run/a.sock", "server.unixSocketPath")]
 #[case::unix_socket_mode("unixSocketMode: \"0660\"", "server.unixSocketMode")]
-fn server_keys_this_relay_does_not_serve_are_refused(#[case] yaml: &str, #[case] key: &str) {
+fn from_yaml_with_server_keys_this_relay_does_not_serve_are_refused(
+    #[case] yaml: &str,
+    #[case] key: &str,
+) {
     let result = semaffore_testhelpers::bootstrap(&format!("version: 2\nserver:\n  {yaml}\n"));
     assert_eq!(refused_key(result).as_deref(), Some(key));
 }

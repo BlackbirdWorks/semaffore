@@ -5,7 +5,7 @@ use rstest::rstest;
 use semaffore_config::{Bootstrap, Overrides};
 
 fn document(default: &str) -> String {
-    include_str!("../fixtures/breaker_settings_01.txt").replace("@default@", default)
+    include_str!("../../fixtures/breaker_settings_01.txt").replace("@default@", default)
 }
 
 fn gone(key: &str, new: &str) -> String {
@@ -48,7 +48,7 @@ fn gone(key: &str, new: &str) -> String {
     "{noBreaker: 1}",
     Some(gone("noBreaker", "breaker.enabled with the opposite value of noBreaker",))
 )]
-fn the_breaker_sub_object_is_read_and_the_old_keys_are_refused(
+fn from_yaml_with_the_breaker_sub_object_is_read_and_the_old_keys_are_refused(
     #[case] default: &str,
     #[case] want: Option<String>,
 ) {

@@ -92,7 +92,7 @@ fn refusal(block: &str) -> Option<String> {
     "MaxFlushDelay: 1ms, clientName: a, dialer: {KeepAlive: 5s, keepAliveConfig: {Idle: 5s}, resolver: {PreferGo: true, strictErrors: true}}",
     None
 )]
-fn an_option_of_the_client_block_is_taken_or_refused(
+fn from_yaml_with_an_option_of_the_client_block_is_taken_or_refused(
     #[case] block: &str,
     #[case] want: Option<&str>,
 ) {

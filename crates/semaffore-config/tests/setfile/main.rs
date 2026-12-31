@@ -3,5 +3,5 @@
 #![cfg(test)]
 
 mod fuzz_setfile;
-mod items;
+mod set_file;
 mod set_file_golden;

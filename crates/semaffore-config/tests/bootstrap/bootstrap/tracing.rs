@@ -69,7 +69,7 @@ fn read(tracing: &str) -> Result<Bootstrap, ConfigError> {
     Some("observability.tracing.spanAttributes.flagMetadata[1]")
 )]
 #[case::an_unknown_sampler("    sampler: jaeger_remote\n", Some("yaml"))]
-fn tracing_keys_table(#[case] document: &str, #[case] refused: Option<&str>) {
+fn from_yaml_with_tracing_keys_table(#[case] document: &str, #[case] refused: Option<&str>) {
     let result = read(document);
     match refused {
         None => assert!(result.is_ok(), "{result:?}"),
@@ -84,7 +84,7 @@ fn tracing_keys_table(#[case] document: &str, #[case] refused: Option<&str>) {
 
 /// The endpoint can carry user information: `Debug` of the block, and so of the whole document, does not print it.
 #[rstest]
-fn debug_does_not_print_the_endpoint() {
+fn from_yaml_with_debug_does_not_print_the_endpoint() {
     let document =
         read("    otlpEndpoint: \"http://collector.invalid:4318/marker\"\n").expect("accepted");
     let shown = format!("{document:?}");

@@ -72,3 +72,17 @@ const NO_SIZE: Result<u64, ScalarError> = Err(ScalarError::ByteSize);
 fn byte_size_bytes(#[case] text: &str, #[case] want: Result<u64, ScalarError>) {
     assert_eq!(text.parse::<ByteSize>().map(ByteSize::bytes), want);
 }
+
+// a length outside a Go duration could not be read back from what it is written as
+#[rstest]
+#[case::zero(0, false)]
+#[case::one_nanosecond(1, true)]
+#[case::the_longest(i64::MAX.unsigned_abs(), true)]
+#[case::one_past_the_longest(i64::MAX.unsigned_abs().saturating_add(1), false)]
+fn duration_of_a_length_that_no_duration_string_holds_is_refused(
+    #[case] nanos: u64,
+    #[case] held: bool,
+) {
+    let made = Duration::of(std::time::Duration::from_nanos(nanos));
+    assert_eq!(made.is_some(), held);
+}

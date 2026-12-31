@@ -23,7 +23,7 @@ const REASON: &str = "expected a number that JSON can hold";
 #[case::not_a_number("{limit: .nan}", Some("limit"))]
 #[case::in_a_mapping("{plan: {limit: .inf}}", Some("plan.limit"))]
 #[case::in_a_list("{limits: [1, .nan]}", Some("limits[1]"))]
-fn an_enrichment_number_is_one_that_json_holds(
+fn from_yaml_with_an_enrichment_number_is_one_that_json_holds(
     #[case] enrichment: &str,
     #[case] refused_at: Option<&str>,
 ) {

@@ -4,7 +4,7 @@
 use rstest::rstest;
 use semaffore_config::ConfigError;
 
-const HEAD: &str = include_str!("../fixtures/exporter_bounds_base.yaml");
+const HEAD: &str = include_str!("../../fixtures/exporter_bounds_base.yaml");
 
 fn paths(err: &ConfigError, out: &mut Vec<String>) {
     match err {
@@ -41,7 +41,7 @@ fn refused_at(extra: &str) -> Vec<String> {
 #[case::draintimeout_above_10m("    drainTimeout: 11m\n", &["exporters.u.drainTimeout"])]
 #[case::maxbytes_above_1gib("    maxBytes: 2GiB\n", &["exporters.u.maxBytes"])]
 #[case::rollup_is_not_a_valkey_key("    rollUp: false\n", &["exporters.u.rollUp"])]
-fn an_exporter_value_outside_its_bound_is_refused_at_its_key(
+fn from_yaml_with_an_exporter_value_outside_its_bound_is_refused_at_its_key(
     #[case] extra: &str,
     #[case] want: &[&str],
 ) {

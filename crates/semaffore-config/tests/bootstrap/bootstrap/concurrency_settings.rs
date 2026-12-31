@@ -4,7 +4,7 @@ use rstest::rstest;
 use semaffore_config::{Bootstrap, Overrides};
 
 fn document(default: &str) -> String {
-    include_str!("../fixtures/concurrency_settings_01.txt").replace("@default@", default)
+    include_str!("../../fixtures/concurrency_settings_01.txt").replace("@default@", default)
 }
 
 const BELOW: &str =
@@ -17,7 +17,7 @@ const BELOW: &str =
 #[case::a_limit("{concurrency: {limit: 64}}", Ok(Some(64)))]
 #[case::a_negative_limit("{concurrency: {limit: -1}}", Err(BELOW))]
 #[case::an_unknown_key("{concurrency: {max: 1}}", Err("unknown field `<name on line "))]
-fn the_concurrency_sub_object_is_read(
+fn from_yaml_with_the_concurrency_sub_object_is_read(
     #[case] default: &str,
     #[case] want: Result<Option<i64>, &str>,
 ) {

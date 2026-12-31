@@ -32,7 +32,7 @@ fn read(retry: &str) -> Result<Block, String> {
     "    retry: {backoff: 11s}\n",
     Err("connections.c.retry.backoff: invalid value: expected a duration of at most 10s",)
 )]
-fn the_retry_block_is_checked_against_its_bounds(
+fn from_yaml_with_the_retry_block_is_checked_against_its_bounds(
     #[case] retry: &str,
     #[case] want: Result<Block, &str>,
 ) {

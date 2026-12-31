@@ -18,6 +18,9 @@ use yaml_serde as _;
 #[rstest]
 #[case::a_value_and_its_source("debug", "SEMAPHORE_LOG_LEVEL")]
 #[case::an_empty_value("", "--log-level")]
+#[case::spaces_are_kept(" info ", "--log-level")]
+#[case::no_source("info", "")]
+#[case::letters_past_ascii("d\u{e9}bug", "SEMAPHORE_LOG_LEVEL")]
 fn new(#[case] value: &str, #[case] source: &str) {
     let given = Given::new(value, source.to_owned());
     assert_eq!(
