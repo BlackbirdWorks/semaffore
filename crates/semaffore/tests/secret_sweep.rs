@@ -16,8 +16,8 @@ use std::time::Instant;
 
 use semaffore_testhelpers::{free_port, test_timeout};
 
-// Sample names are built at run time: a user and a password at a host, one with quotes and a hex run, and (where the
-// rows are made) one with the marks of base64.
+// Sample names are built at run time: a user and a password at a host, one with quotes and a hex run; the test adds one
+// with the marks of base64 as the second.
 const NAMES: [&str; 3] = [
     "svcuser: hunter2 zone @cache.qzkvx",
     r#"qR7'vK9 "mT2x@ pL4wZ8sB"#,
@@ -688,12 +688,13 @@ fn wrong(place: &Place, name: &str, start: bool) -> Option<String> {
 #[test]
 fn no_place_tells_an_unknown_or_refused_name() {
     let places = places();
-    let names: Vec<String> = NAMES
+    let mut names: Vec<String> = NAMES
         .iter()
         .map(|encoded| joined(encoded))
-        // `+`, `/` and padding
-        .chain([STANDARD.encode(">>>???~"), TYPO.to_owned()])
+        .chain([TYPO.to_owned()])
         .collect();
+    // `+`, `/` and padding
+    names.insert(1, STANDARD.encode(">>>???~"));
     let mut leaks = Vec::new();
     for chunk in places.chunks(8) {
         std::thread::scope(|scope| {
