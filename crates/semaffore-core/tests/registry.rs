@@ -1,0 +1,218 @@
+//! The publication of snapshots. Keys are made at run time and never told.
+
+use std::sync::Arc;
+
+use rstest::rstest;
+use semaffore_config::ApiKey;
+use semaffore_core::{
+    ChangeFeed, FlagSetState, InlineLimits, Publications, Registry, Snapshot, Status, Transport,
+    UsageLedger,
+};
+use semaffore_eval::{Queries, RuleFailure};
+use semaffore_testhelpers::{flag_set, snapshot_of};
+
+fn key(word: &str) -> ApiKey {
+    ApiKey::from(["plain", word].join(" "))
+}
+
+fn set(name: &str, value: u8) -> FlagSetState {
+    let yaml = format!("f:\n  variations: {{a: {value}}}\n  defaultRule: {{variation: a}}\n");
+    let flags = semaffore_testhelpers::flags(&yaml).map_or_default(|flags| flags.0);
+    let queries = Queries::for_flags(flags.values());
+    flag_set(
+        name.to_owned(),
+        vec![key("word")],
+        (flags, queries),
+        value.to_string(),
+        Arc::default(),
+    )
+}
+
+fn snapshot(value: u8) -> Snapshot {
+    snapshot_of(vec![set("one", value)])
+}
+
+/// Whether the key of `word` leads to a flag set.
+fn routed(registry: &Registry) -> bool {
+    registry.load().resolve(key("word").expose()).is_some()
+}
+
+#[rstest]
+#[case::an_admin_key_wins("word", false)]
+#[case::another_admin_key("other", true)]
+fn guarded(#[case] admin: &str, #[case] want: bool) {
+    let registry = Registry::guarded(vec![key(admin)], Arc::new(Status::new()));
+    registry.store(snapshot(1));
+    assert_eq!(routed(&registry), want);
+}
+
+#[rstest]
+#[case::the_key_becomes_an_admin_key(&["word"], false, 2)]
+#[case::another_one_does(&["other"], true, 2)]
+#[case::the_same_keys_publish_nothing(&[], true, 1)]
+fn set_admin_keys(#[case] admin: &[&str], #[case] want: bool, #[case] snapshots: u64) {
+    let registry = Registry::default();
+    registry.store(snapshot(1));
+    registry.set_admin_keys(admin.iter().map(|word| key(word)).collect());
+    assert_eq!(
+        (routed(&registry), registry.publications().snapshots),
+        (want, snapshots)
+    );
+}
+
+#[rstest]
+#[case::the_first(1)]
+#[case::each_takes_its_place(3)]
+fn store(#[case] times: u8) {
+    let registry = Registry::default();
+    for value in 1..=times {
+        registry.store(snapshot(value));
+    }
+    let current = registry.load();
+    let version = current.told_set("one").map(|set| set.version.clone());
+    assert_eq!(
+        (current.number(), version),
+        (u64::from(times), Some(times.to_string()))
+    );
+}
+
+#[rstest]
+#[case::empty_at_first(false)]
+#[case::the_published_one(true)]
+fn load(#[case] stored: bool) {
+    let registry = Registry::default();
+    let before = registry.load();
+    if stored {
+        registry.store(snapshot(1));
+    }
+    assert_eq!(registry.load().told_set("one").is_some(), stored);
+    assert!(before.told_set("one").is_none(), "a load does not move");
+}
+
+#[rstest]
+#[case::nothing_published(false)]
+#[case::the_published_one(true)]
+fn peek(#[case] stored: bool) {
+    let registry = Registry::default();
+    if stored {
+        registry.store(snapshot(1));
+    }
+    assert!(Arc::ptr_eq(&registry.peek(), &registry.load()));
+}
+
+#[rstest]
+#[case::none(0)]
+#[case::each_store_is_one(2)]
+fn publications(#[case] stores: u64) {
+    let registry = Registry::default();
+    for _ in 0..stores {
+        registry.store(snapshot(1));
+    }
+    let want = Publications {
+        snapshots: stores,
+        ..Publications::default()
+    };
+    assert_eq!(registry.publications(), want);
+}
+
+#[rstest]
+#[case::not_before_a_store(false)]
+#[case::of_a_store(true)]
+fn watch_publications(#[case] stored: bool) -> Result<(), Box<dyn std::error::Error>> {
+    let registry = Registry::default();
+    let publications = registry.watch_publications();
+    if stored {
+        registry.store(snapshot(1));
+    }
+    assert_eq!(
+        (publications.has_changed()?, *publications.borrow()),
+        (stored, u64::from(stored))
+    );
+    Ok(())
+}
+
+#[rstest]
+#[case::each_publication(1)]
+#[case::the_last_count(2)]
+#[tokio::test]
+async fn subscribe(#[case] stores: u64) -> Result<(), Box<dyn std::error::Error>> {
+    let registry = Registry::default();
+    let mut publications = registry.subscribe();
+    for _ in 0..stores {
+        registry.store(snapshot(1));
+    }
+    semaffore_testhelpers::within_test_timeout("the change", publications.changed()).await??;
+    assert_eq!(*publications.borrow(), stores);
+    Ok(())
+}
+
+#[rstest]
+#[case::a_change_is_told(2, 1)]
+#[case::the_same_content_is_not(1, 0)]
+fn tell_changes(#[case] next: u8, #[case] waiting: usize) {
+    let (registry, feed) = (Registry::default(), Arc::new(ChangeFeed::new()));
+    registry.store(snapshot(1));
+    registry.tell_changes(Arc::<ChangeFeed>::clone(&feed));
+    let lane = feed.subscribe(Transport::Sse);
+    registry.store(snapshot(next));
+    assert_eq!(lane.waiting(), waiting);
+}
+
+#[rstest]
+#[case::the_running_snapshot_gets_counters(true)]
+#[case::so_does_a_later_one(false)]
+fn count_into(#[case] published_first: bool) {
+    let (registry, ledger) = (Registry::default(), Arc::new(UsageLedger::new()));
+    if published_first {
+        registry.store(snapshot(1));
+    }
+    registry.count_into(Arc::clone(&ledger));
+    if !published_first {
+        registry.store(snapshot(1));
+    }
+    let current = registry.load();
+    let counted = current.told_set("one").and_then(|set| set.counters());
+    assert!(counted.is_some());
+    assert_eq!(ledger.registrations(), 1);
+}
+
+#[rstest]
+#[case::one_failure(1)]
+#[case::each_is_counted_in_the_same_log(3)]
+fn rule_failure_log(#[case] failures: u64) {
+    let registry = Registry::default();
+    for _ in 0..failures {
+        let failure = RuleFailure {
+            rule_index: 0,
+            limit: false,
+        };
+        registry.rule_failure_log().note("one", "f", &[failure]);
+    }
+    assert_eq!(registry.rule_failure_log().stats().failures, failures);
+}
+
+#[rstest]
+#[case::a_running_snapshot(1)]
+#[case::an_empty_registry(0)]
+fn follow_members(#[case] stores: u64) {
+    let registry = Registry::default();
+    for _ in 0..stores {
+        registry.store(snapshot(1));
+    }
+    registry.follow_members(InlineLimits::default());
+    assert_eq!(registry.publications().snapshots, stores.saturating_add(1));
+}
+
+#[rstest]
+#[case::not_following(false)]
+#[case::following_with_no_snapshot_segment(true)]
+fn retell_members(#[case] following: bool) {
+    let registry = Registry::default();
+    registry.store(snapshot(1));
+    if following {
+        registry.follow_members(InlineLimits::default());
+    }
+    let before = registry.publications();
+    assert!(!registry.retell_members());
+    assert_eq!(registry.publications(), before);
+}
