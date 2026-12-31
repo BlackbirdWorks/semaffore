@@ -141,42 +141,52 @@ impl Bindings {
                 .map(|check| (check.file.clone(), check.connection.clone())),
         );
         for holder in holders(segments) {
-            for (name, seg) in loaded_lookups(holder) {
-                // two contents of a file that share a cache and a breaker are one row
-                let breaker = seg.breaker.as_ref().map_or(0, |b| Arc::as_ptr(b).addr());
-                if self.listed.insert((Arc::as_ptr(&seg.kept).addr(), breaker)) {
-                    self.lookups.push(LookupEntries {
-                        connection: seg.spec.connection.clone(),
-                        name: name.clone(),
-                        entries: seg.cache.len(),
-                        breaker: seg.breaker.as_ref().map(|b| b.tuning()),
-                    });
-                }
-            }
-            for seg in holder.lookups.values() {
-                if self.sampled.insert(Arc::as_ptr(&seg.kept).addr())
-                    && let Some(held) = (**seg.held.load()).as_ref()
-                {
-                    self.held_members = self.held_members.saturating_add(held.members.len());
-                }
-            }
-            for snap in holder.snapshots.values() {
-                // by the segment, which a refresh between two flag sets may have handed other members, and then by the
-                // members held: the old and the new content of a file share a set that did not change
-                let members = snap.members.load();
-                if let Some(set) = (**members).as_ref()
-                    && self.sampled.insert(Arc::as_ptr(snap).addr())
-                    && self.sampled.insert(Arc::as_ptr(&members).addr())
-                {
-                    self.held_members = self.held_members.saturating_add(set.len());
-                }
-            }
+            self.list_lookups(holder);
+            self.sample(holder);
         }
         for snap in segments.snapshots.values() {
             // by the set held: the bindings of an earlier and a new content of a file share one (semaphore `Bindings`)
             if self.counted.insert(Arc::as_ptr(&snap.set).addr()) {
                 let into = self.snapshots.entry(snap.spec.connection.clone());
                 snap.count(into.or_default());
+            }
+        }
+    }
+
+    /// A row for each lookup cache of `holder` that has none yet.
+    fn list_lookups(&mut self, holder: &Segments) {
+        for (name, seg) in loaded_lookups(holder) {
+            // two contents of a file that share a cache and a breaker are one row
+            let breaker = seg.breaker.as_ref().map_or(0, |b| Arc::as_ptr(b).addr());
+            if self.listed.insert((Arc::as_ptr(&seg.kept).addr(), breaker)) {
+                self.lookups.push(LookupEntries {
+                    connection: seg.spec.connection.clone(),
+                    name: name.clone(),
+                    entries: seg.cache.len(),
+                    breaker: seg.breaker.as_ref().map(|b| b.tuning()),
+                });
+            }
+        }
+    }
+
+    /// Count the members of `holder` that were not counted yet.
+    fn sample(&mut self, holder: &Segments) {
+        for seg in holder.lookups.values() {
+            if self.sampled.insert(Arc::as_ptr(&seg.kept).addr())
+                && let Some(held) = (**seg.held.load()).as_ref()
+            {
+                self.held_members = self.held_members.saturating_add(held.members.len());
+            }
+        }
+        for snap in holder.snapshots.values() {
+            // by the segment, which a refresh between two flag sets may have handed other members, and then by the
+            // members held: the old and the new content of a file share a set that did not change
+            let members = snap.members.load();
+            if let Some(set) = (**members).as_ref()
+                && self.sampled.insert(Arc::as_ptr(snap).addr())
+                && self.sampled.insert(Arc::as_ptr(&members).addr())
+            {
+                self.held_members = self.held_members.saturating_add(set.len());
             }
         }
     }

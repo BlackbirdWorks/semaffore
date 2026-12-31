@@ -87,6 +87,16 @@ enum Reader {
 }
 
 impl State {
+    /// How a call ends when no pass will answer it.
+    const fn cut_short(&self) -> Option<Result<(), RefreshError>> {
+        match self.reader {
+            Reader::Retired => Some(Ok(())),
+            _ if self.stopped => Some(Err(RefreshError::Stopped)),
+            Reader::Lost => Some(Err(RefreshError::Pass)),
+            Reader::Lane => None,
+        }
+    }
+
     /// A pass begins; true when a call asked for it.
     const fn start(&mut self) -> bool {
         if matches!(self.reader, Reader::Lost) {
@@ -203,14 +213,8 @@ impl Refresher {
                         .map_or(RefreshError::Pass, |until| RefreshError::Waiting { until });
                     return if ok { Ok(()) } else { Err(failure) };
                 }
-                if state.reader == Reader::Retired {
-                    return Ok(());
-                }
-                if state.stopped {
-                    return Err(RefreshError::Stopped);
-                }
-                if state.reader == Reader::Lost {
-                    return Err(RefreshError::Pass);
+                if let Some(end) = state.cut_short() {
+                    return end;
                 }
             }
             if progress.changed().await.is_err() {
