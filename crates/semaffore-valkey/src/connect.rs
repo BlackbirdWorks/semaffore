@@ -594,6 +594,7 @@ impl ValkeyStore {
             refused_logged: AtomicBool::new(false),
             refused_while_dialing: AtomicU64::new(0),
             sends: AtomicU64::new(0),
+            retries: AtomicU64::new(0),
         })
     }
 

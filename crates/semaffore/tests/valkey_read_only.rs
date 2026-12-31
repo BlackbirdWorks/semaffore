@@ -378,6 +378,7 @@ async fn the_published_segment_counts_follow_real_lookups() {
     let got: Vec<(&str, Option<u64>)> = [
         "semaffore.segment.round_trips v",
         "semaffore.segment.lookup.sends v",
+        "semaffore.segment.lookup.retries v",
         "semaffore.segment.commands smismember,v",
         "semaffore.segment.lookups v",
         "semaffore.segment.cache_hits v",
@@ -389,7 +390,7 @@ async fn the_published_segment_counts_follow_real_lookups() {
     .into_iter()
     .map(|name| (name, found.get(name).copied()))
     .collect();
-    let want = [1, 1, 1, 2, 1, 1, 1, 0, 0];
+    let want = [1, 1, 0, 1, 2, 1, 1, 1, 0, 0];
     let values: Vec<Option<u64>> = got.iter().map(|(_, value)| *value).collect();
     assert_eq!(values, want.map(Some), "{got:?}");
 }

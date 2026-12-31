@@ -31,14 +31,22 @@ fn of_connection(connection: String) -> [KeyValue; 1] {
 
 /// One series for each store, by the name of its connection.
 pub(crate) fn observe(meter: &Meter, stores: &Stores) {
-    let counters: [(Named, StoreValue); 2] = [
+    let counters: [(Named, StoreValue); 3] = [
         (
             (
                 "semaffore.segment.lookup.sends",
                 "{send}",
-                "Sends of lookup calls to the store, each retry counted",
+                "Sends of lookup calls to the store; on a cluster one call makes several",
             ),
             |store| store.lookup_sends(),
+        ),
+        (
+            (
+                "semaffore.segment.lookup.retries",
+                "{send}",
+                "Sends of lookup calls made again after a failed one",
+            ),
+            |store| store.lookup_retries(),
         ),
         (
             (

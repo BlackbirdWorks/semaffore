@@ -331,8 +331,14 @@ pub trait Store: Send + Sync {
         0
     }
 
-    /// Sends of lookup calls to the store, each try counted: more than the calls of the lookups means retries.
+    /// Sends of lookup calls to the store, each try counted. One lookup call can make several sends: on a Valkey
+    /// cluster one for each slot that runs in a transaction and one for each node that gets plain commands.
     fn lookup_sends(&self) -> u64 {
+        0
+    }
+
+    /// The sends among [`Store::lookup_sends`] that were made again after a failed one.
+    fn lookup_retries(&self) -> u64 {
         0
     }
 

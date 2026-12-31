@@ -251,6 +251,8 @@ pub struct ValkeyStore {
     refused_logged: AtomicBool,
     refused_while_dialing: AtomicU64,
     sends: AtomicU64,
+    /// The sends of `sends` that were read retries.
+    retries: AtomicU64,
 }
 
 type Address = (String, u16);

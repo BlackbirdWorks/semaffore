@@ -111,7 +111,7 @@ It times every other request of the main listener, also the ones that traces sam
 | `semaffore.segment.lookup.duration` | histogram | `s` | `semaphore.segment.connection`, `semaphore.segment.lookup.outcome`: `ok`, `error`, `timeout` | Time of each store call for a lookup. Answers from memory are not timed. | After the first call |
 | `semaffore.segment.round_trips` | counter | `{call}` | `semaphore.segment.connection` | Store calls made for lookups. One lookup request makes one call for each connection it has to ask. | A served flag set uses segments |
 | `semaffore.segment.commands` | counter | `{command}` | `semaphore.segment.connection`, `semaphore.segment.command`: `smismember`, `exists` | Commands in those calls. `exists` is asked only under `missingKey: unknown`. | A served flag set uses segments |
-| `semaffore.segment.lookup.sends` | counter | `{send}` | `semaphore.segment.connection` | Times a lookup call was sent to Valkey, retries counted. Well above `semaffore.segment.round_trips` means calls are being retried: check the cluster. | A segment store is configured |
+| `semaffore.segment.lookup.sends` | counter | `{send}` | `semaphore.segment.connection` | Requests that carried lookups to Valkey, retries counted. On a single node it equals `semaffore.segment.round_trips` unless a request was sent again. On a cluster one call makes several sends (one for each slot in a transaction, one for each node for plain commands), so more sends than round trips is normal: watch for a change in the usual ratio. | A segment store is configured |\n| `semaffore.segment.lookup.retries` | counter | `{send}` | `semaphore.segment.connection` | Sends made again after a network error. Only connections with a `retry` block retry, and a transaction is never sent again. Rising means the store is failing requests. | A segment store is configured |
 | `semaffore.segment.cache.entries` | gauge | `{entry}` | `semaphore.segment.connection` | Lookup answers held in memory. Always at the cache size with a falling hit rate means the cache is too small. | A served flag set uses segments |
 | `semaffore.segment.members.held` | gauge | `{member}` | `semaphore.segment.kind`: `static` (written in a segments file), `dynamic` (read from a store) | Segment members held in memory. Watch it beside `process.memory.usage`. | A served flag set uses segments |
 | `semaffore.segment.snapshot.loads` | counter | `{load}` | `semaphore.segment.connection` | Snapshot sets read from the store. Rising on every refresh means the segment has no version and is read in full each time. | A served flag set uses segments |
@@ -199,7 +199,8 @@ For a relay behind a load balancer, start with these:
 - `semaffore.flagsets.refused`: above `0` means a flag set file is broken.
 - `semaffore.segment.store_errors`, `semaffore.segment.unknown`, `semaffore.segment.concurrency.refused` and `semaffore.segment.breakers` in state `open`.
 - `semaffore.usage.dropped` and `semaffore.usage.lost`: above `0` means usage counts are incomplete.
-- `semaffore.segment.transaction.enabled` at `0`, or `semaffore.segment.lookup.sends` well above `semaffore.segment.round_trips`: check the Valkey user and cluster.
+- `semaffore.segment.transaction.enabled` at `0`: check that the Valkey user may run `MULTI` and `EXEC`.
+- `semaffore.segment.lookup.retries` rising, or a change in the usual ratio of `semaffore.segment.lookup.sends` to `semaffore.segment.round_trips`: check the Valkey nodes and the network.
 - `semaffore.usage.refused_read_only` above `0`: the exporter connection points at a replica.
 
 ## Not exported

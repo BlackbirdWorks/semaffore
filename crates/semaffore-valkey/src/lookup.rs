@@ -468,6 +468,9 @@ impl ValkeyStore {
         let mut last = Failure::Batch(StoreError::Timeout);
         let mut failures: u32 = 0;
         while Instant::now() < deadline {
+            if failures > 0 {
+                self.retries.fetch_add(1, Ordering::Relaxed);
+            }
             match self.once(commands, plain, call, via).await {
                 Ok(values) => {
                     self.note(true);
@@ -1203,6 +1206,10 @@ impl Store for ValkeyStore {
 
     fn lookup_sends(&self) -> u64 {
         self.sends.load(Ordering::Relaxed)
+    }
+
+    fn lookup_retries(&self) -> u64 {
+        self.retries.load(Ordering::Relaxed)
     }
 
     fn transaction_enabled(&self) -> Option<bool> {
