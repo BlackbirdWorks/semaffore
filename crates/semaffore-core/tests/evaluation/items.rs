@@ -25,6 +25,11 @@ enum Segment {
 
 /// The flags `asks`, which is on for the members of `s`, and `plain`, which asks nothing.
 fn set(segment: Segment) -> FlagSetState {
+    counted(segment).0
+}
+
+/// [`set`], with the store that its lookups are sent to.
+fn counted(segment: Segment) -> (FlagSetState, Arc<MemoryStore>) {
     const FLAG_FILE: &str = "asks:\n  variations: {on: true, off: false}\n  targeting:\n    - {query: 'targetingKey in segment(\"s\")', variation: on}\n  defaultRule: {variation: off}\nplain:\n  variations: {on: true}\n  defaultRule: {variation: on}\n";
     let flags = semaffore_testhelpers::flags(FLAG_FILE).unwrap().0;
     let queries = Queries::for_flags(flags.values());
@@ -39,7 +44,7 @@ fn set(segment: Segment) -> FlagSetState {
     store.put_set("set", &["ann"]);
     store.set_down(matches!(segment, Segment::Down(_)));
     let mut segments = Segments::new(Arc::new(ManualTicker::default()), 0);
-    segments.add_store("v", store);
+    segments.add_store("v", Arc::<MemoryStore>::clone(&store));
     let spec = semaffore_testhelpers::lookup_spec("set".to_owned());
     match segment {
         Segment::Static => segments.add_static("s", ["ann".to_owned()]),
@@ -47,14 +52,15 @@ fn set(segment: Segment) -> FlagSetState {
         Segment::Down(on_error) => segments.add_lookup("s", LookupSpec { on_error, ..spec }),
         Segment::Rejected => segments.add_rejected("s", "x"),
     }
-    semaffore_testhelpers::flag_set(
+    let set = semaffore_testhelpers::flag_set(
         "a".to_owned(),
         Vec::new(),
         (flags, queries),
         "1".to_owned(),
         Arc::default(),
     )
-    .with_segments(terms, Some(SegmentsHandle(Arc::new(segments))))
+    .with_segments(terms, Some(SegmentsHandle(Arc::new(segments))));
+    (set, store)
 }
 
 fn user(key: &str) -> Context {
@@ -155,4 +161,18 @@ async fn evaluate(#[case] key: &str, #[case] names: &[&str], #[case] want: &[(&s
         .collect();
     got.sort_unstable();
     assert_eq!(got, want);
+}
+
+// `want`: the round trips to the store once the answer is prepared, before anything is evaluated.
+#[rstest]
+#[case::all_flags(&[], 1)]
+#[case::the_flag_that_asks(&["asks"], 1)]
+#[case::only_a_flag_that_asks_nothing(&["plain"], 0)]
+#[tokio::test]
+async fn bulk_evaluation_prepare(#[case] names: &[&str], #[case] want: u64) {
+    let (set, store) = counted(Segment::Lookup);
+    let wanted = keys(names);
+    let context = user("ann");
+    let _bulk = BulkEvaluation::prepare(&set, &wanted, &context, &mut Child::default()).await;
+    assert_eq!(store.calls(), want);
 }

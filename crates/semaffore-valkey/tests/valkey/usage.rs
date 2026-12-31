@@ -260,7 +260,11 @@ async fn a_clock_that_was_ahead_once_leaves_the_counts_in_the_real_hour_and_day(
 #[case::the_default_prefix("", "semaphore:usage", "one")]
 #[case::a_prefix_of_its_own("p", "p", "two")]
 #[tokio::test]
-async fn usage_sink_new(#[case] prefix: &str, #[case] written: &str, #[case] instance: &str) {
+async fn valkey_usage_sink_new(
+    #[case] prefix: &str,
+    #[case] written: &str,
+    #[case] instance: &str,
+) {
     let server = Server::start("usage-new").await;
     let sink = ValkeyUsageSink::new(
         Arc::into_inner(server.store().await).unwrap(),

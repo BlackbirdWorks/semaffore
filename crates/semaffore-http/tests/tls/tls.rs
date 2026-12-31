@@ -1926,51 +1926,64 @@ mod rows {
         running.stop().await;
     }
 
-    #[rstest]
-    #[case::a_route("/ping", reqwest::StatusCode::OK)]
-    #[case::no_such_path("/nothing", reqwest::StatusCode::NOT_FOUND)]
-    #[tokio::test]
-    async fn serve_tls_routes(#[case] path: &str, #[case] want: reqwest::StatusCode) {
-        let pki = pki();
-        let running = started(pki.files.source(), true).await;
-        let client = client(&pki.authority.pem, running.address, false);
-        let answer = client.get(url(running.address, path)).send().await;
-        assert_eq!(answer.expect("answer").status(), want);
-        running.stop().await;
+    mod serve_tls {
+        use super::{client, pki, started, url};
+        use rstest::rstest;
+
+        #[rstest]
+        #[case::a_route("/ping", reqwest::StatusCode::OK)]
+        #[case::no_such_path("/nothing", reqwest::StatusCode::NOT_FOUND)]
+        #[tokio::test]
+        async fn routes(#[case] path: &str, #[case] want: reqwest::StatusCode) {
+            let pki = pki();
+            let running = started(pki.files.source(), true).await;
+            let client = client(&pki.authority.pem, running.address, false);
+            let answer = client.get(url(running.address, path)).send().await;
+            assert_eq!(answer.expect("answer").status(), want);
+            running.stop().await;
+        }
     }
 
-    /// `tls`: whether the listener is given a pair; `scheme`: what the client speaks.
-    #[rstest]
-    #[case::cleartext(false, "http", reqwest::StatusCode::OK)]
-    #[case::over_tls(true, "https", reqwest::StatusCode::OK)]
-    #[case::cleartext_to_a_tls_listener(true, "http", reqwest::StatusCode::BAD_REQUEST)]
-    #[tokio::test]
-    async fn serve_any_protocol(
-        #[case] tls: bool,
-        #[case] scheme: &str,
-        #[case] want: reqwest::StatusCode,
-    ) {
-        let pki = pki();
-        let settings = settings(pki.files.source(), true, false);
-        let identity = Identity::load(settings, Arc::default(), clock())
-            .await
-            .expect("identity");
-        let tls = tls.then(|| TlsListener::new(identity, Arc::new(ManualWaiter::new())));
-        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-        let port = listener.local_addr().expect("address").port();
-        let (stop, stopped) = oneshot::channel::<()>();
-        let limits = ListenLimits::api(false, DEFAULT_DRAIN);
-        let task = tokio::spawn(serve_any(listener, routes(None), tls, limits, async {
-            let _ = stopped.await;
-        }));
-        let address = SocketAddr::from(([127, 0, 0, 1], port));
-        let client = client(&pki.authority.pem, address, false);
-        let answer = client
-            .get(format!("{scheme}://localhost:{port}/ping"))
-            .send()
-            .await;
-        assert_eq!(answer.expect("answer").status(), want);
-        drop(stop);
-        task.await.expect("joined").expect("served");
+    mod serve_any {
+        use super::{
+            Arc, DEFAULT_DRAIN, Identity, ListenLimits, ManualWaiter, SocketAddr, TcpListener,
+            TlsListener, client, clock, oneshot, pki, routes, serve_any, settings,
+        };
+        use rstest::rstest;
+
+        /// `tls`: whether the listener is given a pair; `scheme`: what the client speaks.
+        #[rstest]
+        #[case::cleartext(false, "http", reqwest::StatusCode::OK)]
+        #[case::over_tls(true, "https", reqwest::StatusCode::OK)]
+        #[case::cleartext_to_a_tls_listener(true, "http", reqwest::StatusCode::BAD_REQUEST)]
+        #[tokio::test]
+        async fn protocol(
+            #[case] tls: bool,
+            #[case] scheme: &str,
+            #[case] want: reqwest::StatusCode,
+        ) {
+            let pki = pki();
+            let settings = settings(pki.files.source(), true, false);
+            let identity = Identity::load(settings, Arc::default(), clock())
+                .await
+                .expect("identity");
+            let tls = tls.then(|| TlsListener::new(identity, Arc::new(ManualWaiter::new())));
+            let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+            let port = listener.local_addr().expect("address").port();
+            let (stop, stopped) = oneshot::channel::<()>();
+            let limits = ListenLimits::api(false, DEFAULT_DRAIN);
+            let task = tokio::spawn(serve_any(listener, routes(None), tls, limits, async {
+                let _ = stopped.await;
+            }));
+            let address = SocketAddr::from(([127, 0, 0, 1], port));
+            let client = client(&pki.authority.pem, address, false);
+            let answer = client
+                .get(format!("{scheme}://localhost:{port}/ping"))
+                .send()
+                .await;
+            assert_eq!(answer.expect("answer").status(), want);
+            drop(stop);
+            task.await.expect("joined").expect("served");
+        }
     }
 }

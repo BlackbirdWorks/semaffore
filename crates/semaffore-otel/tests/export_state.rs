@@ -324,7 +324,7 @@ fn captured() -> (LogBuffer, tracing::subscriber::DefaultGuard) {
 #[case::failing_is_told_once(&[true, true], (1, 0))]
 #[case::a_recovery_is_told(&[true, false], (1, 1))]
 #[tokio::test]
-async fn span_exporter_new(#[case] downs: &[bool], #[case] want: (usize, usize)) {
+async fn state_span_exporter_new(#[case] downs: &[bool], #[case] want: (usize, usize)) {
     let (log, _guard) = captured();
     let down = Arc::new(AtomicBool::new(false));
     let exporter = StateSpanExporter::new(
@@ -353,7 +353,7 @@ async fn span_exporter_new(#[case] downs: &[bool], #[case] want: (usize, usize))
 #[case::failing_is_told_once(&[true, true], (1, 0))]
 #[case::a_recovery_is_told(&[true, false], (1, 1))]
 #[tokio::test]
-async fn metric_exporter_new(#[case] downs: &[bool], #[case] want: (usize, usize)) {
+async fn state_metric_exporter_new(#[case] downs: &[bool], #[case] want: (usize, usize)) {
     let (log, _guard) = captured();
     let down = Arc::new(AtomicBool::new(false));
     let exporter = StateMetricExporter::new(
@@ -381,7 +381,7 @@ async fn metric_exporter_new(#[case] downs: &[bool], #[case] want: (usize, usize
 #[case::before_the_reminder_is_due(Duration::from_mins(14), 1)]
 #[case::when_the_reminder_is_due(Duration::from_mins(15), 2)]
 #[tokio::test]
-async fn span_exporter_with_clock(#[case] wait: Duration, #[case] lines: usize) {
+async fn state_span_exporter_with_clock(#[case] wait: Duration, #[case] lines: usize) {
     let (log, _guard) = captured();
     let clock = Arc::new(ManualTicker::default());
     let exporter = StateSpanExporter::with_clock(
@@ -407,7 +407,7 @@ async fn span_exporter_with_clock(#[case] wait: Duration, #[case] lines: usize) 
 #[case::before_the_reminder_is_due(Duration::from_mins(14), 1)]
 #[case::when_the_reminder_is_due(Duration::from_mins(15), 2)]
 #[tokio::test]
-async fn metric_exporter_with_clock(#[case] wait: Duration, #[case] lines: usize) {
+async fn state_metric_exporter_with_clock(#[case] wait: Duration, #[case] lines: usize) {
     let (log, _guard) = captured();
     let clock = Arc::new(ManualTicker::default());
     let exporter = StateMetricExporter::with_clock(
