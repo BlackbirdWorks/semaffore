@@ -101,7 +101,7 @@ fn loader(sources: &[(&str, &Arc<Counted>)]) -> Loader {
     Loader::new(
         config,
         sources,
-        Arc::new(Registry::new()),
+        Arc::new(Registry::default()),
         Arc::new(Status::new()),
     )
 }
@@ -201,7 +201,7 @@ fn segmented_sets(sets: &[(&str, Arc<dyn Ticker>)]) -> Arc<Registry> {
         .iter()
         .map(|(name, clock)| segmented_set(name, Arc::clone(clock)))
         .collect();
-    let registry = Arc::new(Registry::new());
+    let registry = Arc::new(Registry::default());
     registry.store(snapshot_of(sets));
     registry
 }

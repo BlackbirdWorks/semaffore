@@ -98,7 +98,7 @@ impl Reloader {
     ///     },
     ///     ReloadTarget {
     ///         sources,
-    ///         registry: Arc::new(Registry::new()),
+    ///         registry: Arc::new(Registry::default()),
     ///         status: Arc::new(Status::new()),
     ///         clock: Arc::new(WallClock),
     ///     },

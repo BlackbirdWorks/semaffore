@@ -58,7 +58,7 @@ async fn request_integers_are_rounded_as_in_semaphore(
         "v".to_owned(),
         Arc::default(),
     );
-    let registry = Arc::new(Registry::new());
+    let registry = Arc::new(Registry::default());
     registry.store(snapshot_of(vec![set]));
     let app = router(app_state(registry, Settings::default()));
 

@@ -398,7 +398,7 @@ async fn loader_pass_tells_unknown_keys(#[case] telling: Telling) {
     let mut loader = semaffore_testhelpers::Steps::new(Loader::new(
         parts.loader,
         parts.sources,
-        Arc::new(Registry::new()),
+        Arc::new(Registry::default()),
         Arc::new(Status::new()),
     ));
     let sink = crate::capture();
@@ -483,7 +483,7 @@ async fn a_source_that_was_never_read_keeps_the_relay_unready() {
         }],
         default_set: None,
     };
-    let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+    let (registry, status) = (Arc::new(Registry::default()), Arc::new(Status::new()));
     let mut loader =
         semaffore_testhelpers::Steps::new(Loader::new(cfg, sources, registry, Arc::clone(&status)));
     assert_eq!(status.readiness(), Readiness::NotReady("starting"));

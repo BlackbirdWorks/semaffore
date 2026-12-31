@@ -107,7 +107,7 @@ fn unusable_rig(mem: &Arc<Mem>) -> Rig {
         }],
         default_set: None,
     };
-    let registry = Arc::new(Registry::new());
+    let registry = Arc::new(Registry::default());
     let status = Arc::new(Status::new());
     let loader = Steps::new(Loader::new(
         cfg,

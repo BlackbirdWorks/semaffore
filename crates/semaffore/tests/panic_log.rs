@@ -51,7 +51,7 @@ fn told(log: &LogBuffer, catch_line: &str, quoted: &str) -> Told {
 /// The statuses of a request whose handler panics and of the one after it.
 async fn panicking_request() -> (u16, u16) {
     let state = AppState {
-        registry: Arc::new(Registry::new()),
+        registry: Arc::new(Registry::default()),
         status: Arc::new(Status::new()),
         clock: Arc::new(FixedClock(jiff::Timestamp::UNIX_EPOCH)),
         settings: Arc::new(Settings::default()),
@@ -91,7 +91,7 @@ async fn panicking_reload() {
         },
         ReloadTarget {
             sources,
-            registry: Arc::new(Registry::new()),
+            registry: Arc::new(Registry::default()),
             status: Arc::new(Status::new()),
             clock: Arc::new(FixedClock(jiff::Timestamp::UNIX_EPOCH)),
         },

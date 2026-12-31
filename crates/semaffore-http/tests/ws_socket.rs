@@ -184,7 +184,7 @@ mod rows {
         }
 
         fn with_places(places: u64) -> Self {
-            let registry = Arc::new(Registry::new());
+            let registry = Arc::new(Registry::default());
             registry.store(snapshot_of(vec![set(vec![ApiKey::from(key())])]));
             // one place: a second stream is admitted only once the first gave it up
             let caps = Caps {

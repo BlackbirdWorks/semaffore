@@ -328,7 +328,7 @@ impl Relay {
         ))
         .await
         .unwrap();
-        let registry = Arc::new(Registry::new());
+        let registry = Arc::new(Registry::default());
         let status = Arc::new(Status::new());
         let mut loader = semaffore_testhelpers::Steps::new(
             Loader::new(

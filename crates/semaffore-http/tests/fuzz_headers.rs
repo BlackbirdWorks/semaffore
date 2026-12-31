@@ -40,7 +40,7 @@ mod rows {
     }
 
     fn state() -> AppState {
-        let registry = Arc::new(Registry::new());
+        let registry = Arc::new(Registry::default());
         registry.store(snapshot_of(vec![semaffore_testhelpers::flag_set(
             "open".to_owned(),
             Vec::new(),

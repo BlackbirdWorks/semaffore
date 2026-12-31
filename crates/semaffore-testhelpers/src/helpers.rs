@@ -74,7 +74,7 @@ pub fn segments_on(yaml: &str, store: &Arc<MemoryStore>) -> (Segments, Arc<Manua
 ///
 /// let ledger = UsageLedger::new();
 /// semaffore_testhelpers::count(&ledger, "default", "a", 1_700_000_000);
-/// assert_eq!(ledger.drain().len(), 1);
+/// assert_eq!(ledger.drain_at(i64::MAX).len(), 1);
 /// ```
 pub fn count(ledger: &UsageLedger, flag_set: &str, flag: &str, now: i64) {
     ledger

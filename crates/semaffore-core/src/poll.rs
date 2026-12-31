@@ -590,7 +590,7 @@ pub struct StartGate {
 ///     loader: Loader::new(
 ///         config,
 ///         BTreeMap::new(),
-///         Arc::new(Registry::new()),
+///         Arc::new(Registry::default()),
 ///         Arc::new(Status::new()),
 ///     ),
 ///     settings: PollSettings::default(),

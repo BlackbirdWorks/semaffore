@@ -167,7 +167,7 @@ async fn a_declared_snapshot_version_is_followed_with_no_flag_pass() {
     let store = Arc::new(MemoryStore::new());
     store.put_set(SET, &["alice"]);
     store.put_version("ver", "1");
-    let registry = Arc::new(Registry::new());
+    let registry = Arc::new(Registry::default());
     let segments = publish(&registry, &setup(&store), SNAPSHOT).await;
     assert_eq!(segments.refresh().await, 0, "the first load");
     assert_eq!(segments.stats().snapshot_loads, 1);
@@ -202,7 +202,7 @@ async fn a_lookup_with_a_declared_version_key_drops_its_cache_on_a_bump() {
     let store = Arc::new(MemoryStore::new());
     store.put_set(SET, &["alice"]);
     store.put_version("ver", "1");
-    let registry = Arc::new(Registry::new());
+    let registry = Arc::new(Registry::default());
     let segments = publish(&registry, &setup(&store), LOOKUP).await;
     let run = Run::start(&registry).await;
     run.advance(10).await;
@@ -232,7 +232,7 @@ async fn each_group_is_read_at_its_own_absolute_due_time_and_both_share_one_call
     let store = Arc::new(MemoryStore::new());
     store.put_version("fast-ver", "1");
     store.put_version("slow-ver", "1");
-    let registry = Arc::new(Registry::new());
+    let registry = Arc::new(Registry::default());
     let segments = publish(&registry, &setup(&store), MIXED).await;
     assert_eq!(segments.refresh().await, 0, "the first load");
     let built = store.watched().len();
@@ -261,7 +261,7 @@ async fn two_flag_sets_on_one_connection_each_read_on_their_own_schedule() {
     store.put_version("kf", "1");
     store.put_version("kw", "1");
     let setup = setup(&store);
-    let registry = Arc::new(Registry::new());
+    let registry = Arc::new(Registry::default());
     let handles: Vec<SegmentsHandle> = [FAST, SLOW]
         .iter()
         .map(|yaml| {
@@ -307,7 +307,7 @@ async fn a_pass_between_two_reads_does_not_move_the_due_time() {
     let store = Arc::new(MemoryStore::new());
     store.put_set(SET, &["alice"]);
     store.put_version("ver", "1");
-    let registry = Arc::new(Registry::new());
+    let registry = Arc::new(Registry::default());
     let segments = publish(&registry, &setup(&store), LOOKUP_SLOW).await;
     let run = Run::start(&registry).await;
     assert_eq!(reads_of(&store, "ver"), 1, "the first poll is not skipped");
@@ -335,7 +335,7 @@ async fn a_snapshot_with_no_version_is_pulled_in_full_each_interval_by_the_watch
 ) {
     let store = Arc::new(MemoryStore::new());
     store.put_set(SET, &["alice"]);
-    let registry = Arc::new(Registry::new());
+    let registry = Arc::new(Registry::default());
     let segments = publish(&registry, &setup(&store), yaml).await;
     assert_eq!(segments.refresh().await, 0);
     assert_eq!(segments.stats().snapshot_loads, 1);
@@ -361,7 +361,7 @@ async fn a_snapshot_with_convention_metadata_is_pulled_when_the_version_bumps() 
     store.put_set(SET, &["alice"]);
     let key = semaffore_core::meta_key("", "s");
     store.put_meta(&key, announced(1));
-    let registry = Arc::new(Registry::new());
+    let registry = Arc::new(Registry::default());
     let segments = publish(&registry, &setup(&store), NONE).await;
     assert_eq!(segments.refresh().await, 0);
     let run = Run::start(&registry).await;
@@ -385,7 +385,7 @@ async fn a_version_that_cannot_be_read_is_told_by_each_rule_of_the_relay() {
     let store = Arc::new(MemoryStore::new());
     store.put_set(SET, &["alice"]);
     store.put_version("ver", "1");
-    let registry = Arc::new(Registry::new());
+    let registry = Arc::new(Registry::default());
     let segments = publish(&registry, &setup(&store), LOOKUP).await;
     let run = Run::start(&registry).await;
     assert_eq!(ask(&segments, "s", "alice").await, Member);
@@ -420,7 +420,7 @@ async fn a_snapshot_failure_is_told_once_for_each_class() {
     let store = Arc::new(MemoryStore::new());
     store.put_set(SET, &["alice"]);
     store.put_version("ver", "1");
-    let registry = Arc::new(Registry::new());
+    let registry = Arc::new(Registry::default());
     let segments = publish(&registry, &setup(&store), SNAPSHOT).await;
     assert_eq!(segments.refresh().await, 0);
     let run = Run::start(&registry).await;
@@ -457,7 +457,7 @@ async fn a_set_whose_refresh_fails_answers_stale_until_a_refresh_works() {
     let store = Arc::new(MemoryStore::new());
     store.put_set(SET, &["alice"]);
     store.put_version("ver", "1");
-    let registry = Arc::new(Registry::new());
+    let registry = Arc::new(Registry::default());
     let segments = publish(&registry, &setup(&store), SNAPSHOT).await;
     assert_eq!(segments.refresh().await, 0);
     let run = Run::start(&registry).await;

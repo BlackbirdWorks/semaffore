@@ -217,7 +217,7 @@ fn rig_of(limit: u32, sets: usize) -> Rig {
         limit,
         TestClock(Arc::clone(&clock)),
     );
-    let registry = Arc::new(Registry::new());
+    let registry = Arc::new(Registry::default());
     let config = LoaderConfig {
         unusable: BTreeMap::default(),
         set_sources: vec![SetSource {
@@ -559,7 +559,7 @@ async fn the_pages_of_a_listing_count_as_paid_passes(#[case] case: ThePagesOfALi
     let mut loader = semaffore_testhelpers::Steps::new(Loader::new(
         config,
         BTreeMap::from([("flags".to_owned(), source)]),
-        Arc::new(Registry::new()),
+        Arc::new(Registry::default()),
         Arc::new(Status::new()),
     ));
     for _ in 0..case.pages {
@@ -737,7 +737,7 @@ async fn an_over_budget_place_is_told_with_the_limit_it_passed(
         Loader::new(
             config,
             BTreeMap::from([("flags".to_owned(), source)]),
-            Arc::new(Registry::new()),
+            Arc::new(Registry::default()),
             Arc::new(Status::new()),
         )
         .with_max_objects(Some(10)),
@@ -817,7 +817,7 @@ async fn first_pass_of(limit: u32, entries: &[&str]) -> (usize, Readiness) {
     let mut loader = semaffore_testhelpers::Steps::new(Loader::new(
         config,
         BTreeMap::from([("flags".to_owned(), shared)]),
-        Arc::new(Registry::new()),
+        Arc::new(Registry::default()),
         Arc::clone(&status),
     ));
     (loader.pass().await.failures, status.readiness())
@@ -1487,7 +1487,7 @@ async fn each_never_read_place_is_told_with_its_own_cause() {
     let mut loader = semaffore_testhelpers::Steps::new(Loader::new(
         config,
         BTreeMap::from([("flags".to_owned(), source)]),
-        Arc::new(Registry::new()),
+        Arc::new(Registry::default()),
         Arc::new(Status::new()),
     ));
     loader.pass().await;
@@ -1566,7 +1566,7 @@ async fn a_check_waits_for_the_limit_and_tells_why_a_file_cannot_be_read() {
     let mut loader = Loader::new(
         config,
         BTreeMap::from([("flags".to_owned(), shared)]),
-        Arc::new(Registry::new()),
+        Arc::new(Registry::default()),
         Arc::new(Status::new()),
     )
     .with_check_waiter(Arc::new(clock.clone()));
@@ -1639,7 +1639,7 @@ async fn an_answer_for_a_missing_object_is_an_answer_of_its_connection() {
     let loader = Loader::new(
         config,
         BTreeMap::from([("flags".to_owned(), shared)]),
-        Arc::new(Registry::new()),
+        Arc::new(Registry::default()),
         status,
     )
     .with_read_bound(Arc::new(TimerWaiter), Duration::from_secs(5));
@@ -1846,7 +1846,7 @@ async fn a_refused_first_key_does_not_send_the_rest_together(#[case] undescribed
     let mut loader = semaffore_testhelpers::Steps::new(Loader::new(
         config,
         BTreeMap::from(sources),
-        Arc::new(Registry::new()),
+        Arc::new(Registry::default()),
         Arc::new(Status::new()),
     ));
     loader.pass().await;

@@ -15,7 +15,7 @@ use tokio::net::TcpListener;
 
 async fn start(status: Arc<Status>) -> (String, tokio::sync::oneshot::Sender<()>) {
     let state = AppState {
-        registry: Arc::new(Registry::new()),
+        registry: Arc::new(Registry::default()),
         status,
         clock: Arc::new(FixedClock("2025-06-15T12:00:00Z".parse().unwrap())),
         settings: Arc::new(Settings::default()),
