@@ -7,10 +7,10 @@ use std::time::Duration;
 
 use rstest::rstest;
 use semaffore_core::{
-    BoxFuture, BreakerTuning, CallBound, Command, ConnStates, FileId, Members, Normalize, Reply,
-    SegmentSetup, Segments, Store, StoreError, Trace,
+    BreakerTuning, CallBound, ConnStates, FileId, Normalize, SegmentSetup, Segments, Store,
+    StoreError, Trace,
 };
-use semaffore_testhelpers::{ManualTicker, MemoryStore};
+use semaffore_testhelpers::{ManualTicker, MemoryStore, ScriptedStore, StoreCall};
 
 #[derive(Clone, Default)]
 struct Written(Arc<Mutex<Vec<u8>>>);
@@ -154,24 +154,11 @@ async fn a_segment_tells_of_a_long_id_and_of_its_absence_once_for_all_flag_sets(
     );
 }
 
-/// Every call passes its bound.
-struct TimesOut;
-
-impl Store for TimesOut {
-    fn round_trip<'a>(
-        &'a self,
-        _: &'a [Command],
-    ) -> BoxFuture<'a, Result<Vec<Result<Reply, StoreError>>, StoreError>> {
-        Box::pin(async { Err(StoreError::Timeout) })
-    }
-
-    fn members<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Option<Members>, StoreError>> {
-        Box::pin(async { Ok(None) })
-    }
-
-    fn version<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Option<String>, StoreError>> {
-        Box::pin(async { Ok(None) })
-    }
+/// Every lookup passes its bound.
+fn timing_out() -> ScriptedStore {
+    let store = ScriptedStore::new();
+    store.fail(StoreCall::RoundTrip, StoreError::Timeout);
+    store
 }
 
 /// A lookup segment `look` of `store` whose breaker opens after two failures.
@@ -244,7 +231,7 @@ async fn a_breaker_tells_of_each_opening_and_closing_once() {
         assert_eq!(written.take(), want, "{step}");
     }
 
-    let slow = guarded_by_a_breaker(Arc::new(TimesOut), &clock);
+    let slow = guarded_by_a_breaker(Arc::new(timing_out()), &clock);
     for id in ["a", "b", "c"] {
         ask(&slow, "look", id).await;
     }
