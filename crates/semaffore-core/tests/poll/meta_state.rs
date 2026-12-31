@@ -289,7 +289,7 @@ async fn a_slow_read_that_worked_is_fresh_from_the_time_it_ended() {
     assert_eq!(segments.refresh().await, 0);
     let start = clock.elapsed();
     let _ = segments.watch_due("a", start, &mut |_| Duration::ZERO);
-    segments.watch_overdue("a", start);
+    segments.watch_overdue("a");
     // the version moved: the watcher pulls the set, and the read takes four intervals
     inner.put_version("ver", "2");
     assert_eq!(watch_pass(&segments, "a", Due::ALL, None).await, 0);
@@ -298,7 +298,8 @@ async fn a_slow_read_that_worked_is_fresh_from_the_time_it_ended() {
         start.checked_add(Duration::from_secs(4)).unwrap()
     );
     // one second after the read ended is fresh; counted from its start it would be five intervals old
-    segments.watch_overdue("a", start.checked_add(Duration::from_secs(5)).unwrap());
+    clock.advance(Duration::from_secs(1));
+    segments.watch_overdue("a");
     assert!(!stale_of(&segments).await);
 }
 

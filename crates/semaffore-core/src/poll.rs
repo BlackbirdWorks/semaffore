@@ -1085,7 +1085,7 @@ pub async fn run_meta_watch(
                 if !resting.holds(set)
                     && crate::guard::guarded_call("segment watcher", || {
                         set.release_unheld();
-                        set.watch_overdue(&connection, now);
+                        set.watch_overdue(&connection);
                     })
                     .is_none()
                 {
