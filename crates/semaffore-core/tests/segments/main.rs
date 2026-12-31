@@ -34,7 +34,7 @@ mod setup;
 mod spans;
 mod store_check;
 mod store_types;
-mod_b;
+mod watch;
 
 /// A snapshot segment of the set `set` on `connection`, with no version.
 fn snapshot(connection: &str) -> semaffore_core::SnapshotSpec {
