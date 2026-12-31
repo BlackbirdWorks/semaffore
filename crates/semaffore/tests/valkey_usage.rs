@@ -176,8 +176,8 @@ impl Relay {
         let yaml = include_str!("fixtures/valkey_usage_01.txt")
             .replacen("@_@", &(dir.path().display()).to_string(), 1)
             .replace("@exporter_port@", &exporter_port.to_string())
-            .replace("@connection@", &connection.to_string())
-            .replace("@exporter@", &exporter.to_string())
+            .replace("@connection@", &connection)
+            .replace("@exporter@", &exporter)
             .replace("@api_port@", &api_port.to_string());
         let bootstrap = semaffore_testhelpers::bootstrap(&yaml).unwrap();
         let parts = Box::pin(from_bootstrap(&bootstrap, &|_| None))

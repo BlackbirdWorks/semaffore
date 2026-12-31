@@ -2227,7 +2227,7 @@ fn default_files(ports: [u16; 2]) -> tempfile::TempDir {
         replace_file(
             &dir.path().join(name),
             &include_str!("fixtures/differential_02.txt")
-                .replace("@root@", &root.to_string())
+                .replace("@root@", root)
                 .replace("@port@", &port.to_string()),
         );
     }
@@ -2429,7 +2429,7 @@ enum BlockRead {
 fn write_block_only(dir: &std::path::Path, start: &str, store_port: u16, ports: [(u16, u16); 2]) {
     for (name, (api, ops)) in ["go.yaml", "semaffore.yaml"].iter().zip(ports) {
         let text = include_str!("fixtures/differential_03.txt")
-            .replace("@start@", &start.to_string())
+            .replace("@start@", start)
             .replace("@store_port@", &store_port.to_string())
             .replace("@api@", &api.to_string())
             .replace("@ops@", &ops.to_string());
@@ -3003,7 +3003,7 @@ async fn both_relays_end_the_streams_of_what_is_withdrawn_alike() {
         replace_file(
             &dir.path().join(name),
             &include_str!("fixtures/differential_04.txt")
-                .replace("@root@", &root.to_string())
+                .replace("@root@", root)
                 .replace("@port@", &port.to_string()),
         );
     }
@@ -3199,10 +3199,10 @@ fn write_stream_bootstraps(
         replace_file(
             &dir.join(name),
             &include_str!("fixtures/differential_06.txt")
-                .replace("@root@", &root.to_string())
-                .replace("@audiences@", &audiences.to_string())
-                .replace("@extra@", &extra.to_string())
-                .replace("@streaming@", &streaming.to_string())
+                .replace("@root@", root)
+                .replace("@audiences@", &audiences)
+                .replace("@extra@", extra)
+                .replace("@streaming@", streaming)
                 .replace("@port@", &port.to_string()),
         );
     }
@@ -3559,8 +3559,8 @@ impl Behind {
         };
         std::fs::create_dir(dir.join(format!("{name}-cache"))).unwrap();
         let text = include_str!("fixtures/differential_07.txt")
-            .replace("@settings@", &settings.to_string())
-            .replace("@cache@", &cache.to_string())
+            .replace("@settings@", settings)
+            .replace("@cache@", &cache)
             .replacen("@_@", &self.proxy.port().to_string(), 1)
             .replace("@api@", &api.to_string())
             .replace("@ops@", &ops.to_string());
@@ -4936,8 +4936,8 @@ fn claim_start(root: &std::path::Path, ports: [u16; 2]) {
             root,
             name,
             &include_str!("fixtures/differential_08.txt")
-                .replace("@path@", &path.to_string())
-                .replace("@sources@", &sources.to_string())
+                .replace("@path@", &path)
+                .replace("@sources@", &sources)
                 .replace("@port@", &port.to_string()),
         );
     }

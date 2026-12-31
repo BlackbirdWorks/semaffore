@@ -68,8 +68,8 @@ pub fn answer(status: u16, headers: &str, body: &str) -> Vec<u8> {
 #[must_use]
 pub fn connection(endpoint: &str, settings: &str) -> S3Connection {
     let yaml = include_str!("../fixtures/common_mod_01.txt")
-        .replace("@endpoint@", &endpoint.to_string())
-        .replace("@settings@", &settings.to_string());
+        .replace("@endpoint@", endpoint)
+        .replace("@settings@", settings);
     let bootstrap =
         Bootstrap::from_yaml_with(&yaml, &semaffore_config::Overrides::default()).unwrap();
     let Some(Connection::S3(s3)) = bootstrap.connections.get("store") else {

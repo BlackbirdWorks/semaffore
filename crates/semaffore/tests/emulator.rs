@@ -186,11 +186,11 @@ fn bootstrap_with_sources(
 ) -> Bootstrap {
     let api_port = semaffore_testhelpers::free_port();
     let yaml = include_str!("fixtures/emulator_01.txt")
-        .replace("@endpoint@", &endpoint.to_string())
-        .replace("@bucket@", &bucket.to_string())
-        .replace("@credentials@", &credentials.to_string())
-        .replace("@connection_extra@", &connection_extra.to_string())
-        .replace("@sources@", &sources.to_string())
+        .replace("@endpoint@", endpoint)
+        .replace("@bucket@", bucket)
+        .replace("@credentials@", credentials)
+        .replace("@connection_extra@", connection_extra)
+        .replace("@sources@", sources)
         .replace("@api_port@", &api_port.to_string());
     semaffore_testhelpers::bootstrap(&yaml).unwrap()
 }

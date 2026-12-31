@@ -320,8 +320,8 @@ impl Relay {
         }
         let yaml = include_str!("fixtures/valkey_cluster_01.txt")
             .replacen("@_@", &(dir.path().display()).to_string(), 1)
-            .replace("@connection@", &connection.to_string())
-            .replace("@more@", &more.to_string());
+            .replace("@connection@", connection)
+            .replace("@more@", more);
         let parts = Box::pin(from_bootstrap(
             &semaffore_testhelpers::bootstrap(&yaml).unwrap(),
             &|_| None,

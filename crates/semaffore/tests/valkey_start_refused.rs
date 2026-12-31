@@ -94,7 +94,7 @@ fn bootstrap(dir: &Path, port: u16, settings: &str) -> String {
     include_str!("fixtures/valkey_start_refused_01.txt")
         .replacen("@_@", &dir.display().to_string(), 1)
         .replace("@port@", &port.to_string())
-        .replace("@settings@", &settings.to_string())
+        .replace("@settings@", settings)
         .replace("@api_port@", &api_port.to_string())
 }
 

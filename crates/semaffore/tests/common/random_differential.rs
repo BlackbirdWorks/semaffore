@@ -432,7 +432,7 @@ async fn start(
         ("rs.yaml", &folder, ports[1]),
     ] {
         let bootstrap = include_str!("../fixtures/common_random_differential_01.txt")
-            .replace("@root@", &root.to_string())
+            .replace("@root@", root)
             .replace("@port@", &port.to_string());
         std::fs::write(dir.path().join(name), bootstrap).unwrap();
         readable(&dir.path().join(name), 0o644);
