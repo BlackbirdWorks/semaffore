@@ -156,7 +156,12 @@ proptest! {
         });
         let raw = format!("{before}&flagConfigEtag={escaped}&flagConfigLastModified={stamp}");
         let target = Target::from_query(&raw);
-        prop_assert!(target.is_some(), "the escaped tag {etag:?} was not read from {raw:?}");
+        // whether it is behind the tag that was sent, and behind another
+        let got = target.map(|target| {
+            let other = format!("{etag}x");
+            (target.behind(&etag, None), target.behind(&other, None))
+        });
+        prop_assert_eq!(got, Some((false, true)), "the escaped tag {:?} of {:?}", etag, raw);
     }
 }
 

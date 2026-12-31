@@ -18,15 +18,15 @@ fn received(body: &str) -> Result<u64, CollectError> {
 #[case::one_event(r#"{"events":[{"kind":"feature","key":"f"}]}"#, 1)]
 #[case::at_the_limit(r#"{"events":[{},{}]}"#, 2)]
 fn decode_events(#[case] body: &str, #[case] want: u64) {
-    assert_eq!(received(body).ok(), Some(want));
+    assert_eq!(received(body), Ok(want));
 }
 
 #[rstest]
-#[case::over_the_limit(r#"{"events":[{},{},{}]}"#)]
-#[case::not_json("events")]
-#[case::an_empty_body("")]
-#[case::a_list_for_the_body("[]")]
-#[case::events_that_are_no_list(r#"{"events":3}"#)]
-fn decode_events_errors(#[case] body: &str) {
-    assert!(received(body).is_err());
+#[case::over_the_limit(r#"{"events":[{},{},{}]}"#, CollectError::TooMany(2))]
+#[case::not_json("events", CollectError::Invalid)]
+#[case::an_empty_body("", CollectError::Invalid)]
+#[case::a_list_for_the_body("[]", CollectError::Invalid)]
+#[case::events_that_are_no_list(r#"{"events":3}"#, CollectError::Invalid)]
+fn decode_events_errors(#[case] body: &str, #[case] want: CollectError) {
+    assert_eq!(received(body), Err(want));
 }

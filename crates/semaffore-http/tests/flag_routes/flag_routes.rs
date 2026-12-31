@@ -671,7 +671,7 @@ async fn post_v1_flag_configuration_integers(#[case] flags: String, #[case] plac
     let reason = got["metadata"]["semaphore_in_process_refused"].as_str();
     let want = place.map(|place| format!("{WIDE}{place}"));
     assert_eq!(reason, want.as_deref(), "{got}");
-    assert_eq!(got.get("disable").is_some(), place.is_some());
+    assert_eq!(got.get("disable"), place.map(|_| &Value::Bool(true)));
     if place.is_some() {
         assert_eq!(
             (got.get("targeting"), got.get("scheduledRollout")),

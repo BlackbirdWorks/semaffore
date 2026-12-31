@@ -114,7 +114,13 @@ fn the_collector_request_schema_is_what_the_decoder_reads() {
         read.metadata.as_deref().cloned().map(Value::Object),
         Some(body["meta"].clone())
     );
-    assert!(tracked.evaluation_context.is_some() && tracked.details.is_some());
+    assert_eq!(
+        (
+            tracked.evaluation_context.clone().map(Value::Object),
+            tracked.details.clone().map(Value::Object)
+        ),
+        (Some(json!({"plan": "free"})), Some(json!({"amount": 1})))
+    );
 }
 
 #[rstest]

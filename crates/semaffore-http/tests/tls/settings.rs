@@ -7,8 +7,8 @@ use futures_util::FutureExt as _;
 
 use rstest::rstest;
 use semaffore_http::{
-    CertOrigin, CertRegistry, CertSource, Identity, ListenerInfo, Redacted, SelfSignedSpec,
-    TlsError, TlsSettings,
+    CertOrigin, CertRegistry, CertSource, Identity, ListenerInfo, PairFault, Redacted,
+    SelfSignedSpec, TlsError, TlsSettings,
 };
 use semaffore_testhelpers::{FixedClock, ManualWaiter};
 
@@ -21,22 +21,26 @@ fn redacted_new(#[case] pem: Vec<u8>) {
 }
 
 #[rstest]
-#[case::nothing_named("", &[], None, true)]
-#[case::names_and_addresses("127.0.0.1", &["relay.test", "::1"], Some("relay"), true)]
-#[case::a_host_that_is_no_ascii("", &["r\u{e9}lay.test"], None, false)]
-#[case::a_hostname_that_is_no_ascii_is_left_out("", &[], Some("r\u{e9}lay"), true)]
+#[case::nothing_named("", &[], None, Ok(()))]
+#[case::names_and_addresses("127.0.0.1", &["relay.test", "::1"], Some("relay"), Ok(()))]
+#[case::a_host_that_is_no_ascii("", &["r\u{e9}lay.test"], None, Err("name"))]
+#[case::a_hostname_that_is_no_ascii_is_left_out("", &[], Some("r\u{e9}lay"), Ok(()))]
 fn self_signed_spec_check(
     #[case] bind_host: &str,
     #[case] hosts: &[&str],
     #[case] hostname: Option<&str>,
-    #[case] ok: bool,
+    #[case] want: Result<(), &str>,
 ) {
     let spec = SelfSignedSpec {
         bind_host: bind_host.to_owned(),
         hosts: hosts.iter().map(ToString::to_string).collect(),
         hostname: hostname.map(ToOwned::to_owned),
     };
-    assert_eq!(spec.check().is_ok(), ok);
+    let got = spec.check().map_err(|error| match error {
+        TlsError::Generate(why) => why,
+        _ => "another error",
+    });
+    assert_eq!(got, want);
 }
 
 fn info(name: &str, fingerprint: &str) -> ListenerInfo {
@@ -101,13 +105,25 @@ fn not_a_pair() -> CertSource {
     }
 }
 
+fn outcome(loaded: &Result<Identity, TlsError>) -> &'static str {
+    match loaded {
+        Ok(_) => "loaded",
+        Err(TlsError::Read {
+            what: "certificate",
+            ..
+        }) => "the certificate file is not read",
+        Err(TlsError::Secrets(PairFault::NoCertificate)) => "the secrets hold no certificate",
+        Err(_) => "another error",
+    }
+}
+
 #[rstest]
-#[case::a_self_signed_certificate(CertSource::SelfSigned(SelfSignedSpec::default()), true)]
-#[case::files_that_are_not_there(missing_files(), false)]
-#[case::bytes_that_are_no_pair(not_a_pair(), false)]
+#[case::a_self_signed_certificate(CertSource::SelfSigned(SelfSignedSpec::default()), "loaded")]
+#[case::files_that_are_not_there(missing_files(), "the certificate file is not read")]
+#[case::bytes_that_are_no_pair(not_a_pair(), "the secrets hold no certificate")]
 #[tokio::test]
-async fn identity_load(#[case] source: CertSource, #[case] ok: bool) {
-    assert_eq!(loaded(source, false).await.is_ok(), ok);
+async fn identity_load(#[case] source: CertSource, #[case] want: &str) {
+    assert_eq!(outcome(&loaded(source, false).await), want);
 }
 
 #[rstest]

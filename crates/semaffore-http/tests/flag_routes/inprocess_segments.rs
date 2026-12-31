@@ -807,7 +807,8 @@ async fn nothing_is_written_while_in_process_evaluation_is_off(
 ) {
     let relay = Relay::new(&Case::of(segments), on.then(InProcess::default));
     relay.put("s", &["alice"]);
-    assert_eq!(relay.unready().await.is_some(), on && segments == SNAPSHOT);
+    let waits = (on && segments == SNAPSHOT).then_some(WAITING);
+    assert_eq!(relay.unready().await.as_deref(), waits);
     relay.load().await;
     let _ = relay.answers(false).await;
     let request = Request::post("/ofrep/v1/evaluate/flags/f")
