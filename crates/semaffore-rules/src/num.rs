@@ -235,7 +235,9 @@ fn scale(value: u128, exponent: i64) -> f64 {
     let mut remaining = exponent.saturating_add(drop);
     while remaining != 0 && result != 0.0 && result.is_finite() {
         let step = remaining.clamp(-500, 500);
-        result *= 2.0_f64.powi(i32::try_from(step).unwrap_or(0));
+        // 2^step from its bits: exact, where the precision of `powi` is not specified (Miri varies it)
+        let biased = u64::try_from(step.saturating_add(1023)).unwrap_or(0);
+        result *= f64::from_bits(biased.wrapping_shl(52));
         remaining = remaining.saturating_sub(step);
     }
     result
