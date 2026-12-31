@@ -474,14 +474,7 @@ pub(super) fn same_value(a: &Val<'_>, b: &Val<'_>) -> Result<bool, EvalError> {
 /// `in`: a text contains, or a list holds (a nested pair is a range). Works on the list in place.
 pub(super) fn contained(a: &Val<'_>, b: &Val<'_>, budget: &Budget) -> Result<bool, EvalError> {
     if let Val::Str(haystack) = b {
-        budget.work(haystack.len())?;
-        let needle = match a {
-            Val::Str(text) => Cow::Borrowed(text.as_str()),
-            Val::Null | Val::Bool(_) | Val::Num(_) | Val::Json(_) | Val::List(_) | Val::Data => {
-                Cow::Owned(a.js_string(budget)?)
-            }
-        };
-        return Ok(haystack.contains(needle.as_ref()));
+        return in_text(a, haystack.as_str(), budget);
     }
     let Some(list) = b.elems() else {
         return Ok(false);
@@ -489,24 +482,39 @@ pub(super) fn contained(a: &Val<'_>, b: &Val<'_>, budget: &Budget) -> Result<boo
     budget.touch(list.len())?;
     for element in list.iter() {
         budget.work(text_len(&element).saturating_add(text_len(a)))?;
-        if let Some(range) = element.elems() {
-            let (Some(low), Some(high)) = (range.get(0), range.get(1)) else {
-                return Err(EvalError::JsonLogic);
-            };
-            budget.skim(text_len(&low).saturating_add(text_len(&high)))?;
-            let value = a.number();
-            if value >= low.number() && high.number() >= value {
-                return Ok(true);
-            }
-        } else if let Val::Num(n) = a {
-            if float_eq(element.number(), *n) {
-                return Ok(true);
-            }
-        } else if same_value(&element, a)? {
+        if holds_or_spans(&element, a, budget)? {
             return Ok(true);
         }
     }
     Ok(false)
+}
+
+/// A text holds the value as text.
+fn in_text(a: &Val<'_>, haystack: &str, budget: &Budget) -> Result<bool, EvalError> {
+    budget.work(haystack.len())?;
+    let needle = match a {
+        Val::Str(text) => Cow::Borrowed(text.as_str()),
+        Val::Null | Val::Bool(_) | Val::Num(_) | Val::Json(_) | Val::List(_) | Val::Data => {
+            Cow::Owned(a.js_string(budget)?)
+        }
+    };
+    Ok(haystack.contains(needle.as_ref()))
+}
+
+/// Whether one element of a list is the value, or is a range that holds it.
+fn holds_or_spans(element: &Val<'_>, a: &Val<'_>, budget: &Budget) -> Result<bool, EvalError> {
+    if let Some(range) = element.elems() {
+        let (Some(low), Some(high)) = (range.get(0), range.get(1)) else {
+            return Err(EvalError::JsonLogic);
+        };
+        budget.skim(text_len(&low).saturating_add(text_len(&high)))?;
+        let value = a.number();
+        return Ok(value >= low.number() && high.number() >= value);
+    }
+    if let Val::Num(n) = a {
+        return Ok(float_eq(element.number(), *n));
+    }
+    same_value(element, a)
 }
 
 /// The result of the whole document as semaphore reads it (`isJSONLogicTruthy`): false, null, "", 0 and [] are false,
