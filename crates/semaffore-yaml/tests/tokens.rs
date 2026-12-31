@@ -3,15 +3,23 @@
 use libyaml_rs as _;
 use rstest::rstest;
 use semaffore_yaml::TokenKind::{BlockEnd, Other, StreamEnd};
-use semaffore_yaml::{Mark, TokenKind, Tokens};
+use semaffore_yaml::{Mark, TokenFault, TokenKind, Tokens};
 use thiserror as _;
 
+/// `want`: the first token, and the fault that stops the scanner later, if one does.
 #[rstest]
-#[case::a_text("a", (Other, 0))]
-#[case::nothing("", (Other, 0))]
-#[case::a_byte_order_mark_is_not_counted("\u{feff}a", (Other, 0))]
-#[case::text_that_is_not_yaml_is_refused_later("\"x", (Other, 0))]
-fn new(#[case] input: &str, #[case] want: (TokenKind, usize)) {
+#[case::a_text("a", (Other, 0), None)]
+#[case::nothing("", (Other, 0), None)]
+#[case::a_byte_order_mark_is_not_counted("\u{feff}a", (Other, 0), None)]
+#[case::text_that_is_not_yaml_is_refused_later(
+    "\"x",
+    (Other, 0),
+    Some(TokenFault {
+        problem: "found unexpected end of stream",
+        start: Some(Mark { index: 0, line: 0, column: 0 }),
+    })
+)]
+fn new(#[case] input: &str, #[case] want: (TokenKind, usize), #[case] fault: Option<TokenFault>) {
     let mut tokens = Tokens::new(input.as_bytes()).unwrap();
     let first = tokens.next_token().map(|token| {
         token.map(|token| {
@@ -20,6 +28,14 @@ fn new(#[case] input: &str, #[case] want: (TokenKind, usize)) {
         })
     });
     assert_eq!(first, Ok(Some(want)));
+    let later = loop {
+        match tokens.next_token() {
+            Ok(Some(_)) => {}
+            Ok(None) => break None,
+            Err(later) => break Some(later),
+        }
+    };
+    assert_eq!(later, fault);
 }
 
 // `want`: the kinds, and how it ended: `None` at the end of the stream, else where the faulty token starts

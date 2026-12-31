@@ -149,14 +149,21 @@ fn utf16(text: &str) -> Vec<u8> {
 }
 
 #[rstest]
-#[case::a_text(b"a: 1".to_vec(), "+S +D +M =:a =:1 -M -D -S")]
-#[case::nothing(Vec::new(), "+S -S")]
-#[case::utf_16_with_its_byte_order_mark(utf16("a: é"), "+S +D +M =:a =:é -M -D -S")]
-#[case::text_that_is_not_yaml_is_refused_later(b"a: [1".to_vec(), "+S +D +M =:a +Qf =:1")]
-fn new(#[case] input: Vec<u8>, #[case] want: &str) {
+#[case::a_text(b"a: 1".to_vec(), "+S +D +M =:a =:1 -M -D -S", None)]
+#[case::nothing(Vec::new(), "+S -S", None)]
+#[case::utf_16_with_its_byte_order_mark(utf16("a: é"), "+S +D +M =:a =:é -M -D -S", None)]
+#[case::text_that_is_not_yaml_is_refused_later(
+    b"a: [1".to_vec(),
+    "+S +D +M =:a +Qf =:1",
+    Some(Error::Syntax {
+        problem: "did not find expected ',' or ']'",
+        mark: Some(Mark { index: 5, line: 1, column: 0 }),
+    })
+)]
+fn new(#[case] input: Vec<u8>, #[case] want: &str, #[case] error: Option<Error>) {
     let fresh = Parser::new(&input).map(|parser| format!("{parser:?}"));
     assert_eq!(fresh.as_deref(), Ok("Parser { done: false, .. }"));
-    assert_eq!(events(&input).0, want);
+    assert_eq!(events(&input), (want.to_owned(), error));
 }
 
 #[rstest]
