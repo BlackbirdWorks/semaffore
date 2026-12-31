@@ -22,7 +22,7 @@ mod rows {
     use semaffore_core::Monotonic;
     use semaffore_core::{Change, ChangeFeed, ConfigIdentity, Difference, Transport};
     use semaffore_core::{FlagSetState, Registry, Snapshot};
-    use semaffore_http::{Broadcaster, Closed, WS_PATH, WS_QUEUE, WsSettings, publish_changes};
+    use semaffore_http::{Broadcaster, Closed, WS_PATH, WS_QUEUE, WsSettings};
     use semaffore_http::{DEFAULT_DRAIN, ListenLimits, serve_any};
     use semaffore_http::{Settings, router};
     use semaffore_stream::limiter::{Caps, Limiter};
@@ -100,7 +100,11 @@ mod rows {
             ]));
             let broadcaster = Arc::new(Broadcaster::default());
             let lane = feed.subscribe(Transport::WebSocket);
-            tokio::spawn(publish_changes(Arc::clone(&broadcaster), lane, in_process));
+            tokio::spawn(semaffore_http::publish_changes(
+                Arc::clone(&broadcaster),
+                lane,
+                in_process,
+            ));
             let limiter = Arc::new(Limiter::new(
                 Caps::default(),
                 Arc::new(Monotonic::start()),
@@ -853,5 +857,86 @@ mod rows {
             next(&mut anonymous).await,
             Ok("{\"deleted\":{},\"added\":{},\"updated\":{\"p\":{}}}\n".to_owned())
         );
+    }
+
+    /// The difference that a publication of the flags `after`, all serving `value`, makes to a set with the flag `f`.
+    fn difference(after: &[&str], value: u8) -> Difference {
+        let registry = Registry::default();
+        let feed = Arc::new(ChangeFeed::new());
+        registry.tell_changes(Arc::<ChangeFeed>::clone(&feed));
+        registry.store(snapshot_of(vec![set("a", None, &["f"], 1)]));
+        let mut lane = feed.subscribe(Transport::WebSocket);
+        registry.store(snapshot_of(vec![set("a", None, after, value)]));
+        futures_util::FutureExt::now_or_never(lane.next())
+            .flatten()
+            .expect("a change")
+            .difference
+    }
+
+    /// The definition of a flag that serves `value`.
+    fn definition(value: u8) -> String {
+        format!("{{\"variations\":{{\"v\":{value}}},\"defaultRule\":{{\"variation\":\"v\"}}}}")
+    }
+
+    /// `{"key":body}`, or `{}` for no key.
+    fn member(flag: Option<&str>, body: String) -> String {
+        flag.map_or_else(|| "{}".to_owned(), |flag| format!("{{\"{flag}\":{body}}}"))
+    }
+
+    #[rstest]
+    #[case::an_added_flag(&["f", "g"], 1, None, Some(("g", 1)), None)]
+    #[case::a_deleted_flag(&[], 1, Some(("f", 1)), None, None)]
+    #[case::an_updated_flag(&["f"], 2, None, None, Some(("f", 1, 2)))]
+    fn full_message(
+        #[case] after: &[&str],
+        #[case] value: u8,
+        #[case] deleted: Option<(&str, u8)>,
+        #[case] added: Option<(&str, u8)>,
+        #[case] updated: Option<(&str, u8, u8)>,
+    ) {
+        let side = |told: Option<(&str, u8)>| {
+            member(
+                told.map(|(flag, _)| flag),
+                told.map(|(_, value)| definition(value)).unwrap_or_default(),
+            )
+        };
+        let sides = updated.map(|(_, before, after)| {
+            format!(
+                "{{\"old_value\":{},\"new_value\":{}}}",
+                definition(before),
+                definition(after)
+            )
+        });
+        let want = format!(
+            "{{\"deleted\":{},\"added\":{},\"updated\":{}}}\n",
+            side(deleted),
+            side(added),
+            member(updated.map(|(flag, ..)| flag), sides.unwrap_or_default())
+        );
+        let got = semaffore_http::full_message(&difference(after, value), &InProcess::default());
+        assert_eq!(got.expect("text"), want);
+    }
+
+    #[rstest]
+    #[case::the_names_alone(false, &["f", "g"], "added", "{\"g\":{}}")]
+    #[case::a_deleted_name(false, &[], "deleted", "{\"f\":{}}")]
+    #[case::the_definitions_with_in_process_evaluation(
+        true,
+        &["f", "g"],
+        "added",
+        "{\"g\":{\"variations\":{\"v\":1},\"defaultRule\":{\"variation\":\"v\"}}}"
+    )]
+    #[tokio::test]
+    async fn publish_changes(
+        #[case] in_process: bool,
+        #[case] flags: &[&str],
+        #[case] side: &str,
+        #[case] want: &str,
+    ) {
+        let rig = Rig::with(in_process.then(Arc::default));
+        let mut client = rig.client(KEY_A).await;
+        rig.store(flags, 1, 1);
+        let got = next(&mut client).await.expect("a message");
+        assert!(got.contains(&format!("\"{side}\":{want}")), "{got}");
     }
 }
