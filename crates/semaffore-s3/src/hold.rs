@@ -3,24 +3,34 @@
 use std::time::{Duration, SystemTime};
 
 use jiff::Timestamp;
+use semaffore_core::Asked;
 
 /// The deadline of the wait, on the elapsed clock of the source.
 #[derive(Debug, Default)]
 pub(crate) struct Hold {
     until: Duration,
+    /// The end as it is told, fixed when the wait is kept: worked out again at each look it can differ by a second
+    /// from the last, and one wait would be warned of twice.
+    told: Timestamp,
 }
 
 impl Hold {
     /// Keeps a wait of an answer that arrived at `arrived`: a later end extends it, an earlier one never shortens it.
-    pub(crate) fn extend(&mut self, arrived: Duration, wait: Duration) {
-        if !wait.is_zero() {
-            self.until = self.until.max(arrived.saturating_add(wait));
+    pub(crate) fn extend(&mut self, arrived: Duration, wait: Duration, wall: Timestamp) {
+        let end = arrived.saturating_add(wait);
+        if !wait.is_zero() && end > self.until {
+            self.until = end;
+            self.told = until(wall, wait);
         }
     }
 
     /// What is left of the wait at `now`; `None` when nothing is held.
-    pub(crate) fn left(&self, now: Duration) -> Option<Duration> {
-        self.until.checked_sub(now).filter(|left| !left.is_zero())
+    pub(crate) fn asked(&self, now: Duration) -> Option<Asked> {
+        let left = self.until.checked_sub(now).filter(|left| !left.is_zero())?;
+        Some(Asked {
+            left,
+            until: self.told,
+        })
     }
 }
 
@@ -48,7 +58,7 @@ pub(crate) fn wait_of(value: &str, now: Timestamp) -> Duration {
 }
 
 /// The time at which a wait of `left` ends, in whole seconds as it is told.
-pub(crate) fn until(now: Timestamp, left: Duration) -> Timestamp {
+fn until(now: Timestamp, left: Duration) -> Timestamp {
     let left = i64::try_from(left.as_secs()).unwrap_or(i64::MAX);
     Timestamp::from_second(now.as_second().saturating_add(left)).unwrap_or(Timestamp::MAX)
 }

@@ -1,5 +1,5 @@
 // Command jsonlogic answers JSON Logic cases with the library that semaphore uses, as semaphore calls it: the rows of
-// crates/semaffore-rules/tests/jsonlogic/generated.rs and jsonlogic_corpus.rs. This module names no version of the
+// crates/semaffore-rules/tests/jsonlogic/generated.rs and jsonlogic/corpus.rs. This module names no version of the
 // library: it takes the one of the semaphore version it is pinned to. It reads one {"rule","context"} object per line
 // on stdin and writes one row per line on stdout, after a first line that names the semaphore version. A recorded file
 // is an input too: its first line is left out, its answers are made again. Run it from this directory:

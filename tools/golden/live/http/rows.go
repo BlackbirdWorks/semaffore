@@ -306,7 +306,12 @@ func (r recorder) authStates(ctx context.Context, recorded string) ([]stateRow, 
 					continue
 				}
 
-				err := r.answer(ctx, keys, routes[rows[i].Route], &rows[i])
+				path, known := routes[rows[i].Route]
+				if !known {
+					return fmt.Errorf("a recorded row names the unknown route %q", rows[i].Route)
+				}
+
+				err := r.answer(ctx, keys, path, &rows[i])
 				if err != nil {
 					return err
 				}

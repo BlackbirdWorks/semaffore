@@ -1,5 +1,5 @@
 // Command data_contract records the data contract of the Go SDK as semaphore's own code gives it: the rows of
-// crates/semaffore-valkey/tests/data_contract.rs. Run it from this directory: go run . <output directory>
+// crates/semaffore-valkey/tests/valkey_store/data_contract.rs. Run it from this directory: go run . <output directory>
 //
 // segments.jsonl holds a segment definition and a key prefix with the keys semaphore makes of them and the commands its
 // relay sends for a lookup, a snapshot and the metadata. metadata.jsonl holds the fields of a metadata hash and what
