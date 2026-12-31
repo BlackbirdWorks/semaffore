@@ -26,6 +26,7 @@ mod refused_schedule;
 mod schedule;
 mod segment_lines;
 mod segments;
+mod setup;
 mod store_check;
 
 /// A snapshot segment of the set `set` on `connection`, with no version.
