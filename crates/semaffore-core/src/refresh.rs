@@ -227,12 +227,13 @@ impl Refresher {
     /// waited for the same end.
     /// None when the place retired during the wait: there is nothing to ask.
     async fn ask_in_turn(&self, cause: Option<SpanLink>) -> Result<Option<u64>, RefreshError> {
+        // before the state is looked at: a change that is sent after the look is then not missed by the wait
+        let mut progress = self.0.progress.subscribe();
         let slot = match self.ask_if_free(cause)? {
             Ok(need) => return Ok(Some(need)),
             Err(slot) => slot,
         };
         let delay = slot.saturating_sub(self.0.clock.elapsed());
-        let mut progress = self.0.progress.subscribe();
         let mut interval = std::pin::pin!(self.0.waiter.wait(delay));
         loop {
             tokio::select! {

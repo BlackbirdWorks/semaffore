@@ -223,9 +223,8 @@ impl Loader {
                 .sets
                 .hold(&entry.name, FileKey::of(entry.file.as_ref()));
             held.modified = date.or(held.modified);
-            if entry.file.is_some() {
-                held.taken = Some(entry.files);
-            }
+            // the `flags` block has no flag set file; its flag files stand in all the same
+            held.taken = Some(entry.files);
             // the place number inside this lane, as `discover` gives it to the definitions
             held.last.commit(Commit {
                 place: 0,

@@ -661,6 +661,7 @@ impl Supervisor {
         if let Some(held) = held.as_ref().filter(|held| !held.unread) {
             lane.answered(held);
         }
+        self.gather.lane_restarted(&key);
         let mut entry = self.spawned(lane, held.is_some());
         if let Some(old) = self.running.get_mut(position) {
             (entry.ends, entry.ends_in_a_row) = (old.ends, old.ends_in_a_row);
@@ -1086,7 +1087,8 @@ async fn supervise(
                     // a lane that was stopped waits for no answer. What it left in the channel is dropped: a lane started
                     // since then may have the same key
                     if let Some(Sent { key, out, failed, merged }) = sent.filter(|sent| !sent.merged.is_closed()) {
-                        if !(failed || out.incomplete || out.unread) {
+                        let whole = out.coverage == Coverage::All;
+                    if whole && !(failed || out.incomplete || out.unread) {
                             supervisor.read_well(&key);
                         }
                         // a publication that panics drops `merged`: the lane goes on and publishes at its next pass

@@ -406,6 +406,8 @@ struct Slots {
     ghosts: Vec<Ghost>,
     /// The connections whose flag set sources a restored copy covered (semaphore `Consumer.cached`).
     cached: BTreeSet<String>,
+    /// The places whose lane was started again and has not listed them yet ([`hold_for_restarted`]).
+    restarted: Vec<LaneKey>,
     /// The read of the `flags` block that the start bound cut, as `/info` names it; none once the block answers or
     /// goes. Set only for a block that nothing was restored for.
     cut: Option<String>,
@@ -754,6 +756,7 @@ impl Gather {
                 order,
                 outs,
                 held,
+                restarted: Vec::new(),
                 readers: None,
                 ghosts: Vec::new(),
                 cached: BTreeSet::new(),
@@ -984,6 +987,7 @@ impl Gather {
             out.entries.clone_from(&before.entries);
             out.modified.clone_from(&before.modified);
         }
+        hold_for_restarted(&mut slots, key, index, &out);
         if let Some(held) = slots.held.get_mut(index).filter(|held| !held.is_empty()) {
             drop_superseded(held, &out);
         }
@@ -1163,6 +1167,16 @@ impl Gather {
         held
     }
 
+    /// The lane of the place `key` was started again: it knows no flag set file that it has not read, so what is served
+    /// of the place is held until it reads the file or finds it gone ([`hold_for_restarted`]).
+    pub(crate) fn lane_restarted(&self, key: &LaneKey) {
+        let mut slots = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        if !slots.restarted.contains(key) {
+            slots.restarted.push(key.clone());
+        }
+        drop(slots);
+    }
+
     /// What the merge serves of the place `key`, for a lane that takes the place over.
     pub(crate) fn served_by(
         &self,
@@ -1337,6 +1351,8 @@ impl Gather {
         notices.retain(|place, _| order.iter().any(|(_, of)| of == place));
         let claimed = std::mem::take(&mut slots.claimed);
         let claim_moves = slots.claim_moves;
+        let mut restarted = std::mem::take(&mut slots.restarted);
+        restarted.retain(|known| order.iter().any(|(key, _)| key == known));
         let sources = std::mem::take(&mut slots.sources);
         *slots = Slots {
             order,
@@ -1345,6 +1361,7 @@ impl Gather {
             readers,
             ghosts,
             cached,
+            restarted,
             cut,
             counter,
             sources,
@@ -1779,6 +1796,23 @@ impl Gather {
             ((lost, losers), (served, files), public),
             (stood, claimed),
         )
+    }
+}
+
+/// The first answer of a restarted lane that listed its place replaces the answer of the ended one: the flag sets of
+/// that one are held, as for a removed place, and [`drop_superseded`] then drops what the new answer has read. An
+/// answer whose listing failed holds what the lane was given, so it waits.
+fn hold_for_restarted(slots: &mut Slots, key: &LaneKey, index: usize, out: &LaneOut) {
+    if out.listing == Listing::Failed {
+        return;
+    }
+    let Some(at) = slots.restarted.iter().position(|known| known == key) else {
+        return;
+    };
+    slots.restarted.swap_remove(at);
+    let before = slots.outs.get(index).cloned().flatten();
+    if let Some(held) = slots.held.get_mut(index) {
+        held.extend(served_of(before).filter(|(entry, _)| entry.file.is_some()));
     }
 }
 

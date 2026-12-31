@@ -11353,9 +11353,15 @@ async fn the_wait_before_a_restart_doubles_up_to_the_poll_interval() {
     rig.stopped().await;
 }
 
+// `unreadable`: what the lane that works cannot read; a pass with such a file did not read everything
 #[rstest]
+#[case::all_is_read(&[], [1, 2, 1])]
+#[case::a_flag_file_is_not_read(&["f.yaml"], [1, 2, 4])]
 #[tokio::test]
-async fn a_pass_that_works_starts_the_wait_before_a_restart_again() {
+async fn a_pass_that_works_starts_the_wait_before_a_restart_again(
+    #[case] unreadable: &'static [&'static str],
+    #[case] want: [u64; 3],
+) {
     let double = Double::new(SET, ONE);
     let rig = Rig::start(&[Arc::clone(&double)]);
     rig.passes(1).await;
@@ -11364,6 +11370,11 @@ async fn a_pass_that_works_starts_the_wait_before_a_restart_again() {
     rig.waited(2).await;
     rig.schedule.tick();
     rig.waited(3).await;
+    double.put("f.yaml", TWO);
+    *double
+        .unreadable
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = unreadable.to_vec();
     rig.restart(&double);
     // the first pass of the lane that works, then its wait for the next one
     rig.waited(4).await;
@@ -11373,7 +11384,7 @@ async fn a_pass_that_works_starts_the_wait_before_a_restart_again() {
     let waits = rig.schedule.delays();
     assert_eq!(
         [waits[1], waits[2], waits[4]].map(|wait| wait.as_secs()),
-        [1, 2, 1]
+        want
     );
     rig.stopped().await;
 }
@@ -11441,31 +11452,82 @@ async fn a_check_for_a_place_without_a_lane_ends_at_once() {
     rig.stopped().await;
 }
 
+/// What the source cannot give when the lane is started again.
+enum Down {
+    Listing,
+    File(&'static str),
+    InvalidSetFile,
+    /// Not down: the flag set file is gone, and its flag set goes with it.
+    Removed,
+}
+
 /// The lane that is started again holds what the one before served: a source that is down by then takes nothing away.
 #[rstest]
-#[case::the_listing_fails(true)]
-#[case::the_flag_file_cannot_be_read(false)]
+#[case::the_listing_fails(Down::Listing, Some(1))]
+#[case::the_flag_file_cannot_be_read(Down::File("f.yaml"), Some(1))]
+#[case::the_flag_set_file_cannot_be_read(Down::File("sets/x.yaml"), Some(1))]
+#[case::the_flag_set_file_is_invalid(Down::InvalidSetFile, Some(1))]
+#[case::the_flag_set_file_is_removed(Down::Removed, None)]
 #[tokio::test]
-async fn a_restarted_lane_keeps_what_was_served(#[case] listing: bool) {
+async fn a_restarted_lane_keeps_what_was_served(#[case] down: Down, #[case] want: Option<usize>) {
     let double = Double::new(SET, ONE);
     let rig = Rig::start(&[Arc::clone(&double)]);
     rig.passes(1).await;
     rig.end_the_lane(&double, 2).await;
-    if listing {
-        double.fail.store(true, Ordering::SeqCst);
-    } else {
-        double.put("f.yaml", TWO);
-        *double
-            .unreadable
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = vec!["f.yaml"];
+    match down {
+        Down::Listing => double.fail.store(true, Ordering::SeqCst),
+        Down::File(key) => {
+            // a new version of each, so the new lane has to read it
+            double.put("f.yaml", TWO);
+            double.put("sets/x.yaml", &format!("{SET}# changed\n"));
+            *double
+                .unreadable
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = vec![key];
+        }
+        Down::InvalidSetFile => double.put("sets/x.yaml", "name: ["),
+        Down::Removed => {
+            double.files().remove("sets/x.yaml");
+        }
     }
     rig.restart(&double);
     rig.passes(3).await;
+    let state = if want.is_some() { "degraded" } else { "empty" };
     assert_eq!(
         (rig.flags_of_x(), rig.status.readiness()),
-        (Some(1), Readiness::Ready("degraded"))
+        (want, Readiness::Ready(state))
     );
+    rig.stopped().await;
+}
+
+/// The same for the `flags` block, which has no flag set file: the last good content of each of its flag files.
+#[rstest]
+#[case::nothing_fails(&[], 3)]
+#[case::one_flag_file_cannot_be_read(&["setblock/g.yaml"], 3)]
+#[tokio::test]
+async fn a_restarted_block_lane_keeps_each_flag_file(
+    #[case] unreadable: &'static [&'static str],
+    #[case] want: usize,
+) {
+    let double = Double::new(SET, ONE);
+    let flag = |key: &str| {
+        format!("{key}:\n  variations: {{a: 1}}\n  defaultRule: {{name: d, variation: a}}\n")
+    };
+    double.put("setblock/f.yaml", ONE);
+    double.put("setblock/g.yaml", &flag("bee"));
+    let rig = Rig::start_from(&[Arc::clone(&double)], &[], None, Some(block_of_one_file()));
+    rig.status.bootstrapped();
+    rig.passes(1).await;
+    rig.end_the_lane(&double, 2).await;
+    double.put("setblock/f.yaml", &(flag("one") + &flag("wasp")));
+    double.put("setblock/g.yaml", &(flag("bee") + "# changed\n"));
+    *double
+        .unreadable
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = unreadable.to_vec();
+    rig.restart(&double);
+    rig.passes(3).await;
+    assert_eq!(rig.serves("default"), Some(want));
     rig.stopped().await;
 }
 
