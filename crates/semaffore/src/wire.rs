@@ -367,10 +367,8 @@ fn note<E: Into<WireError>>(faults: &mut Vec<WireError>, ruled: Result<(), E>) {
     faults.extend(ruled.err().map(Into::into));
 }
 
-/// Every rule of [`offline_rules`] that the file breaks, in the order the start meets them: the start refuses the
-/// first, a check tells all.
-pub(crate) async fn offline_faults(bootstrap: &Bootstrap) -> Vec<WireError> {
-    let mut faults = Vec::new();
+/// What the start would refuse of the usage exporters.
+fn exporter_faults(bootstrap: &Bootstrap, faults: &mut Vec<WireError>) {
     for target in exporter_targets(bootstrap) {
         let target = match target {
             Ok(target) => target,
@@ -381,17 +379,21 @@ pub(crate) async fn offline_faults(bootstrap: &Bootstrap) -> Vec<WireError> {
         };
         // the start stops at the buckets; the prefix is judged all the same, so that a check tells both
         let buckets = usage_retention(target.name, target.exporter).map(drop);
-        note(&mut faults, buckets);
+        note(faults, buckets);
         let prefix = usage_prefix(target.name, target.exporter).map(drop);
-        note(&mut faults, prefix);
+        note(faults, prefix);
         let options = GlideOptions::default();
         let store = ValkeyStore::faults(target.connection, target.valkey, &options);
         faults.extend(store.into_iter().map(WireError::from));
         note(
-            &mut faults,
+            faults,
             flush_settings(target.name, target.exporter).map(drop),
         );
     }
+}
+
+/// What the start would refuse of the connections.
+fn connection_faults(bootstrap: &Bootstrap, faults: &mut Vec<WireError>) {
     for (name, connection) in &bootstrap.connections {
         if connection.serves().is_some_and(|serves| !serves.flags)
             && bootstrap_reads_flags_from(bootstrap, name)
@@ -399,7 +401,7 @@ pub(crate) async fn offline_faults(bootstrap: &Bootstrap) -> Vec<WireError> {
             faults.push(WireError::SourceNotBuilt(name.clone()));
         }
         match connection {
-            Connection::File(file) => note(&mut faults, build_file(name, file).map(drop)),
+            Connection::File(file) => note(faults, build_file(name, file).map(drop)),
             Connection::S3(s3) => {
                 faults.extend(S3Source::faults(name, s3).into_iter().map(WireError::from));
             }
@@ -410,6 +412,14 @@ pub(crate) async fn offline_faults(bootstrap: &Bootstrap) -> Vec<WireError> {
             Connection::Unsupported => {}
         }
     }
+}
+
+/// Every rule of [`offline_rules`] that the file breaks, in the order the start meets them: the start refuses the
+/// first, a check tells all.
+pub(crate) async fn offline_faults(bootstrap: &Bootstrap) -> Vec<WireError> {
+    let mut faults = Vec::new();
+    exporter_faults(bootstrap, &mut faults);
+    connection_faults(bootstrap, &mut faults);
     let address = api_address(bootstrap)
         .map_err(|error| faults.push(error))
         .ok();
