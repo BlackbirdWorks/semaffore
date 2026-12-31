@@ -282,31 +282,10 @@ impl<'t> Reading<'t> {
                 }
                 Err(error) => error,
             };
-            let marked = error.at(at).marked();
-            let message = marked.error.to_string();
-            if !message.contains(LACKS) {
-                probe.refused = Some(marked);
+            probe.refused = self.supply_missing(error.at(at).marked(), &mut probe, &mut undo);
+            if probe.refused.is_some() {
                 break;
             }
-            let lacking = marked.node.unwrap_or(self.root);
-            let sentinel = self.tree.value_of(lacking, "sentinel");
-            for id in std::iter::once(lacking).chain(sentinel) {
-                if let Some(node) = self.tree.nodes.get(id) {
-                    undo.push((id, node.clone()));
-                }
-            }
-            let from = message.find(LACKS).unwrap_or_default();
-            let supplied = self
-                .tree
-                .supply(lacking, message.get(from..).unwrap_or_default());
-            // each retry is one more decode: the bound of the reading stops them, not how many faults are told
-            self.probes = self.probes.saturating_add(1);
-            if !supplied || probe.missing.len() >= MAX_SUPPLIED || self.spent() {
-                self.cut |= supplied;
-                probe.refused = Some(marked);
-                break;
-            }
-            probe.missing.push(marked);
         }
         if !keep {
             while let Some((id, node)) = undo.pop() {
@@ -314,6 +293,39 @@ impl<'t> Reading<'t> {
             }
         }
         probe
+    }
+
+    /// Write the field that `marked` says is missing, for one more decode.
+    /// Returns `marked` when it is what the decode refuses: not a missing field, or one that is not written.
+    fn supply_missing<T>(
+        &mut self,
+        marked: Marked,
+        probe: &mut Probe<T>,
+        undo: &mut Vec<(Id, Node)>,
+    ) -> Option<Marked> {
+        let message = marked.error.to_string();
+        if !message.contains(LACKS) {
+            return Some(marked);
+        }
+        let lacking = marked.node.unwrap_or(self.root);
+        let sentinel = self.tree.value_of(lacking, "sentinel");
+        for id in std::iter::once(lacking).chain(sentinel) {
+            if let Some(node) = self.tree.nodes.get(id) {
+                undo.push((id, node.clone()));
+            }
+        }
+        let from = message.find(LACKS).unwrap_or_default();
+        let supplied = self
+            .tree
+            .supply(lacking, message.get(from..).unwrap_or_default());
+        // each retry is one more decode: the bound of the reading stops them, not how many faults are told
+        self.probes = self.probes.saturating_add(1);
+        if !supplied || probe.missing.len() >= MAX_SUPPLIED || self.spent() {
+            self.cut |= supplied;
+            return Some(marked);
+        }
+        probe.missing.push(marked);
+        None
     }
 
     fn run<T: de::DeserializeOwned>(&mut self) -> Option<T> {
@@ -567,13 +579,33 @@ impl<'t> Reading<'t> {
         (path, at): (&str, At),
         depth: usize,
     ) {
-        let holds = |tree: &Tree, key: Id| matches!(tree.nodes.get(into), Some(Node::Map(pairs, _)) if pairs.iter().any(|(k, _)| *k == key));
         let kinds = at.kinds();
         // the places of a list below a cut path, or below a merge key, would be taken for those of the setting it
         // stands below
         let placed = !matches!(at, At::Cut) && !self.merged.contains(&into);
-        let items: Vec<Item> = self
-            .items(original, kinds)
+        let items = self.items_not_held(original, into, kinds);
+        let listed = placed && matches!(self.tree.nodes.get(into), Some(Node::Seq(..)));
+        let mut good = self.fill_alone::<T>(into, &items, (path, at, depth), listed);
+        let rest: Vec<(&Item, Id)> = good
+            .iter()
+            .filter(|(item, _)| !says_kind(item, kinds))
+            .copied()
+            .collect();
+        for (item, value) in &rest {
+            self.put(into, item, *value);
+        }
+        self.add_jointly::<T>(into, &rest, &mut good, (path, at));
+        if listed && good.len() < items.len() {
+            let mut kept: Vec<usize> = good.iter().map(|(item, _)| item.at).collect();
+            kept.sort_unstable();
+            self.places.insert(path.to_owned(), kept);
+        }
+    }
+
+    /// The entries of `original` whose key `into` does not hold.
+    fn items_not_held(&self, original: Id, into: Id, kinds: &[&str]) -> Vec<Item> {
+        let holds = |tree: &Tree, key: Id| matches!(tree.nodes.get(into), Some(Node::Map(pairs, _)) if pairs.iter().any(|(k, _)| *k == key));
+        self.items(original, kinds)
             .into_iter()
             .filter(|item| {
                 !item
@@ -581,17 +613,28 @@ impl<'t> Reading<'t> {
                     .as_ref()
                     .is_some_and(|(_, key)| holds(self.tree, *key))
             })
-            .collect();
-        let list = matches!(self.tree.nodes.get(into), Some(Node::Seq(..)));
+            .collect()
+    }
+
+    /// The entries that decode, each judged alone, with the value that fits `into`. A list whose places are told
+    /// (`listed`) names the place of the one at hand.
+    fn fill_alone<'i, T: de::DeserializeOwned>(
+        &mut self,
+        into: Id,
+        items: &'i [Item],
+        (path, at, depth): (&str, At, usize),
+        listed: bool,
+    ) -> Vec<(&'i Item, Id)> {
+        let kinds = at.kinds();
         let mut good: Vec<(&Item, Id)> = Vec::with_capacity(items.len());
-        for item in &items {
+        for item in items {
             if depth > MAX_DEPTH || self.spent() {
                 self.cut = true;
                 self.lost.push(path.to_owned());
                 break;
             }
             // the only element of the probe stands for the one of this place in the file
-            if list && placed {
+            if listed {
                 self.places.insert(path.to_owned(), vec![item.at]);
             }
             if let Some(value) = self.fill_one::<T>(into, item, (path, at), depth) {
@@ -602,23 +645,10 @@ impl<'t> Reading<'t> {
                 good.push((item, value));
             }
         }
-        if list && placed {
+        if listed {
             self.places.remove(path);
         }
-        let rest: Vec<(&Item, Id)> = good
-            .iter()
-            .filter(|(item, _)| !says_kind(item, kinds))
-            .copied()
-            .collect();
-        for (item, value) in &rest {
-            self.put(into, item, *value);
-        }
-        self.add_jointly::<T>(into, &rest, &mut good, (path, at));
-        if list && placed && good.len() < items.len() {
-            let mut kept: Vec<usize> = good.iter().map(|(item, _)| item.at).collect();
-            kept.sort_unstable();
-            self.places.insert(path.to_owned(), kept);
-        }
+        good
     }
 
     /// Entries that decode alone and not together are added to `into` one by one; the one that does not fit is told and
