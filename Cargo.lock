@@ -3541,6 +3541,7 @@ dependencies = [
  "proptest",
  "pulldown-cmark",
  "rcgen",
+ "regex",
  "reqwest",
  "rstest",
  "rustls",

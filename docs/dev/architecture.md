@@ -522,7 +522,7 @@ lines to 1 s.
   `segmentLookups` span or `semaphore.segment.*` attributes and adds nothing to the store and breaker counts. The answer
   is as semaphore's. A store that fails is therefore noticed only through the enabled flags that ask it. Decided by the
   maintainer on 2026-12-27.
-- `droppedLogLines`, `flagSources.sources` of `/info` (`source`, `passes`, `failures`, `lastPass`, `lastErrorAt`, `lastError` of each
+- `droppedLogLines`, `flagSources.sources` of `/info` (`source`, `passes`, `failures`, `lastErrorAt`, `lastError` of each
   configured place) and `flagSets[].file` (the flag set file, none for the set of the `flags` block) are additions of
   this relay.
 - The `ETag` of a bulk answer is `"in-<hex>"`, a SHA-256 over the inputs of the answer, and not the length and SHA-1 of

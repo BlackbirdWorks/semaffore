@@ -1,6 +1,7 @@
 //! What a flag set file had served last: nothing ever, or one record that a commit writes whole.
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use semaffore_config::ApiKey;
 
@@ -18,7 +19,7 @@ pub(super) struct Commit {
     /// The flag files that the state was built from.
     pub(super) files: BTreeSet<ObjectId>,
     /// The files the state was built from, as `/info` lists them.
-    pub(super) objects: Vec<ServedObject>,
+    pub(super) objects: Arc<[ServedObject]>,
 }
 
 /// The record of a commit. The state may be withheld afterwards; the rest stays.
@@ -27,7 +28,7 @@ pub(super) struct Record {
     state: Option<FlagSetState>,
     committed: Vec<ApiKey>,
     files: BTreeSet<ObjectId>,
-    objects: Vec<ServedObject>,
+    objects: Arc<[ServedObject]>,
 }
 
 fn within(wanted: &[ApiKey], held: &[ApiKey]) -> bool {
@@ -147,7 +148,7 @@ impl LastServed {
         }
     }
 
-    pub(super) fn objects(&self) -> Option<&Vec<ServedObject>> {
+    pub(super) fn objects(&self) -> Option<&Arc<[ServedObject]>> {
         self.record().map(|record| &record.objects)
     }
 }
