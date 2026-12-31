@@ -13,6 +13,19 @@ use crate::{connect::Login, connector};
 
 impl ValkeyStore {
     /// Does the server answer `PING`? Logs the state change (up or down), never anything of the data.
+    ///
+    /// The health check of an application that embeds the adapter: one command, whatever the connection is used for.
+    /// [`Self::probe`] is the start check, which also tries the commands that the declared segments need.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_valkey::ValkeyStore;
+    ///
+    /// async fn healthy(store: &ValkeyStore) -> bool {
+    ///     store.ping().await
+    /// }
+    /// ```
     pub async fn ping(&self) -> bool {
         let mut pipeline = pipe();
         pipeline.cmd("PING");
