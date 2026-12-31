@@ -5,8 +5,10 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use semaffore_config::{ApiKey, Entry};
 
+use crate::BoxFuture;
 use crate::SetRecord;
 use crate::SnapshotCache;
+use crate::SpanLink;
 use crate::cache::BOOTSTRAP_CONNECTION;
 
 /// One place that holds flag set files: a connection and a prefix.
@@ -132,5 +134,27 @@ impl LaneCount {
     #[must_use]
     pub fn started(&self) -> u64 {
         self.started.load(Ordering::SeqCst)
+    }
+}
+
+/// What a request that is behind asks of the relay: look at the flag sources now, and wait for it, but only so long
+/// (`configsync.Gate.CheckNow`). The HTTP adapter owns no gate: it holds this port.
+pub trait ConfigCheck: std::fmt::Debug + Send + Sync {
+    /// Ask for a check of the places of the named flag sets that starts after this call and wait for it, at most the
+    /// bound. `slot` is the stable identity of what is asked (the flag set name, and `""` for the merged public flag
+    /// set, whose members change): the checks of one slot keep the minimum interval between them whatever the names. True when a check that started after the call ended without a failure; false when the wait ended first
+    /// or the check failed. The caller answers with what the relay holds then, whatever this says (semaphore never
+    /// answers an error for it).
+    fn check_now(&self, slot: &str, flag_sets: &[String]) -> BoxFuture<'_, bool>;
+
+    /// [`ConfigCheck::check_now`] for a request whose span is `cause`: the check links to it (`Gate.cause`).
+    fn check_for(
+        &self,
+        slot: &str,
+        flag_sets: &[String],
+        cause: Option<SpanLink>,
+    ) -> BoxFuture<'_, bool> {
+        let _ = cause;
+        self.check_now(slot, flag_sets)
     }
 }

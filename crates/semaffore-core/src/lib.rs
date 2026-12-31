@@ -63,7 +63,7 @@ pub use poll::{
     Waiter, run_after_connections_refreshable, run_bounded, run_check, run_refreshable,
 };
 pub use ratelimit::{Elapsed, Limit, Limited, Monotonic};
-pub use refresh::{BoundedCheck, ConfigCheck, PlaceMap, Places, RefreshError, Refresher, WAIT};
+pub use refresh::{BoundedCheck, PlaceMap, Places, RefreshError, Refresher, WAIT};
 pub use report::{
     FileStates, IncompleteSource, InvalidFile, LoadReport, ObjectKind, PlaceReport, RequestLimit,
     SegmentCounts, ServedObject, SetReport, SourceReport, Tally, UnknownSummary, UnreadFiles,
@@ -86,10 +86,10 @@ pub use source::{
     SourceError, Version,
 };
 pub use state::{
-    CacheState, Collisions, DefaultSet, FlagEntry, FlagMap, FlagSetState, IgnoredReloads, KeyId,
-    LaneCount, LineDrops, LoaderStats, PUBLIC_NAME, Publications, Readiness, Registry,
-    RejectedReloads, ReloadedPlaces, START_CUT, SegmentsHandle, SetSource, Snapshot, StartCause,
-    StartPlaces, Status,
+    CacheState, Collisions, ConfigCheck, DefaultSet, FlagEntry, FlagMap, FlagSetState,
+    IgnoredReloads, KeyId, LaneCount, LineDrops, LoaderStats, PUBLIC_NAME, Publications, Readiness,
+    Registry, RejectedReloads, ReloadedPlaces, START_CUT, SegmentsHandle, SetSource, Snapshot,
+    StartCause, StartPlaces, Status,
 };
 pub use store::{
     Command, DialState, InitError, Members, MetaFault, MetaRead, PROBE_ID, ProbePlan, ProbeSegment,
