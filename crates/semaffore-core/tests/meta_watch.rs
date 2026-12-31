@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use semaffore_core::{
     BoxFuture, Command, ConnStates, FileId, Members, MetaRead, MetaWatch, Registry, Reply,
-    SegmentSetup, Segments, SegmentsHandle, Store, StoreError, Trace, run_meta_watch,
+    SegmentSetup, Segments, SegmentsHandle, Snapshot, Store, StoreError, Trace, run_meta_watch,
 };
 use semaffore_eval::Queries;
 use semaffore_rules::{SegmentLookup as _, SegmentState};
@@ -921,6 +921,48 @@ async fn an_unsupported_snapshot_that_never_loaded_does_not_hasten_the_refresh()
     );
     advance(&waiter, &passes, 1).await;
     assert_eq!(segments.stats().snapshot_loads, pulled.saturating_add(1));
+    let _ = stop.send(true);
+    task.await.unwrap();
+}
+
+const TWO_A: &str = "segments:\n  - {name: sc, connection: a, mode: snapshot}\n";
+
+/// The watcher keeps the bindings of the snapshot it last saw: a reload is followed from the next tick on.
+#[tokio::test]
+async fn a_reload_moves_the_watcher_to_the_new_bindings() {
+    let store = Arc::new(MemoryStore::new());
+    store.put_meta(&key_of("sa"), announced(1));
+    store.put_meta(&key_of("sc"), announced(7));
+    let shared: Arc<dyn Store> = Arc::<MemoryStore>::clone(&store);
+    let setup = setup(&[("a", shared)], ConnStates::default());
+    let (registry, _handles) = registry(&setup, &[ONE]);
+    let waiter = Arc::new(ManualWaiter::new());
+    let passes = Arc::new(Passes::default());
+    let (stop, stopped) = watch::channel(false);
+    let task = {
+        let (registry, waiter, hook) = (Arc::clone(&registry), Arc::clone(&waiter), passes.hook());
+        tokio::spawn(async move {
+            run_meta_watch(
+                MetaWatch {
+                    connection: "a".to_owned(),
+                    registry,
+                    on_pass: hook,
+                    tracer: None,
+                },
+                waiter.as_ref(),
+                |_| Duration::ZERO,
+                stopped,
+            )
+            .await;
+        })
+    };
+    settled(&waiter, 1).await;
+    advance(&waiter, &passes, 2).await;
+    let (reloaded, handles) = crate::registry(&setup, &[TWO_A]);
+    registry.store(Snapshot::clone(&reloaded.load()));
+    advance(&waiter, &passes, 2).await;
+    let seen = handles.first().unwrap().0.meta_of("sc").unwrap();
+    assert_eq!(seen.meta.version, Some(7));
     let _ = stop.send(true);
     task.await.unwrap();
 }

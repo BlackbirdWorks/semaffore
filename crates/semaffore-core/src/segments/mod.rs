@@ -65,8 +65,8 @@ pub(crate) use meta::PassShare;
 pub use meta::{ConnState, ConnStates, Due, LookupOutcome, LookupTimer, Plan};
 pub use probe::{PROBE_ID, ProbePlan, ProbeSegment, SnapshotProbe};
 pub use store::{
-    Command, DialState, InitError, MetaRead, Reply, SdkMeta, Store, StoreError, WatchRead,
-    WriterHints,
+    Command, DialState, InitError, MetaFault, MetaRead, Reply, SdkMeta, Store, StoreError,
+    WatchRead, WriterHints,
 };
 
 /// The key prefix of a segment that names no key.
@@ -526,6 +526,9 @@ struct SnapshotSet {
     seen_version: Mutex<Option<String>>,
     /// Counts the changes of `unsupported`, under the lock of `seen_version`: a pull that one overtook publishes nothing.
     format_changes: AtomicU64,
+    /// Counts the calls of [`SnapshotSet::clear`], under the lock of `seen_version`: as `format_changes`, for a set
+    /// that was forgotten while it was read or compared.
+    clears: AtomicU64,
     loaded: AtomicBool,
     /// The last refresh failed (`snap.failing`): the set answers STALE.
     failing: AtomicBool,
@@ -536,7 +539,7 @@ struct SnapshotSet {
     /// The last answer of the store was that it has no such set.
     missing: AtomicBool,
     /// The first load in flight: those that find the set not loaded share its result.
-    first: Mutex<Arc<tokio::sync::OnceCell<Result<(), StoreError>>>>,
+    first: Mutex<Arc<tokio::sync::OnceCell<Result<snapshots::PullEnd, StoreError>>>>,
     oversize: OversizeLog,
     /// As [`Kept::sharers`].
     sharers: Mutex<Vec<Weak<SnapshotSegment>>>,
@@ -548,6 +551,7 @@ impl SnapshotSet {
         let mut seen = lock(&self.seen_version);
         self.members.store(Arc::new(None));
         *seen = None;
+        self.clears.fetch_add(1, Ordering::AcqRel);
         for flag in [
             &self.loaded,
             &self.failing,
@@ -558,6 +562,8 @@ impl SnapshotSet {
             flag.store(false, Ordering::Release);
         }
         drop(seen);
+        // the load in flight publishes nothing: who takes the set from now on starts a read of its own
+        *lock(&self.first) = Arc::default();
     }
 
     /// As [`Kept::in_use`].
@@ -840,7 +846,7 @@ struct MetaTable {
     seen: HashMap<String, SdkMeta>,
     /// Segments whose read of the last pass failed: `seen` is the last good read.
     failed: HashSet<String>,
-    bad: HashSet<String>,
+    bad: HashMap<String, MetaFault>,
     /// The formats told as not read, to tell each change once.
     unsupported: HashMap<String, (Option<u64>, bool)>,
     /// The writer settings that differ, as told, to tell each change once.

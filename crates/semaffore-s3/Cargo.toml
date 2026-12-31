@@ -22,6 +22,8 @@ aws-sdk-s3 = { version = "1", default-features = false, features = ["behavior-ve
 semaffore-config = { path = "../semaffore-config" }
 semaffore-core = { path = "../semaffore-core" }
 thiserror.workspace = true
+jiff.workspace = true
+httpdate = "1"
 tokio = { workspace = true, features = ["fs", "time"] }
 
 [dev-dependencies]

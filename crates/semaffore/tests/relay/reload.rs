@@ -262,11 +262,15 @@ fn segments_rig(mem: &Arc<Mem>) -> Rig {
 }
 
 fn defines_beta(rig: &Rig) -> bool {
+    defines(rig, "beta")
+}
+
+fn defines(rig: &Rig, segment: &str) -> bool {
     rig.registry
         .load()
         .resolve(KEY)
         .and_then(|s| s.segments.clone())
-        .is_some_and(|h| h.0.defines("beta"))
+        .is_some_and(|h| h.0.defines(segment))
 }
 
 fn segments_bucket() -> Arc<Mem> {

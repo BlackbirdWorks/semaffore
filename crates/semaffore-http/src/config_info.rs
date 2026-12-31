@@ -55,9 +55,6 @@ pub struct ConfigInfo {
 struct FlagSources {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(value_type = Option<String>, format = DateTime)]
-    last_pass: Option<Timestamp>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schema(value_type = Option<String>, format = DateTime)]
     last_error_at: Option<Timestamp>,
     content_checksum: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -96,9 +93,6 @@ struct SourceInfo {
     source: String,
     passes: u64,
     failures: u64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schema(value_type = Option<String>, format = DateTime)]
-    last_pass: Option<Timestamp>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(value_type = Option<String>, format = DateTime)]
     last_error_at: Option<Timestamp>,
@@ -230,6 +224,9 @@ struct SnapshotVersionInfo {
     version_source: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     sdk: Option<SdkInfo>,
+    /// Why the metadata of the segment cannot be used; an addition of this relay.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    metadata_error: Option<String>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -391,6 +388,7 @@ fn snapshot_version(state: SnapshotState) -> SnapshotVersionInfo {
         name: state.name,
         version_source,
         sdk,
+        metadata_error: state.fault.map(|fault| fault.to_string()),
     }
 }
 
@@ -637,7 +635,6 @@ fn flag_sources(report: &LoadReport, status: &Status) -> FlagSources {
         });
     let applied = tally.passes > 0 || tally.failures > 0;
     FlagSources {
-        last_pass: tally.last_pass,
         last_error_at: trouble.as_ref().and(tally.last_failure),
         content_checksum: report.content_checksum.clone(),
         last_error: trouble.map(|trouble| format!("polling: pass failed: {trouble}")),
@@ -691,7 +688,6 @@ fn flag_sources(report: &LoadReport, status: &Status) -> FlagSources {
                 source: source.source.clone(),
                 passes: source.passes,
                 failures: source.failures,
-                last_pass: source.last_pass,
                 last_error_at: source.last_error_at,
                 last_error: source.last_error.clone(),
             })

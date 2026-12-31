@@ -52,7 +52,7 @@ const CASES: &[Case] = &[
     top("an admin key indented under auth", "auth: {'{M}': x}"),
     connection(
         "a password",
-        "v: {type: valkey, addresses: ['h:1'], password: '{M}'}",
+        "v: {type: valkey, addresses: ['h:1'], password: {M}}",
     ),
     connection(
         "a password as a map key",
@@ -84,11 +84,11 @@ const CASES: &[Case] = &[
     ),
     connection(
         "a password in the client block",
-        "v: {type: valkey, addresses: ['h:1'], client: {Password: '{M}'}}",
+        "v: {type: valkey, addresses: ['h:1'], client: {Password: {M}}}",
     ),
     connection(
         "a password nested in the client block",
-        "v: {type: valkey, addresses: ['h:1'], client: {Auth: {Password: '{M}'}}}",
+        "v: {type: valkey, addresses: ['h:1'], client: {Auth: {Password: {M}}}}",
     ),
     connection(
         "a password in an address",

@@ -280,7 +280,7 @@ These are not supported and are warned about:
   each.
 - `OTEL_METRICS_PRODUCERS`, with a value other than `none`.
 
-A variable or value that is not supported is named in one warning at the start: those above, another exporter kind (the
+When traces or metrics are on, a variable or value that is not supported is named in one warning at the start: those above, another exporter kind (the
 relay still sends OTLP over `http/protobuf`), an unknown sampler or propagator, a bad sampler ratio. Telemetry never stops
 the relay: when an exporter cannot be built (for example a CA file that cannot be read), one error line says so and the
 relay serves without it.
@@ -520,7 +520,7 @@ lines to 1 s.
   `segmentLookups` span or `semaphore.segment.*` attributes and adds nothing to the store and breaker counts. The answer
   is as semaphore's. A store that fails is therefore noticed only through the enabled flags that ask it. Decided by the
   maintainer on 2026-12-27.
-- `droppedLogLines`, `flagSources.sources` of `/info` (`source`, `passes`, `failures`, `lastPass`, `lastErrorAt`, `lastError` of each
+- `droppedLogLines`, `flagSources.sources` of `/info` (`source`, `passes`, `failures`, `lastErrorAt`, `lastError` of each
   configured place) and `flagSets[].file` (the flag set file, none for the set of the `flags` block) are additions of
   this relay.
 - The `ETag` of a bulk answer is `"in-<hex>"`, a SHA-256 over the inputs of the answer, and not the length and SHA-1 of

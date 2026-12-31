@@ -842,9 +842,13 @@ impl Marked {
 #[case::an_event_that_is_a_text_and_no_object(
     Marked::EventThatIsNoObject,
     StatusCode::BAD_REQUEST,
-    ""
+    "route=\"/v1/data/collector\" status=400"
 )]
-#[case::an_event_that_is_no_json(Marked::EventThatIsNoJson, StatusCode::BAD_REQUEST, "")]
+#[case::an_event_that_is_no_json(
+    Marked::EventThatIsNoJson,
+    StatusCode::BAD_REQUEST,
+    "route=\"/v1/data/collector\" status=400"
+)]
 #[tokio::test]
 async fn nothing_of_the_body_is_told(
     #[case] marked: Marked,

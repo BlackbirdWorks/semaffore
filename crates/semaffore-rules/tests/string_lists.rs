@@ -80,8 +80,6 @@ fn a_list_built_unsorted(#[case] value: &str, #[case] want: Match) {
 
 #[test]
 fn an_empty_list_is_refused() {
-    assert!(matches!(
-        Query::parse("id in []"),
-        Err(ParseError::Syntax { .. })
-    ));
+    let got = Query::parse("id in []");
+    assert!(matches!(got, Err(ParseError::Syntax { .. })), "{got:?}");
 }

@@ -43,6 +43,7 @@
 //!         incomplete: vec![IncompleteSource {
 //!             source: "other/flagsets/".to_owned(),
 //!             code: "unavailable",
+//!             detail: "source failed: connect".to_owned(),
 //!         }],
 //!         ..PlaceReport::default()
 //!     },
@@ -235,6 +236,8 @@ pub struct IncompleteSource {
     pub source: String,
     /// The closed code of the failure.
     pub code: &'static str,
+    /// The words of the failure: never a key, an id or a host.
+    pub detail: String,
 }
 
 /// Why none of the flag set files of a place could be read.
