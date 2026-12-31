@@ -106,6 +106,28 @@ pub struct GlideOptions {
     pub dial_when_used: bool,
 }
 
+/// The settings the standalone and the cluster client share. Their builders have the same methods and no common trait.
+macro_rules! client_settings {
+    ($builder:expr, $options:expr, $lazy:expr, $credentials:expr) => {{
+        let mut cfg = $builder
+            .read_from($options.read_from.clone())
+            .request_timeout($options.io_timeout)
+            .connection_timeout($options.connect_timeout)
+            .reconnect_strategy(RECONNECT_STRATEGY)
+            .lazy_connect($lazy);
+        if let Some(pems) = &$options.tls {
+            cfg = cfg.tls(TlsConfig::SecureTls);
+            for pem in pems {
+                cfg = cfg.tls_ca_cert(pem.clone());
+            }
+        }
+        if let Some(creds) = $credentials {
+            cfg = cfg.credentials(creds);
+        }
+        cfg
+    }};
+}
+
 impl GlideOptions {
     /// The waiter of the connection's retries: the one given, else a timer.
     fn waiter(&self) -> Arc<dyn Waiter> {
@@ -261,24 +283,11 @@ impl Link {
         let Some(((host, port), rest)) = self.addresses.split_first() else {
             return Err(GlideError::Configuration("no address".to_owned()));
         };
-        let mut cfg = GlideClusterClientConfiguration::with_address(host.clone(), *port)
-            .read_from(self.read_from.clone())
-            .request_timeout(self.io_timeout)
-            .connection_timeout(self.connect_timeout)
-            .reconnect_strategy(RECONNECT_STRATEGY)
-            .lazy_connect(lazy);
+        let cfg = GlideClusterClientConfiguration::with_address(host.clone(), *port);
+        let mut cfg = client_settings!(cfg, self, lazy, credentials);
         for (host, port) in rest {
             cfg.addresses
                 .push(glide::NodeAddress::new(host.clone(), *port));
-        }
-        if let Some(pems) = &self.tls {
-            cfg = cfg.tls(TlsConfig::SecureTls);
-            for pem in pems {
-                cfg = cfg.tls_ca_cert(pem.clone());
-            }
-        }
-        if let Some(creds) = credentials {
-            cfg = cfg.credentials(creds);
         }
         Ok(cfg)
     }
@@ -311,24 +320,10 @@ impl Link {
         let Some(((host, port), _)) = self.addresses.split_first() else {
             return Err(GlideError::Configuration("no address".to_owned()));
         };
-        let mut cfg = GlideClientConfiguration::with_address(host.clone(), *port)
-            .read_from(self.read_from.clone())
-            .request_timeout(self.io_timeout)
-            .connection_timeout(self.connect_timeout)
-            .reconnect_strategy(RECONNECT_STRATEGY)
-            .lazy_connect(lazy)
-            .database_id(self.db);
+        let cfg = GlideClientConfiguration::with_address(host.clone(), *port);
+        let mut cfg = client_settings!(cfg, self, lazy, credentials).database_id(self.db);
         if self.read_only_endpoint {
             cfg = cfg.node_discovery_mode(glide::NodeDiscoveryMode::Static);
-        }
-        if let Some(pems) = &self.tls {
-            cfg = cfg.tls(TlsConfig::SecureTls);
-            for pem in pems {
-                cfg = cfg.tls_ca_cert(pem.clone());
-            }
-        }
-        if let Some(creds) = credentials {
-            cfg = cfg.credentials(creds);
         }
         Ok(cfg)
     }
