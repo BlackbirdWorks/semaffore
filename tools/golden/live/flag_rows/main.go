@@ -179,15 +179,13 @@ func (s sets) results(ctx context.Context, ops string, count int) ([]result, err
 }
 
 func serve(ctx context.Context, binary, work string, texts []string) (out []result, err error) {
-	api, apiErr := relay.FreePort(ctx)
-	ops, opsErr := relay.FreePort(ctx)
-
-	run := sets{client: relay.Client(time.Minute), base: "http://127.0.0.1:" + strconv.Itoa(api), run: rand.Text()}
-
-	err = errors.Join(apiErr, opsErr)
+	ports, err := relay.FreePorts(ctx, 2)
 	if err != nil {
 		return nil, err
 	}
+
+	api, ops := ports[0], ports[1]
+	run := sets{client: relay.Client(time.Minute), base: "http://127.0.0.1:" + strconv.Itoa(api), run: rand.Text()}
 
 	err = write(work, texts, run, api, ops)
 	if err != nil {

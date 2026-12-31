@@ -39,7 +39,7 @@ No ops listener is started unless you configure one in `server.listeners` or set
 
 | Method & Path | Purpose |
 | --- | --- |
-| `GET /info` | JSON diagnostics: `modes` (which opt-in routes are enabled), `cacheRefresh`, `flagsets`, `config` (`flagSources`, `flagSets`, `segmentStores`, `segmentBindings`, `droppedLogLines`), `openTelemetry`, `listeners`, `streams`, `connections`, `rules`, and `publications`. |
+| `GET /info` | JSON diagnostics: `modes` (which opt-in routes are enabled), `cacheRefresh`, `flagsets`, `config` (`flagSources`, `flagSets`, `segmentStores`, `segmentBindings`, `droppedLogLines`), `openTelemetry`, `listeners`, `streams`, `connections`, `rules`, `publications`, and `flagsetDigests`. |
 | `GET /health` | Basic liveness check. |
 | `GET /livez` | Liveness probe. |
 | `GET /readyz` | Readiness probe (`200` when serving or degraded, `503` while starting). |

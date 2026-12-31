@@ -91,10 +91,12 @@ in `jsonlogic_differential.rs`; their cases are not compared.
 
 ## CI
 
-A pull request runs every target for 10 seconds. The workflow `fuzz-weekly.yaml` runs each for its weekly time (or the
-time given when it is started by hand), then minimises what it kept (`-merge=1`, at most 8 MiB for each target) and
-saves it in the workflow cache. The next weekly run and the pull request runs start from that cache. GitHub drops a cache
-that was not used for 7 days; the next run then starts from the seeds.
+A pull request builds every target, then runs each for 10 seconds, one target on each core of the runner. libFuzzer
+first replays the whole corpus of a target, also when that takes longer than the 10 seconds. The workflow
+`fuzz-weekly.yaml` runs each for its weekly time (or the time given when it is started by hand), then minimises what it
+kept (`-merge=1`, at most 8 MiB for each target) and saves it in the workflow cache. The next weekly run and the pull
+request runs start from that cache. GitHub drops a cache that was not used for 7 days; the next run then starts from the
+seeds.
 
 The weekly run of `jsonlogic_differential` then compares what it kept with the answers of the Go library.
 

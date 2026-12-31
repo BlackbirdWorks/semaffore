@@ -7,16 +7,64 @@ use std::path::{Path, PathBuf};
 use aws_lc_rs::digest::{Context, SHA256};
 use rstest::rstest;
 
-/// Everything that decides which answer a context gets, and its bytes.
-const DECIDING: [&str; 7] = [
-    "../semaffore-config/src",
-    "../semaffore-eval/src",
-    "../semaffore-rules/src",
-    "../semaffore-core/src",
-    "src/ofrep.rs",
-    "src/sse.rs",
-    "src/tag.rs",
+/// The crates of the workspace that decide no byte of a bulk answer. What is not named here or below counts as
+/// deciding, so a new crate or source file fails this test until the build script hashes it or it is named here.
+const OTHER_CRATES: [&str; 10] = [
+    "semaffore",
+    "semaffore-breaker",
+    "semaffore-file",
+    "semaffore-http",
+    "semaffore-otel",
+    "semaffore-s3",
+    "semaffore-stream",
+    "semaffore-testhelpers",
+    "semaffore-valkey",
+    "semaffore-yaml",
 ];
+
+/// The sources of this crate that decide no byte of a bulk answer.
+const OTHER_SOURCES: [&str; 24] = [
+    "src/access.rs",
+    "src/auth.rs",
+    "src/cleanpath.rs",
+    "src/collect.rs",
+    "src/config_info.rs",
+    "src/configsync.rs",
+    "src/docs.rs",
+    "src/etag.rs",
+    "src/flag_routes.rs",
+    "src/lib.rs",
+    "src/listen.rs",
+    "src/listen/body.rs",
+    "src/listen/guarded.rs",
+    "src/listen/handshake.rs",
+    "src/listen/limits.rs",
+    "src/otel_info.rs",
+    "src/request.rs",
+    "src/server.rs",
+    "src/server/cors.rs",
+    "src/spanattr.rs",
+    "src/streams.rs",
+    "src/tls.rs",
+    "src/traced.rs",
+    "src/ws.rs",
+];
+
+/// Every source that decides which answer a context gets, and its bytes, each with its name from this crate.
+fn deciding() -> std::io::Result<Vec<(String, PathBuf)>> {
+    let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(here.join(".."))? {
+        let name = entry?.file_name().to_string_lossy().into_owned();
+        if !OTHER_CRATES.contains(&name.as_str()) {
+            let source = format!("../{name}/src");
+            files(&here.join(&source), source, &mut found)?;
+        }
+    }
+    files(&here.join("src"), "src".to_owned(), &mut found)?;
+    found.retain(|(name, _)| !OTHER_SOURCES.contains(&name.as_str()));
+    Ok(found)
+}
 
 fn files(path: &Path, name: String, found: &mut Vec<(String, PathBuf)>) -> std::io::Result<()> {
     if path.is_dir() {
@@ -33,11 +81,7 @@ fn files(path: &Path, name: String, found: &mut Vec<(String, PathBuf)>) -> std::
 
 #[rstest]
 fn the_marker_covers_every_source_that_decides_an_answer() -> std::io::Result<()> {
-    let mut found = Vec::new();
-    for source in DECIDING {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(source);
-        files(&path, source.to_owned(), &mut found)?;
-    }
+    let mut found = deciding()?;
     found.sort_unstable();
     let mut hash = Context::new(&SHA256);
     for (name, path) in found {

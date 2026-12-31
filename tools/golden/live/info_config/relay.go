@@ -28,21 +28,6 @@ type running struct {
 	ops     string
 }
 
-func freePorts(ctx context.Context, count int) ([]int, error) {
-	out := make([]int, count)
-
-	for i := range out {
-		port, err := relay.FreePort(ctx)
-		if err != nil {
-			return nil, err
-		}
-
-		out[i] = port
-	}
-
-	return out, nil
-}
-
 func write(root, name, text string) error {
 	path := filepath.Join(root, name)
 
