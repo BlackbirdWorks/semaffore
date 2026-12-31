@@ -69,13 +69,14 @@ const JUST_OVER: &str = include_str!("fixtures/complexity/just_over.txt");
 const AT_THE_LIMIT: &str = include_str!("fixtures/complexity/at_the_limit.txt");
 
 #[rstest]
-#[case::nothing_over_the_limit(&[("crates/one/src/lib.rs", AT_THE_LIMIT)], &[])]
+#[case::nothing_over_the_limit(&[("crates/one/src/lib.rs", AT_THE_LIMIT)], 1, &[])]
 #[case::highest_first_over_crates_folders_and_methods(
     &[
         ("crates/one/src/lib.rs", DEEP),
         ("crates/one/src/inner/more.rs", DEEPER),
         ("crates/two/src/lib.rs", JUST_OVER),
     ],
+    3,
     &[
         " 22  crates/one/src/inner/more.rs  Held::deeper",
         " 21  crates/one/src/lib.rs  deep",
@@ -88,13 +89,32 @@ const AT_THE_LIMIT: &str = include_str!("fixtures/complexity/at_the_limit.txt");
         ("bench/criterion/benches/one.rs", JUST_OVER),
         ("fuzz/fuzz_targets/one.rs", JUST_OVER),
     ],
+    3,
     &[
         " 16  bench/criterion/benches/one.rs  just_over",
         " 16  crates/one/tests/rows.rs  just_over",
         " 16  fuzz/fuzz_targets/one.rs  just_over",
     ]
 )]
-fn over_the_limit_lists(#[case] sources: &[(&str, &str)], #[case] want: &[&str]) {
+#[case::not_a_hidden_folder(
+    &[("src/lib.rs", AT_THE_LIMIT), (".hidden/src/lib.rs", JUST_OVER)],
+    1,
+    &[]
+)]
+#[case::not_a_build_folder_of_cargo(
+    &[
+        ("src/lib.rs", AT_THE_LIMIT),
+        ("target/CACHEDIR.TAG", ""),
+        ("target/debug/out.rs", JUST_OVER),
+    ],
+    1,
+    &[]
+)]
+fn over_the_limit_lists(
+    #[case] sources: &[(&str, &str)],
+    #[case] files: usize,
+    #[case] want: &[&str],
+) {
     // laid out here: a `.rs` file of the repository that no crate builds is an unused file to cargo-shear
     let root = tempfile::tempdir().unwrap();
     for (path, source) in sources {
@@ -106,7 +126,7 @@ fn over_the_limit_lists(#[case] sources: &[(&str, &str)], #[case] want: &[&str])
     let got = over_the_limit(root.path()).unwrap();
 
     let want: Vec<String> = want.iter().map(|line| (*line).to_owned()).collect();
-    assert_eq!(got, (sources.len(), want));
+    assert_eq!(got, (files, want));
 }
 
 /// `just_over` as the body of a closure that a fuzz target macro holds.
