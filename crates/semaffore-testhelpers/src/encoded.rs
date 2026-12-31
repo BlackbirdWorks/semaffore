@@ -16,7 +16,10 @@ const DECODED: usize = 57;
 /// The text of an encoded corpus, `None` when it is not base64 of UTF-8.
 ///
 /// ```
-/// assert_eq!(semaffore_testhelpers::decoded_corpus("YQpi\nCg==\n").as_deref(), Some("a\nb\n"));
+/// use base64::Engine as _;
+///
+/// let corpus = base64::engine::general_purpose::STANDARD.encode("a\nb\n");
+/// assert_eq!(semaffore_testhelpers::decoded_corpus(&corpus).as_deref(), Some("a\nb\n"));
 /// ```
 #[must_use]
 pub fn decoded_corpus(encoded: &str) -> Option<String> {

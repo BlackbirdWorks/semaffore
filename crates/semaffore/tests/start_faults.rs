@@ -7,8 +7,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
 use rstest::rstest;
 use semaffore::app::{RunError, start_watchdog};
 use semaffore_config::Entry;
@@ -18,6 +16,7 @@ use semaffore_core::{
     SegmentSetup, SetRecord, SetSource, SnapshotCache, Source, SourceError, Spread, Status,
     TimerWaiter, Version, Waiter, run_lanes,
 };
+use semaffore_testhelpers::word_of;
 use semaffore_testhelpers::{ManualTicker, capture_logs};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
@@ -25,8 +24,8 @@ use tokio::time::Instant;
 
 const START: Duration = Duration::from_secs(60);
 
-/// The start of every API key, in base64.
-const KEY_PREFIX: &str = "a2V5LW9mLXNldC0=";
+/// The words that start every API key.
+const KEY_PREFIX: &str = "caller of set ";
 
 #[derive(Default)]
 struct Store {
@@ -70,11 +69,7 @@ fn info(key: &str, text: &str) -> ObjectInfo {
 impl Store {
     /// `count` flag sets `s000`…, each with a flag file of its own that holds one flag.
     fn with_sets(count: usize) -> Arc<Self> {
-        let prefix = STANDARD
-            .decode(KEY_PREFIX)
-            .ok()
-            .and_then(|bytes| String::from_utf8(bytes).ok())
-            .unwrap_or_default();
+        let prefix = word_of(KEY_PREFIX);
         let files = (0..count).flat_map(|at| {
             [
                 (

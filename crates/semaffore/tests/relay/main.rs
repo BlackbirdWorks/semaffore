@@ -47,12 +47,11 @@ mod usage;
 #[cfg(test)]
 mod version;
 
+use semaffore_testhelpers::word_of;
 use std::cell::RefCell;
 use std::io::Write;
 use std::sync::{Arc, Mutex, Once};
 
-use base64::Engine;
-use base64::engine::general_purpose::STANDARD;
 use common_serve::serve;
 use from_bootstrap::from_bootstrap;
 use semaffore_core::{Loader, Registry, Status};
@@ -67,17 +66,11 @@ use tracing_subscriber::fmt::MakeWriter;
 #[cfg(test)]
 const FLAGS_A: &str = include_str!("../fixtures/flags-a.yaml");
 #[cfg(test)]
-const TENANT: &str = "dGVuYW50LWtleQ==";
+const TENANT: &str = "tenant caller";
 #[cfg(test)]
-const UNKNOWN: &str = "dW5rbm93bi1rZXk=";
+const UNKNOWN: &str = "unknown caller";
 #[cfg(test)]
-const ADMIN: &str = "YWRtaW4ta2V5";
-
-#[cfg(test)]
-/// A secret-looking value is kept base64 encoded and decoded where it is used.
-fn decode(text: &str) -> String {
-    String::from_utf8(STANDARD.decode(text).unwrap()).unwrap()
-}
+const ADMIN: &str = "admin caller";
 
 #[cfg(test)]
 /// The clock of the fixtures of semaphore: 2025-06-15T12:00:00Z.
@@ -191,11 +184,11 @@ impl Prepared {
 }
 
 #[cfg(test)]
-/// The flag set file of the tenant: one flag file, one API key (decoded from base64 here).
+/// The flag set file of the tenant: one flag file, one API key (built here).
 fn tenant_set() -> String {
     format!(
         "name: tenant\napiKeys: [{}]\nflags:\n  - key: flags-a.yaml\n",
-        decode(TENANT)
+        word_of(TENANT)
     )
 }
 

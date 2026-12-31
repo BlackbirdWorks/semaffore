@@ -6,11 +6,12 @@
 use semaffore_testhelpers::joined;
 use std::process::Command;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use rstest::rstest;
 use semaffore_testhelpers::within_test_timeout;
 
-// Secret-looking names are kept encoded.
-const BASE64: &str = "kQ7+/ zPx2Ld9 Vw/Rm4Yc==";
+// Sample names are built at run time from plain words.
 const PLAIN_AT_HOST: &str = "app: hunter2 zone @qzkvx-cache";
 /// A plain typo is no more told than a secret.
 const TYPO: &str = "Timeuotqx";
@@ -18,8 +19,9 @@ const TYPO: &str = "Timeuotqx";
 const FILES: &str = "connections:\n  files: {type: file, path: .}\n";
 const SOURCES: &str = "flagSets:\n  sources:\n    - {connection: files, prefix: sets/}\n";
 
-fn decoded(encoded: &str) -> String {
-    joined(encoded)
+/// A name with the marks of base64: `+`, `/` and padding.
+fn marked() -> String {
+    STANDARD.encode(">>>???~")
 }
 
 /// The bootstrap file with `name` as the unknown key of a place, and the key's place in its mapping.
@@ -97,19 +99,18 @@ fn assert_told(output: &str, name: &str, file: &str, line: usize) {
 }
 
 #[rstest]
-#[case::a_secret_in_the_flags_block(in_flags_block, BASE64, 7)]
-#[case::a_typo_in_the_flags_block(in_flags_block, TYPO, 7)]
-#[case::a_secret_in_the_client_block(in_client_block, BASE64, 9)]
-#[case::a_typo_in_the_client_block(in_client_block, TYPO, 9)]
-#[case::a_secret_as_a_connection_name(as_connection_name, PLAIN_AT_HOST, 4)]
-#[case::an_exporter_with_no_adapter(as_unserved_exporter, PLAIN_AT_HOST, 5)]
-#[case::a_connection_that_does_not_read(as_unread_connection, PLAIN_AT_HOST, 4)]
+#[case::a_secret_in_the_flags_block(in_flags_block, marked(), 7)]
+#[case::a_typo_in_the_flags_block(in_flags_block, joined(TYPO), 7)]
+#[case::a_secret_in_the_client_block(in_client_block, marked(), 9)]
+#[case::a_typo_in_the_client_block(in_client_block, joined(TYPO), 9)]
+#[case::a_secret_as_a_connection_name(as_connection_name, joined(PLAIN_AT_HOST), 4)]
+#[case::an_exporter_with_no_adapter(as_unserved_exporter, joined(PLAIN_AT_HOST), 5)]
+#[case::a_connection_that_does_not_read(as_unread_connection, joined(PLAIN_AT_HOST), 4)]
 fn a_name_of_the_bootstrap_file_is_told_by_its_line(
     #[case] file: fn(&str) -> String,
-    #[case] encoded: &str,
+    #[case] name: String,
     #[case] line: usize,
 ) {
-    let name = decoded(encoded);
     let [check, start] = told(&file(&name), None);
     for output in [check, start] {
         assert_told(&output, &name, "bootstrap.yaml", line);
@@ -160,9 +161,8 @@ fn a_key_of_a_read_file_is_told_by_its_line(
     #[case] file: &str,
     #[case] text: &str,
     #[case] line: usize,
-    #[values(BASE64, TYPO)] encoded: &str,
+    #[values(marked(), joined(TYPO))] name: String,
 ) {
-    let name = decoded(encoded);
     let text = text.replace("NAME", &name);
     let yaml = format!("version: 2\n{FILES}{SOURCES}");
     let mut files = vec![
@@ -212,9 +212,8 @@ fn claimed(name: &str, option: &[String]) -> String {
 #[case::of_the_folder_of_the_connection(&["--connection-folder", "NAME=FOLDER"])]
 fn a_refused_connection_that_wins_and_loses_a_claim_is_told_by_its_line(
     #[case] option: &[&str],
-    #[values(BASE64, PLAIN_AT_HOST)] encoded: &str,
+    #[values(marked(), joined(PLAIN_AT_HOST))] name: String,
 ) {
-    let name = decoded(encoded);
     let option: Vec<String> = option
         .iter()
         .map(|one| one.replace("NAME", &name))
@@ -233,7 +232,7 @@ fn a_refused_connection_that_wins_and_loses_a_claim_is_told_by_its_line(
 #[case::an_underscore("flag_store")]
 #[case::a_password_at_a_host(PLAIN_AT_HOST)]
 fn a_set_file_entry_of_a_refused_connection_is_followed(#[case] encoded: &str) {
-    let name = decoded(encoded);
+    let name = joined(encoded);
     let dir = tempfile::tempdir().expect("a folder");
     let yaml = format!("version: 2\n{FILES}  \"{name}\": {{type: file, path: .}}\n{SOURCES}");
     let set = format!(
@@ -276,7 +275,7 @@ fn a_folder_argument_that_does_not_fit_is_named_by_its_ordinal(
     #[case] option: &[&str],
     #[case] want: &str,
 ) {
-    let name = decoded(PLAIN_AT_HOST);
+    let name = joined(PLAIN_AT_HOST);
     let option: Vec<String> = option
         .iter()
         .map(|one| one.replace("NAME", &name))
@@ -432,7 +431,7 @@ async fn a_refused_value_is_told_by_its_own_line(
     #[case] set: &str,
     #[case] want: &[&str],
 ) {
-    let name = decoded(BASE64);
+    let name = marked();
     let dir = tempfile::tempdir().expect("a folder");
     let yaml = yaml.replace("NAME", &name);
     std::fs::write(dir.path().join("bootstrap.yaml"), yaml).expect("written");
@@ -455,7 +454,7 @@ const FILES_AND_SOURCES: &str = "version: 2\nconnections:\n  files: {type: file,
 #[case::the_second_file("sets/b.yaml")]
 #[tokio::test]
 async fn a_finding_of_a_refused_set_name_names_its_own_file(#[case] file: &str) {
-    let name = decoded(BASE64);
+    let name = marked();
     let dir = tempfile::tempdir().expect("a folder");
     std::fs::write(dir.path().join("bootstrap.yaml"), FILES_AND_SOURCES).expect("written");
     std::fs::create_dir(dir.path().join("sets")).expect("created");

@@ -15,8 +15,8 @@ use semaffore_core::{Registry, Snapshot, Status};
 use semaffore_eval::Queries;
 
 #[cfg(test)]
-fn key(encoded: &str) -> ApiKey {
-    ApiKey::from(word_of(encoded))
+fn key(words: &str) -> ApiKey {
+    ApiKey::from(word_of(words))
 }
 
 #[cfg(test)]

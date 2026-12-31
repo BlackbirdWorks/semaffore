@@ -240,11 +240,6 @@ fn the_endpoint_is_host_and_port_only_for_every_source(
     assert_eq!((traces.endpoint(), traces.source()), want);
 }
 
-/// A value written in pieces.
-fn decode(encoded: &str) -> String {
-    joined(encoded)
-}
-
 // endpoints with a `?`, a `#`, or an `@` and a slash inside the user info, each written in pieces.
 const QUESTION_MARK: &str = "http:// user : 12? @TOKEN@ @collector:4318";
 const NUMBER_SIGN: &str = "http:// user : 12# @TOKEN@ @collector:4318";
@@ -256,9 +251,9 @@ const AT_AND_SLASH: &str = "http:// user : p@ @TOKEN@ /x@collector:4318";
 #[rstest]
 #[case::a_slash_in_the_password("http://user:12/@TOKEN@@collector:4318".to_owned(), "invalid")]
 #[case::a_user_name_with_a_slash("http://@TOKEN@/x@collector:4318".to_owned(), "invalid")]
-#[case::a_question_mark_in_the_password(decode(QUESTION_MARK), "invalid")]
-#[case::a_number_sign_in_the_password(decode(NUMBER_SIGN), "invalid")]
-#[case::an_at_sign_and_a_slash_in_the_password(decode(AT_AND_SLASH), "invalid")]
+#[case::a_question_mark_in_the_password(joined(QUESTION_MARK), "invalid")]
+#[case::a_number_sign_in_the_password(joined(NUMBER_SIGN), "invalid")]
+#[case::an_at_sign_and_a_slash_in_the_password(joined(AT_AND_SLASH), "invalid")]
 #[case::an_at_sign_in_the_password("http://user:@TOKEN@@@TOKEN@@collector:4318".to_owned(), "collector:4318")]
 #[case::an_endpoint_that_does_not_parse("http://collector:@TOKEN@".to_owned(), "invalid")]
 #[case::the_case_of_the_host_and_a_default_port_stay("http://Collector:80/x".to_owned(), "Collector:80")]

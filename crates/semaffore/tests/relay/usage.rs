@@ -2,6 +2,7 @@
 //! semaphore `handler/ofrep/evaluate.go` (`countUsage` on a single answer, `noteBulk` on a bulk answer,
 //! `noteNotModified` on a 304) and of `usage/ledger.go` (`Set.Count`: a flag the set does not hold is not usage).
 
+use semaffore_testhelpers::word_of;
 use std::sync::Arc;
 
 use semaffore_core::{FlushSettings, Flusher, UsageLedger};
@@ -10,7 +11,7 @@ use semaffore_testhelpers::{ManualWaiter, MemoryUsageSink};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
-use super::{Rig, TENANT, decode, standard_files};
+use super::{Rig, TENANT, standard_files};
 
 async fn rig_with(ledger: &Arc<UsageLedger>) -> Rig {
     let mut prepared = Box::pin(Rig::prepare(&standard_files(), "")).await;
@@ -32,7 +33,7 @@ async fn post(
     let mut request = rig
         .client
         .post(rig.url(path))
-        .header("X-API-Key", decode(TENANT))
+        .header("X-API-Key", word_of(TENANT))
         .header("Content-Type", "application/json")
         .body(body.to_owned());
     if let Some(tag) = none_match {
@@ -232,7 +233,7 @@ async fn a_count_made_across_a_reload_is_not_lost() {
     let mut socket = TcpStream::connect(&address).await.unwrap();
     let head = format!(
         "POST /ofrep/v1/evaluate/flags HTTP/1.1\r\nHost: {address}\r\nX-API-Key: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nExpect: 100-continue\r\nConnection: close\r\n\r\n",
-        decode(TENANT),
+        word_of(TENANT),
         CONTEXT.len()
     );
     socket.write_all(head.as_bytes()).await.unwrap();
@@ -266,7 +267,7 @@ async fn answered(
     let mut request = rig
         .client
         .post(rig.url(path))
-        .header("X-API-Key", decode(TENANT))
+        .header("X-API-Key", word_of(TENANT))
         .header("Content-Type", "application/json")
         .body(CONTEXT);
     if let Some(tag) = none_match {

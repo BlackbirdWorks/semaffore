@@ -60,10 +60,6 @@ mod rows {
     const BODY_INVALID: &str = r#"{"message":"invalid value in request header"}
 "#;
 
-    fn decoded(key: &str) -> String {
-        word_of(key)
-    }
-
     struct Relay {
         app: MainService<Router>,
         state: AppState,
@@ -102,7 +98,7 @@ mod rows {
             .collect();
         let set = semaffore_testhelpers::flag_set(
             "keyed".to_owned(),
-            vec![ApiKey::from(decoded(KEY))],
+            vec![ApiKey::from(word_of(KEY))],
             (flags, queries),
             "v".to_owned(),
             Arc::default(),
@@ -161,7 +157,7 @@ mod rows {
     /// What a client sends as its credential: nothing, or a header with the wrong key, after `Bearer ` or alone.
     fn credential(header: Option<(&'static str, &str)>) -> Vec<(&'static str, Vec<u8>)> {
         header
-            .map(|(name, scheme)| (name, format!("{scheme}{}", decoded(WRONG)).into_bytes()))
+            .map(|(name, scheme)| (name, format!("{scheme}{}", word_of(WRONG)).into_bytes()))
             .into_iter()
             .collect()
     }
@@ -210,7 +206,7 @@ mod rows {
         let request = Request::builder()
             .method(method)
             .uri(path)
-            .header("x-api-key", decoded(WRONG))
+            .header("x-api-key", word_of(WRONG))
             .body(Body::empty())
             .expect("request");
         let (status, _) = answer(&relay().app, request).await;
@@ -230,7 +226,7 @@ mod rows {
             std::task::Poll::Ready(None::<Result<Bytes, std::io::Error>>)
         }));
         let request = Request::post(path)
-            .header("x-api-key", decoded(WRONG))
+            .header("x-api-key", word_of(WRONG))
             .body(body)
             .expect("request");
         let (status, _) = answer(&relay().app, request).await;
@@ -254,11 +250,11 @@ mod rows {
         #[case] want: &str,
     ) {
         let relay = relay();
-        let served = post(BULK, &[("x-api-key", decoded(KEY).as_bytes())]);
+        let served = post(BULK, &[("x-api-key", word_of(KEY).as_bytes())]);
         let Ok(served) = relay.app.clone().oneshot(served).await;
         let tag = served.headers().get(header::ETAG).expect("a tag");
         let held = form.replace("TAG", tag.to_str().expect("text"));
-        let key = key.map(decoded);
+        let key = key.map(word_of);
         let mut lines = vec![("if-none-match", held.as_bytes())];
         lines.extend(key.iter().map(|key| ("x-api-key", key.as_bytes())));
         let Ok(refused) = relay.app.clone().oneshot(post(path, &lines)).await;
@@ -309,7 +305,7 @@ mod rows {
     #[tokio::test]
     async fn http1_answers_before_the_body_and_closes(#[case] expect: &str) {
         let (address, server) = listening(relay().app).await;
-        let wrong = decoded(WRONG);
+        let wrong = word_of(WRONG);
         let head = format!(
             "POST {ONE} HTTP/1.1\r\nHost: relay\r\nX-API-Key: {wrong}\r\nContent-Type: application/json\r\nContent-Length: 1000000\r\n{expect}\r\n"
         );
@@ -340,7 +336,7 @@ mod rows {
         framing: &str,
     ) {
         let (address, server) = listening(relay().app).await;
-        let key = decoded(KEY);
+        let key = word_of(KEY);
         let request = format!(
             "POST {path} HTTP/1.1\r\nHost: relay\r\nX-API-Key: {key}\r\nContent-Type: application/json\r\n{framing}"
         );
@@ -373,7 +369,7 @@ mod rows {
         let connection = tokio::spawn(connection);
         for round in 0..2 {
             let request = axum::http::Request::post(format!("http://relay{ONE}"))
-                .header("x-api-key", decoded(WRONG))
+                .header("x-api-key", word_of(WRONG))
                 .header(header::CONTENT_LENGTH, "1000000")
                 .body(())
                 .expect("request");
@@ -394,7 +390,7 @@ mod rows {
     async fn refusals_write_debug_access_lines_only() {
         let logs = capture_all_logs();
         let relay = relay();
-        let wrong = decoded(WRONG);
+        let wrong = word_of(WRONG);
         for _ in 0..50 {
             for path in [ONE, BULK, COLLECT] {
                 let (status, _) =
@@ -423,14 +419,14 @@ mod rows {
         let queries = Queries::for_flags(flags.values());
         let set = semaffore_testhelpers::flag_set(
             "keyed".to_owned(),
-            [PLAIN, SHARED].map(|k| ApiKey::from(decoded(k))).to_vec(),
+            [PLAIN, SHARED].map(|k| ApiKey::from(word_of(k))).to_vec(),
             (flags, queries),
             "v".to_owned(),
             Arc::default(),
         );
         let status = Arc::new(Status::new());
         let registry = Arc::new(Registry::guarded(
-            admin.iter().map(|k| ApiKey::from(decoded(k))).collect(),
+            admin.iter().map(|k| ApiKey::from(word_of(k))).collect(),
             Arc::clone(&status),
         ));
         registry.store(snapshot_of(vec![set]));
@@ -447,11 +443,11 @@ mod rows {
     }
 
     fn text(key: &str) -> String {
-        decoded(key)
+        word_of(key)
     }
 
     fn cut(key: &str) -> String {
-        decoded(key).chars().skip(1).collect()
+        word_of(key).chars().skip(1).collect()
     }
 
     /// The reloads of the admin keys, in order.
@@ -482,7 +478,7 @@ mod rows {
         // the rows of a round are asked after its reload and every reload before it
         let (app, registry) = guarded(&[ADMIN, SHARED]);
         for held in &RELOADS[..=round] {
-            registry.set_admin_keys(held.iter().map(|k| ApiKey::from(decoded(k))).collect());
+            registry.set_admin_keys(held.iter().map(|k| ApiKey::from(word_of(k))).collect());
         }
         let request = post(ONE, &[("x-api-key", key.as_bytes())]);
         let (status, body) = answer(&app, request).await;
@@ -496,7 +492,7 @@ mod rows {
     #[tokio::test]
     async fn the_accepted_key_reaches_the_store_and_the_ledger() {
         let relay = relay();
-        let key = decoded(KEY);
+        let key = word_of(KEY);
         let (status, _) = answer(&relay.app, post(ONE, &[("x-api-key", key.as_bytes())])).await;
         assert_eq!(status, StatusCode::OK);
         assert!(relay.store.calls() > 0);
@@ -508,7 +504,7 @@ mod rows {
     #[tokio::test]
     async fn no_route_of_the_main_port_gives_a_flag_without_a_key() {
         let relay = relay();
-        let wrong = decoded(WRONG);
+        let wrong = word_of(WRONG);
         for route in MainRoute::ALL {
             let path = route.path().replace("{flagKey}", "gated");
             for method in ["GET", "POST", "PUT", "DELETE", "HEAD", "PATCH"] {
@@ -534,7 +530,7 @@ mod rows {
     #[tokio::test]
     async fn a_handler_on_its_own_refuses_too() {
         let relay = relay();
-        let wrong = decoded(WRONG);
+        let wrong = word_of(WRONG);
         let lines: [(&str, &[u8]); 1] = [("x-api-key", wrong.as_bytes())];
         let one = evaluate_one(State(relay.state.clone()), None, post(ONE, &lines)).await;
         let bulk = evaluate_bulk(
@@ -558,7 +554,7 @@ mod rows {
     async fn an_accepted_request_is_answered_from_the_snapshot_that_accepted_it(
         #[case] path: &str,
     ) {
-        let key = decoded(KEY);
+        let key = word_of(KEY);
         let lines: [(&str, &[u8]); 1] = [("x-api-key", key.as_bytes())];
         let relay = relay();
         let pending = relay.app.clone().call(post(path, &lines));
@@ -580,18 +576,18 @@ mod rows {
             proptest::collection::vec(prop_oneof![Just(b'\t'), 0x20_u8..0x7F, 0x80_u8..], 0..80),
             "(Bearer |bearer |Basic |Bearer  | )".prop_map(|scheme| {
                 let mut line = scheme.into_bytes();
-                line.extend(decoded(WRONG).into_bytes());
+                line.extend(word_of(WRONG).into_bytes());
                 line
             }),
             Just(
-                decoded(KEY)
+                word_of(KEY)
                     .chars()
                     .skip(1)
                     .collect::<String>()
                     .into_bytes()
             ),
-            Just(format!("{}x", decoded(KEY)).into_bytes()),
-            Just(format!("Bearer  {}", decoded(KEY)).into_bytes()),
+            Just(format!("{}x", word_of(KEY)).into_bytes()),
+            Just(format!("Bearer  {}", word_of(KEY)).into_bytes()),
         ];
         (prop_oneof![Just("x-api-key"), Just("authorization")], value)
     }

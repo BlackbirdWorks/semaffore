@@ -1,12 +1,11 @@
 //! The API key never prints and compares by content.
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
 use rstest::rstest;
 use semaffore_config::{ApiKey, Bootstrap, Overrides, constant_time_eq};
+use semaffore_testhelpers::word_of;
 
-/// The admin key of the bootstrap row, base64.
-const ADMIN_KEY: &str = "cGxhaW4tYWRtaW4=";
+/// The words of the admin key of the bootstrap row.
+const ADMIN_KEY: &str = "plain admin";
 
 #[rstest]
 #[case::same("same", "same", true)]
@@ -33,7 +32,7 @@ fn key_does_not_print(#[case] print: fn(ApiKey) -> String) {
 
 #[test]
 fn a_parsed_bootstrap_file_does_not_print_its_admin_key() {
-    let key = String::from_utf8(STANDARD.decode(ADMIN_KEY).unwrap()).unwrap();
+    let key = word_of(ADMIN_KEY);
     let text = format!(
         "version: 2\nconnections:\n  fs: {{type: file, path: flags}}\n\
          flags: {{sources: [{{connection: fs, key: a.json}}]}}\nauth:\n  adminKeys: [{key}]\n"

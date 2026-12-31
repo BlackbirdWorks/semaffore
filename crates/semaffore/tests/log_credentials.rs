@@ -27,8 +27,8 @@ const SIGNING_FIELD: &str = "secretAccessKey";
 
 // probe words, built at run time from plain words
 const KEY_ID: &str = "zqidprobe0";
-const ENCODED_STORE: &str = "zqstoreprobe1";
-const ENCODED_WORD: &str = "zqwordprobe2";
+const STORE_PROBE: &str = "zqstoreprobe1";
+const WORD_PROBE: &str = "zqwordprobe2";
 const USER: &str = "zqusrprobe4";
 // the text a collector puts in `partial_success.error_message`
 const COLLECTOR_TEXT: &str = "collectorprobe5 word";
@@ -36,10 +36,6 @@ const HEADER_VALUE: &str = "zqhdrprobe3";
 // an assumed-role setting, and what an STS refusal quotes of it
 const ROLE_ARN: &str = "arn:aws:iam:: 123456 789012 :role/ zqroleprobe6";
 const EXTERNAL_ID: &str = "zqextidprobe7 word";
-
-fn decode(text: &str) -> String {
-    joined(text)
-}
 
 /// What the relay's own filter at `trace` lets through, and (`everything`) what an unfiltered subscriber would have
 /// written, on one global subscriber (the clients log from threads of their own).
@@ -167,7 +163,7 @@ fn client_timeout() -> String {
 
 fn secret_file(word: &str) -> tempfile::NamedTempFile {
     let file = tempfile::NamedTempFile::new().unwrap();
-    std::fs::write(file.path(), decode(word)).unwrap();
+    std::fs::write(file.path(), joined(word)).unwrap();
     file
 }
 
@@ -180,7 +176,7 @@ async fn an_s3_pass_logs_no_credential() {
         tx,
     );
     let key = secret_file(KEY_ID);
-    let secret = secret_file(ENCODED_STORE);
+    let secret = secret_file(STORE_PROBE);
     let yaml = format!(
         "version: 2\nconnections:\n  s3: {{type: s3, region: us-east-1, endpoint: \"http://{address}\", pathStyle: true, bucket: b, retry: {{maxAttempts: 1}}, timeouts: {{connect: {connect}, request: {request}}}, credentials: {{type: static, accessKeyId: {{fromFile: {}}}, {SIGNING_FIELD}: {{fromFile: {}}}}}}}\nflagSets:\n  sources: [{{connection: s3, prefix: flagsets/}}]\n",
         key.path().display(),
@@ -197,12 +193,12 @@ async fn an_s3_pass_logs_no_credential() {
     let request = first_request(&rx);
     // the request carries the credential: the row proves the client did sign with it
     assert!(
-        String::from_utf8_lossy(&request).contains(&decode(KEY_ID)),
+        String::from_utf8_lossy(&request).contains(&joined(KEY_ID)),
         "a request of {} bytes without the key id: {:?}",
         request.len(),
         String::from_utf8_lossy(&request)
     );
-    assert_clean(&log.text(), &[&decode(KEY_ID), &decode(ENCODED_STORE)]);
+    assert_clean(&log.text(), &[&joined(KEY_ID), &joined(STORE_PROBE)]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -210,12 +206,12 @@ async fn a_valkey_connect_logs_no_password() {
     let log = captured();
     let (tx, rx) = mpsc::channel();
     let address = listener(b"-ERR refused\r\n", tx);
-    let password = secret_file(ENCODED_WORD);
+    let password = secret_file(WORD_PROBE);
     // the listener refuses whatever it is sent, so the probe ends only at the client's timeouts: the shortest a
     // connection takes. What the row waits for is the request, and the client dials again until one arrives
     let yaml = format!(
         "version: 2\nconnections:\n  v: {{type: valkey, addresses: [\"{address}\"], username: {}, {WORD_FIELD}: {{fromFile: {}}}, timeouts: {{connect: 1s, io: 1s}}}}\n{FLAG_CONNECTION}{FLAG_SECTION}",
-        decode(USER),
+        joined(USER),
         password.path().display(),
     );
     let bootstrap = semaffore_testhelpers::bootstrap(&yaml).unwrap();
@@ -233,8 +229,8 @@ async fn a_valkey_connect_logs_no_password() {
         let _ = tokio::time::timeout(bound, store.probe()).await;
     }
     let request = first_request(&rx);
-    assert!(String::from_utf8_lossy(&request).contains(&decode(ENCODED_WORD)));
-    assert_clean(&log.text(), &[&decode(ENCODED_WORD), &decode(USER)]);
+    assert!(String::from_utf8_lossy(&request).contains(&joined(WORD_PROBE)));
+    assert_clean(&log.text(), &[&joined(WORD_PROBE), &joined(USER)]);
 }
 
 /// The relay binary with an OTLP header from the environment: the export reaches the listener with the header, and
@@ -267,7 +263,7 @@ fn an_otlp_export_logs_no_header_value() {
         .env("SEMAPHORE_CONFIG", &config)
         .env(
             "OTEL_EXPORTER_OTLP_HEADERS",
-            format!("x-probe={}", decode(HEADER_VALUE)),
+            format!("x-probe={}", joined(HEADER_VALUE)),
         )
         .env("OTEL_BSP_SCHEDULE_DELAY", "50")
         .stdout(Stdio::piped())
@@ -289,8 +285,8 @@ fn an_otlp_export_logs_no_header_value() {
         let _ = reader.join();
     }
     let request = request.unwrap_or_else(|_| panic!("no export arrived; output:\n{}", out.text()));
-    assert!(String::from_utf8_lossy(&request).contains(&decode(HEADER_VALUE)));
-    assert_clean(&out.text(), &[&decode(HEADER_VALUE)]);
+    assert!(String::from_utf8_lossy(&request).contains(&joined(HEADER_VALUE)));
+    assert_clean(&out.text(), &[&joined(HEADER_VALUE)]);
 }
 
 /// An STS refusal quotes the role and may quote the external id, and the AWS SDK puts that text in a `warn` line: at
@@ -307,15 +303,15 @@ fn a_refused_assume_role_logs_no_role_and_no_external_id() {
         &config,
         format!(
             "version: 2\nconnections:\n  flagstore: {{type: s3, region: us-east-1, endpoint: \"http://{address}\", pathStyle: true, bucket: b, retry: {{maxAttempts: 1}}, credentials: {{type: assumeRole, roleArn: \"{}\", externalId: {{fromFile: {}}}, stsEndpoint: \"http://{address}\"}}}}\nflagSets:\n  jitter: 0\n  sources: [{{connection: flagstore, prefix: flagsets/}}]\nobservability:\n  logging: {{level: debug}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{api_port}\"}}\n",
-            decode(ROLE_ARN),
+            joined(ROLE_ARN),
             external_id.path().display(),
         ),
     )
     .unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_semaffore"))
         .env("SEMAPHORE_CONFIG", &config)
-        .env("AWS_ACCESS_KEY_ID", decode(KEY_ID))
-        .env("AWS_SECRET_ACCESS_KEY", decode(ENCODED_STORE))
+        .env("AWS_ACCESS_KEY_ID", joined(KEY_ID))
+        .env("AWS_SECRET_ACCESS_KEY", joined(STORE_PROBE))
         .env("AWS_EC2_METADATA_DISABLED", "true")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -352,15 +348,15 @@ fn a_refused_assume_role_logs_no_role_and_no_external_id() {
     let text = out.text();
     assert!(request.is_ok(), "no request to STS; output:\n{text}");
     assert!(told, "no line of the relay names the connection:\n{text}");
-    assert_clean(&text, &[&decode(ROLE_ARN), &decode(EXTERNAL_ID)]);
+    assert_clean(&text, &[&joined(ROLE_ARN), &joined(EXTERNAL_ID)]);
 }
 
 /// The answer of STS to a caller that may not assume the role, quoting the role and the external id.
 fn sts_refusal() -> Vec<u8> {
     let body = format!(
         "<ErrorResponse><Error><Type>Sender</Type><Code>AccessDenied</Code><Message>not authorized to assume {} with external id {}</Message></Error><RequestId>r</RequestId></ErrorResponse>",
-        decode(ROLE_ARN),
-        decode(EXTERNAL_ID),
+        joined(ROLE_ARN),
+        joined(EXTERNAL_ID),
     );
     let reply = format!(
         "HTTP/1.1 403 Forbidden\r\nContent-Type: text/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -378,7 +374,7 @@ fn an_otlp_partial_success_text_of_the_collector_is_not_logged() {
     let captured = captured_both();
     let log = &captured.log;
     let (tx, rx) = mpsc::channel();
-    let address = listener(partial_success_reply(&decode(COLLECTOR_TEXT)), tx);
+    let address = listener(partial_success_reply(&joined(COLLECTOR_TEXT)), tx);
     let settings = semaffore_otel::Settings {
         endpoint: Some(format!("http://{address}")),
         service_name: None,
@@ -404,8 +400,8 @@ fn an_otlp_partial_success_text_of_the_collector_is_not_logged() {
     assert!(!request.is_empty(), "the collector got the export");
     // the fixture does reach the library's warning: without the filter the collector text is in the log
     assert!(
-        captured.everything.text().contains(&decode(COLLECTOR_TEXT)),
+        captured.everything.text().contains(&joined(COLLECTOR_TEXT)),
         "the partial success did not reach the exporter's warning"
     );
-    assert_clean(&log.text(), &[&decode(COLLECTOR_TEXT)]);
+    assert_clean(&log.text(), &[&joined(COLLECTOR_TEXT)]);
 }

@@ -5,12 +5,18 @@
 //! trace ids), a text without a digit that does not end in `==`, and a name whose only digits end it are not dense.
 //! It reads source, script, YAML, TOML and Markdown files; recorded `.json` and `.jsonl` files, lock files, `.github`,
 //! manifests, `provider_tests` and `tools/golden` are not read. Sample values are built at run time from plain words.
+//!
+//! Test, bench and fuzz code is also read for encoded samples of any length: no line gives a quoted text to a base64 or
+//! hex decoder, and no line quotes a padded base64 text of 8 or more characters. A text that ends in one `=` counts when
+//! it decodes to text, so that the name of a parameter (`segment=`) does not.
 
 #![cfg(test)]
 
 use std::path::Path;
 use std::process::Command;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use regex::{Regex, RegexSet};
 use rstest::rstest;
 
@@ -180,7 +186,7 @@ fn names_a_value(line: &str, patterns: &[Regex], built: &Regex) -> bool {
 /// `~` breaks a name apart, so that this file holds no line of the kind it looks for.
 #[rstest]
 #[case::a_typed_constant(r#"const PA~SSWORD: &str = "x9";"#, true)]
-#[case::a_binding_of_a_call(r#"let ap~i_key = decode("eA==");"#, true)]
+#[case::a_binding_of_a_call(r#"let ap~i_key = de~code("eA==");"#, true)]
 #[case::a_field(r#"to~ken: "1x".to_owned(),"#, true)]
 #[case::a_capital_word_inside_a_name(r#"let se~cretAccessKey = "x1";"#, true)]
 #[case::a_method(r#".pa~ssword("x1")"#, true)]
@@ -319,6 +325,83 @@ fn no_tracked_line_writes_a_text_beside_such_a_name() {
     found.extend(matching_lines(&paths, |line| {
         names_a_value(line, &bare, &built)
     }));
+
+    assert_eq!(found, Vec::<String>::new());
+}
+
+/// A quoted text given to a decoder of base64 or hex, and a quoted padded base64 text.
+struct Encoded {
+    decoded: Regex,
+    padded: Regex,
+}
+
+fn encoded_samples() -> Encoded {
+    Encoded {
+        decoded: Regex::new(concat!(
+            // a function or macro of its own
+            r"(?:(?:^|[^.a-zA-Z0-9_])(?:decode|decoded|decode_base64|base64_decode|decode_hex|unhex)",
+            // a method of an engine, also on a line of its own
+            r"|(?:STANDARD[A-Z_]*|BASE64|^\s*)\.decode",
+            r"|b64decode|from_hex|hex::decode|hex!)",
+            r#"\(\s*&?b?["']"#,
+        ))
+        .unwrap(),
+        padded: Regex::new(r#"["'`](?P<v>[A-Za-z0-9+/]{6,}={1,2})["'`]"#).unwrap(),
+    }
+}
+
+/// Whether `text` is padded base64 of a sample: two `=` end no name, one `=` may, and then what it decodes to tells.
+fn is_padded_sample(text: &str) -> bool {
+    STANDARD
+        .decode(text)
+        .is_ok_and(|bytes| text.ends_with("==") || String::from_utf8(bytes).is_ok())
+}
+
+fn holds_an_encoded_sample(line: &str, encoded: &Encoded) -> bool {
+    encoded.decoded.is_match(line)
+        || encoded
+            .padded
+            .captures_iter(line)
+            .filter_map(|found| found.name("v"))
+            .any(|found| is_padded_sample(found.as_str()))
+}
+
+/// Each row is joined from pieces, so that this file holds no line of the kind it looks for.
+#[rstest]
+#[case::given_to_a_decoder(&["dec", "ode(\"", "YWJj\")"], true)]
+#[case::given_to_a_method(&["STANDARD.dec", "ode(\"", "YWJj\")"], true)]
+#[case::given_to_a_named_decoder(&["dec", "ode_base64(\"", "YWJj\")"], true)]
+#[case::given_as_bytes(&["from", "_hex(b\"", "6162\")"], true)]
+#[case::two_marks_of_padding(&["\"", "dGVzdA", "==\""], true)]
+#[case::one_mark_of_padding(&["\"", "a2V5LTE", "=\""], true)]
+#[case::a_method_on_its_own_line(&["    .dec", "ode(\"", "YWJj\")"], true)]
+#[case::bytes_read_as_text(&["raw.dec", "ode(\"utf-8\")"], false)]
+#[case::a_longer_name(&["dec", "odes_once(\"a\")"], false)]
+#[case::a_built_text(&["dec", "ode(&encoded)"], false)]
+#[case::a_body_in_a_raw_text(&["dec", "ode(br#\"{}\"#)"], false)]
+#[case::a_short_text(&["\"", "YWI", "=\""], false)]
+#[case::the_name_of_a_parameter(&["\"", "segment", "=\""], false)]
+#[case::a_longer_name_of_a_parameter(&["\"", "RoleSessionName", "=\""], false)]
+fn a_line_is_told_by_an_encoded_sample(#[case] pieces: &[&str], #[case] want: bool) {
+    let line = pieces.concat();
+    assert_eq!(
+        holds_an_encoded_sample(&line, &encoded_samples()),
+        want,
+        "{line}"
+    );
+}
+
+#[test]
+fn no_line_of_test_code_holds_an_encoded_sample() {
+    let encoded = encoded_samples();
+    let paths = [
+        "*/tests/*.rs",
+        "bench/*.rs",
+        "bench/*.py",
+        "fuzz/*.rs",
+        "crates/semaffore-testhelpers/*.rs",
+    ];
+    let found = matching_lines(&paths, |line| holds_an_encoded_sample(line, &encoded));
 
     assert_eq!(found, Vec::<String>::new());
 }

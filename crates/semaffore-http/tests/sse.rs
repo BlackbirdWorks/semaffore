@@ -40,10 +40,6 @@ const KEY_B_WORDS: &str = "stream b";
 /// The bound of a wait for a frame that is due.
 const DUE: Duration = Duration::from_secs(60);
 
-fn key(b64: &str) -> String {
-    word_of(b64)
-}
-
 fn set(name: &str, key: Option<String>, version: &str) -> FlagSetState {
     FlagSetState::shared(
         name.to_owned(),
@@ -64,8 +60,8 @@ impl Rig {
     fn new() -> Self {
         let registry = Arc::new(Registry::default());
         registry.store(snapshot_of(vec![
-            set("a", Some(key(KEY_A_WORDS)), "1"),
-            set("b", Some(key(KEY_B_WORDS)), "1"),
+            set("a", Some(word_of(KEY_A_WORDS)), "1"),
+            set("b", Some(word_of(KEY_B_WORDS)), "1"),
             set("open", None, "1"),
         ]));
         let hub = Arc::new(Hub::default());
@@ -95,10 +91,10 @@ impl Rig {
         }
     }
 
-    async fn open(&self, key_b64: Option<&str>, last_event_id: Option<&str>) -> Response {
+    async fn open(&self, key_words: Option<&str>, last_event_id: Option<&str>) -> Response {
         let mut request = Request::get(SSE_PATH);
-        if let Some(b64) = key_b64 {
-            request = request.header("X-API-Key", key(b64));
+        if let Some(words) = key_words {
+            request = request.header("X-API-Key", word_of(words));
         }
         if let Some(id) = last_event_id {
             request = request.header("Last-Event-ID", id);
@@ -111,9 +107,9 @@ impl Rig {
     }
 
     /// A stream past its preamble.
-    async fn stream(&self, key_b64: Option<&str>) -> BodyDataStream {
+    async fn stream(&self, key_words: Option<&str>) -> BodyDataStream {
         let mut body = self
-            .open(key_b64, None)
+            .open(key_words, None)
             .await
             .into_body()
             .into_data_stream();
@@ -222,7 +218,7 @@ async fn a_slow_client_gets_the_newest_event_and_the_others_are_counted() {
         let previous = rig.state.registry.load();
         rig.state.registry.store(Snapshot::after(
             &previous,
-            vec![set("a", Some(key(KEY_A_WORDS)), version)],
+            vec![set("a", Some(word_of(KEY_A_WORDS)), version)],
         ));
         rig.publish("a");
     }
@@ -242,8 +238,8 @@ async fn a_stream_ends_when_its_access_does_and_gets_nothing_published_since(
     let mut body = rig.stream(caller).await;
     let previous = rig.state.registry.load();
     let kept = [
-        set("a", Some(key(KEY_A_WORDS)), "1"),
-        set("b", Some(key(KEY_B_WORDS)), "1"),
+        set("a", Some(word_of(KEY_A_WORDS)), "1"),
+        set("b", Some(word_of(KEY_B_WORDS)), "1"),
         set("open", None, "1"),
     ];
     let kept = kept.into_iter().filter(|set| set.name != gone).collect();
@@ -266,13 +262,13 @@ async fn a_stream_hands_the_listener_a_cut_that_resolves_when_its_key_is_revoked
     let mut cut = cut.expect("a stream has a cut");
     let previous = rig.state.registry.load();
     let same = vec![
-        set("a", Some(key(KEY_A_WORDS)), "2"),
-        set("b", Some(key(KEY_B_WORDS)), "1"),
+        set("a", Some(word_of(KEY_A_WORDS)), "2"),
+        set("b", Some(word_of(KEY_B_WORDS)), "1"),
     ];
     rig.state.registry.store(Snapshot::after(&previous, same));
     assert!((&mut cut).now_or_never().is_none());
     let previous = rig.state.registry.load();
-    let revoked = vec![set("b", Some(key(KEY_B_WORDS)), "1")];
+    let revoked = vec![set("b", Some(word_of(KEY_B_WORDS)), "1")];
     rig.state
         .registry
         .store(Snapshot::after(&previous, revoked));
@@ -291,7 +287,7 @@ async fn a_configuration_that_goes_back_is_told_again() {
         ));
         let sets = vec![semaffore_testhelpers::flag_set(
             "a".to_owned(),
-            vec![ApiKey::from(key(KEY_A_WORDS))],
+            vec![ApiKey::from(word_of(KEY_A_WORDS))],
             (flags.expect("flags").0, semaffore_eval::Queries::default()),
             version.to_owned(),
             Arc::default(),
@@ -351,7 +347,7 @@ async fn a_client_that_reads_nothing_is_closed_at_the_write_limit() {
         .expect("handshake");
     tokio::spawn(connection);
     let request = Request::get(format!("http://x{SSE_PATH}"))
-        .header("X-API-Key", key(KEY_A_WORDS))
+        .header("X-API-Key", word_of(KEY_A_WORDS))
         .body(())
         .expect("request");
     let mut send = send.ready().await.expect("ready");
@@ -409,7 +405,7 @@ async fn a_stop_does_not_wait_for_a_stream_that_is_not_read() {
         .expect("handshake");
     tokio::spawn(connection);
     let request = Request::get(format!("http://x{SSE_PATH}"))
-        .header("X-API-Key", key(KEY_A_WORDS))
+        .header("X-API-Key", word_of(KEY_A_WORDS))
         .body(())
         .expect("request");
     let mut send = send.ready().await.expect("ready");
@@ -455,7 +451,7 @@ async fn a_stop_does_not_wait_for_a_stream_that_is_not_read() {
 async fn no_key_of_a_flag_set_and_no_setting_give_no_stream() {
     let rig = Rig::new();
     let previous = rig.state.registry.load();
-    let keyed = vec![set("a", Some(key(KEY_A_WORDS)), "1")];
+    let keyed = vec![set("a", Some(word_of(KEY_A_WORDS)), "1")];
     rig.state.registry.store(Snapshot::after(&previous, keyed));
     assert_eq!(
         rig.open(None, None).await.status(),
@@ -500,8 +496,8 @@ async fn a_rotation_ends_the_streams_of_the_removed_key_alone() {
     let both = FlagSetState::shared(
         "a".to_owned(),
         vec![
-            ApiKey::from(key(KEY_A_WORDS)),
-            ApiKey::from(key(KEY_B_WORDS)),
+            ApiKey::from(word_of(KEY_A_WORDS)),
+            ApiKey::from(word_of(KEY_B_WORDS)),
         ],
         Default::default(),
         "1".to_owned(),
@@ -514,7 +510,7 @@ async fn a_rotation_ends_the_streams_of_the_removed_key_alone() {
     let mut old = rig.stream(Some(KEY_A_WORDS)).await;
     let mut new = rig.stream(Some(KEY_B_WORDS)).await;
     let previous = rig.state.registry.load();
-    let rotated = vec![set("a", Some(key(KEY_B_WORDS)), "1")];
+    let rotated = vec![set("a", Some(word_of(KEY_B_WORDS)), "1")];
     rig.state
         .registry
         .store(Snapshot::after(&previous, rotated));
@@ -536,7 +532,7 @@ async fn a_stream_gets_no_first_frame_once_its_access_or_the_relay_ended(#[case]
     } else {
         rig.state
             .registry
-            .store(snapshot_of(vec![set("b", Some(key(KEY_B_WORDS)), "2")]));
+            .store(snapshot_of(vec![set("b", Some(word_of(KEY_B_WORDS)), "2")]));
     }
     let mut body = response.into_body().into_data_stream();
     assert_eq!(frame(&mut body).await, None);
@@ -545,13 +541,13 @@ async fn a_stream_gets_no_first_frame_once_its_access_or_the_relay_ended(#[case]
 #[tokio::test]
 async fn an_open_stream_keeps_no_flag_set_state_and_so_no_key() {
     let rig = Rig::new();
-    let held = rig.state.registry.load().resolve(&key(KEY_A_WORDS));
+    let held = rig.state.registry.load().resolve(&word_of(KEY_A_WORDS));
     let old = Arc::downgrade(&held.expect("served"));
     let mut body = rig.stream(Some(KEY_A_WORDS)).await;
     assert!(old.upgrade().is_some(), "served");
     rig.state
         .registry
-        .store(snapshot_of(vec![set("a", Some(key(KEY_A_WORDS)), "2")]));
+        .store(snapshot_of(vec![set("a", Some(word_of(KEY_A_WORDS)), "2")]));
     assert!(
         old.upgrade().is_none(),
         "the stream holds the replaced flag set"
@@ -609,7 +605,7 @@ async fn a_stream_that_ends_before_its_first_frames_is_counted(
     let request = Request::builder()
         .method(method)
         .uri(SSE_PATH)
-        .header("X-API-Key", key(KEY_A_WORDS))
+        .header("X-API-Key", word_of(KEY_A_WORDS))
         .body(Body::empty())
         .unwrap_or_default();
     let Ok(response) = router(rig.state.clone()).oneshot(request).await;

@@ -6,8 +6,6 @@ use semaffore_testhelpers::snapshot_of;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
 use proptest::prelude::{prop, prop_assert_eq, proptest};
 use rstest::rstest;
 use semaffore_config::ApiKey;
@@ -17,6 +15,7 @@ use semaffore_core::{
 };
 use semaffore_eval::{PreparedFlag, Queries};
 use semaffore_testhelpers::proptest_config;
+use semaffore_testhelpers::word_of;
 
 const ONE: &str = "{version: '1'}";
 const TWO: &str = "{version: '2'}";
@@ -320,8 +319,7 @@ proptest! {
 /// from the snapshot before it; another registry has keys of its own.
 #[test]
 fn a_key_identifier_holds_for_the_publications_of_its_registry() {
-    let decoded = STANDARD.decode("a2V5LW9mLWE=").expect("base64");
-    let key = String::from_utf8(decoded).expect("text");
+    let key = word_of("caller of a");
     let sets = || {
         vec![FlagSetState::shared(
             "a".to_owned(),

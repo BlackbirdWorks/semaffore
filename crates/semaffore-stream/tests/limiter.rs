@@ -3,12 +3,11 @@
 
 #[cfg(test)]
 mod rows {
+    use semaffore_testhelpers::word_of;
     use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
     use std::sync::{Arc, Barrier, Mutex, PoisonError};
     use std::time::Duration;
 
-    use base64::Engine;
-    use base64::prelude::BASE64_STANDARD;
     use futures_util::FutureExt;
     use rstest::rstest;
     use semaffore_config::Streams;
@@ -20,12 +19,8 @@ mod rows {
     };
     use semaffore_testhelpers::{ManualTicker, capture_logs};
 
-    const KEY_A: &str = "a2V5LWE=";
-    const KEY_B: &str = "a2V5LWI=";
-
-    fn decoded(key: &str) -> Vec<u8> {
-        BASE64_STANDARD.decode(key).expect("base64")
-    }
+    const KEY_A: &str = "caller a";
+    const KEY_B: &str = "caller b";
 
     fn fixed(value: f64) -> Jitter {
         Box::new(move || value)
@@ -237,7 +232,7 @@ mod rows {
         let limiter = limiter(yaml);
         let mut held = Vec::new();
         for step in asks {
-            let key = decoded(if step.key == "-" { "" } else { step.key });
+            let key = word_of(if step.key == "-" { "" } else { step.key }).into_bytes();
             let caller = match step.key {
                 "-" => Caller::Unscoped,
                 "" => Caller::Anonymous,
@@ -278,7 +273,7 @@ mod rows {
     #[test]
     fn every_stream_gives_its_share_back() {
         let limiter = limiter("maxConnections: 8");
-        let (a, b) = (decoded(KEY_A), decoded(KEY_B));
+        let (a, b) = (word_of(KEY_A).into_bytes(), word_of(KEY_B).into_bytes());
         let callers = [
             Caller::Keyed(&a),
             Caller::Keyed(&b),
@@ -318,7 +313,7 @@ mod rows {
             Arc::new(ManualTicker::default()),
             fixed(0.0),
         ));
-        let key = decoded(KEY_A);
+        let key = word_of(KEY_A).into_bytes();
         let (held, start) = (AtomicUsize::new(0), Barrier::new(THREADS));
         std::thread::scope(|scope| {
             for _ in 0..THREADS {
@@ -617,7 +612,7 @@ mod rows {
             Arc::<Millis>::clone(&clock),
             random_jitter(),
         ));
-        let key = decoded(KEY_A);
+        let key = word_of(KEY_A).into_bytes();
         let _held = limiter
             .acquire(Transport::Sse, Caller::Keyed(&key))
             .expect("open");

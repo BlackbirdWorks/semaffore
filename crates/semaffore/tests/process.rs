@@ -841,10 +841,6 @@ const FIRST_KEY: &str = "relay old";
 const SECOND_KEY: &str = "relay new";
 const SET_KEY: &str = "relay other";
 
-fn decoded(text: &str) -> String {
-    joined(text)
-}
-
 /// A site with the flag files `f.yaml` (the flag `f`) and `g.yaml` (the flag `g`), and a flag set file with a key and one that is refused.
 fn site_with_flags_block(port: u16) -> Site {
     let site = Site::new(port, "");
@@ -853,7 +849,7 @@ fn site_with_flags_block(port: u16) -> Site {
         let text = format!("{flag}:\n  variations: {{a: 1}}\n  defaultRule: {{variation: a}}\n");
         std::fs::write(root.join(format!("{flag}.yaml")), text).unwrap();
     }
-    let set = format!("apiKeys: [{}]\nflags:\n  - key: f.yaml\n", decoded(SET_KEY));
+    let set = format!("apiKeys: [{}]\nflags:\n  - key: f.yaml\n", joined(SET_KEY));
     std::fs::write(root.join("flagsets").join("s.yaml"), set).unwrap();
     // neither keys nor `public: true`: refused, and counted in `/info`
     let open = "flags:\n  - key: g.yaml\n";
@@ -863,7 +859,7 @@ fn site_with_flags_block(port: u16) -> Site {
 
 /// The `flags` block that reads `file` under `keys`.
 fn flags_block(keys: &[&str], file: &str) -> String {
-    let keys: Vec<String> = keys.iter().map(|key| decoded(key)).collect();
+    let keys: Vec<String> = keys.iter().map(|key| joined(key)).collect();
     format!(
         "flags:\n  apiKeys: [{}]\n  sources: [{{connection: control, key: {file}}}]\n",
         keys.join(", ")
@@ -987,7 +983,7 @@ fn sighup_applies_the_flags_block_and_refuses_a_removed_key() {
         &[("SEMAPHORE_CONFIG", config.to_str().unwrap())],
     );
     assert!(ready(&mut relay, port), "not ready: {}", relay.output());
-    let (first, second, set) = (decoded(FIRST_KEY), decoded(SECOND_KEY), decoded(SET_KEY));
+    let (first, second, set) = (joined(FIRST_KEY), joined(SECOND_KEY), joined(SET_KEY));
     let answers = || {
         (
             evaluate(port, &first).unwrap_or_default(),
@@ -1079,7 +1075,7 @@ fn a_restored_copy_does_not_bring_back_a_key_that_a_reload_removed() {
     site.write(&text(&[FIRST_KEY]));
     let config = site.config();
     let env = [("SEMAPHORE_CONFIG", config.to_str().unwrap())];
-    let (first, second) = (decoded(FIRST_KEY), decoded(SECOND_KEY));
+    let (first, second) = (joined(FIRST_KEY), joined(SECOND_KEY));
     let mut relay = Relay::start(site.dir.path(), &[], &env);
     assert!(ready(&mut relay, port), "not ready: {}", relay.output());
     assert!(
@@ -1112,7 +1108,7 @@ fn a_restored_copy_does_not_bring_back_a_key_that_a_reload_removed() {
     // the file removes every key: what was saved for key holders is not served without one
     site.write(&text(&[]));
     let mut relay = Relay::start(site.dir.path(), &[], &env);
-    let set = decoded(SET_KEY);
+    let set = joined(SET_KEY);
     assert!(
         until(|| evaluate(port, &set) == Some(200)),
         "the copy does not serve: {}",
@@ -2273,13 +2269,13 @@ struct StartLine {
 /// No header name is in the start line, a secret-looking one or a plain one, nor a piece of it: only how many are set
 /// and where (semaphore tells every name).
 #[rstest::rstest]
-#[case::a_uuid("3f9a1c7e- 5b4d-4e8a- 9c2f- 7d1e6b8a 4c3f")]
-#[case::base64("kQ7+ zPx2Ld9 Vw+Rm4Yc")]
-#[case::a_long_hex_name("9f86d081 884c7d65 9a2feaa0 c55ad015")]
-#[case::a_plain_name("x-Timeuotqx")]
-fn a_header_name_is_not_in_the_start_line(#[case] encoded: &str) {
-    let name = decoded(encoded);
-    let value = decoded(HEADER_VALUE_WORDS);
+#[case::a_uuid(joined("3f9a1c7e- 5b4d-4e8a- 9c2f- 7d1e6b8a 4c3f"))]
+// the marks of base64 that a header name can hold
+#[case::base64(base64::Engine::encode(&base64::engine::general_purpose::STANDARD, ">>>>>>>>>>>>"))]
+#[case::a_long_hex_name(joined("9f86d081 884c7d65 9a2feaa0 c55ad015"))]
+#[case::a_plain_name("x-Timeuotqx".to_owned())]
+fn a_header_name_is_not_in_the_start_line(#[case] name: String) {
+    let value = joined(HEADER_VALUE_WORDS);
     let port = free_port();
     let site = Site::new(port, &shutdown("0s"));
     let written = site.bootstrap(port, &shutdown("0s"));
@@ -2634,7 +2630,7 @@ fn the_start_warns_when_the_only_listener_has_a_connection_limit(
     assert_eq!(warned, want, "{output}");
 }
 
-/// A credential-looking value put into the wrong variable, kept base64 as the repository rules ask.
+/// A credential-looking value put into the wrong variable, built at run time.
 const PLAIN_COLLECTOR: &str = "collector word";
 
 /// What `/info` and the output of the real binary say with the `OTEL_*` variables of its environment, which the
@@ -2711,7 +2707,7 @@ fn info_says_which_exporters_run_and_holds_no_value_of_a_variable(
     #[case] reason: Option<&str>,
     #[case] failed: Option<&str>,
 ) {
-    let token = decoded(PLAIN_COLLECTOR);
+    let token = joined(PLAIN_COLLECTOR);
     let variables: Vec<(&str, String)> = env
         .iter()
         .map(|(name, value)| {

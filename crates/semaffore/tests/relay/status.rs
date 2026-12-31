@@ -4,7 +4,7 @@ use rstest::rstest;
 use semaffore_testhelpers::word_of;
 use serde_json::Value;
 
-use crate::{ADMIN, FLAGS_A, Rig, TENANT, UNKNOWN, decode, standard, standard_files};
+use crate::{ADMIN, FLAGS_A, Rig, TENANT, UNKNOWN, standard, standard_files};
 
 type Headers = Vec<(&'static str, String)>;
 
@@ -17,7 +17,7 @@ fn with_key(value: String) -> Headers {
 
 fn typed(content_type: &str) -> Headers {
     vec![
-        ("X-Api-Key", decode(TENANT)),
+        ("X-Api-Key", word_of(TENANT)),
         ("Content-Type", content_type.to_owned()),
     ]
 }
@@ -108,14 +108,14 @@ fn long_body() -> String {
 #[case::ok(
     Relay::Tenant,
     ONE,
-    with_key(decode(TENANT)),
+    with_key(word_of(TENANT)),
     CTX.to_owned(),
     (200, r#"{"key":"bool-flag","variant":"disabled","reason":"TARGETING_MATCH"}"#)
 )]
 #[case::flag_not_found(
     Relay::Tenant,
     "/ofrep/v1/evaluate/flags/none",
-    with_key(decode(TENANT)),
+    with_key(word_of(TENANT)),
     CTX.to_owned(),
     (404, r#"{"errorCode":"FLAG_NOT_FOUND","key":"none"}"#)
 )]
@@ -126,11 +126,11 @@ fn long_body() -> String {
     CTX.to_owned(),
     (401, r#"{"message":"missing value in request header"}"#)
 )]
-#[case::unknown_key(Relay::Tenant, ONE, with_key(decode(UNKNOWN)), CTX.to_owned(), (401, UNAUTHORIZED))]
+#[case::unknown_key(Relay::Tenant, ONE, with_key(word_of(UNKNOWN)), CTX.to_owned(), (401, UNAUTHORIZED))]
 #[case::admin_key_is_no_client_key(
     Relay::Tenant,
     ONE,
-    with_key(decode(ADMIN)),
+    with_key(word_of(ADMIN)),
     CTX.to_owned(),
     (401, UNAUTHORIZED)
 )]
@@ -141,32 +141,32 @@ fn long_body() -> String {
     CTX.to_owned(),
     (401, r#"{"message":"invalid value in request header"}"#)
 )]
-#[case::bulk_unknown_key(Relay::Tenant, ALL, with_key(decode(UNKNOWN)), CTX.to_owned(), (401, UNAUTHORIZED))]
+#[case::bulk_unknown_key(Relay::Tenant, ALL, with_key(word_of(UNKNOWN)), CTX.to_owned(), (401, UNAUTHORIZED))]
 #[case::missing_context(
     Relay::Tenant,
     ONE,
-    with_key(decode(TENANT)),
+    with_key(word_of(TENANT)),
     r"{}".to_owned(),
     (400, r#"{"errorCode":"INVALID_CONTEXT","reason":"ERROR"}"#)
 )]
 #[case::null_context(
     Relay::Tenant,
     ALL,
-    with_key(decode(TENANT)),
+    with_key(word_of(TENANT)),
     r#"{"context":null}"#.to_owned(),
     (400, r#"{"errorCode":"INVALID_CONTEXT"}"#)
 )]
 #[case::parse_error(
     Relay::Tenant,
     ONE,
-    with_key(decode(TENANT)),
+    with_key(word_of(TENANT)),
     r"{".to_owned(),
     (400, r#"{"errorCode":"INVALID_CONTEXT","errorDetails":"code=400, message=Bad Request"}"#)
 )]
 #[case::context_is_not_an_object(
     Relay::Tenant,
     ONE,
-    with_key(decode(TENANT)),
+    with_key(word_of(TENANT)),
     r#"{"context":5}"#.to_owned(),
     (400, r#"{"errorCode":"INVALID_CONTEXT"}"#)
 )]
@@ -174,14 +174,14 @@ fn long_body() -> String {
 #[case::null_body_single(
     Relay::Tenant,
     ONE,
-    with_key(decode(TENANT)),
+    with_key(word_of(TENANT)),
     r"null".to_owned(),
     (400, r#"{"errorCode":"INVALID_CONTEXT","errorDetails":"Semaphore requires an evaluation context in the request.","reason":"ERROR","key":"bool-flag"}"#)
 )]
 #[case::null_body_bulk(
     Relay::Tenant,
     ALL,
-    with_key(decode(TENANT)),
+    with_key(word_of(TENANT)),
     r"null".to_owned(),
     (400, r#"{"errorCode":"INVALID_CONTEXT","errorDetails":"Semaphore requires an evaluation context in the request."}"#)
 )]
@@ -203,42 +203,42 @@ fn long_body() -> String {
 #[case::missing_targeting_key(
     Relay::Tenant,
     "/ofrep/v1/evaluate/flags/bucket-flag",
-    with_key(decode(TENANT)),
+    with_key(word_of(TENANT)),
     r#"{"context":{}}"#.to_owned(),
     (400, r#"{"errorCode":"TARGETING_KEY_MISSING","reason":"ERROR","key":"bucket-flag"}"#)
 )]
 #[case::unknown_route(
     Relay::Tenant,
     "/nothing",
-    with_key(decode(TENANT)),
+    with_key(word_of(TENANT)),
     CTX.to_owned(),
     (404, r#"{"message":"Not Found"}"#)
 )]
 #[case::body_over_the_limit_single(
     Relay::SmallBody,
     ONE,
-    with_key(decode(TENANT)),
+    with_key(word_of(TENANT)),
     long_body(),
     (400, TOO_LARGE)
 )]
 #[case::body_over_the_limit_bulk(
     Relay::SmallBody,
     ALL,
-    with_key(decode(TENANT)),
+    with_key(word_of(TENANT)),
     long_body(),
     (400, r#"{"errorCode":"INVALID_CONTEXT","reason":"ERROR"}"#)
 )]
 #[case::body_at_the_limit(
     Relay::SmallBody,
     ONE,
-    with_key(decode(TENANT)),
+    with_key(word_of(TENANT)),
     body_of(64),
     (200, r#"{"key":"bool-flag"}"#)
 )]
 #[case::body_one_over_the_limit(
     Relay::SmallBody,
     ONE,
-    with_key(decode(TENANT)),
+    with_key(word_of(TENANT)),
     body_of(65),
     (400, TOO_LARGE)
 )]
@@ -267,14 +267,14 @@ fn long_body() -> String {
 #[case::mixed_relay_tenant_key(
     Relay::Mixed,
     ONE,
-    with_key(decode(TENANT)),
+    with_key(word_of(TENANT)),
     CTX.to_owned(),
     (200, r#"{"key":"bool-flag"}"#)
 )]
 #[case::mixed_relay_unknown_key(
     Relay::Mixed,
     ONLY_PUBLIC,
-    with_key(decode(UNKNOWN)),
+    with_key(word_of(UNKNOWN)),
     CTX.to_owned(),
     (401, UNAUTHORIZED)
 )]
@@ -333,7 +333,7 @@ async fn a_chunked_body_is_held_to_the_limit_without_a_length(
     let mut stream = tokio::net::TcpStream::connect(&address).await.unwrap();
     let head = format!(
         "POST /ofrep/v1/evaluate/flags/bool-flag HTTP/1.1\r\nHost: x\r\nX-Api-Key: {}\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{:x}\r\n{body}\r\n0\r\n\r\n",
-        decode(TENANT),
+        word_of(TENANT),
         body.len(),
     );
     stream.write_all(head.as_bytes()).await.unwrap();

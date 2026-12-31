@@ -2,9 +2,10 @@
 
 use super::{
     Break, Bucket, FLAG, KEY_AAA, KEY_BBB, Ordering, PANICS, SourceError, as_it_is, capture_logs,
-    down, key_of, lock, look, not_listed, put, refused, run, saved_keys, seen, source, strings,
+    down, lock, look, not_listed, put, refused, run, saved_keys, seen, source, strings,
 };
 use rstest::rstest;
+use semaffore_testhelpers::word_of;
 
 const KEYED: &str = "apiKeys: [set-a]\nflags:\n  - key: f.yaml\n";
 const OPEN: &str = "public: true\nflags:\n  - key: f.yaml\n";
@@ -112,7 +113,7 @@ async fn a_restored_default_flag_set_is_public_only_if_it_was_saved_public(
     // no pass of any place ends, or each ends and reads nothing of the block
     #[values(no_pass_ends, a_pass_reads_nothing)] take_down: Break,
 ) {
-    let keys = |of: &[&str]| of.iter().map(|&key| key_of(key)).collect::<Vec<_>>();
+    let keys = |of: &[&str]| of.iter().map(|&key| word_of(key)).collect::<Vec<_>>();
     let (files, cache) = source(false);
     put(&files, "d/g.yaml", FLAG);
     *lock(&files.default_keys) = keys(saved);
@@ -138,7 +139,7 @@ async fn a_copy_refused_for_its_definition_stays_until_a_pass_serves_default(
     #[case] edited: &[&str],
     #[case] reverted: &[&str],
 ) {
-    let keys = |of: &[&str]| of.iter().map(|&key| key_of(key)).collect::<Vec<_>>();
+    let keys = |of: &[&str]| of.iter().map(|&key| word_of(key)).collect::<Vec<_>>();
     let (files, cache) = source(false);
     put(&files, "d/g.yaml", FLAG);
     *lock(&files.default_keys) = keys(saved);
@@ -217,10 +218,10 @@ async fn a_rotated_key_does_not_come_back_from_the_copy(
 
 #[tokio::test]
 async fn a_rotated_key_of_the_bootstrap_file_does_not_come_back_before_the_first_pass() {
-    let new = key_of(KEY_BBB);
+    let new = word_of(KEY_BBB);
     let (files, cache) = source(false);
     put(&files, "d/g.yaml", FLAG);
-    *lock(&files.default_keys) = vec![key_of(KEY_AAA)];
+    *lock(&files.default_keys) = vec![word_of(KEY_AAA)];
     run(&files, &cache, "d/g.yaml").await;
 
     *lock(&files.default_keys) = vec![new.clone()];
@@ -240,7 +241,7 @@ async fn the_content_checksum_takes_nothing_from_the_api_keys() {
     let checksum = async |keys: &[&str]| {
         let (files, cache) = source(false);
         put(&files, "d/g.yaml", FLAG);
-        *lock(&files.default_keys) = keys.iter().map(|&key| key_of(key)).collect();
+        *lock(&files.default_keys) = keys.iter().map(|&key| word_of(key)).collect();
         look(&files, &cache, "d/g.yaml").await.checksum
     };
     assert_eq!(

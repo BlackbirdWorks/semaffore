@@ -361,10 +361,6 @@ fn refused_at_1(origin: &str, reason: &str) -> Vec<String> {
     refused(&format!("1 {origin:?}: {reason}{FORM}"))
 }
 
-fn decoded(text: &str) -> String {
-    joined(text)
-}
-
 #[rstest]
 #[case::a_star("\"*\"".to_owned(), Vec::new())]
 #[case::several_origins(
@@ -403,7 +399,7 @@ fn decoded(text: &str) -> String {
     refused(&format!("2 \"nope\": {FORM}"))
 )]
 #[case::credentials_are_not_echoed(
-    format!("{:?}", decoded(PLAIN_ORIGIN_WITH_USER)),
+    format!("{:?}", joined(PLAIN_ORIGIN_WITH_USER)),
     refused(&format!("1 (not shown): {FORM}"))
 )]
 fn an_allowed_origin_is_an_origin_as_a_browser_sends_it(
@@ -526,10 +522,10 @@ fn a_size_below_one_byte_is_refused(#[case] server: &str) {
 }
 
 /// `http://a\<user>:<password>@h`: the library ends the host at the backslash, so the password would be part of the path.
-const ENCODED_BACKSLASH_USER: &str = r"http:// a\user : pw @h";
+const BACKSLASH_USER: &str = r"http:// a\user : pw @h";
 
 fn quoted_backslash_url() -> String {
-    let url = joined(ENCODED_BACKSLASH_USER);
+    let url = joined(BACKSLASH_USER);
     format!("'{url}'")
 }
 

@@ -259,13 +259,13 @@ fn only_yaml_is_read() {
 }
 
 #[test]
-fn secret_looking_values_stay_encoded() {
+fn sample_values_built_at_run_time_are_read() {
     // sample values are built at run time from plain words
-    let encoded = "plain one";
-    let decoded = word_of(encoded).into_bytes();
+    let words = "plain one";
+    let bytes = word_of(words).into_bytes();
     let text = format!(
         "version: 2\nconnections:\n  c: {{type: s3, region: r}}\nflags:\n  sources:\n    - {{connection: c, key: f.yaml}}\n  apiKeys: [{}]\n",
-        String::from_utf8(decoded).unwrap()
+        String::from_utf8(bytes).unwrap()
     );
     assert_eq!(
         semaffore_testhelpers::bootstrap(&text)

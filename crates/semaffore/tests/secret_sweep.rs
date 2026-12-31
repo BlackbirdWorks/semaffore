@@ -4,6 +4,8 @@
 
 #![cfg(test)]
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use semaffore_testhelpers::joined;
 use std::ffi::OsStr;
 use std::io::{BufRead, BufReader, Read};
@@ -14,10 +16,10 @@ use std::time::Instant;
 
 use semaffore_testhelpers::{free_port, test_timeout};
 
-// Secret-looking names are kept encoded: a user and a password at a host, base64 marks, and one with quotes.
-const NAMES: [&str; 4] = [
+// Sample names are built at run time: a user and a password at a host, one with quotes and a hex run, and (where the
+// rows are made) one with the marks of base64.
+const NAMES: [&str; 3] = [
     "svcuser: hunter2 zone @cache.qzkvx",
-    "kQ7+/ zPx2Ld9 Vw/Rm4Yc==",
     r#"qR7'vK9 "mT2x@ pL4wZ8sB"#,
     // of the shape of a valid name: a hex key that starts with a letter
     "a3f9c1d0 7b2e4856 aa19ce04 f7b3d821",
@@ -689,7 +691,8 @@ fn no_place_tells_an_unknown_or_refused_name() {
     let names: Vec<String> = NAMES
         .iter()
         .map(|encoded| joined(encoded))
-        .chain([TYPO.to_owned()])
+        // `+`, `/` and padding
+        .chain([STANDARD.encode(">>>???~"), TYPO.to_owned()])
         .collect();
     let mut leaks = Vec::new();
     for chunk in places.chunks(8) {

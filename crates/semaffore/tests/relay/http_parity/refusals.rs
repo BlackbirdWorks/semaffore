@@ -1,15 +1,16 @@
 //! The headers of every 401 (and of the 200 next to it), for each flag set state.
 
 use rstest::rstest;
+use semaffore_testhelpers::word_of;
 use serde::Deserialize;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 use super::{Answer, BULK, KEY, conditional, exchange, files};
-use crate::{Rig, decode};
+use crate::Rig;
 
 const UNAUTHORIZED: &str = include_str!("../../fixtures/unauthorized.jsonl");
-const WRONG: &str = "d3Jvbmc=";
+const WRONG: &str = "wrong";
 const AS_GIVEN: &[u8] = b"raw";
 const SINGLE: &str = "/ofrep/v1/evaluate/flags/f";
 
@@ -49,13 +50,13 @@ async fn refusals_carry_the_headers_of_the_go_relay() {
         let state = &states.first().unwrap().state;
         let rig = Rig::start(&files(&served.flags, state), "").await;
         for row in states {
-            let bearer = format!("Bearer {}", decode(WRONG));
+            let bearer = format!("Bearer {}", word_of(WRONG));
             let headers: Vec<(&str, Vec<u8>)> = match row.request.as_str() {
                 "none" => vec![],
-                "wrong" => vec![("X-API-Key", decode(WRONG).into_bytes())],
+                "wrong" => vec![("X-API-Key", word_of(WRONG).into_bytes())],
                 "bearer" => vec![("Authorization", bearer.into_bytes())],
                 "raw" => vec![("Authorization", AS_GIVEN.to_vec())],
-                "key" => vec![("X-API-Key", decode(KEY).into_bytes())],
+                "key" => vec![("X-API-Key", word_of(KEY).into_bytes())],
                 other => panic!("no request named {other}"),
             };
             let path = if row.route == "bulk" { BULK } else { SINGLE };
@@ -90,7 +91,7 @@ async fn refusals_carry_the_headers_of_the_go_relay() {
 async fn refused_head(rig: &Rig, path: &str, rest: &str) -> String {
     let address = rig.base.trim_start_matches("http://");
     let mut stream = TcpStream::connect(address).await.unwrap();
-    let key = decode(WRONG);
+    let key = word_of(WRONG);
     let request = format!("POST {path} HTTP/1.1\r\nHost: relay\r\nX-API-Key: {key}\r\n{rest}");
     stream.write_all(request.as_bytes()).await.unwrap();
     let mut data = Vec::new();

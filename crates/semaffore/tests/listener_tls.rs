@@ -222,7 +222,7 @@ const EMPTY: &str = "environment variable C is empty";
 /// `at` is the half of the pair that holds `value`, the other half is as it was made.
 #[rstest]
 #[case::not_base64("fromEnvB64", "!!!".to_owned(), NOT_BASE64)]
-#[case::bad_padding("fromEnvB64", "YWI=Y".to_owned(), NOT_BASE64)]
+#[case::bad_padding("fromEnvB64", format!("{}Y", STANDARD.encode("ab")), NOT_BASE64)]
 #[case::empty("fromEnv", String::new(), EMPTY)]
 #[case::white_space("fromEnv", " \n".to_owned(), EMPTY)]
 #[case::empty_encoded("fromEnvB64", String::new(), EMPTY)]

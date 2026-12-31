@@ -4,6 +4,7 @@
 #![cfg(test)]
 
 use rstest::rstest;
+use semaffore_testhelpers::word_of;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::PathBuf;
@@ -15,23 +16,19 @@ use axum::Router;
 use axum::extract::State;
 use axum::http::{HeaderMap, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
-use base64::Engine as _;
 use semaffore_testhelpers::{free_port, test_timeout, wait_until};
 use tokio::process::{Child, Command};
 
 const SIGNING_FIELD: &str = "secretAccessKey";
 
-/// The start of the API key of every flag set, base64.
-const KEY_B64: &str = "czMtcG9sbC1rZXk=";
+/// The words that start the API key of every flag set.
+const KEY_WORDS: &str = "s3 poll caller";
 const FLAGS: &str = "f:\n  variations: {a: 1, b: 2}\n  defaultRule: {variation: a}\n";
 /// The page size of S3.
 const PAGE: usize = 1000;
 
 fn key_of(set: usize) -> String {
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(KEY_B64)
-        .unwrap();
-    format!("{}-{set}", String::from_utf8(bytes).unwrap())
+    format!("{}-{set}", word_of(KEY_WORDS))
 }
 
 /// How the store answers.

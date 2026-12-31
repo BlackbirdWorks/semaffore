@@ -8,6 +8,7 @@ pub mod common;
 mod rows {
     use crate::common::app_state;
     use semaffore_testhelpers::snapshot_of;
+    use semaffore_testhelpers::word_of;
     use std::pin::Pin;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, OnceLock};
@@ -19,8 +20,6 @@ mod rows {
     use axum::extract::Request;
     use axum::extract::ws::Message;
     use axum::routing::get;
-    use base64::Engine as _;
-    use base64::engine::general_purpose::STANDARD;
     use futures_util::{Sink, Stream};
     use rstest::rstest;
     use semaffore_config::ApiKey;
@@ -38,10 +37,10 @@ mod rows {
     use tokio_tungstenite::tungstenite::error::CapacityError;
     use tower::ServiceExt as _;
 
-    const KEY_B64: &str = "a2V5LW9mLWE=";
+    const KEY_WORDS: &str = "caller of a";
 
     fn key() -> String {
-        String::from_utf8(STANDARD.decode(KEY_B64).expect("base64")).expect("text")
+        word_of(KEY_WORDS)
     }
 
     /// What a socket does with a text message; pings and closes always go through unless it stalls.

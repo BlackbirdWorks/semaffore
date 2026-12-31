@@ -3750,7 +3750,6 @@ name = "semaffore-otel"
 version = "0.1.0"
 dependencies = [
  "async-trait",
- "base64 0.23.1",
  "bytes",
  "http",
  "jiff",
@@ -3822,7 +3821,6 @@ dependencies = [
 name = "semaffore-stream"
 version = "0.1.0"
 dependencies = [
- "base64 0.23.1",
  "dashmap",
  "futures-util",
  "jiff",

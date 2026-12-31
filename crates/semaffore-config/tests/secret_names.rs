@@ -12,10 +12,6 @@ use semaffore_testhelpers::joined;
 const USER_AT_HOST: &str = "svcuser: hunter2 zone @cache.internal";
 const SPACED: [&str; 2] = ["CorrectHorse", "BatteryStaple"];
 
-fn decoded(encoded: &str) -> String {
-    joined(encoded)
-}
-
 #[rstest]
 #[case::a_mark(Told::at(Place::At(14, 5)), "<name on line 14 column 5>")]
 #[case::no_mark(Told::at(Place::Unknown), "<name not shown>")]
@@ -29,7 +25,7 @@ fn there_is_one_wording(#[case] told: Told<'_>, #[case] want: &str) {
 /// A key that is written twice is told by the line of the second one, and the keys after it by theirs.
 #[test]
 fn places_are_those_of_the_file_when_a_key_is_written_twice() {
-    let (first, after) = (SPACED.join(" "), decoded(USER_AT_HOST));
+    let (first, after) = (SPACED.join(" "), joined(USER_AT_HOST));
     let yaml = format!(
         "version: 2\nflags:\n  sources: []\n  \"{first}\": 1\n  \"{first}\": 2\n  \"{after}\": 3\n"
     );

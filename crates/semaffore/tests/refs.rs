@@ -4,6 +4,7 @@
 
 #![cfg(test)]
 
+use semaffore_testhelpers::word_of;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::Instant;
@@ -26,18 +27,16 @@ const DEFAULT: &str = "flags:\n  sources: [{connection: fs, key: flags.yaml}]\n 
 const SETS: &str = "flagSets: {jitter: 0, sources: [{connection: fs, prefix: sets/}]}\n";
 const REDIS: &str = "  r: {type: redis, addr: \"127.0.0.1:1\"}\n";
 
-// The admin key and the two set keys, base64.
+// The words of the admin key and of the two set keys.
 const KEYS: [(&str, &str); 3] = [
-    ("KEY_A", "YWRtaW4tb25l"),
-    ("KEY_S", "c2V0LW9uZQ=="),
-    ("KEY_T", "c2V0LXR3bw=="),
+    ("KEY_A", "admin one"),
+    ("KEY_S", "set one"),
+    ("KEY_T", "set two"),
 ];
 
 fn keyed(text: &str) -> String {
     KEYS.iter().fold(text.to_owned(), |text, (name, value)| {
-        let value =
-            base64::Engine::decode(&base64::engine::general_purpose::STANDARD, value).unwrap();
-        text.replace(name, &String::from_utf8(value).unwrap())
+        text.replace(name, &word_of(value))
     })
 }
 

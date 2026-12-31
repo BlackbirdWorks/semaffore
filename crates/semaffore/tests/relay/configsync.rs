@@ -10,6 +10,7 @@
 
 use rstest::rstest;
 use semaffore_testhelpers::ManualTicker;
+use semaffore_testhelpers::word_of;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -452,8 +453,8 @@ fn set_modified(path: &std::path::Path, when: std::time::SystemTime) {
         .unwrap();
 }
 
-const FIRST_KEY: &str = "b2xkLWtleQ==";
-const SECOND_KEY: &str = "bmV3LWtleQ==";
+const FIRST_KEY: &str = "old caller";
+const SECOND_KEY: &str = "new caller";
 
 /// Two flag sets of one pass with files of different dates each keep their own, on `/info` and for the config sync.
 #[rstest]
@@ -470,7 +471,7 @@ async fn flag_sets_of_one_pass_keep_their_own_dates(
     let set = |name: &str, key: &str| {
         format!(
             "name: {name}\napiKeys: [{}]\nflags:\n  - key: {name}.yaml\n",
-            crate::decode(key)
+            word_of(key)
         )
     };
     // the set that is built first has the newer files, so a date that leaks to the next one shows
@@ -508,7 +509,7 @@ async fn flag_sets_of_one_pass_keep_their_own_dates(
         "/info"
     );
     let snapshot = relay.registry.load();
-    let found = snapshot.resolve(&crate::decode(key));
+    let found = snapshot.resolve(&word_of(key));
     let target = Target::from_query(&format!("flagConfigLastModified={named}")).unwrap();
     assert_eq!(behind(&snapshot, found.as_ref(), &target), want);
 }

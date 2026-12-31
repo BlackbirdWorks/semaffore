@@ -12,11 +12,11 @@ pub mod from_bootstrap;
 
 use rstest::rstest;
 use semaffore_testhelpers::NoWait;
+use semaffore_testhelpers::word_of;
 use std::fmt::Write as _;
 use std::sync::Arc;
 use std::time::Duration;
 
-use base64::Engine;
 use common_serve::serve;
 use from_bootstrap::from_bootstrap;
 use semaffore_core::{Flusher, Loader, Registry, Status};
@@ -40,22 +40,15 @@ const KEYS: [&str; 3] = ["kalpha", "kbravo", "kcharlie"];
 const MIXED: [&str; 5] = ["alpha", "bravo", "kalpha", "charlie", "kbravo"];
 /// 2099-12-31T23:59:59Z, far in the future so that no expiry removes a usage key under the test.
 const AT: i64 = 4_102_444_799;
-/// The API key of the flag set, base64 so that no secret-looking literal is in the file.
-const TENANT: &str = "dGVuYW50LWtleQ==";
+/// The words of the API key of the flag set.
+const TENANT: &str = "tenant caller";
 /// How often a container is asked whether it is ready.
 const POLL: Duration = Duration::from_millis(100);
-/// The password of the ACL users, base64 for the same reason.
-const ENCODED_WORD: &str = "cGFzc3dvcmQ=";
-
-fn decode(text: &str) -> String {
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(text)
-        .unwrap();
-    String::from_utf8(bytes).unwrap()
-}
+/// The words of the password of the ACL users.
+const USER_WORDS: &str = "store phrase";
 
 fn api_key() -> String {
-    decode(TENANT)
+    word_of(TENANT)
 }
 
 async fn docker(args: &[&str]) -> String {
@@ -725,7 +718,7 @@ async fn a_user_without_info_is_connected_as_semaphore_does(
         seed(&alone, &[]).await;
         vec![alone]
     };
-    let password = decode(ENCODED_WORD);
+    let password = word_of(USER_WORDS);
     let secret = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(secret.path(), &password).unwrap();
     let denied: &[&str] = if user == "noboth" {

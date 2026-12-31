@@ -4,6 +4,7 @@
 
 use rstest::rstest;
 use semaffore_testhelpers::snapshot_of;
+use semaffore_testhelpers::word_of;
 use std::fmt::Write as _;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -12,8 +13,6 @@ use std::task::Poll;
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode, header};
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
 use jiff::Timestamp;
 use semaffore_config::ApiKey;
 use semaffore_core::{Registry, Status, UsageLedger};
@@ -22,8 +21,8 @@ use semaffore_http::{AppState, MainService, Settings, router};
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
 
-/// The test API key, base64.
-const KEY: &str = "a2V5LTE=";
+/// The words of the test API key.
+const KEY: &str = "caller 1";
 const HEAVY: usize = 40;
 /// The elements each heavy flag looks through, at some steps each: the flags together take more than one rule may
 /// (`MAX_STEPS`), one alone far less.
@@ -80,7 +79,7 @@ fn relay(events: &Events) -> MainService<Router> {
 fn counted_relay(events: &Events, usage: Option<Arc<UsageLedger>>) -> MainService<Router> {
     let flags = semaffore_testhelpers::flags(&flags()).unwrap().0;
     let queries = Queries::for_flags(flags.values());
-    let key = String::from_utf8(STANDARD.decode(KEY).unwrap()).unwrap();
+    let key = word_of(KEY);
     let set = semaffore_testhelpers::flag_set(
         "tenant".to_owned(),
         vec![ApiKey::from(key)],
@@ -111,10 +110,7 @@ fn request(path: &str, list: &[&str]) -> Request<Body> {
     }
     Request::post(format!("/ofrep/v1/evaluate/flags{path}"))
         .header(header::CONTENT_TYPE, "application/json")
-        .header(
-            "x-api-key",
-            String::from_utf8(STANDARD.decode(KEY).unwrap()).unwrap(),
-        )
+        .header("x-api-key", word_of(KEY))
         .body(Body::from(json!({"context": context}).to_string()))
         .unwrap()
 }

@@ -3,6 +3,7 @@
 
 #![cfg(test)]
 
+use semaffore_testhelpers::word_of;
 use std::borrow::Cow;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
@@ -430,21 +431,17 @@ fn a_copy_is_restored_under_a_prefix_that_covers_the_one_it_was_read_under() {
     assert!(value.contains("\"value\":1"), "{value}\n{}", site.log());
 }
 
-/// The test keys, base64: the first key of the flag set `a`, its next key and the key of `b`.
-const OLD_KEY: &str = "a2V5LWFhYQ==";
-const NEW_KEY: &str = "a2V5LWJiYg==";
-const OTHER_KEY: &str = "a2V5LWNjYw==";
-
-fn decoded(key: &str) -> String {
-    String::from_utf8(BASE64.decode(key).unwrap()).unwrap()
-}
+/// The words of the test keys: the first key of the flag set `a`, its next key and the key of `b`.
+const OLD_KEY: &str = "caller aaa";
+const NEW_KEY: &str = "caller bbb";
+const OTHER_KEY: &str = "caller ccc";
 
 #[test]
 fn a_public_copy_of_the_flags_block_is_not_served_once_the_block_has_keys() {
     if modes_are_not_enforced() {
         return;
     }
-    let key = decoded(OLD_KEY);
+    let key = word_of(OLD_KEY);
     let keyed = format!(
         "flags:\n  apiKeys: [{key}]\n  sources:\n    - {{connection: control, key: d/g.yaml}}\n"
     );
@@ -478,9 +475,9 @@ fn a_public_copy_of_the_flags_block_is_not_served_once_the_block_has_keys() {
     }
 }
 
-/// A flag set file in `dir` that only the decoded key opens.
+/// A flag set file in `dir` that only the built key opens.
 fn keyed_set(site: &Site, path: &str) -> String {
-    let key = decoded(OLD_KEY);
+    let key = word_of(OLD_KEY);
     std::fs::write(
         site.path(path),
         format!("apiKeys: [{key}]\nflags:\n  - key: f.yaml\n"),
@@ -529,7 +526,7 @@ fn a_change_of_only_an_api_key_is_saved_and_restored() {
     if modes_are_not_enforced() {
         return;
     }
-    let [old, new] = [OLD_KEY, NEW_KEY].map(decoded);
+    let [old, new] = [OLD_KEY, NEW_KEY].map(word_of);
     let site = Site::new();
     std::fs::remove_file(site.path("flagsets/s.yaml")).unwrap();
     write_set(&site, "flagsets/a.yaml", &old);
@@ -566,7 +563,7 @@ fn remove_the_set(site: &Site) {
 
 fn rename_and_rotate(site: &Site) {
     remove_the_set(site);
-    write_set(site, "flagsets/c.yaml", &decoded(NEW_KEY));
+    write_set(site, "flagsets/c.yaml", &word_of(NEW_KEY));
 }
 
 fn invalid_keys(site: &Site) {
@@ -574,11 +571,11 @@ fn invalid_keys(site: &Site) {
 }
 
 fn lose_the_claim(site: &Site) {
-    write_set(site, "flagsets/b.yaml", &decoded(OLD_KEY));
+    write_set(site, "flagsets/b.yaml", &word_of(OLD_KEY));
 }
 
 fn rotate(site: &Site) {
-    write_set(site, "flagsets/a.yaml", &decoded(NEW_KEY));
+    write_set(site, "flagsets/a.yaml", &word_of(NEW_KEY));
 }
 
 /// `before` is the key of the flag set `a` at first, none for a public set. `live` answers after the change and after
@@ -609,11 +606,11 @@ fn a_key_the_relay_refuses_is_not_restored_while_another_connection_was_never_re
     write_set(
         &site,
         "flagsets/a.yaml",
-        &before.map_or_else(String::new, decoded),
+        &before.map_or_else(String::new, word_of),
     );
-    write_set(&site, "flagsets/b.yaml", &decoded(OTHER_KEY));
-    let live = decoded(live);
-    let refused = refused.map_or_else(String::new, decoded);
+    write_set(&site, "flagsets/b.yaml", &word_of(OTHER_KEY));
+    let live = word_of(live);
+    let refused = refused.map_or_else(String::new, word_of);
 
     let relay = site.start();
     assert!(relay.readyz_says("serving"), "{}", site.log());
@@ -754,7 +751,7 @@ fn modes_are_not_enforced() -> bool {
 
 /// The test keys of the flag sets `a` and `b` of the recorded directories.
 fn key_of(set: &str) -> String {
-    decoded(if set == "a" { OLD_KEY } else { NEW_KEY })
+    word_of(if set == "a" { OLD_KEY } else { NEW_KEY })
 }
 
 /// The site the directories of `cache-go-sets` were recorded on.

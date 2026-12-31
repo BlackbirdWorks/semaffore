@@ -39,15 +39,11 @@ mod rows {
     const SOCKET: &str = "/test/socket";
     const REFUSED: &str = "{\"message\":\"Unauthorized\"}\n";
 
-    fn decoded(key: &str) -> String {
-        word_of(key)
-    }
-
     /// One flag set for each key, and a public one when asked for.
     fn state(public: bool) -> AppState {
         let mut keys = vec![
-            ("first", vec![ApiKey::from(decoded(KEY))]),
-            ("second", vec![ApiKey::from(decoded(OTHER_KEY))]),
+            ("first", vec![ApiKey::from(word_of(KEY))]),
+            ("second", vec![ApiKey::from(word_of(OTHER_KEY))]),
         ];
         if public {
             keys.push(("open", Vec::new()));
@@ -156,16 +152,16 @@ mod rows {
 
     impl Query {
         fn text(self) -> String {
-            let valid = format!("?apiKey={}", decoded(KEY));
-            let wrong = format!("?apiKey={}", decoded(WRONG));
+            let valid = format!("?apiKey={}", word_of(KEY));
+            let wrong = format!("?apiKey={}", word_of(WRONG));
             match self {
                 Self::Text(text) => text.to_owned(),
                 Self::Valid => valid,
                 Self::Wrong => wrong,
                 Self::EscapedOtherKey => {
-                    format!("?x=1&api%4Bey={}", decoded(OTHER_KEY).replace('-', "%2D"))
+                    format!("?x=1&api%4Bey={}", word_of(OTHER_KEY).replace('-', "%2D"))
                 }
-                Self::WrongThenValid => format!("{wrong}&apiKey={}", decoded(KEY)),
+                Self::WrongThenValid => format!("{wrong}&apiKey={}", word_of(KEY)),
                 Self::Long => format!("?apiKey={}", "k".repeat(60 << 10)),
             }
         }
@@ -184,8 +180,8 @@ mod rows {
     impl Line {
         fn header(self) -> (&'static str, String) {
             match self {
-                Self::Key(key) => ("x-api-key", decoded(key)),
-                Self::Bearer(key) => ("authorization", format!("Bearer {}", decoded(key))),
+                Self::Key(key) => ("x-api-key", word_of(key)),
+                Self::Bearer(key) => ("authorization", format!("Bearer {}", word_of(key))),
                 Self::MalformedKey => ("x-api-key", format!("{}\tx", "x".repeat(64))),
                 Self::Basic => (
                     "authorization",
@@ -317,7 +313,7 @@ mod rows {
         let (state, limiter) = (state(true), limiter(max));
         let app = service(&state, &limiter, false);
         // the transports take turns
-        let ask = |path: &str, key: &str| request(&format!("{path}?apiKey={}", decoded(key)), &[]);
+        let ask = |path: &str, key: &str| request(&format!("{path}?apiKey={}", word_of(key)), &[]);
         let mut held = Vec::new();
         for (path, key) in [EVENTS, SOCKET].into_iter().cycle().zip(open) {
             let response = call(&app, ask(path, key)).await;
@@ -343,7 +339,7 @@ mod rows {
     async fn the_slot_is_given_back_when_the_handler_panics_or_the_route_does_not_take_it() {
         let (state, limiter) = (state(false), limiter(10));
         let app = service(&state, &limiter, false);
-        let key = ("x-api-key", decoded(KEY));
+        let key = ("x-api-key", word_of(KEY));
         let response = call(
             &app,
             request(EVENTS, &[key.clone(), ("x-panic", "yes".to_owned())]),
@@ -420,7 +416,7 @@ mod rows {
             (KEY, StatusCode::SERVICE_UNAVAILABLE),
             (WRONG, StatusCode::UNAUTHORIZED),
         ] {
-            let mut asked = request(&format!("{EVENTS}?apiKey={}&{MARKER}=1", decoded(key)), &[]);
+            let mut asked = request(&format!("{EVENTS}?apiKey={}&{MARKER}=1", word_of(key)), &[]);
             let peer = SocketAddr::from(([127, 0, 0, 1], 1));
             asked.extensions_mut().insert(ConnectInfo(peer));
             let response = match app.clone().oneshot(asked).await {
@@ -434,7 +430,7 @@ mod rows {
         let (log, told) = (log.text(), told.0.lock().expect("no panic").clone());
         assert!(log.contains("change streams refused"), "{log}");
         assert!(told.contains(EVENTS), "{told}");
-        for secret in [decoded(KEY), decoded(WRONG), MARKER.to_owned()] {
+        for secret in [word_of(KEY), word_of(WRONG), MARKER.to_owned()] {
             assert!(!log.contains(&secret), "in the log: {log}");
             assert!(!told.contains(&secret), "in a span: {told}");
         }
@@ -459,7 +455,7 @@ mod rows {
             let app = app.clone();
             let path = if at % 2 == 0 { EVENTS } else { SOCKET };
             asks.spawn(
-                async move { call(&app, request(path, &[("x-api-key", decoded(KEY))])).await },
+                async move { call(&app, request(path, &[("x-api-key", word_of(KEY))])).await },
             );
         }
         let answers = asks.join_all().await;

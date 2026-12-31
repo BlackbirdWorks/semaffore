@@ -2,8 +2,9 @@
 //! of the names, the relay's entry in place of a flag entry of the same name (semaphore `buildMetadata`).
 
 use rstest::rstest;
+use semaffore_testhelpers::word_of;
 
-use super::{Rig, TENANT, decode};
+use super::{Rig, TENANT};
 
 const FLAGS: &str = "\
 m:
@@ -61,7 +62,7 @@ async fn the_metadata_of_an_answer(
     let response = rig
         .client
         .post(rig.url(path))
-        .header("X-API-Key", decode(TENANT))
+        .header("X-API-Key", word_of(TENANT))
         .header("Content-Type", "application/json")
         .body(format!(
             r#"{{"context":{{"targetingKey":"{targeting_key}"}}}}"#
@@ -108,7 +109,7 @@ async fn an_empty_bucketing_value_is_told_as_such(
     let response = rig
         .client
         .post(rig.url("/ofrep/v1/evaluate/flags"))
-        .header("X-API-Key", decode(TENANT))
+        .header("X-API-Key", word_of(TENANT))
         .header("Content-Type", "application/json")
         .body(format!(r#"{{"context":{context}}}"#))
         .send()

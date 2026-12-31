@@ -1,6 +1,7 @@
 //! `evaluation.contextEnrichment` and `evaluation.environment` enter every evaluation context and win over a request
 //! attribute of the same name (semaphore `flagdef.NewEnrichedContext`, `flagruntime.newEnrichment`).
 
+use semaffore_testhelpers::word_of;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -8,7 +9,7 @@ use rstest::rstest;
 use semaffore_core::{CallBound, ConnStates, Normalize, SegmentSetup};
 use semaffore_testhelpers::ManualTicker;
 
-use super::{Rig, TENANT, decode};
+use super::{Rig, TENANT};
 
 const FLAGS: &str = "\
 plan-flag:
@@ -37,7 +38,7 @@ async fn value_of(rig: &Rig, flag: &str, context: &str) -> String {
     let response = rig
         .client
         .post(rig.url(&format!("/ofrep/v1/evaluate/flags/{flag}")))
-        .header("X-API-Key", decode(TENANT))
+        .header("X-API-Key", word_of(TENANT))
         .header("Content-Type", "application/json")
         .body(format!(r#"{{"context":{context}}}"#))
         .send()
@@ -146,7 +147,7 @@ async fn the_flag_configuration_shows_the_enrichment_without_the_environment(
     let response = rig
         .client
         .post(rig.url("/v1/flag/configuration"))
-        .header("X-API-Key", decode(TENANT))
+        .header("X-API-Key", word_of(TENANT))
         .header("Content-Type", "application/json")
         .body(r#"{"flags":["no-such-flag"]}"#)
         .send()
@@ -185,7 +186,7 @@ async fn the_bounds_of_the_segments_come_from_the_bootstrap_file(
     const FLAG: &str = "f:\n  variations: {on: true, off: false}\n  targeting: [{query: 'targetingKey in segment(\"beta\")', variation: on}]\n  defaultRule: {variation: off}\n";
     let set = format!(
         "name: s\napiKeys: [{}]\nflags:\n  - key: f.yaml\nsegments:\n  - key: segs.yaml\n",
-        decode(TENANT)
+        word_of(TENANT)
     );
     let files = vec![
         ("flagsets/s.yaml", set),
@@ -211,7 +212,7 @@ async fn the_bounds_of_the_segments_come_from_the_bootstrap_file(
     let response = rig
         .client
         .post(rig.url("/v1/flag/configuration"))
-        .header("X-API-Key", decode(TENANT))
+        .header("X-API-Key", word_of(TENANT))
         .send()
         .await
         .unwrap();
