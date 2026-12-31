@@ -23,7 +23,6 @@ const REGRESSIONS: &[(&str, &str)] = &[];
 
 const SEEDS: &[&str] = &[
     include_str!("../fixtures/setfile-s3-valkey.yaml"),
-    include_str!("../fixtures/flagset-document.yaml"),
     // rows of `FuzzDecodeSetFile`
     "flags:\n  - {key: ../../etc/passwd}\n  - {key: /abs.yaml}\n  - {key: \"a\\u0000b.yaml\"}\n",
     "name: a\n---\nname: b\n",
@@ -34,6 +33,16 @@ const SEEDS: &[&str] = &[
     "name: n\nflags: [{<<,000,{}}]\n",
     "",
 ];
+
+/// The seeds, and the flag set document with its key names written in.
+fn seeds() -> Vec<String> {
+    let document = include_str!("../fixtures/flagset-document.yaml");
+    SEEDS
+        .iter()
+        .map(|seed| (*seed).to_owned())
+        .chain([semaffore_testhelpers::fill(document)])
+        .collect()
+}
 
 /// Read `text` with both readers, twice each.
 fn read(text: String) {
@@ -60,18 +69,16 @@ fn damaged() -> impl Strategy<Value = String> {
         "null", "~", "---\n", "? ",
     ];
     (
-        prop::sample::select(SEEDS),
+        prop::sample::select(seeds()),
         prop::collection::vec(
             (any::<usize>(), 0usize..12, prop::sample::select(pieces)),
             1..4,
         ),
     )
         .prop_map(|(seed, edits)| {
-            edits
-                .into_iter()
-                .fold(seed.to_owned(), |text, (at, len, piece)| {
-                    gofuzz::damage(&text, at, len, piece)
-                })
+            edits.into_iter().fold(seed, |text, (at, len, piece)| {
+                gofuzz::damage(&text, at, len, piece)
+            })
         })
 }
 
@@ -235,7 +242,8 @@ fn a_nesting_of_the_longest_length_is_bounded(#[case] open: &str) {
 
 #[rstest]
 fn the_seeds_and_the_regressions_never_panic() {
-    for text in SEEDS.iter().chain(REGRESSIONS.iter().map(|(_, text)| text)) {
-        read((*text).to_owned());
+    let regressions = REGRESSIONS.iter().map(|(_, text)| (*text).to_owned());
+    for text in seeds().into_iter().chain(regressions) {
+        read(text);
     }
 }

@@ -1,5 +1,6 @@
 //! The panic hook of the relay, which is process-wide: the one row of this binary.
 
+use semaffore_testhelpers::word_of;
 use std::convert::Infallible;
 use std::sync::Arc;
 
@@ -11,22 +12,18 @@ use semaffore::app::log_panics;
 use semaffore::logs;
 use semaffore::reload::{ReloadFile, ReloadTarget, Reloader};
 use semaffore_config::{LogFormat, Overrides};
-use semaffore_core::{Registry, ReloadedPlaces, Status, decode_base64, guarded, guarded_call};
+use semaffore_core::{Registry, ReloadedPlaces, Status, guarded, guarded_call};
 use semaffore_http::{AppState, MainService, Settings};
 use semaffore_testhelpers::{FixedClock, LogBuffer};
 use tower::{ServiceExt, service_fn};
 use tracing_subscriber::layer::SubscriberExt;
 
 /// A targeting key that a client sent.
-const TARGETING_KEY_B64: &str = "bWFya2VyLWluLXRoZS1wYW5pYy10ZXh0";
+const TARGETING_KEY_WORDS: &str = "marker in the panic text";
 /// The API key of a flag set file that is being parsed.
-const ENCODED_SAMPLE: &str = "enEtbmV3LXVuc2Vlbi1rZXktNDQ=";
+const PLAIN_SAMPLE: &str = "zq new unseen 44";
 /// The admin key of a bootstrap file that is read again.
-const ADMIN_KEY_B64: &str = "enEtbmV3LWFkbWluLWtleS01OA==";
-
-fn plain(base64: &str) -> String {
-    decode_base64(base64).unwrap()
-}
+const ADMIN_KEY_WORDS: &str = "zq new admin 58";
 
 /// What the log tells of a panic: whether it has the place, whether it has the line of the catch, and whether it has
 /// any of the message.
@@ -60,7 +57,7 @@ async fn panicking_request() -> (u16, u16) {
         assert!(
             request.uri().path() != "/boom",
             "cannot use targeting key {}",
-            plain(TARGETING_KEY_B64)
+            word_of(TARGETING_KEY_WORDS)
         );
         Ok::<Response, Infallible>(Response::new(Body::empty()))
     });
@@ -87,7 +84,7 @@ async fn panicking_reload() {
             config: Arc::from(file.path()),
             overrides: Arc::new(Overrides::default()),
             running: Arc::new(running),
-            var: Arc::new(|_: &str| panic!("cannot use admin key {}", plain(ADMIN_KEY_B64))),
+            var: Arc::new(|_: &str| panic!("cannot use admin key {}", word_of(ADMIN_KEY_WORDS))),
         },
         ReloadTarget {
             sources,
@@ -111,17 +108,17 @@ async fn every_panic_is_logged_with_its_location_and_never_with_its_message() {
     let request = told(
         &log,
         "a request handler panicked",
-        &plain(TARGETING_KEY_B64),
+        &word_of(TARGETING_KEY_WORDS),
     );
 
     let parse = guarded_call("the parse of the row", || {
-        panic!("cannot use apiKeys {}", plain(ENCODED_SAMPLE))
+        panic!("cannot use apiKeys {}", word_of(PLAIN_SAMPLE))
     });
     assert_eq!(parse, None::<()>);
-    let parse = told(&log, "the parse of the row", &plain(ENCODED_SAMPLE));
+    let parse = told(&log, "the parse of the row", &word_of(PLAIN_SAMPLE));
 
     panicking_reload().await;
-    let reload = told(&log, "background task panicked", &plain(ADMIN_KEY_B64));
+    let reload = told(&log, "background task panicked", &word_of(ADMIN_KEY_WORDS));
 
     let after = guarded("the round after", async { 7 }).await;
 

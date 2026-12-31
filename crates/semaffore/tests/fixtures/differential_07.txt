@@ -1,7 +1,7 @@
 version: 2
 @settings@cacheDir: @cache@
 connections:
-  s: {type: s3, region: us-east-1, endpoint: "http://127.0.0.1:@_@", pathStyle: true, bucket: diff, credentials: {type: static, accessKeyId: {fromEnvB64: DIFF_AK}, secretAccessKey: {fromEnvB64: DIFF_SK}}}
+  s: {type: s3, region: us-east-1, endpoint: "http://127.0.0.1:@_@", pathStyle: true, bucket: diff, credentials: {type: static, %i: {fromEnvB64: DIFF_AK}, %a: {fromEnvB64: DIFF_SK}}}
 server:
   listeners:
     - {name: api, address: "127.0.0.1:@api@"}

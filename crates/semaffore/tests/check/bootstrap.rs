@@ -188,7 +188,7 @@ async fn check_tells_what_it_cannot_check() {
     let marker = marker();
     let dir = tempfile::tempdir().unwrap();
     let missing = dir.path().join("none").display().to_string();
-    let bootstrap = include_str!("fixtures/bootstrap_01.txt")
+    let bootstrap = semaffore_testhelpers::fill(include_str!("fixtures/bootstrap_01.txt"))
         .replace("@missing@", &missing)
         .replace("@PLACES@", PLACES);
     write_file(dir.path(), "bootstrap.yaml", &bootstrap);

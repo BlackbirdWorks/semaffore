@@ -936,7 +936,7 @@ impl Segments {
     /// Mark the snapshot sets that no refresh reached for more than three snapshot intervals: they answer STALE,
     /// whatever keeps them from being refreshed (semaphore `checkOverdue`, `overdueAfter`). Allocates only the first
     /// time a set is seen.
-    pub fn watch_overdue(&self, connection: &str, now: Duration) {
+    pub fn watch_overdue(&self, connection: &str) {
         let mut watches = lock(&self.watch);
         let Some(watch) = watches.get_mut(connection) else {
             return;
@@ -944,6 +944,8 @@ impl Segments {
         let Some(every) = watch.plan.snapshots else {
             return;
         };
+        // the clock `refreshed` stores: the watcher's summed ticks start later and run slow, so a set would be told late
+        let now = self.clock.elapsed();
         for (name, snap) in self.used_snapshots() {
             if snap.spec.connection != connection {
                 continue;

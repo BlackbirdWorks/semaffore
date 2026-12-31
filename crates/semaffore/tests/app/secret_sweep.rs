@@ -2,6 +2,7 @@
 //! a secret-looking one and a plain typo, and neither `semaffore check` nor the start may tell it or a piece of it. Both
 //! tell the file and the line it stands in.
 
+use semaffore_testhelpers::joined;
 use std::ffi::OsStr;
 use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
@@ -13,13 +14,13 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use rstest::rstest;
 use semaffore_testhelpers::{free_port, test_timeout};
 
-// Secret-looking names are kept encoded: a user and a password at a host, base64 marks, and one with quotes.
-const NAMES: [&str; 4] = [
-    "c3ZjdXNlcjpodW50ZXIyem9uZUBjYWNoZS5xemt2eA==",
-    "a1E3Ky96UHgyTGQ5VncvUm00WWM9PQ==",
-    "cVI3J3ZLOSJtVDJ4QHBMNHdaOHNC",
+// Sample names are built at run time: a user and a password at a host, one with quotes and a hex run; the test adds one
+// with the marks of base64 as the second.
+const NAMES: [&str; 3] = [
+    "svcuser: hunter2 zone @cache.qzkvx",
+    r#"qR7'vK9 "mT2x@ pL4wZ8sB"#,
     // of the shape of a valid name: a hex key that starts with a letter
-    "YTNmOWMxZDA3YjJlNDg1NmFhMTljZTA0ZjdiM2Q4MjE=",
+    "a3f9c1d0 7b2e4856 aa19ce04 f7b3d821",
 ];
 
 /// A plain typo, which is no more told than a secret.
@@ -685,11 +686,13 @@ fn wrong(place: &Place, name: &str, start: bool) -> Option<String> {
 #[rstest]
 fn no_place_tells_an_unknown_or_refused_name() {
     let places = places();
-    let names: Vec<String> = NAMES
+    let mut names: Vec<String> = NAMES
         .iter()
-        .map(|encoded| String::from_utf8(STANDARD.decode(encoded).expect("base64")).expect("text"))
+        .map(|encoded| joined(encoded))
         .chain([TYPO.to_owned()])
         .collect();
+    // `+`, `/` and padding
+    names.insert(1, STANDARD.encode(">>>???~"));
     let mut leaks = Vec::new();
     for chunk in places.chunks(8) {
         std::thread::scope(|scope| {

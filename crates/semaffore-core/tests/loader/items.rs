@@ -10,11 +10,11 @@ use semaffore_core::{
     BoxFuture, Component, DefaultSet, Elapsed, InProcess, LaneKey, Loader, LoaderConfig, Object,
     ObjectInfo, PlaceMap, PollSettings, Registry, ReloadedPlaces, Schedule, ServerStart, SetRecord,
     SetSource, SnapshotCache, Source, SourceError, Span, Spread, Status, TimerWaiter, Tracer,
-    Version, Waiter,
+    Waiter,
 };
 use semaffore_eval::Clock;
 use semaffore_testhelpers::{
-    NoSpan, Steps, capture_logs, segment_setup, wait_until, within_test_timeout,
+    NoSpan, ScriptedSource, Steps, capture_logs, segment_setup, wait_until, within_test_timeout,
 };
 use tokio::sync::watch;
 
@@ -27,51 +27,18 @@ impl Clock for Epoch {
     }
 }
 
-/// Files by key.
-struct Files(BTreeMap<&'static str, String>);
-
-impl Source for Files {
-    fn list<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
-        let found = self
-            .0
-            .iter()
-            .filter(|(key, _)| key.starts_with(prefix))
-            .map(|(key, body)| ObjectInfo {
-                key: (*key).to_owned(),
-                version: Version::new(body.clone()),
-                size: None,
-                modified: None,
-            })
-            .collect();
-        Box::pin(async move { Ok(found) })
-    }
-
-    fn read<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Object, SourceError>> {
-        let found = self.0.get(key).map(|body| Object {
-            key: key.to_owned(),
-            version: Version::new(body.clone()),
-            body: body.clone().into_bytes(),
-            modified: None,
-        });
-        Box::pin(async move { found.ok_or(SourceError::NotFound) })
-    }
-}
-
 const PLAIN: &str = "f:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n";
 const SPANNED: &str = "f:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n  \
                        spanAttributes: {requestHeaders: [x-a]}\n";
 const WIDE: &str = "f:\n  variations: {a: 3000000000}\n  defaultRule: {variation: a}\n";
 
 /// The files of the public flag sets `names`, each over the one flag file `flags`.
-fn files(names: &[&'static str], flags: &str) -> Files {
-    let mut held = BTreeMap::from([("flags/f.yaml", flags.to_owned())]);
+fn files(names: &[&'static str], flags: &str) -> ScriptedSource {
+    let source = ScriptedSource::new([("flags/f.yaml", flags)]);
     for name in names {
-        held.insert(
-            name,
-            "public: true\nflags:\n  - {key: flags/f.yaml}\n".to_owned(),
-        );
+        source.put(name, "public: true\nflags:\n  - {key: flags/f.yaml}\n");
     }
-    Files(held)
+    source
 }
 
 fn source(prefix: &str) -> SetSource {
@@ -96,7 +63,7 @@ struct Rig {
     status: Arc<Status>,
 }
 
-fn rig_of(files: Files, prefixes: &[&str], default_set: Option<DefaultSet>) -> Rig {
+fn rig_of(files: ScriptedSource, prefixes: &[&str], default_set: Option<DefaultSet>) -> Rig {
     let config = LoaderConfig {
         unusable: BTreeMap::new(),
         set_sources: prefixes.iter().map(|prefix| source(prefix)).collect(),
@@ -219,18 +186,18 @@ fn idle_place(#[case] default: Option<DefaultSet>, #[case] want: Option<usize>) 
 async fn with_reload(#[case] follows: bool) -> Result<(), Box<dyn std::error::Error>> {
     let (places, watched) = watch::channel(ReloadedPlaces::default());
     let registry = Arc::new(Registry::default());
-    let held = Files(BTreeMap::from([
+    let held = ScriptedSource::new([
         (
             "sets/a.yaml",
-            "public: true\nflags:\n  - {key: flags/f.yaml}\n".to_owned(),
+            "public: true\nflags:\n  - {key: flags/f.yaml}\n",
         ),
         (
             "new/b.yaml",
-            "public: true\nflags:\n  - {key: flags/g.yaml}\n".to_owned(),
+            "public: true\nflags:\n  - {key: flags/g.yaml}\n",
         ),
-        ("flags/f.yaml", PLAIN.to_owned()),
-        ("flags/g.yaml", PLAIN.replace("f:", "g:")),
-    ]));
+        ("flags/f.yaml", PLAIN),
+        ("flags/g.yaml", &PLAIN.replace("f:", "g:")),
+    ]);
     let mut loader = loader_over(Arc::new(held), &registry);
     if follows {
         loader = loader.with_reload(watched);
@@ -369,7 +336,7 @@ async fn take_out(#[case] lane: bool, #[case] out: bool) {
 
 /// Files by key whose reads hand the thread on before they answer, and count how many run at once.
 struct Slow {
-    files: Files,
+    files: ScriptedSource,
     running: AtomicUsize,
     most: Arc<AtomicUsize>,
 }
@@ -396,16 +363,10 @@ impl Source for Slow {
 }
 
 /// A source that cannot be listed.
-struct Down;
-
-impl Source for Down {
-    fn list<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
-        Box::pin(async { Err(SourceError::failed("unreachable")) })
-    }
-
-    fn read<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Object, SourceError>> {
-        Box::pin(async { Err(SourceError::failed("unreachable")) })
-    }
+fn down() -> Arc<ScriptedSource> {
+    let source = ScriptedSource::default();
+    source.fail_lists(SourceError::failed("unreachable"));
+    Arc::new(source)
 }
 
 /// A loader of the place `sets/` of the connection `c`.
@@ -472,7 +433,7 @@ async fn with_start_clock(
     #[case] spent: Duration,
     #[case] soon: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let loader = loader_over(Arc::new(Down), &Arc::new(Registry::default()))
+    let loader = loader_over(down(), &Arc::new(Registry::default()))
         .with_start_timeout(Duration::from_secs(60))
         .with_start_clock(Arc::new(Spent(spent)));
     let waits = Arc::new(Waits::default());
@@ -555,7 +516,7 @@ async fn with_cache_restores(#[case] saved: bool) -> Result<(), Box<dyn std::err
         saved: Arc::default(),
     };
     let registry = Arc::new(Registry::default());
-    let loader = loader_over(Arc::new(Down), &registry).with_cache(Box::new(cache));
+    let loader = loader_over(down(), &registry).with_cache(Box::new(cache));
     let waits = Arc::new(Waits::default());
     let seen = Arc::clone(&waits);
     run_until(loader, Arc::clone(&waits), move || {
@@ -587,12 +548,9 @@ async fn with_read_ahead_bytes(#[case] max: Option<u64>, #[case] overlap: bool) 
 }
 
 /// The flag set `a`, whose flag file is on the connection `written`.
-fn on_connection(written: &str) -> Files {
+fn on_connection(written: &str) -> ScriptedSource {
     let set = format!("public: true\nflags:\n  - {{key: flags/f.yaml, connection: {written}}}\n");
-    Files(BTreeMap::from([
-        ("sets/a.yaml", set),
-        ("flags/f.yaml", PLAIN.to_owned()),
-    ]))
+    ScriptedSource::new([("sets/a.yaml", set.as_str()), ("flags/f.yaml", PLAIN)])
 }
 
 #[rstest]
@@ -674,11 +632,14 @@ async fn with_tracer(#[case] passes: usize, #[case] want: &[&str]) {
 #[tokio::test]
 async fn with_segments(#[case] served: bool, #[case] providers: usize) {
     let set = "public: true\nflags:\n  - {key: flags/f.yaml}\nsegments:\n  - {key: seg/s.yaml}\n";
-    let held = Files(BTreeMap::from([
-        ("sets/a.yaml", set.to_owned()),
-        ("flags/f.yaml", PLAIN.to_owned()),
-        ("seg/s.yaml", "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: beta, members: [ann]}\n".to_owned()),
-    ]));
+    let held = ScriptedSource::new([
+        ("sets/a.yaml", set),
+        ("flags/f.yaml", PLAIN),
+        (
+            "seg/s.yaml",
+            "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: beta, members: [ann]}\n",
+        ),
+    ]);
     let mut loader = loader_over(Arc::new(held), &Arc::new(Registry::default()));
     if served {
         loader = loader.with_segments(segment_setup());
@@ -707,10 +668,7 @@ async fn marked_pass(#[case] lane: bool, #[case] want: (usize, usize)) {
 #[tokio::test]
 async fn keep(#[case] kept: bool, #[case] lists: usize) {
     let set = "public: true\nflags:\n  - {prefix: flags/}\n";
-    let held = Files(BTreeMap::from([
-        ("sets/a.yaml", set.to_owned()),
-        ("flags/f.yaml", PLAIN.to_owned()),
-    ]));
+    let held = ScriptedSource::new([("sets/a.yaml", set), ("flags/f.yaml", PLAIN)]);
     let loader = loader_over(Arc::new(held), &Arc::new(Registry::default()));
     let (gather, mut lanes) = loader.into_lanes();
     let mut lane = lanes.remove(0);

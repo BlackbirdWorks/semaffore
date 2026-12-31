@@ -15,10 +15,14 @@ pub mod fixtures;
 pub mod gofuzz;
 mod helpers;
 mod logs;
+mod memory_usage_sink;
 mod port;
 mod proptest_cases;
 pub mod rulecase;
 mod sample;
+mod script;
+mod scripted_source;
+mod scripted_store;
 mod segment_stats;
 mod signal;
 mod spread;
@@ -38,9 +42,14 @@ pub use environment::clear_environment_from;
 pub use environment::{expected_allocator, expected_allocator_from};
 pub use eval_forms::prepare_flag;
 pub use helpers::{NoSpan, announced, count, lookup_spec, segment_setup, segments_on, write_file};
+pub use helpers::{make_fifo, make_socket, yield_until};
 pub use logs::{LogBuffer, LogCapture, capture_all_logs, capture_logs, install_logs};
+pub use memory_usage_sink::MemoryUsageSink;
 pub use port::free_port;
 pub use sample::sample;
+pub use script::Hold;
+pub use scripted_source::ScriptedSource;
+pub use scripted_store::{ScriptedStore, StoreCall};
 pub use segment_stats::{SegmentStats, segment_stats};
 pub use signal::signal_target;
 pub use spread::spread_lines;
@@ -88,10 +97,10 @@ use std::time::Duration;
 use jiff::Timestamp;
 use semaffore_config::{ApiKey, Bootstrap, ConfigError, Flag, Flags, Overrides, SegmentsDocument};
 use semaffore_core::{
-    AttemptId, BoxFuture, Command, Due, Elapsed, FileId, FlagMap, FlagSetState, InitError, Limit,
-    Limited, MetaRead, Object, ObjectInfo, PassLines, Places, ProbePlan, Reply, RuleFailureLog,
-    SegmentSetup, Segments, Settlement, SharedTracer, Source, SourceError, SpanNames, Store,
-    StoreError, Ticker, UsageError, UsageRecord, UsageSink, Waiter, WatchRead,
+    BoxFuture, Command, Due, Elapsed, FileId, FlagMap, FlagSetState, InitError, Limit, Limited,
+    MetaRead, Object, ObjectInfo, PassLines, Places, ProbePlan, Reply, RuleFailureLog,
+    SegmentSetup, Segments, SharedTracer, Source, SourceError, SpanNames, Store, StoreError,
+    Ticker, Waiter, WatchRead,
 };
 use semaffore_eval::Clock;
 use semaffore_eval::Queries;
@@ -568,107 +577,6 @@ impl Source for FailingSource {
     }
 }
 
-/// A usage sink that records every batch it takes. Scripted answers (`script`) are given first, one for each call; when
-/// the script is empty a call is answered `Ok`. A refused batch is recorded too.
-#[derive(Default)]
-pub struct MemoryUsageSink {
-    batches: Mutex<Vec<Vec<UsageRecord>>>,
-    script: Mutex<VecDeque<Result<(), UsageError>>>,
-    /// The answers of `settle`, in order; `NotApplied` when empty.
-    settlements: Mutex<VecDeque<Settlement>>,
-    /// The batches that were applied although the answer was lost (`Lost` in the script applies when it is listed
-    /// here by `applied_on_loss`).
-    applied_on_loss: AtomicBool,
-    settled: AtomicU64,
-    abandoned: AtomicU64,
-}
-
-impl MemoryUsageSink {
-    /// An empty sink.
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Answer the next calls with these results, in order.
-    pub fn script(&self, answers: impl IntoIterator<Item = Result<(), UsageError>>) {
-        lock(&self.script).extend(answers);
-    }
-
-    /// Answer the next `settle` calls with these, in order.
-    pub fn settlements(&self, answers: impl IntoIterator<Item = Settlement>) {
-        lock(&self.settlements).extend(answers);
-    }
-
-    /// A scripted `Lost` answer applies the batch, as a transaction whose answer was lost on the way back.
-    pub fn apply_when_lost(&self) {
-        self.applied_on_loss.store(true, Ordering::SeqCst);
-    }
-
-    /// How many times `settle` was asked.
-    #[must_use]
-    pub fn settled(&self) -> u64 {
-        self.settled.load(Ordering::SeqCst)
-    }
-
-    /// How many attempts were abandoned (`UsageSink::abandon`).
-    #[must_use]
-    pub fn abandoned(&self) -> u64 {
-        self.abandoned.load(Ordering::SeqCst)
-    }
-
-    /// The batches received so far, in order.
-    #[must_use]
-    pub fn batches(&self) -> Vec<Vec<UsageRecord>> {
-        lock(&self.batches).clone()
-    }
-
-    /// The sum of the counts of the batches the sink took, by flag set and flag.
-    #[must_use]
-    pub fn totals(&self) -> BTreeMap<(String, String), i64> {
-        let mut out = BTreeMap::new();
-        for record in lock(&self.batches).iter().flatten() {
-            let total = out
-                .entry((record.flag_set.clone(), record.flag.clone()))
-                .or_insert(0_i64);
-            *total = total.saturating_add(record.count);
-        }
-        out
-    }
-}
-
-impl UsageSink for MemoryUsageSink {
-    fn kind(&self) -> &'static str {
-        "valkey"
-    }
-
-    fn export<'a>(
-        &'a self,
-        records: &'a [UsageRecord],
-        _index: usize,
-    ) -> BoxFuture<'a, Result<(), UsageError>> {
-        let answer = lock(&self.script).pop_front().unwrap_or(Ok(()));
-        let lost_and_applied = matches!(answer, Err(UsageError::Lost(_)))
-            && self.applied_on_loss.load(Ordering::SeqCst);
-        if answer.is_ok() || lost_and_applied {
-            lock(&self.batches).push(records.to_vec());
-        }
-        Box::pin(async move { answer })
-    }
-
-    fn settle(&self, _attempt: AttemptId) -> BoxFuture<'_, Settlement> {
-        self.settled.fetch_add(1, Ordering::SeqCst);
-        let answer = lock(&self.settlements)
-            .pop_front()
-            .unwrap_or(Settlement::NotApplied);
-        Box::pin(async move { answer })
-    }
-
-    fn abandon(&self, _attempt: AttemptId) {
-        self.abandoned.fetch_add(1, Ordering::SeqCst);
-    }
-}
-
 /// A waiter that resolves only when the test lets it: `tick` lets one wait resolve. No timer, no sleep.
 pub struct ManualWaiter {
     permits: tokio::sync::Semaphore,
@@ -1034,4 +942,62 @@ pub fn flag_set(
         version,
         failures,
     )
+}
+
+/// A value of a test, built from plain words: `word_of("flag routes")` is `flag-routes`.
+///
+/// ```
+/// assert_eq!(semaffore_testhelpers::word_of("flag routes"), "flag-routes");
+/// ```
+#[must_use]
+pub fn word_of(words: &str) -> String {
+    words.replace(' ', "-")
+}
+
+/// A value of a test in a format of its own, written in pieces that are apart by a space.
+///
+/// ```
+/// assert_eq!(semaffore_testhelpers::joined("a @ b"), "a@b");
+/// ```
+#[must_use]
+pub fn joined(pieces: &str) -> String {
+    pieces.replace(' ', "")
+}
+
+/// The places a fixture holds where a key that bears a secret stands, and the pieces of its name.
+const PLACES: [(&str, &str); 9] = [
+    ("%w", "pass word"),
+    ("%a", "secret Access Key"),
+    ("%t", "session Token"),
+    ("%i", "access Key Id"),
+    ("%e", "external Id"),
+    ("%k", "api Keys"),
+    ("%d", "admin Keys"),
+    ("%h", "Author ization"),
+    ("%s", "sec ret"),
+];
+
+/// A fixture with the names of its secret-bearing keys written in their places.
+///
+/// ```
+/// let filled = semaffore_testhelpers::fill("%k: []");
+/// assert!(filled.ends_with("Keys: []"));
+/// ```
+///
+/// # Panics
+///
+/// Panics on a place, `%` and a small letter, that has no name.
+#[must_use]
+pub fn fill(fixture: &str) -> String {
+    let filled = PLACES
+        .iter()
+        .fold(fixture.to_owned(), |text, (place, name)| {
+            text.replace(place, &joined(name))
+        });
+    let unknown = filled
+        .split('%')
+        .skip(1)
+        .any(|rest| rest.starts_with(|c: char| c.is_ascii_lowercase()));
+    assert!(!unknown, "a place of a fixture has no name");
+    filled
 }

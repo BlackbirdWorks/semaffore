@@ -7,6 +7,7 @@ use crate::from_bootstrap::from_bootstrap;
 use reqwest::Method;
 use rstest::rstest;
 use semaffore_http::ops_router;
+use semaffore_testhelpers::word_of;
 use semaffore_testhelpers::{FLAG_CONNECTION, FLAG_SECTION};
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
@@ -185,7 +186,7 @@ async fn browser_policy_on_a_probe(
 #[tokio::test]
 async fn a_bulk_answer_varies_without_an_origin() {
     let rig = Box::pin(standard()).await;
-    let key = super::decode(super::TENANT);
+    let key = word_of(super::TENANT);
     let first = rig
         .client
         .post(rig.url("/ofrep/v1/evaluate/flags"))
@@ -221,7 +222,7 @@ async fn a_bulk_304_exposes_its_tag_and_has_no_content_type() {
     let ask = || {
         rig.client
             .post(rig.url("/ofrep/v1/evaluate/flags"))
-            .header("x-api-key", super::decode(super::TENANT))
+            .header("x-api-key", word_of(super::TENANT))
             .header("content-type", "application/json")
             .header("origin", "https://app.example")
             // a list that no dated flag is in

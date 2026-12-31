@@ -1,7 +1,8 @@
 //! Readiness and the other facts that the probes and `/info` read.
 
+use crate::LoaderStats;
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
@@ -169,6 +170,45 @@ pub struct Status {
     pending_restart: ArcSwap<Vec<&'static str>>,
     ignored_reloads: ArcSwap<IgnoredReloads>,
     rejected_reloads: ArcSwap<RejectedReloads>,
+    lane_stats: ArcSwap<Lanes>,
+}
+
+/// What the lanes of the loader counted.
+#[derive(Debug, Clone, Default)]
+struct Lanes {
+    /// What each lane last counted, by its place.
+    counted: BTreeMap<usize, LoaderStats>,
+    /// The places that the last reload left; none before the first one, when every place counts.
+    live: Option<BTreeSet<usize>>,
+    /// The counters of the lanes that a reload removed, so that the totals of them never go down.
+    retired: LoaderStats,
+}
+
+impl Lanes {
+    /// Whether a reload removed the lane of `place`.
+    fn gone(&self, place: usize) -> bool {
+        self.live
+            .as_ref()
+            .is_some_and(|live| !live.contains(&place))
+    }
+
+    /// Drop the lanes that are not in `live`, keeping what they counted up.
+    fn keep(&mut self, live: &BTreeSet<usize>) {
+        for (_, lane) in self
+            .counted
+            .extract_if(.., |place, _| !live.contains(place))
+        {
+            add_counters(&mut self.retired, lane);
+        }
+        self.live = Some(live.clone());
+    }
+}
+
+/// Add what only goes up: the parses and the merges, not what is held.
+const fn add_counters(sum: &mut LoaderStats, lane: LoaderStats) {
+    sum.queries_parsed = sum.queries_parsed.saturating_add(lane.queries_parsed);
+    sum.documents_parsed = sum.documents_parsed.saturating_add(lane.documents_parsed);
+    sum.flag_merges = sum.flag_merges.saturating_add(lane.flag_merges);
 }
 
 /// The reloads of the bootstrap file that were rejected.
@@ -252,6 +292,7 @@ impl Default for Status {
             pending_restart: ArcSwap::default(),
             ignored_reloads: ArcSwap::default(),
             rejected_reloads: ArcSwap::default(),
+            lane_stats: ArcSwap::default(),
         }
     }
 }
@@ -343,6 +384,54 @@ impl Status {
             last: Some(now),
             generation,
         });
+    }
+
+    /// Keep what the lane of `place` has counted, unless a reload removed it.
+    pub(crate) fn record_lane(&self, place: usize, stats: LoaderStats) {
+        let lanes = self.lane_stats.load();
+        if lanes.gone(place) || lanes.counted.get(&place) == Some(&stats) {
+            return;
+        }
+        self.lane_stats.rcu(|before| {
+            let mut lanes = Lanes::clone(before);
+            if !lanes.gone(place) {
+                lanes.counted.insert(place, stats);
+            }
+            lanes
+        });
+    }
+
+    /// A reload left the lanes of the places in `live`: the others hold nothing any more.
+    pub(crate) fn keep_lanes(&self, live: &BTreeSet<usize>) {
+        self.lane_stats.rcu(|before| {
+            let mut lanes = Lanes::clone(before);
+            lanes.keep(live);
+            lanes
+        });
+    }
+
+    /// What the lanes of the loader counted, together, as each last told it after a pass. What is held is that of the
+    /// lanes there are; the counts of parses and merges also keep those of the lanes that a reload removed.
+    /// `flag_parses_held` stays zero: every lane reads the one registry.
+    ///
+    /// ```
+    /// use semaffore_core::{LoaderStats, Status};
+    ///
+    /// assert_eq!(Status::new().loader_totals(), LoaderStats::default());
+    /// ```
+    #[must_use]
+    pub fn loader_totals(&self) -> LoaderStats {
+        let lanes = self.lane_stats.load();
+        let mut sum = lanes.retired;
+        for lane in lanes.counted.values() {
+            add_counters(&mut sum, *lane);
+            sum.set_files_held = sum.set_files_held.saturating_add(lane.set_files_held);
+            sum.segment_providers_held = sum
+                .segment_providers_held
+                .saturating_add(lane.segment_providers_held);
+            sum.entry_lists_held = sum.entry_lists_held.saturating_add(lane.entry_lists_held);
+        }
+        sum
     }
 
     /// The reloads that were rejected.

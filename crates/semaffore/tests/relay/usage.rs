@@ -2,6 +2,7 @@
 //! semaphore `handler/ofrep/evaluate.go` (`countUsage` on a single answer, `noteBulk` on a bulk answer,
 //! `noteNotModified` on a 304) and of `usage/ledger.go` (`Set.Count`: a flag the set does not hold is not usage).
 
+use semaffore_testhelpers::word_of;
 use std::sync::Arc;
 
 use rstest::rstest;
@@ -11,7 +12,7 @@ use semaffore_testhelpers::{ManualWaiter, MemoryUsageSink};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
-use super::{Rig, TENANT, decode, standard_files};
+use super::{Rig, TENANT, standard_files};
 
 async fn rig_with(ledger: &Arc<UsageLedger>) -> Rig {
     let mut prepared = Box::pin(Rig::prepare(&standard_files(), "")).await;
@@ -33,7 +34,7 @@ async fn post(
     let mut request = rig
         .client
         .post(rig.url(path))
-        .header("X-API-Key", decode(TENANT))
+        .header("X-API-Key", word_of(TENANT))
         .header("Content-Type", "application/json")
         .body(body.to_owned());
     if let Some(tag) = none_match {
@@ -238,7 +239,7 @@ async fn a_count_made_across_a_reload_is_not_lost() {
     let head = include_str!("fixtures/usage_01.txt")
         .replace('\n', "\r\n")
         .replace("@address@", &address)
-        .replacen("@_@", &decode(TENANT), 1)
+        .replacen("@_@", &word_of(TENANT), 1)
         .replacen("@_@", &CONTEXT.len().to_string(), 1);
     socket.write_all(head.as_bytes()).await.unwrap();
     let mut read = [0_u8; 25];
@@ -271,7 +272,7 @@ async fn answered(
     let mut request = rig
         .client
         .post(rig.url(path))
-        .header("X-API-Key", decode(TENANT))
+        .header("X-API-Key", word_of(TENANT))
         .header("Content-Type", "application/json")
         .body(CONTEXT);
     if let Some(tag) = none_match {

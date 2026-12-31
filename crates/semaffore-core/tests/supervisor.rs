@@ -136,3 +136,17 @@ async fn started(
     assert_eq!(running.end().await?.started(), want);
     Ok(())
 }
+
+/// The receiver follows the count up while the lanes run and down when they end.
+#[rstest]
+#[case::one_place(1)]
+#[case::three_places(3)]
+#[tokio::test]
+async fn watch_live(#[case] places: usize) -> Result<(), Box<dyn std::error::Error>> {
+    let running = run(places);
+    let mut live = running.count.watch_live();
+    within_test_timeout("the lanes start", live.wait_for(|live| *live == places)).await??;
+    running.end().await?;
+    assert_eq!(*live.borrow_and_update(), 0);
+    Ok(())
+}

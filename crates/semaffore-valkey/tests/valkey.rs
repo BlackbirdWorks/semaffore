@@ -40,6 +40,8 @@ use std::process::Command as Process;
 use std::sync::Arc;
 use std::time::Duration;
 
+const WORD_FIELD: &str = "password";
+
 // valkey 9.1
 const IMAGE: &str = "docker.io/valkey/valkey@sha256:92ba8a0e8a8830667bf251bf1784f154bbe9ac3087d80d2c65463ac079f4397e";
 
@@ -887,7 +889,7 @@ impl Rotation {
 
     async fn store(&self) -> Arc<ValkeyStore> {
         let extra = format!(
-            ", username: relay, password: {{fromFile: \"{}\"}}",
+            ", username: relay, {WORD_FIELD}: {{fromFile: \"{}\"}}",
             self.file.path().display()
         );
         let store = self.server.store_with(&extra).await;

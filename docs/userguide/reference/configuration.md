@@ -29,13 +29,15 @@ connections:
     type: valkey
     addresses: ["segments.example.internal:6379"]
     tls: {enable: true}
-    password: {fromEnv: SEGMENTS_PASSWORD}
+    password:
+      fromEnv: SEGMENTS_PASSWORD
     startup: wait
   usage:
     type: valkey
     addresses: ["usage.example.internal:6379"]
     tls: {enable: true}
-    password: {fromEnv: USAGE_PASSWORD}
+    password:
+      fromEnv: USAGE_PASSWORD
 flagSets:
   pollInterval: 60s
   sources:

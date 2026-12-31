@@ -3,7 +3,12 @@ files:
     version: 2
     connections:
       control: {type: file, path: .}
-      cache: {type: valkey, addresses: ["a:1"], password: {fromEnv: PW}, tls: {enable: x}}
+      cache:
+        type: valkey
+        addresses: ["a:1"]
+        %w:
+          fromEnv: PW
+        tls: {enable: x}
     flagSets:
       sources:
         - {connection: control, prefix: flagsets/}

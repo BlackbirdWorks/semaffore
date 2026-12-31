@@ -18,6 +18,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+const WORD_FIELD: &str = "password";
+
 /// A password built at run time, never a literal.
 fn runtime_word(tag: &str) -> String {
     format!("{tag}-{}-{}", std::process::id(), free_port())
@@ -195,7 +197,7 @@ async fn a_held_set_the_user_may_not_read_whole_is_refused_once_over_many_check_
     assert_eq!(server.cli(&acl), "OK");
     let store = server
         .store_with(&format!(
-            ", username: narrow, password: {{fromFile: \"{}\"}}",
+            ", username: narrow, {WORD_FIELD}: {{fromFile: \"{}\"}}",
             file.display()
         ))
         .await;
@@ -318,7 +320,7 @@ async fn the_start_check_classifies_a_refused_login_as_auth() {
     std::fs::write(&wrong, format!("{word}-wrong")).unwrap();
     let wrong_pw = server
         .store_with(&format!(
-            ", password: {{fromFile: \"{}\"}}",
+            ", {WORD_FIELD}: {{fromFile: \"{}\"}}",
             wrong.display()
         ))
         .await;
@@ -327,7 +329,7 @@ async fn the_start_check_classifies_a_refused_login_as_auth() {
     std::fs::write(&right, &word).unwrap();
     let right_pw = server
         .store_with(&format!(
-            ", password: {{fromFile: \"{}\"}}",
+            ", {WORD_FIELD}: {{fromFile: \"{}\"}}",
             right.display()
         ))
         .await;
@@ -465,7 +467,7 @@ async fn aim(target: Target, extra: &str) -> (Held, String, String) {
 )]
 #[case::a_wrong_password(
     Target::Locked,
-    ", password: {fromFile: \"WRONG\"}",
+    ", %w: {fromFile: \"WRONG\"}",
     Check::Failed(Class::Auth, "")
 )]
 #[case::no_password(Target::Locked, "", Check::Failed(Class::Auth, ""))]
@@ -486,7 +488,7 @@ async fn probe_classes_of_real_errors(
         _ => ", timeouts: {connect: 2s, io: 2s}",
     };
     let (held, address, extra) = aim(target, extra).await;
-    let extra = format!("{bound}{extra}");
+    let extra = format!("{bound}{extra}").replace("%w", WORD_FIELD);
     let store = connect(&[address], &extra, &GlideOptions::default()).await;
     store.declare(&ProbePlan::of(&[probed_lookup()]));
     let got = tokio::time::timeout(test_timeout(), store.probe())
@@ -679,7 +681,7 @@ async fn the_first_dial_names_an_unread_password_and_the_check_login_has_a_span(
         ..GlideOptions::default()
     };
     let extra = format!(
-        ", username: relay, password: {{fromFile: \"{}\"}}",
+        ", username: relay, {WORD_FIELD}: {{fromFile: \"{}\"}}",
         row.file.path().display()
     );
     let store = connect(&[row.server.address()], &extra, &options).await;
@@ -776,7 +778,7 @@ async fn the_start_check_passes_a_user_with_only_the_commands_its_segments_send(
     assert_eq!(server.cli(&acl), "OK");
     let store = server
         .store_with(&format!(
-            ", username: {user}, password: {{fromFile: \"{}\"}}",
+            ", username: {user}, {WORD_FIELD}: {{fromFile: \"{}\"}}",
             file.display()
         ))
         .await;

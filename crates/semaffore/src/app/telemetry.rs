@@ -9,8 +9,9 @@ use semaffore_http::ListenerConnections;
 use semaffore_http::OpenTelemetryInfo;
 use semaffore_http::Settings;
 use semaffore_otel::{
-    CollectorCounts, ListenerCounts, OtelError, OtelTracer, RuntimeMetrics, Variables,
+    CollectorCounts, ListenerCounts, OtelError, OtelTracer, RuntimeMetrics, S3Counts, Variables,
 };
+use semaffore_s3::S3Stats;
 use std::collections::BTreeMap;
 use std::io;
 use std::io::Write as _;
@@ -177,6 +178,12 @@ pub(super) fn report_to(
     if let Some(metrics) = &telemetry.metrics {
         metrics.observe_lookups(&parts.segment_setup.states);
     }
+    if let Some(metrics) = &telemetry.metrics
+        && !parts.s3_stats.is_empty()
+    {
+        let stats = parts.s3_stats.clone();
+        metrics.observe_s3(Arc::new(move || s3_counts(&stats)));
+    }
     if let Some(tracer) = &telemetry.tracer {
         for flusher in &parts.flushers {
             flusher.set_tracer(Arc::clone(tracer));
@@ -216,6 +223,20 @@ fn collector_counts(budget: &Budget, body_bytes: u64) -> CollectorCounts {
 
 fn wide(count: usize) -> u64 {
     u64::try_from(count).unwrap_or(u64::MAX)
+}
+
+fn s3_counts(connections: &[(String, Arc<S3Stats>)]) -> Vec<S3Counts> {
+    connections
+        .iter()
+        .map(|(connection, stats)| S3Counts {
+            connection: connection.clone(),
+            lists: stats.lists(),
+            gets: stats.gets(),
+            heads: stats.heads(),
+            retries: stats.retries(),
+            holds: stats.holds(),
+        })
+        .collect()
 }
 
 /// The state of the relay goes out with its metrics, when these are on.

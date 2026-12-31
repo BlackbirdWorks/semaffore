@@ -6,6 +6,7 @@ mod class;
 mod meta;
 mod meta_state;
 mod meta_watch;
+mod overdue;
 mod settings;
 mod shared_state;
 mod shared_watch;

@@ -160,7 +160,8 @@ pub(super) struct Remaker {
 
 /// A panic while a client is made again is logged; the old client stays, and later calls try again.
 async fn guarded(name: &str, work: impl Future<Output = ()>) {
-    if AssertUnwindSafe(work).catch_unwind().await.is_err() {
+    if let Err(payload) = AssertUnwindSafe(work).catch_unwind().await {
+        semaffore_core::discard_panic(payload);
         tracing::error!(connection = %name, "making the valkey client again panicked: the old one stays");
     }
 }

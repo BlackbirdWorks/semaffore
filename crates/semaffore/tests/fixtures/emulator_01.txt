@@ -1,6 +1,6 @@
 version: 2
 connections:
-  s3: {type: s3, region: us-east-1, endpoint: "@endpoint@", pathStyle: true, bucket: @bucket@, credentials: {type: static, accessKeyId: {fromFile: @credentials@}, secretAccessKey: {fromFile: @credentials@}}@connection_extra@}
+  s3: {type: s3, region: us-east-1, endpoint: "@endpoint@", pathStyle: true, bucket: @bucket@, credentials: {type: static, %i: {fromFile: @credentials@}, %a: {fromFile: @credentials@}}@connection_extra@}
 flagSets:
   jitter: 0
   sources: [@sources@]

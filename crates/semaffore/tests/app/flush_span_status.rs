@@ -1,8 +1,8 @@
 //! The status of the `exporter flush` span follows the flush: a store that refuses or points at a read-only endpoint, or
 //! a panic of the sink, is an error status (Go `flushSpan.end`); a flush that wrote is not.
 
-use semaffore_testhelpers::NoWait;
 use semaffore_testhelpers::count;
+use semaffore_testhelpers::{MemoryUsageSink, NoWait};
 use std::sync::Arc;
 
 use opentelemetry::trace::Status;
@@ -26,7 +26,10 @@ enum Sink {
     Hangs,
 }
 
-impl UsageSink for Sink {
+/// The one behaviour the shared sink has not: a write that panics.
+struct Panics;
+
+impl UsageSink for Panics {
     fn kind(&self) -> &'static str {
         "valkey"
     }
@@ -36,22 +39,25 @@ impl UsageSink for Sink {
         _: &'a [UsageRecord],
         _: usize,
     ) -> BoxFuture<'a, Result<(), UsageError>> {
-        let sink = *self;
-        Box::pin(async move {
-            match sink {
-                Self::Writes => Ok(()),
-                Self::ReadOnly => Err(UsageError::ReadOnly),
-                Self::Refuses => Err(UsageError::Refused),
-                Self::Panics => panic!("the sink double panics"),
-                Self::Unsettled => Err(UsageError::Lost(AttemptId(1))),
-                Self::Hangs => std::future::pending().await,
-            }
-        })
+        Box::pin(async { panic!("the sink double panics") })
     }
+}
 
-    fn settle(&self, _: AttemptId) -> BoxFuture<'_, Settlement> {
-        Box::pin(async { Settlement::Unknown })
+fn double(sink: Sink) -> Arc<dyn UsageSink> {
+    let scripted = MemoryUsageSink::new();
+    match sink {
+        Sink::Writes => {}
+        Sink::ReadOnly => scripted.fail(UsageError::ReadOnly),
+        Sink::Refuses => scripted.fail(UsageError::Refused),
+        Sink::Panics => return Arc::new(Panics),
+        Sink::Unsettled => {
+            scripted.fail(UsageError::Lost(AttemptId(1)));
+            scripted.settles(Settlement::Unknown);
+        }
+        // never released, so no write is answered
+        Sink::Hangs => drop(scripted.hold()),
     }
+    Arc::new(scripted)
 }
 
 fn settings() -> Settings {
@@ -99,7 +105,7 @@ async fn flush_span_of(sink: Sink) -> opentelemetry_sdk::trace::SpanData {
     let flusher = Arc::new(Flusher::new(
         "usage",
         Arc::clone(&ledger),
-        Arc::new(sink),
+        double(sink),
         FlushSettings::default(),
     ));
     flusher.set_tracer(tracer);
@@ -166,7 +172,7 @@ async fn a_flush_blocked_by_an_unsettled_set_is_an_error() {
     let flusher = Flusher::new(
         "usage",
         Arc::clone(&ledger),
-        Arc::new(Sink::Unsettled),
+        double(Sink::Unsettled),
         FlushSettings::default(),
     );
     flusher.set_tracer(tracer);
@@ -195,7 +201,7 @@ async fn a_flush_cut_by_shutdown_is_no_error() {
     let flusher = Flusher::new(
         "usage",
         Arc::clone(&ledger),
-        Arc::new(Sink::Hangs),
+        double(Sink::Hangs),
         FlushSettings::default(),
     );
     flusher.set_tracer(tracer);

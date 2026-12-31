@@ -1,10 +1,10 @@
 # Secret scan for the whole tree (CI job "checks", `task secrets-check`).
-# Rule: no secret-looking literal anywhere, fake ones included. Tests decode
-# secret-looking values from base64; docs use placeholders.
+# Rule: no secret-shaped literal in code, tests, fixtures or docs, real or fake. Tests build sample values at run time
+# from plain words (`semaffore_testhelpers::word_of`, `joined`), fixtures hold placeholders that the test fills (`fill`),
+# docs use obvious placeholders. `crates/semaffore/tests/repository_keys.rs` enforces it.
 title = "semaffore secret scan"
 
-# Run with --max-decode-depth=0 (CI and `task secrets-check` do): GitHub secret scanning does not decode base64, and the
-# tests keep their fake values base64-encoded on purpose (encoded in tests). Decoding them again here would defeat that.
+# Run with --max-decode-depth=0 (CI and `task secrets-check` do).
 
 [extend]
 useDefault = true

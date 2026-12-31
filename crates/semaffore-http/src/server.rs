@@ -718,6 +718,7 @@ where
                 std::panic::catch_unwind(AssertUnwindSafe(|| {
                     self.route(request, &arrival, &mut line, &mut traced)
                 }))
+                .map_err(semaffore_core::discard_panic)
                 .unwrap_or(Routed::Panicked)
             }
         };
@@ -754,7 +755,7 @@ where
                 Some(future) => match AssertUnwindSafe(future).catch_unwind().await {
                     Ok(Ok(response)) => response,
                     Ok(Err(never)) => match never {},
-                    Err(_) => panic_response(),
+                    Err(payload) => panicked(payload),
                 },
                 None => panic_response(),
             };
@@ -1177,13 +1178,19 @@ async fn refuse_cross_site(request: Request, next: Next) -> Response {
     next.run(request).await
 }
 
+/// The answer for a caught panic.
+fn panicked(payload: Box<dyn std::any::Any + Send>) -> Response {
+    semaffore_core::discard_panic(payload);
+    panic_response()
+}
+
 /// The panic catch of the ops port, as on the main port: a handler that panics is answered with 500 and the process keeps
 /// serving.
 async fn ops_panic_catch(request: Request, next: Next) -> Response {
     AssertUnwindSafe(next.run(request))
         .catch_unwind()
         .await
-        .unwrap_or_else(|_| panic_response())
+        .unwrap_or_else(panicked)
 }
 
 /// Version and `nosniff` headers of the ops port (no CORS, no `Vary`: the ops routes need no key).

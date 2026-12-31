@@ -1,14 +1,13 @@
 //! Streams on two relays over one folder: one is stopped with a drain delay, every client reconnects to the other and
 //! ends on the newest state.
 
+use semaffore_testhelpers::word_of;
 use std::path::Path;
 use std::pin::Pin;
 use std::process::{Child, Command, Stdio};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
 use futures_util::StreamExt as _;
 use rstest::rstest;
 use semaffore_testhelpers::free_port;
@@ -19,7 +18,7 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
 
 /// The key of the flag set.
-const KEY_B64: &str = "cmVjb25uZWN0LWtleQ==";
+const KEY_WORDS: &str = "reconnect word";
 /// The clients of each transport.
 const CLIENTS: usize = 8;
 
@@ -69,7 +68,7 @@ impl AsyncWrite for LostWrites {
 }
 
 fn key() -> String {
-    String::from_utf8(STANDARD.decode(KEY_B64).expect("base64")).expect("text")
+    word_of(KEY_WORDS)
 }
 
 /// A relay process, stopped when dropped.

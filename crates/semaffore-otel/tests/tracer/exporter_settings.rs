@@ -1,5 +1,6 @@
 //! Tests for OTLP exporter headers, timeouts from `Variables`, and instrumentation scope name.
 
+use semaffore_testhelpers::word_of;
 use std::time::Duration;
 
 use opentelemetry_sdk::trace::InMemorySpanExporter;
@@ -7,18 +8,14 @@ use rstest::rstest;
 use semaffore_core::{Component, Tracer};
 use semaffore_otel::{DEFAULT_EXPORT_TIMEOUT, OtelTracer, Settings, Variables};
 
-/// The header values of the header rows, base64.
-const GENERAL: &str = "Z2VuZXJhbC1oZWFkZXItdmFs";
-const SIGNAL: &str = "c2lnbmFsLWhlYWRlci12YWw=";
+/// The header values of the header rows, as words.
+const GENERAL: &str = "general header val";
+const SIGNAL: &str = "signal header val";
 
 /// `text` with the header values in place of `{general}` and `{signal}`.
 fn filled(text: &str) -> String {
-    let decoded = |value| {
-        let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, value);
-        String::from_utf8(bytes.unwrap()).unwrap()
-    };
-    text.replace("{general}", &decoded(GENERAL))
-        .replace("{signal}", &decoded(SIGNAL))
+    text.replace("{general}", &word_of(GENERAL))
+        .replace("{signal}", &word_of(SIGNAL))
 }
 
 fn vars(pairs: &[(&str, &str)]) -> Variables {
@@ -57,7 +54,7 @@ fn otlp_headers_reach_collector_and_signal_headers_win(
     #[case] sent: &[&str],
     #[case] absent: &[&str],
 ) {
-    let (endpoint, rx, handle) = crate::common::collector("200 OK", "");
+    let (endpoint, rx, handle) = crate::common::collector(crate::common::TRACES, "200 OK", "");
     let pairs: Vec<(&str, String)> = pairs.iter().map(|(k, v)| (*k, filled(v))).collect();
     let pairs: Vec<(&str, &str)> = pairs.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let tracer = OtelTracer::otlp(&settings(Some(endpoint), vars(&pairs))).unwrap();
@@ -80,6 +77,27 @@ fn otlp_headers_reach_collector_and_signal_headers_win(
     }
 }
 
+/// Another process of the machine may reach the port of the collector first: it is not read as the export.
+#[rstest]
+#[case::a_client_that_says_nothing("")]
+#[case::a_client_of_another_protocol("*2\r\n$5\r\nhello\r\n$1\r\n3\r\n")]
+#[case::a_request_to_another_server("POST /ofrep/v1/evaluate/flags/beta HTTP/1.1\r\n\r\n")]
+fn a_stray_connection_is_not_read_as_the_export(#[case] bytes: &str) {
+    let (endpoint, rx, handle) = crate::common::collector(crate::common::TRACES, "200 OK", "");
+    let mut stray = std::net::TcpStream::connect(endpoint.trim_start_matches("http://")).unwrap();
+    std::io::Write::write_all(&mut stray, bytes.as_bytes()).unwrap();
+    let tracer = OtelTracer::otlp(&settings(Some(endpoint), vars(&[]))).unwrap();
+    drop(tracer.background(Component::FlagSource, "poll"));
+    tracer
+        .shutdown(semaffore_testhelpers::test_timeout())
+        .unwrap();
+    let head = rx
+        .recv_timeout(semaffore_testhelpers::test_timeout())
+        .unwrap();
+    handle.join().unwrap();
+    assert_eq!(head.lines().next(), Some("POST /v1/traces HTTP/1.1"));
+}
+
 /// A header arrives exactly where `sends_header_value` says so.
 #[rstest]
 #[case::plain("{general}", true)]
@@ -91,7 +109,7 @@ fn otlp_headers_reach_collector_and_signal_headers_win(
 #[case::an_escape_with_a_plus_sign("%+5", false)]
 #[case::bytes_that_are_no_utf8("%FF", true)]
 fn the_collector_gets_the_headers_that_are_counted(#[case] value: &str, #[case] arrives: bool) {
-    let (endpoint, rx, handle) = crate::common::collector("200 OK", "");
+    let (endpoint, rx, handle) = crate::common::collector(crate::common::TRACES, "200 OK", "");
     let value = filled(value);
     let headers = format!("x-asked={value}");
     let pairs = [("OTEL_EXPORTER_OTLP_HEADERS", headers.as_str())];

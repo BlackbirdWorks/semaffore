@@ -2,16 +2,14 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
 
 use jiff::Timestamp;
 use rstest::rstest;
-use semaffore_core::{
-    BoxFuture, Loader, LoaderConfig, Object, ObjectInfo, Registry, SetSource, Source, SourceError,
-    Status, Version,
-};
+use semaffore_core::{Loader, LoaderConfig, Registry, SetSource, Source, Status};
 use semaffore_eval::Clock;
+use semaffore_testhelpers::ScriptedSource;
 
 const SET: &str = "name: s\npublic: true\nflags:\n  - key: f.yaml\n";
 
@@ -26,46 +24,6 @@ fn flags() -> String {
     format!(
         "f:\n  variations: {{a: 1}}\n  defaultRule: {{variation: a}}\n  scheduledRollout:\n{steps}"
     )
-}
-
-/// The two files of one flag set; they never change.
-#[derive(Default)]
-struct Files(Mutex<BTreeMap<String, String>>);
-
-impl Source for Files {
-    fn list<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
-        Box::pin(async move {
-            let files = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-            Ok(files
-                .iter()
-                .filter(|(key, _)| key.starts_with(prefix))
-                .map(|(key, body)| ObjectInfo {
-                    key: key.clone(),
-                    version: Version::new("1"),
-                    size: u64::try_from(body.len()).ok(),
-                    modified: None,
-                })
-                .collect())
-        })
-    }
-
-    fn read<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Object, SourceError>> {
-        Box::pin(async move {
-            let found = self
-                .0
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .get(key)
-                .cloned();
-            let body = found.ok_or(SourceError::NotFound)?;
-            Ok(Object {
-                key: key.to_owned(),
-                version: Version::new("1"),
-                body: body.into_bytes(),
-                modified: None,
-            })
-        })
-    }
 }
 
 /// The clock of the relay, in seconds, moved by the test.
@@ -84,11 +42,8 @@ fn day(of: u8) -> Timestamp {
 #[rstest]
 #[tokio::test]
 async fn a_pass_prepares_the_dates_that_follow() {
-    let files = Files::default();
-    files.0.lock().unwrap().extend([
-        ("flagsets/s.yaml".to_owned(), SET.to_owned()),
-        ("f.yaml".to_owned(), flags()),
-    ]);
+    // the two files of one flag set; they never change
+    let files = ScriptedSource::new([("flagsets/s.yaml", SET), ("f.yaml", flags().as_str())]);
     let source: Arc<dyn Source> = Arc::new(files);
     let config = LoaderConfig {
         unusable: BTreeMap::default(),

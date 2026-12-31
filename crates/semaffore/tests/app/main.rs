@@ -6,6 +6,8 @@
 pub mod common_serve;
 #[path = "../common/from_bootstrap.rs"]
 pub mod from_bootstrap;
+#[path = "../common/metrics_collector.rs"]
+pub mod metrics_collector;
 #[path = "../common/refused_s3.rs"]
 pub mod refused_s3;
 #[path = "../common/run_relay.rs"]

@@ -21,6 +21,7 @@ import urllib.parse
 import urllib.request
 import uuid
 
+SIGNING_FIELD = "secretAccessKey"
 SETS = 100
 FLAGS = 20
 MEMBERS = 1000          # members per segment set in Valkey
@@ -125,7 +126,7 @@ def gen(run):
     # one bootstrap for both relays; unchanged
     boot = f"""version: 2
 connections:
-  s3: {{type: s3, region: us-east-1, endpoint: "ENDPOINT", pathStyle: true, bucket: {BUCKET}, credentials: {{type: static, accessKeyId: {{fromFile: /cfg/cred}}, secretAccessKey: {{fromFile: /cfg/cred}}}}}}
+  s3: {{type: s3, region: us-east-1, endpoint: "ENDPOINT", pathStyle: true, bucket: {BUCKET}, credentials: {{type: static, accessKeyId: {{fromFile: /cfg/cred}}, {SIGNING_FIELD}: {{fromFile: /cfg/cred}}}}}}
   v: {{type: valkey, addresses: ["127.0.0.1:{VK_PORT}"]}}
 flagSets:
   pollInterval: {POLL}

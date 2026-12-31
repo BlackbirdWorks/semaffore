@@ -86,13 +86,17 @@ struct Panics {
     restore: bool,
     /// The save panics when it is called, before there is a future.
     at_call: bool,
+    /// The payload of the panic panics as it is dropped.
+    bomb: bool,
     saves: Arc<watch::Sender<usize>>,
 }
 
 impl SnapshotCache for Panics {
     fn restore(&mut self) -> BoxFuture<'_, Vec<Arc<SetRecord>>> {
         Box::pin(async move {
-            assert!(!self.restore, "the double panics");
+            if self.restore {
+                self.fail();
+            }
             Vec::new()
         })
     }
@@ -100,21 +104,47 @@ impl SnapshotCache for Panics {
     fn save<'a>(&'a mut self, _: &'a [Arc<SetRecord>]) -> BoxFuture<'a, bool> {
         self.saves
             .send_modify(|saves| *saves = saves.saturating_add(1));
-        assert!(!self.at_call, "the double panics at the call");
+        if self.at_call {
+            self.fail();
+        }
         Box::pin(async move {
             // the count is over zero by now: this panics on every call
-            assert_eq!(*self.saves.borrow(), 0, "the double panics");
+            if *self.saves.borrow() > 0 {
+                self.fail();
+            }
             false
         })
     }
 }
 
+impl Panics {
+    fn fail(&self) {
+        assert!(self.bomb, "the double panics");
+        std::panic::resume_unwind(Box::new(Bomb));
+    }
+}
+
+/// A panic payload that panics as it is dropped.
+struct Bomb;
+
+impl Drop for Bomb {
+    fn drop(&mut self) {
+        std::panic::resume_unwind(Box::new("the payload fails as it is dropped"));
+    }
+}
+
 #[rstest]
-#[case::the_save_panics(false, false)]
-#[case::the_save_panics_when_it_is_called(false, true)]
-#[case::the_restore_panics(true, false)]
+#[case::the_save_panics(false, false, false)]
+#[case::the_save_panics_when_it_is_called(false, true, false)]
+#[case::the_save_panics_with_a_bomb(false, false, true)]
+#[case::the_restore_panics(true, false, false)]
+#[case::the_restore_panics_with_a_bomb(true, false, true)]
 #[tokio::test]
-async fn a_copy_that_panics_does_not_end_the_lanes(#[case] restore: bool, #[case] at_call: bool) {
+async fn a_copy_that_panics_does_not_end_the_lanes(
+    #[case] restore: bool,
+    #[case] at_call: bool,
+    #[case] bomb: bool,
+) {
     let (files, cache) = source(false);
     let (registry, status) = (Arc::new(Registry::default()), Arc::new(Status::new()));
     let (loader, _) = loader(&files, &cache, "", &registry, &status);
@@ -122,6 +152,7 @@ async fn a_copy_that_panics_does_not_end_the_lanes(#[case] restore: bool, #[case
     let loader = loader.with_cache(Box::new(Panics {
         restore,
         at_call,
+        bomb,
         saves: Arc::clone(&saves),
     }));
     let (stop, stopped) = watch::channel(false);

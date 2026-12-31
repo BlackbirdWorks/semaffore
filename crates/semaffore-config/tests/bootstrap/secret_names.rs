@@ -1,23 +1,19 @@
 //! A key or a name that is unknown or refused is told by where it stands, never by what it is, in the start refusal,
 //! the ignored keys and the findings of a check.
 
-use base64::{Engine, engine::general_purpose::STANDARD};
 use proptest::prelude::{prop_assert, prop_assume, proptest};
 use rstest::rstest;
 use semaffore_config::{Bootstrap, Overrides, Place, SetFile, Told, valid_name};
+use semaffore_testhelpers::joined;
 
-// Secret-looking names are kept encoded.
-const USER_AT_HOST: &str = "c3ZjdXNlcjpodW50ZXIyem9uZUBjYWNoZS5pbnRlcm5hbA==";
-const SPACED: &str = "Q29ycmVjdEhvcnNlIEJhdHRlcnlTdGFwbGU=";
-
-fn decoded(encoded: &str) -> String {
-    String::from_utf8(STANDARD.decode(encoded).expect("base64")).expect("text")
-}
+// Sample names are built at run time from plain words.
+const USER_AT_HOST: &str = "svcuser: hunter2 zone @cache.internal";
+const SPACED: [&str; 2] = ["CorrectHorse", "BatteryStaple"];
 
 /// A key that is written twice is told by the line of the second one, and the keys after it by theirs.
 #[rstest]
 fn places_are_those_of_the_file_when_a_key_is_written_twice() {
-    let (first, after) = (decoded(SPACED), decoded(USER_AT_HOST));
+    let (first, after) = (SPACED.join(" "), joined(USER_AT_HOST));
     let yaml = format!(
         "version: 2\nflags:\n  sources: []\n  \"{first}\": 1\n  \"{first}\": 2\n  \"{after}\": 3\n"
     );
@@ -33,7 +29,7 @@ fn places_are_those_of_the_file_when_a_key_is_written_twice() {
 /// What is not read is listed under the name as it is told, which the rules are built with too.
 #[rstest]
 fn what_is_not_read_is_listed_under_the_name_as_told() {
-    let name = decoded(SPACED);
+    let name = SPACED.join(" ");
     let yaml = format!(
         "version: 2\nconnections:\n  \"{name}\": {{type: valkey, sentinel: {{addresses: ['h:1']}}, database: x}}\n"
     );
@@ -124,7 +120,7 @@ fn an_unknown_key_without_a_mark_has_a_line_only_when_it_is_certain(
 /// An element that was taken out of a list moves the ones after it up: each is still told by its own line.
 #[rstest]
 fn a_set_file_entry_after_one_taken_out_is_told_by_its_own_line() {
-    let name = decoded(SPACED);
+    let name = SPACED.join(" ");
     let text = format!(
         "name: a\nflags:\n  - {{key: a.yaml, connection: \"{name}\"}}\n  - [1]\n  - {{key: b.yaml, connection: \"{name}\"}}\n"
     );
@@ -153,7 +149,7 @@ fn no_name_is_read_of_a_document_refused_for_its_aliases() {
     let ten = |name: char| vec![format!("*{name}"); 10].join(", ");
     let text = format!(
         "version: 2\nconnections:\n  \"{}\": {{type: file, path: .}}\nflags:\n  sources: [{{key: a.yaml, connection: c}}]\nspare: [&a [{}], &b [{}], &c [{}], &d [{}], &e [{}]]\n",
-        decoded(SPACED),
+        SPACED.join(" "),
         "x",
         ten('a'),
         ten('b'),
