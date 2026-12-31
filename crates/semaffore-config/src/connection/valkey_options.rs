@@ -319,6 +319,8 @@ fn nearest(key: &str, fields: &[Field]) -> String {
 // would be accepted unseen
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use base64::Engine as _;
     use base64::engine::general_purpose::STANDARD;
 
@@ -327,26 +329,41 @@ mod tests {
 
     const ROWS: &str = include_str!("../../tests/golden/valkey_client.jsonl");
 
+    /// The start of every recorded row, up to the end of its first text. Read once: a search of the whole file for each
+    /// name does not finish under Miri.
+    fn recorded_starts() -> BTreeSet<&'static str> {
+        ROWS.lines()
+            .filter_map(|line| line.split_once("\",").map(|(start, _)| start))
+            .collect()
+    }
+
     /// Is there a row of this client block? A row whose block names a password holds it as base64.
-    fn recorded(block: &str) -> bool {
+    fn recorded(starts: &BTreeSet<&str>, block: &str) -> bool {
         let encoded = STANDARD.encode(block);
-        ROWS.contains(&format!("{{\"client\":\"{block}\","))
-            || ROWS.contains(&format!("{{\"clientB64\":\"{encoded}\","))
+        starts.contains(format!("{{\"client\":\"{block}").as_str())
+            || starts.contains(format!("{{\"clientB64\":\"{encoded}").as_str())
     }
 
     /// The names of `fields` that semaphore's struct was not recorded with, in either spelling.
-    fn extra(fields: &[Field], open: &str, shut: &str, out: &mut Vec<String>) {
+    fn extra(
+        starts: &BTreeSet<&str>,
+        fields: &[Field],
+        open: &str,
+        shut: &str,
+        out: &mut Vec<String>,
+    ) {
         for Field(name, camel, kind) in fields {
             for block in [
                 format!("{open}{camel}: null{shut}"),
                 format!("{open}{name}: word{shut}"),
             ] {
-                if !recorded(&block) {
+                if !recorded(starts, &block) {
                     out.push(block);
                 }
             }
             if let Kind::Nested(inner) = kind {
                 extra(
+                    starts,
                     inner,
                     &format!("{open}{camel}: {{"),
                     &format!("}}{shut}"),
@@ -357,10 +374,9 @@ mod tests {
     }
 
     #[rstest]
-    #[cfg_attr(miri, ignore = "slow under Miri; this crate forbids unsafe code")]
     fn the_table_holds_no_name_that_semaphore_lacks() {
         let mut out = Vec::new();
-        extra(CLIENT, "{", "}", &mut out);
+        extra(&recorded_starts(), CLIENT, "{", "}", &mut out);
         assert_eq!(out, Vec::<String>::new());
     }
 }
