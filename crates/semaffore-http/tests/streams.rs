@@ -11,6 +11,7 @@ mod rows {
     use std::net::SocketAddr;
     use std::sync::{Arc, Mutex};
 
+    use crate::common::sample_value;
     use axum::Router;
     use axum::body::{Body, HttpBody};
     use axum::extract::{ConnectInfo, Request};
@@ -27,28 +28,24 @@ mod rows {
     use semaffore_eval::Queries;
     use semaffore_http::Traced;
     use semaffore_http::{AppState, MainService, Settings, ops_router};
-    use semaffore_http::{OpenStream, StreamGate, query_value};
+    use semaffore_http::{OpenStream, StreamGate};
     use semaffore_stream::limiter::{Caps, Limiter, Transport};
     use semaffore_testhelpers::{ManualTicker, capture_all_logs};
     use tower::ServiceExt;
 
-    const KEY: &str = "c3RyZWFtLWtleQ==";
-    const OTHER_KEY: &str = "b3RoZXItc3RyZWFt";
-    const WRONG: &str = "c3RyZWFtLW5vcGU=";
-    const BASIC: &str = "Y2FsbGVyOnByb3h5";
+    const KEY: &str = "first";
+    const OTHER_KEY: &str = "other";
+    const WRONG: &str = "wrong";
+    const BASIC: [&str; 2] = ["caller", "proxy"];
     const EVENTS: &str = "/test/events";
     const SOCKET: &str = "/test/socket";
     const REFUSED: &str = "{\"message\":\"Unauthorized\"}\n";
 
-    fn decoded(key: &str) -> String {
-        String::from_utf8(STANDARD.decode(key).expect("base64")).expect("text")
-    }
-
     /// One flag set for each key, and a public one when asked for.
     fn state(public: bool) -> AppState {
         let mut keys = vec![
-            ("first", vec![ApiKey::from(decoded(KEY))]),
-            ("second", vec![ApiKey::from(decoded(OTHER_KEY))]),
+            ("first", vec![ApiKey::from(sample_value(KEY))]),
+            ("second", vec![ApiKey::from(sample_value(OTHER_KEY))]),
         ];
         if public {
             keys.push(("open", Vec::new()));
@@ -156,16 +153,19 @@ mod rows {
 
     impl Query {
         fn text(self) -> String {
-            let valid = format!("?apiKey={}", decoded(KEY));
-            let wrong = format!("?apiKey={}", decoded(WRONG));
+            let valid = format!("?apiKey={}", sample_value(KEY));
+            let wrong = format!("?apiKey={}", sample_value(WRONG));
             match self {
                 Self::Text(text) => text.to_owned(),
                 Self::Valid => valid,
                 Self::Wrong => wrong,
                 Self::EscapedOtherKey => {
-                    format!("?x=1&api%4Bey={}", decoded(OTHER_KEY).replace('-', "%2D"))
+                    format!(
+                        "?x=1&api%4Bey={}",
+                        sample_value(OTHER_KEY).replace('-', "%2D")
+                    )
                 }
-                Self::WrongThenValid => format!("{wrong}&apiKey={}", decoded(KEY)),
+                Self::WrongThenValid => format!("{wrong}&apiKey={}", sample_value(KEY)),
                 Self::Long => format!("?apiKey={}", "k".repeat(60 << 10)),
             }
         }
@@ -184,10 +184,13 @@ mod rows {
     impl Line {
         fn header(self) -> (&'static str, String) {
             match self {
-                Self::Key(key) => ("x-api-key", decoded(key)),
-                Self::Bearer(key) => ("authorization", format!("Bearer {}", decoded(key))),
+                Self::Key(key) => ("x-api-key", sample_value(key)),
+                Self::Bearer(key) => ("authorization", format!("Bearer {}", sample_value(key))),
                 Self::MalformedKey => ("x-api-key", format!("{}\tx", "x".repeat(64))),
-                Self::Basic => ("authorization", format!("Basic {BASIC}")),
+                Self::Basic => (
+                    "authorization",
+                    format!("Basic {}", STANDARD.encode(BASIC.join(":"))),
+                ),
             }
         }
     }
@@ -212,7 +215,7 @@ mod rows {
     #[case::a_malformed_x_api_key_falls_back_to_the_query(false, false, Query::Valid, &[Line::MalformedKey], Ok("first"))]
     #[case::an_authorization_that_is_no_bearer_token_is_ignored(false, false, Query::Valid, &[Line::Basic], Ok("first"))]
     #[tokio::test]
-    async fn the_key_of_a_stream_comes_from_a_header_or_the_query(
+    async fn stream_gate_new(
         #[case] public: bool,
         #[case] debug: bool,
         #[case] query: Query,
@@ -236,6 +239,88 @@ mod rows {
                 assert_eq!(limiter.stats().peak, 0, "no slot");
             }
         }
+    }
+
+    /// The answer of a route that hands out the stream the gate put in the request.
+    async fn hand_over(request: Request) -> Response {
+        let mut response = Response::new(Body::empty());
+        let stream = request.extensions().get::<OpenStream>().cloned();
+        if let Some(stream) = stream {
+            response.extensions_mut().insert(Arc::new(stream));
+        }
+        response
+    }
+
+    /// The stream the gate admits for `query`, with public flags and `max` open streams.
+    async fn admitted(state: &AppState, limiter: &Arc<Limiter>, query: &str) -> Arc<OpenStream> {
+        let gate = StreamGate::new(vec![(EVENTS, Transport::Sse)], Arc::clone(limiter));
+        let routes = Router::new().route(EVENTS, get(hand_over));
+        let app = MainService::keyed(routes, state).with_streams(state, gate);
+        let response = call(&app, request(&format!("{EVENTS}{query}"), &[])).await;
+        let stream = response.extensions().get::<Arc<OpenStream>>();
+        Arc::clone(stream.expect("admitted"))
+    }
+
+    #[rstest]
+    #[case::the_set_of_a_key(Query::Valid, "first")]
+    #[case::the_set_of_another_key(Query::EscapedOtherKey, "second")]
+    #[case::the_public_set(Query::Text(""), "@public")]
+    #[tokio::test]
+    async fn open_stream_flag_set_name(#[case] query: Query, #[case] want: &str) {
+        let (state, limiter) = (state(true), limiter(10));
+        let stream = admitted(&state, &limiter, &query.text()).await;
+        assert_eq!(stream.flag_set_name(), want);
+    }
+
+    #[rstest]
+    #[case::with_a_key(Query::Valid, false)]
+    #[case::without_a_key(Query::Text(""), true)]
+    #[tokio::test]
+    async fn open_stream_is_anonymous(#[case] query: Query, #[case] want: bool) {
+        let (state, limiter) = (state(true), limiter(10));
+        let stream = admitted(&state, &limiter, &query.text()).await;
+        assert_eq!(stream.is_anonymous(), want);
+    }
+
+    #[rstest]
+    #[case::a_key_that_is_still_served(Query::Valid, true, true)]
+    #[case::a_key_whose_set_is_gone(Query::Valid, false, false)]
+    #[case::public_flags_that_are_still_served(Query::Text(""), true, true)]
+    #[case::public_flags_that_are_gone(Query::Text(""), false, false)]
+    #[tokio::test]
+    async fn open_stream_is_allowed(#[case] query: Query, #[case] kept: bool, #[case] want: bool) {
+        let (state, limiter) = (state(true), limiter(10));
+        let stream = admitted(&state, &limiter, &query.text()).await;
+        if !kept {
+            state.registry.store(snapshot_of(Vec::new()));
+        }
+        assert_eq!(stream.is_allowed(&state.registry.load()), want);
+    }
+
+    #[rstest]
+    #[case::a_slot_that_is_held_keeps_its_place(true, 1)]
+    #[case::the_place_is_free_once_the_slot_is_dropped(false, 0)]
+    #[tokio::test]
+    async fn open_stream_slot(#[case] held: bool, #[case] open: u64) {
+        let (state, limiter) = (state(true), limiter(10));
+        let stream = admitted(&state, &limiter, "").await;
+        let slot = held.then(|| stream.slot());
+        drop(stream);
+        assert_eq!(limiter.open(), open);
+        drop(slot);
+        assert_eq!(limiter.open(), 0);
+    }
+
+    #[rstest]
+    #[case::off(false, REFUSED)]
+    #[case::on(true, DEBUG_REFUSED)]
+    #[tokio::test]
+    async fn stream_gate_with_debug(#[case] debug: bool, #[case] want: &str) {
+        let (state, limiter) = (state(false), limiter(10));
+        let app = service(&state, &limiter, debug);
+        let response = call(&app, request(EVENTS, &[])).await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(text(response).await, want);
     }
 
     const LIMIT: usize = 10_000;
@@ -270,11 +355,11 @@ mod rows {
     #[case::a_cut_escape(format!("{PARAM}=%4"), None)]
     #[case::bytes_that_are_no_text(format!("{PARAM}=%00%ff"), Some(&b"\x00\xff"[..]))]
     #[case::nothing(String::new(), None)]
-    fn the_query_value_is_the_one_of_url_parse_query(
-        #[case] query: String,
-        #[case] want: Option<&[u8]>,
-    ) {
-        assert_eq!(query_value(&query, "apiKey").as_deref(), want);
+    fn query_value(#[case] query: String, #[case] want: Option<&[u8]>) {
+        assert_eq!(
+            semaffore_http::query_value(&query, "apiKey").as_deref(),
+            want
+        );
     }
 
     /// The name in the query is decoded before it is compared, as `url.ParseQuery` does.
@@ -282,12 +367,8 @@ mod rows {
     #[case::a_plus_is_a_space("a+b=1", "a+b", None)]
     #[case::the_decoded_name("a+b=1", "a b", Some(&b"1"[..]))]
     #[case::a_name_that_does_not_parse("%zz=1", "%zz", None)]
-    fn the_name_of_a_query_value_is_decoded(
-        #[case] query: &str,
-        #[case] name: &str,
-        #[case] want: Option<&[u8]>,
-    ) {
-        assert_eq!(query_value(query, name).as_deref(), want);
+    fn query_value_names(#[case] query: &str, #[case] name: &str, #[case] want: Option<&[u8]>) {
+        assert_eq!(semaffore_http::query_value(query, name).as_deref(), want);
     }
 
     const SHARE: &str = "{\"message\":\"Too many open streams for this caller, retry later\"}\n";
@@ -301,7 +382,7 @@ mod rows {
     #[case::the_share_of_the_callers_without_a_key(10, &[""], false, "", SHARE)]
     #[case::the_shutdown(10, &[], true, KEY, DRAINING)]
     #[tokio::test]
-    async fn a_stream_without_a_slot_is_told_to_come_back(
+    async fn stream_gate_new_refusals(
         #[case] max: u64,
         #[case] open: &[&str],
         #[case] draining: bool,
@@ -311,7 +392,14 @@ mod rows {
         let (state, limiter) = (state(true), limiter(max));
         let app = service(&state, &limiter, false);
         // the transports take turns
-        let ask = |path: &str, key: &str| request(&format!("{path}?apiKey={}", decoded(key)), &[]);
+        let ask = |path: &str, key: &str| {
+            // no name is no key
+            let value = match key {
+                "" => String::new(),
+                name => sample_value(name),
+            };
+            request(&format!("{path}?apiKey={value}"), &[])
+        };
         let mut held = Vec::new();
         for (path, key) in [EVENTS, SOCKET].into_iter().cycle().zip(open) {
             let response = call(&app, ask(path, key)).await;
@@ -338,7 +426,7 @@ mod rows {
     async fn the_slot_is_given_back_when_the_handler_panics_or_the_route_does_not_take_it() {
         let (state, limiter) = (state(false), limiter(10));
         let app = service(&state, &limiter, false);
-        let key = ("x-api-key", decoded(KEY));
+        let key = ("x-api-key", sample_value(KEY));
         let response = call(
             &app,
             request(EVENTS, &[key.clone(), ("x-panic", "yes".to_owned())]),
@@ -416,7 +504,10 @@ mod rows {
             (KEY, StatusCode::SERVICE_UNAVAILABLE),
             (WRONG, StatusCode::UNAUTHORIZED),
         ] {
-            let mut asked = request(&format!("{EVENTS}?apiKey={}&{MARKER}=1", decoded(key)), &[]);
+            let mut asked = request(
+                &format!("{EVENTS}?apiKey={}&{MARKER}=1", sample_value(key)),
+                &[],
+            );
             let peer = SocketAddr::from(([127, 0, 0, 1], 1));
             asked.extensions_mut().insert(ConnectInfo(peer));
             let response = match app.clone().oneshot(asked).await {
@@ -430,7 +521,7 @@ mod rows {
         let (log, told) = (log.text(), told.0.lock().expect("no panic").clone());
         assert!(log.contains("change streams refused"), "{log}");
         assert!(told.contains(EVENTS), "{told}");
-        for secret in [decoded(KEY), decoded(WRONG), MARKER.to_owned()] {
+        for secret in [sample_value(KEY), sample_value(WRONG), MARKER.to_owned()] {
             assert!(!log.contains(&secret), "in the log: {log}");
             assert!(!told.contains(&secret), "in a span: {told}");
         }
@@ -455,9 +546,9 @@ mod rows {
         for at in 0..ASKS {
             let app = app.clone();
             let path = if at % 2 == 0 { EVENTS } else { SOCKET };
-            asks.spawn(
-                async move { call(&app, request(path, &[("x-api-key", decoded(KEY))])).await },
-            );
+            asks.spawn(async move {
+                call(&app, request(path, &[("x-api-key", sample_value(KEY))])).await
+            });
         }
         let answers = asks.join_all().await;
         let open = answers
