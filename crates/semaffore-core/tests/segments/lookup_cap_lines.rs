@@ -1,5 +1,5 @@
-//! The lines of the cap on lookup calls. Alone in its binary: a callsite that another test reaches first, on a thread
-//! with no subscriber, can be remembered as of no interest.
+//! The lines of the cap on lookup calls. Other tests share this binary: the global subscriber of the test helpers is
+//! installed first, so a callsite that one of them reaches first is not remembered as of no interest.
 
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
@@ -72,6 +72,8 @@ impl Written {
 async fn refusals_are_told_once_when_they_begin_and_once_when_they_end() {
     let written = Written::default();
     let writer = written.clone();
+    // the shared global subscriber keeps a callsite that another thread reaches first of interest
+    semaffore_testhelpers::install_logs();
     let _default = tracing::subscriber::set_default(
         tracing_subscriber::fmt()
             .with_ansi(false)
