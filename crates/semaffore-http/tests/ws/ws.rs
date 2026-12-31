@@ -317,7 +317,7 @@ mod rows {
     #[case::another_origin(Some(KEY_A_B64), Some("https://other.test"), Some(403))]
     #[case::a_listed_origin(Some(KEY_A_B64), Some("https://listed.test"), None)]
     #[tokio::test]
-    async fn a_request_that_may_not_open_the_stream_is_answered_as_by_semaphore(
+    async fn get_stream_v1_ws_flag_change_refused(
         #[case] key_b64: Option<&str>,
         #[case] origin: Option<&str>,
         #[case] want: Option<u16>,
@@ -506,7 +506,7 @@ mod rows {
     #[case::with_a_code(Some(CloseCode::Normal))]
     #[case::without_one(None)]
     #[tokio::test]
-    async fn a_close_of_the_client_is_answered(#[case] code: Option<CloseCode>) {
+    async fn get_stream_v1_ws_flag_change_close(#[case] code: Option<CloseCode>) {
         let rig = Rig::new();
         let mut client = rig.client(KEY_A_B64).await;
         let frame = code.map(|code| CloseFrame {
@@ -805,7 +805,7 @@ mod rows {
         BAD
     )]
     #[tokio::test]
-    async fn a_handshake_is_read_as_by_the_upgrader_of_semaphore(
+    async fn get_stream_v1_ws_flag_change(
         #[case] connection: &str,
         #[case] upgrade: &str,
         #[case] version: &str,

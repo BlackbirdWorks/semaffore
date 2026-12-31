@@ -192,10 +192,7 @@ async fn a_stream_has_the_headers_and_frames_of_semaphore() {
 #[case::an_over_long_id(Some("f".repeat(129)), true)]
 #[case::the_id_served(None, false)]
 #[tokio::test]
-async fn a_client_that_resumes_behind_is_caught_up_once(
-    #[case] last: Option<String>,
-    #[case] behind: bool,
-) {
+async fn get_stream_v1_sse_flag_change_resume(#[case] last: Option<String>, #[case] behind: bool) {
     let rig = Rig::new();
     let last = last.unwrap_or_else(|| rig.id("a"));
     let response = rig.open(Some(KEY_A_B64), Some(&last)).await;
@@ -232,7 +229,7 @@ async fn a_slow_client_gets_the_newest_event_and_the_others_are_counted() {
 #[case::a_revoked_key(Some(KEY_A_B64), "a")]
 #[case::public_flags_withdrawn(None, "open")]
 #[tokio::test]
-async fn a_stream_ends_when_its_access_does_and_gets_nothing_published_since(
+async fn get_stream_v1_sse_flag_change_access_ended(
     #[case] caller: Option<&str>,
     #[case] gone: &str,
 ) {
@@ -533,7 +530,7 @@ async fn a_rotation_ends_the_streams_of_the_removed_key_alone() {
 #[case::the_key_is_revoked(false)]
 #[case::the_relay_drains(true)]
 #[tokio::test]
-async fn a_stream_gets_no_first_frame_once_its_access_or_the_relay_ended(#[case] drain: bool) {
+async fn get_stream_v1_sse_flag_change_no_first_frame(#[case] drain: bool) {
     let rig = Rig::new();
     let response = rig.open(Some(KEY_A_B64), Some("1234")).await;
     assert_eq!(response.status(), StatusCode::OK);
@@ -595,7 +592,7 @@ async fn nothing_of_one_flag_set_reaches_the_stream_of_another() {
 #[case::comment_and_retry_written(Method::GET, 2, true, 0)]
 #[case::no_body(Method::HEAD, 0, false, 0)]
 #[tokio::test]
-async fn a_stream_that_ends_before_its_first_frames_is_counted(
+async fn get_stream_v1_sse_flag_change_start_failures(
     #[case] method: Method,
     #[case] read: usize,
     #[case] asked: bool,
