@@ -479,7 +479,7 @@ mod rows {
     #[case::new_admin_key_flag_set_key(2, text(PLAIN), StatusCode::UNAUTHORIZED)]
     #[case::new_admin_key_shared_key(2, text(SHARED), StatusCode::OK)]
     #[tokio::test]
-    async fn an_admin_key_is_answered_as_an_unknown_key(
+    async fn post_ofrep_v1_evaluate_flags_key_auth(
         #[case] round: usize,
         #[case] key: String,
         #[case] want: StatusCode,

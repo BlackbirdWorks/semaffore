@@ -397,10 +397,7 @@ async fn a_wrong_key_is_refused_before_routing(
 #[case::the_key_stays(true, StatusCode::OK)]
 #[case::the_key_is_gone(false, StatusCode::UNAUTHORIZED)]
 #[tokio::test]
-async fn a_key_removed_while_the_body_arrives_is_refused(
-    #[case] keyed_after: bool,
-    #[case] status: StatusCode,
-) {
+async fn post_v1_flag_configuration_auth(#[case] keyed_after: bool, #[case] status: StatusCode) {
     let relay = Relay::on(PLAIN);
     let registry = Arc::clone(&relay.state.registry);
     let reloaded = snapshot_of(vec![set_of(PLAIN, None, keyed_after)]);
@@ -606,7 +603,7 @@ fn edited() -> String {
 #[case::one_more_flag(format!("{TWO}{PLAIN}"), "{}", "{}", false)]
 #[case::an_edit_of_a_flag_that_is_not_listed(edited(), ONLY_A, ONLY_A, true)]
 #[tokio::test]
-async fn the_tag_follows_the_content(
+async fn post_v1_flag_configuration_etag(
     #[case] flags: String,
     #[case] list: &str,
     #[case] base: &str,
@@ -669,10 +666,7 @@ const RULE: Option<&str> = Some("rule 0");
     Some("a scheduled step: rule 0")
 )]
 #[tokio::test]
-async fn a_flag_with_an_integer_outside_32_bits_is_refused(
-    #[case] flags: String,
-    #[case] place: Option<&str>,
-) {
+async fn post_v1_flag_configuration_integers(#[case] flags: String, #[case] place: Option<&str>) {
     let got = Relay::on(&flags).configuration("{}", None).await.flag("f");
     let reason = got["metadata"]["semaphore_in_process_refused"].as_str();
     let want = place.map(|place| format!("{WIDE}{place}"));
@@ -806,7 +800,7 @@ fn definitions(two: &str) -> String {
 #[case::public_lookup(Some(definitions("connection: live, mode: lookup")), false, LOOKUP)]
 #[case::public_not_defined(Some(MISSING.to_owned()), false, GENERIC)]
 #[tokio::test]
-async fn a_flag_with_a_segment_is_refused(
+async fn post_v1_flag_configuration_segments(
     #[case] segments: Option<String>,
     #[case] keyed: bool,
     #[case] reason: &str,
