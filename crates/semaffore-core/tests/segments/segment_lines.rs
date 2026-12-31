@@ -70,6 +70,8 @@ async fn ask(segments: &Segments, name: &str, id: &str) {
 async fn a_segment_tells_of_a_long_id_and_of_its_absence_once_for_all_flag_sets() {
     let written = Written::default();
     let writer = written.clone();
+    // the shared global subscriber keeps a callsite that another thread reaches first of interest
+    semaffore_testhelpers::install_logs();
     let _default = tracing::subscriber::set_default(
         tracing_subscriber::fmt()
             .with_ansi(false)
