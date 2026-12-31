@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 use aws_lc_rs::digest::{Context, SHA256};
 
 /// Everything that decides which answer a context gets, and its bytes.
-const DECIDING: [&str; 7] = [
+const DECIDING: [&str; 8] = [
+    "../semaffore-breaker/src",
     "../semaffore-config/src",
     "../semaffore-eval/src",
     "../semaffore-rules/src",
