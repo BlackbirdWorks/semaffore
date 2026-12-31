@@ -539,7 +539,7 @@ struct SnapshotSet {
     /// The last answer of the store was that it has no such set.
     missing: AtomicBool,
     /// The first load in flight: those that find the set not loaded share its result.
-    first: Mutex<Arc<tokio::sync::OnceCell<Result<(), StoreError>>>>,
+    first: Mutex<Arc<tokio::sync::OnceCell<Result<snapshots::PullEnd, StoreError>>>>,
     oversize: OversizeLog,
     /// As [`Kept::sharers`].
     sharers: Mutex<Vec<Weak<SnapshotSegment>>>,
@@ -562,6 +562,8 @@ impl SnapshotSet {
             flag.store(false, Ordering::Release);
         }
         drop(seen);
+        // the load in flight publishes nothing: who takes the set from now on starts a read of its own
+        *lock(&self.first) = Arc::default();
     }
 
     /// As [`Kept::in_use`].

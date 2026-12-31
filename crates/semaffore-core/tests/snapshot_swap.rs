@@ -19,8 +19,12 @@ use semaffore_core::{
 use semaffore_eval::Queries;
 use semaffore_rules::SegmentLookup as _;
 use semaffore_rules::SegmentState::{self, Member, NotMember, Unknown};
-use semaffore_testhelpers::{ManualTicker, ManualWaiter, MemoryStore, Passes, watch_pass};
+use semaffore_testhelpers::{
+    ManualTicker, ManualWaiter, MemoryStore, Passes, watch_pass, within_test_timeout,
+};
+use tokio::runtime::Runtime;
 use tokio::sync::watch;
+use tokio::task::JoinHandle;
 
 async fn states_of(segments: &Segments) -> [SegmentState; 2] {
     let mut got = [NotMember; 2];
@@ -169,8 +173,139 @@ async fn state_of_alice(segments: &Segments) -> SegmentState {
     held.state("s", Some(&serde_json::Value::from("alice")))
 }
 
-/// The one blocking thread is held by the test, so the comparison waits in its queue while the flag set goes and a
-/// reload takes the segment anew, which forgets what was read for it.
+/// A watcher whose first pull of `s` waits at its comparison: the test holds the one blocking thread of the runtime
+/// (see [`one_blocking_thread`]) until it drops `open`.
+struct HeldPull {
+    store: Arc<Counted>,
+    setup: SegmentSetup,
+    registry: Arc<Registry>,
+    waiter: Arc<ManualWaiter>,
+    passes: Arc<Passes>,
+    stop: watch::Sender<bool>,
+    watcher: JoinHandle<()>,
+    open: mpsc::Sender<()>,
+    occupied: JoinHandle<Result<(), mpsc::RecvError>>,
+}
+
+const HELD_FILE: &str = "segments:\n  - {name: s, connection: a, mode: snapshot, onError: unknown, \
+                         version: {key: ver, interval: 1s}}\n";
+
+fn one_blocking_thread() -> Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap()
+}
+
+async fn until(what: &str, done: impl Fn() -> bool + Send + Sync) {
+    within_test_timeout(what, async {
+        while !done() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+/// The store holds `alice`, and `written` once the set is `loaded` (when it is): then the watcher pulls it, and the
+/// comparison is queued behind the thread that is held.
+async fn held_pull(loaded: bool, written: &[&'static str]) -> HeldPull {
+    let store = Arc::new(Counted {
+        ids: Mutex::new(vec!["alice"]),
+        reads: AtomicU64::new(0),
+        rest: MemoryStore::new(),
+    });
+    store.rest.put_version("ver", "1");
+    let shared: Arc<dyn Store> = Arc::<Counted>::clone(&store);
+    let setup = SegmentSetup {
+        states: ConnStates::default(),
+        call: semaffore_core::CallBound::default(),
+        stores: BTreeMap::from([("a".to_owned(), shared)]),
+        prefixes: BTreeMap::new(),
+        clock: Arc::new(ManualTicker::default()),
+        lru: None,
+        max_id: 0,
+        normalize: semaffore_core::Normalize::None,
+    };
+    let first = from_file(&setup, HELD_FILE);
+    if loaded {
+        assert_eq!(first.refresh().await, 0);
+    }
+    let registry = Arc::new(Registry::new());
+    registry.store(snapshot_of(first));
+
+    let (open, gate) = mpsc::channel::<()>();
+    let occupied = tokio::task::spawn_blocking(move || gate.recv());
+    *store.ids.lock().unwrap() = written.to_vec();
+    store.rest.put_version("ver", "2");
+    let waiter = Arc::new(ManualWaiter::new());
+    let passes = Arc::new(Passes::default());
+    let (stop, watcher) = start_watcher(&registry, &waiter, &passes);
+    let read_before = store.reads.load(Ordering::SeqCst);
+    waiter.tick();
+    until("the read of the watcher", || {
+        store.reads.load(Ordering::SeqCst) > read_before
+    })
+    .await;
+    HeldPull {
+        store,
+        setup,
+        registry,
+        waiter,
+        passes,
+        stop,
+        watcher,
+        open,
+        occupied,
+    }
+}
+
+fn snapshot_of(segments: Arc<Segments>) -> Snapshot {
+    let set = semaffore_testhelpers::flag_set(
+        "one".to_owned(),
+        Vec::new(),
+        (BTreeMap::new(), Queries::default()),
+        "v".to_owned(),
+        Arc::new(AtomicU64::new(0)),
+    )
+    .with_segments(BTreeMap::new(), Some(SegmentsHandle(segments)));
+    Snapshot::new(vec![set])
+}
+
+fn start_watcher(
+    registry: &Arc<Registry>,
+    waiter: &Arc<ManualWaiter>,
+    passes: &Arc<Passes>,
+) -> (watch::Sender<bool>, JoinHandle<()>) {
+    let (stop, stopped) = watch::channel(false);
+    let meta = MetaWatch {
+        connection: "a".to_owned(),
+        registry: Arc::clone(registry),
+        on_pass: passes.hook(),
+        tracer: None,
+    };
+    let waiter = Arc::clone(waiter);
+    let watcher = tokio::spawn(async move {
+        run_meta_watch(meta, waiter.as_ref(), |_| Duration::ZERO, stopped).await;
+    });
+    (stop, watcher)
+}
+
+impl HeldPull {
+    /// The flag set goes, the watcher lets go of it at its next tick while its pass still waits, and a reload takes the
+    /// segment anew, which forgets what was read for it.
+    async fn reload_takes_it_anew(&self) -> Arc<Segments> {
+        self.registry.store(Snapshot::new(Vec::new()));
+        let next = self.waiter.waits().saturating_add(1);
+        self.waiter.tick();
+        until("the next tick", || self.waiter.waits() >= next).await;
+        let again = from_file(&self.setup, HELD_FILE);
+        assert_eq!(self.passes.started(), 1);
+        again
+    }
+}
+
+/// A set that was loaded, forgotten while the watcher compares the next one.
 #[rstest]
 #[case::the_same_members(&["alice"], Member)]
 #[case::other_members(&["bob"], NotMember)]
@@ -178,86 +313,76 @@ fn a_set_forgotten_while_it_is_compared_is_not_installed(
     #[case] written: &[&'static str],
     #[case] read_anew: SegmentState,
 ) {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .max_blocking_threads(1)
-        .build()
-        .unwrap();
-    runtime.block_on(async {
-        let store = Arc::new(Counted {
-            ids: Mutex::new(vec!["alice"]),
-            reads: AtomicU64::new(0),
-            rest: MemoryStore::new(),
-        });
-        store.rest.put_version("ver", "1");
-        let shared: Arc<dyn Store> = Arc::<Counted>::clone(&store);
-        let setup = SegmentSetup {
-            states: ConnStates::default(),
-            call: semaffore_core::CallBound::default(),
-            stores: BTreeMap::from([("a".to_owned(), shared)]),
-            prefixes: BTreeMap::new(),
-            clock: Arc::new(ManualTicker::default()),
-            lru: None,
-            max_id: 0,
-            normalize: semaffore_core::Normalize::None,
-        };
-        let yaml = "segments:\n  - {name: s, connection: a, mode: snapshot, onError: unknown, \
-                    version: {key: ver, interval: 1s}}\n";
-        let first = from_file(&setup, yaml);
-        assert_eq!(first.refresh().await, 0);
-        let set = semaffore_testhelpers::flag_set(
-            "one".to_owned(),
-            Vec::new(),
-            (BTreeMap::new(), Queries::default()),
-            "v".to_owned(),
-            Arc::new(AtomicU64::new(0)),
-        )
-        .with_segments(BTreeMap::new(), Some(SegmentsHandle(first)));
-        let registry = Arc::new(Registry::new());
-        registry.store(Snapshot::new(vec![set]));
+    one_blocking_thread().block_on(async {
+        let held = held_pull(true, written).await;
+        let again = held.reload_takes_it_anew().await;
 
-        let (open, gate) = mpsc::channel::<()>();
-        let occupied = tokio::task::spawn_blocking(move || gate.recv());
-        *store.ids.lock().unwrap() = written.to_vec();
-        store.rest.put_version("ver", "2");
-        let waiter = Arc::new(ManualWaiter::new());
-        let passes = Arc::new(Passes::default());
-        let (stop, stopped) = watch::channel(false);
-        let watcher = {
-            let (registry, waiter, on_pass) =
-                (Arc::clone(&registry), Arc::clone(&waiter), passes.hook());
-            tokio::spawn(async move {
-                let meta = MetaWatch {
-                    connection: "a".to_owned(),
-                    registry,
-                    on_pass,
-                    tracer: None,
-                };
-                run_meta_watch(meta, waiter.as_ref(), |_| Duration::ZERO, stopped).await;
-            })
-        };
-        waiter.tick();
-        while store.reads.load(Ordering::SeqCst) < 2 {
-            tokio::task::yield_now().await;
-        }
-        // the flag set goes; the watcher lets go of the old snapshot at its next tick, while its pass still waits
-        registry.store(Snapshot::new(Vec::new()));
-        let next = waiter.waits().saturating_add(1);
-        waiter.tick();
-        while waiter.waits() < next {
-            tokio::task::yield_now().await;
-        }
-        let again = from_file(&setup, yaml);
-        assert_eq!(passes.started(), 1);
-
-        drop(open);
-        assert!(occupied.await.unwrap().is_err(), "the gate was dropped");
-        passes.idle().await;
+        drop(held.open);
+        assert!(
+            held.occupied.await.unwrap().is_err(),
+            "the gate was dropped"
+        );
+        within_test_timeout("the pass", held.passes.idle())
+            .await
+            .unwrap();
 
         assert_eq!(again.member_generations(), 0);
         assert_eq!(state_of_alice(&again).await, Unknown);
         assert_eq!(again.refresh().await, 0);
         assert_eq!(state_of_alice(&again).await, read_anew);
-        stop.send(true).unwrap();
-        watcher.await.unwrap();
+        held.stop.send(true).unwrap();
+        held.watcher.await.unwrap();
     });
+}
+
+/// The pull held is the first load: the flag set that takes the segment anew starts its own read, and never takes the
+/// end of the discarded one for a load.
+#[rstest]
+#[case::the_same_members(&["alice"], Member)]
+#[case::other_members(&["bob"], NotMember)]
+fn a_first_load_forgotten_while_it_is_compared_is_read_anew(
+    #[case] written_anew: &[&'static str],
+    #[case] want: SegmentState,
+) {
+    one_blocking_thread().block_on(async {
+        let held = held_pull(false, &["alice"]).await;
+        let again = held.reload_takes_it_anew().await;
+        *held.store.ids.lock().unwrap() = written_anew.to_vec();
+        let mut refresh = Box::pin(again.refresh());
+        assert_eq!((&mut refresh).now_or_never(), None);
+
+        drop(held.open);
+        assert!(
+            held.occupied.await.unwrap().is_err(),
+            "the gate was dropped"
+        );
+        let failed = within_test_timeout("the first load", refresh)
+            .await
+            .unwrap();
+        within_test_timeout("the pass", held.passes.idle())
+            .await
+            .unwrap();
+
+        assert_eq!((failed, state_of_alice(&again).await), (0, want));
+        assert_eq!(again.member_generations(), 1);
+        held.stop.send(true).unwrap();
+        held.watcher.await.unwrap();
+    });
+}
+
+/// The watcher gathers the segments of a snapshot once, and keeps no replaced snapshot alive until its next tick.
+#[tokio::test]
+async fn a_replaced_snapshot_is_not_kept_by_the_watcher() {
+    let held = held_pull(false, &["alice"]).await;
+    drop(held.open);
+    within_test_timeout("the pass", held.passes.idle())
+        .await
+        .unwrap();
+    let replaced = Arc::downgrade(&held.registry.load());
+
+    held.registry.store(Snapshot::new(Vec::new()));
+
+    assert_eq!(replaced.strong_count(), 0);
+    held.stop.send(true).unwrap();
+    held.watcher.await.unwrap();
 }

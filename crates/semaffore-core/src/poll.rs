@@ -20,6 +20,7 @@ use crate::{
     supervisor::{Schedule, run_lanes},
 };
 use std::sync::Arc;
+use std::sync::Weak;
 
 /// Default time between two looks (semaphore `polling.DefaultPollInterval`).
 const DEFAULT_INTERVAL: Duration = Duration::from_secs(60);
@@ -806,19 +807,20 @@ fn bindings(snapshot: &Snapshot) -> impl Iterator<Item = &Arc<Segments>> {
 /// walk no flag set.
 #[derive(Default)]
 struct Gathered {
-    of: Option<Arc<Snapshot>>,
+    /// Weak: a replaced snapshot is not kept alive until the next tick; its address is not reused while this is held.
+    of: Option<Weak<Snapshot>>,
     bindings: Vec<Arc<Segments>>,
 }
 
 impl Gathered {
-    fn of(&mut self, snapshot: Arc<Snapshot>) -> &[Arc<Segments>] {
+    fn of(&mut self, snapshot: &Arc<Snapshot>) -> &[Arc<Segments>] {
         if !self
             .of
             .as_ref()
-            .is_some_and(|held| Arc::ptr_eq(held, &snapshot))
+            .is_some_and(|held| std::ptr::eq(held.as_ptr(), Arc::as_ptr(snapshot)))
         {
-            self.bindings = bindings(&snapshot).cloned().collect();
-            self.of = Some(snapshot);
+            self.bindings = bindings(snapshot).cloned().collect();
+            self.of = Some(Arc::downgrade(snapshot));
         }
         &self.bindings
     }
@@ -1078,7 +1080,7 @@ pub async fn run_meta_watch(
         crate::guard::guarded_call("segment watcher", || {
             now = now.saturating_add(META_TICK);
             resting.round();
-            let served = gathered.of(registry.load());
+            let served = gathered.of(&registry.load());
             for set in served {
                 if !resting.holds(set)
                     && crate::guard::guarded_call("segment watcher", || {

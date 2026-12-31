@@ -20,6 +20,22 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+/// Whether what a pull of a snapshot set read says anything of the set.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum PullEnd {
+    Stands,
+    /// The set was forgotten during the pull: nothing was published, and this is neither a load nor a failure.
+    Discarded,
+}
+
+/// What [`Segments::publish`] did.
+enum Published {
+    /// The set held before stays.
+    Kept,
+    Replaced,
+    Discarded,
+}
+
 /// What a pull of a snapshot set read, and what it was read under.
 struct Pulled {
     held: Arc<Option<Members>>,
@@ -200,7 +216,11 @@ impl Segments {
             SnapshotVersion::Always if snap.spec.meta_key.is_some() => self.snapshot_token(name)?,
             SnapshotVersion::Always | SnapshotVersion::Fixed => None,
         };
-        self.load_snapshot(snap, version).await?;
+        // discarded only for a flag set that does not hold the segment: a held one is never forgotten, and the one
+        // that takes it after a forget reads in a turn of its own
+        if self.load_snapshot(snap, version).await? == PullEnd::Discarded {
+            return Ok(());
+        }
         // semaphore `refreshHolders`: a set that this binding read has no failure that was told
         self.forget_class(&snap.spec.connection, name);
         Ok(())
@@ -214,7 +234,7 @@ impl Segments {
         &self,
         snap: &SnapshotSegment,
         version: Option<String>,
-    ) -> Result<(), StoreError> {
+    ) -> Result<PullEnd, StoreError> {
         if snap.loaded.load(Ordering::Acquire) {
             return self.pull_snapshot(snap, version).await;
         }
@@ -222,7 +242,7 @@ impl Segments {
         let loaded = turn
             .get_or_init(|| async {
                 if snap.loaded.load(Ordering::Acquire) {
-                    return Ok(());
+                    return Ok(PullEnd::Stands);
                 }
                 self.pull_snapshot(snap, version).await
             })
@@ -241,7 +261,7 @@ impl Segments {
         &self,
         snap: &SnapshotSegment,
         version: Option<String>,
-    ) -> Result<(), StoreError> {
+    ) -> Result<PullEnd, StoreError> {
         let Some(store) = self.stores.get(&snap.spec.connection) else {
             return Err(StoreError::Unavailable);
         };
@@ -280,20 +300,23 @@ impl Segments {
             clears,
         };
         // last, so that a pass that is dropped at this wait leaves nothing half published
-        if self.publish(snap, &old, pulled)? && old.is_some() {
+        let published = self.publish(snap, &old, pulled)?;
+        if matches!(published, Published::Discarded) {
+            return Ok(PullEnd::Discarded);
+        }
+        if matches!(published, Published::Replaced) && old.is_some() {
             free_off_thread(old).await;
         }
-        Ok(())
+        Ok(PullEnd::Stands)
     }
 
-    /// Put what a pull read in the place of `old`, the set held when it was compared. Returns whether `old` is
-    /// replaced.
+    /// Put what a pull read in the place of `old`, the set held when it was compared.
     fn publish(
         &self,
         snap: &SnapshotSegment,
         old: &Arc<Option<Members>>,
         pulled: Pulled,
-    ) -> Result<bool, StoreError> {
+    ) -> Result<Published, StoreError> {
         let Pulled {
             held,
             missing,
@@ -306,7 +329,7 @@ impl Segments {
         let mut seen = lock(&snap.seen_version);
         // forgotten meanwhile: no flag set held it, and the next one that takes it reads it anew
         if snap.clears.load(Ordering::Acquire) != clears {
-            return Ok(false);
+            return Ok(Published::Discarded);
         }
         // the format turned while the set was read: nothing says what was read is in the format read here
         if snap.unsupported.load(Ordering::Acquire)
@@ -345,7 +368,11 @@ impl Segments {
         // a load that worked ends the failure, whichever path made it (semaphore `Holder.Refresh` stores a fresh state)
         snap.failing.store(false, Ordering::Release);
         snap.broken.store(false, Ordering::Release);
-        Ok(!kept)
+        Ok(if kept {
+            Published::Kept
+        } else {
+            Published::Replaced
+        })
     }
 
     /// [`Self::count_and_read`] within the one bound of a read of a whole set.
