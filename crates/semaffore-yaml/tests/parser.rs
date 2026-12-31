@@ -74,72 +74,6 @@ fn short(event: &Event) -> String {
     }
 }
 
-/// What a row asks of the events of its text.
-enum Want {
-    /// All of them, in the short form, and no error.
-    Reads(&'static str),
-    /// A syntax error: its problem, and whether it has a position.
-    Fails(&'static str, bool),
-    /// Where the scalar with this value starts and ends.
-    ScalarAt(&'static str, (usize, usize, usize), (usize, usize, usize)),
-    /// A tag that is no UTF-8 is an error of either kind.
-    Unreadable,
-    /// The parser may be moved and dropped after any number of events.
-    DroppedAnywhere,
-}
-
-fn reads(text: &[u8], want: &str) {
-    assert_eq!(events(text), (want.to_owned(), None));
-}
-
-fn fails(text: &[u8], problem: &str, marked: bool) {
-    let (_, error) = events(text);
-    let got = match &error {
-        Some(Error::Syntax { problem, mark }) => Some((*problem, mark.is_some())),
-        _ => None,
-    };
-    assert_eq!(got, Some((problem, marked)), "{error:?}");
-}
-
-fn scalar_at(text: &[u8], wanted: &str, start: (usize, usize, usize), end: (usize, usize, usize)) {
-    let mut parser = Parser::new(text).ok();
-    let mut found = None;
-    while let Some(Ok(Some(marked))) = parser.as_mut().map(Parser::next_event) {
-        if matches!(&marked.event, Event::Scalar { value, .. } if value == wanted) {
-            found = Some((marked.start, marked.end));
-        }
-    }
-    let mark = |(index, line, column)| Mark {
-        index,
-        line,
-        column,
-    };
-    assert_eq!(found, Some((mark(start), mark(end))));
-}
-
-fn unreadable(text: &[u8]) {
-    let (_, error) = events(text);
-    assert!(
-        matches!(error, Some(Error::NotUtf8 { .. } | Error::Syntax { .. })),
-        "{error:?}"
-    );
-}
-
-fn dropped_anywhere(text: &[u8]) {
-    let (all, error) = events(text);
-    assert_eq!(error, None);
-    for stop in 0..=all.split(' ').count() {
-        let parser = Parser::new(text).ok();
-        // moved, so that the parser is used from another place than the one that made it
-        let mut moved = Vec::from_iter(parser);
-        if let Some(parser) = moved.first_mut() {
-            for _ in 0..stop {
-                assert!(parser.next_event().is_ok());
-            }
-        }
-    }
-}
-
 /// The bytes of `text` in UTF-16, little end first, behind the byte order mark.
 fn utf16(text: &str) -> Vec<u8> {
     std::iter::once(0xFEFF)
@@ -167,53 +101,90 @@ fn new(#[case] input: Vec<u8>, #[case] want: &str, #[case] error: Option<Error>)
 }
 
 #[rstest]
-#[case::empty(b"", Want::Reads("+S -S"))]
-#[case::a_mapping(b"a: 1", Want::Reads("+S +D +M =:a =:1 -M -D -S"))]
-#[case::quoted_scalars(b"- 'a'\n- \"b\\0c\"", Want::Reads("+S +D +Q ='a =\"b\\0c -Q -D -S"))]
-#[case::flow_collections(b"[a, {b: c}]", Want::Reads("+S +D +Qf =:a +Mf =:b =:c -M -Q -D -S"))]
-#[case::block_scalars(
-    b"a: |\n  x\nb: >\n  y\n",
-    Want::Reads("+S +D +M =:a =|x\\n =:b =>y\\n -M -D -S")
-)]
+#[case::empty(b"", "+S -S")]
+#[case::a_mapping(b"a: 1", "+S +D +M =:a =:1 -M -D -S")]
+#[case::quoted_scalars(b"- 'a'\n- \"b\\0c\"", "+S +D +Q ='a =\"b\\0c -Q -D -S")]
+#[case::flow_collections(b"[a, {b: c}]", "+S +D +Qf =:a +Mf =:b =:c -M -Q -D -S")]
+#[case::block_scalars(b"a: |\n  x\nb: >\n  y\n", "+S +D +M =:a =|x\\n =:b =>y\\n -M -D -S")]
 #[case::anchors_tags_and_an_alias(
     b"&m !!map {k: &s !t v, l: *s}",
-    Want::Reads("+S +D +Mf&m<tag:yaml.org,2002:map> =:k =&s<!t>:v =:l *s -M -D -S")
+    "+S +D +Mf&m<tag:yaml.org,2002:map> =:k =&s<!t>:v =:l *s -M -D -S"
 )]
-#[case::a_tag_before_an_anchor(
-    b"!!seq &q [x]",
-    Want::Reads("+S +D +Qf&q<tag:yaml.org,2002:seq> =:x -Q -D -S")
-)]
-#[case::two_documents(b"--- a\n--- b\n", Want::Reads("+S +D =:a -D +D =:b -D -S"))]
-#[case::a_tag_directive("%TAG !e! tag:e,1:\n--- !e!x é\n".as_bytes(), Want::Reads("+S +D =<tag:e,1:x>:é -D -S"))]
-#[case::an_unclosed_list(b"a: [1", Want::Fails("did not find expected ',' or ']'", true))]
-#[case::an_unclosed_quote(b"a: \"x", Want::Fails("found unexpected end of stream", true))]
-#[case::a_leading_tab(
-    b"\ta: 1",
-    Want::Fails("found character that cannot start any token", true)
-)]
-#[case::a_second_colon(
-    b"a: b: c",
-    Want::Fails("mapping values are not allowed in this context", true)
-)]
-#[case::a_byte_that_is_not_utf8(b"a: \xff", Want::Fails("invalid leading UTF-8 octet", false))]
+#[case::a_tag_before_an_anchor(b"!!seq &q [x]", "+S +D +Qf&q<tag:yaml.org,2002:seq> =:x -Q -D -S")]
+#[case::two_documents(b"--- a\n--- b\n", "+S +D =:a -D +D =:b -D -S")]
+#[case::a_tag_directive("%TAG !e! tag:e,1:\n--- !e!x é\n".as_bytes(), "+S +D =<tag:e,1:x>:é -D -S")]
+fn next_event(#[case] text: &[u8], #[case] want: &str) {
+    assert_eq!(events(text), (want.to_owned(), None));
+}
+
+/// A syntax error: its problem, and whether it has a position.
+#[rstest]
+#[case::an_unclosed_list(b"a: [1", "did not find expected ',' or ']'", true)]
+#[case::an_unclosed_quote(b"a: \"x", "found unexpected end of stream", true)]
+#[case::a_leading_tab(b"\ta: 1", "found character that cannot start any token", true)]
+#[case::a_second_colon(b"a: b: c", "mapping values are not allowed in this context", true)]
+#[case::a_byte_that_is_not_utf8(b"a: \xff", "invalid leading UTF-8 octet", false)]
 // made `libyaml-safer` panic
-#[case::an_escape_at_the_end(b"\"\\", Want::Fails("found unknown escape character", true))]
-#[case::an_escape_at_the_end_of_a_value(
-    b"f: \"\\",
-    Want::Fails("found unknown escape character", true)
-)]
-#[case::marks(b"a:\n  - bb", Want::ScalarAt("bb", (7, 1, 4), (9, 1, 6)))]
-#[case::tag_that_is_not_utf8(b"!%C0%AF x", Want::Unreadable)]
-#[case::dropped_in_the_middle(
-    b"%TAG !e! tag:e,1:\n--- &m\nk: [&a !e!x v, *a, {b: 'c'}]\n",
-    Want::DroppedAnywhere
-)]
-fn next_event(#[case] text: &[u8], #[case] want: Want) {
-    match want {
-        Want::Reads(want) => reads(text, want),
-        Want::Fails(problem, marked) => fails(text, problem, marked),
-        Want::ScalarAt(value, start, end) => scalar_at(text, value, start, end),
-        Want::Unreadable => unreadable(text),
-        Want::DroppedAnywhere => dropped_anywhere(text),
+#[case::an_escape_at_the_end(b"\"\\", "found unknown escape character", true)]
+#[case::an_escape_at_the_end_of_a_value(b"f: \"\\", "found unknown escape character", true)]
+fn next_event_fails(#[case] text: &[u8], #[case] problem: &str, #[case] marked: bool) {
+    let (_, error) = events(text);
+    let got = match &error {
+        Some(Error::Syntax { problem, mark }) => Some((*problem, mark.is_some())),
+        _ => None,
+    };
+    assert_eq!(got, Some((problem, marked)), "{error:?}");
+}
+
+/// Where the scalar with this value starts and ends.
+#[rstest]
+#[case::marks(b"a:\n  - bb", "bb", (7, 1, 4), (9, 1, 6))]
+fn next_event_marks(
+    #[case] text: &[u8],
+    #[case] wanted: &str,
+    #[case] start: (usize, usize, usize),
+    #[case] end: (usize, usize, usize),
+) {
+    let mut parser = Parser::new(text).ok();
+    let mut found = None;
+    while let Some(Ok(Some(marked))) = parser.as_mut().map(Parser::next_event) {
+        if matches!(&marked.event, Event::Scalar { value, .. } if value == wanted) {
+            found = Some((marked.start, marked.end));
+        }
+    }
+    let mark = |(index, line, column)| Mark {
+        index,
+        line,
+        column,
+    };
+    assert_eq!(found, Some((mark(start), mark(end))));
+}
+
+/// A tag that is no UTF-8 is an error of either kind.
+#[rstest]
+#[case::tag_that_is_not_utf8(b"!%C0%AF x")]
+fn next_event_tag_not_utf8(#[case] text: &[u8]) {
+    let (_, error) = events(text);
+    assert!(
+        matches!(error, Some(Error::NotUtf8 { .. } | Error::Syntax { .. })),
+        "{error:?}"
+    );
+}
+
+/// The parser may be moved and dropped after any number of events.
+#[rstest]
+#[case::dropped_in_the_middle(b"%TAG !e! tag:e,1:\n--- &m\nk: [&a !e!x v, *a, {b: 'c'}]\n")]
+fn next_event_dropped(#[case] text: &[u8]) {
+    let (all, error) = events(text);
+    assert_eq!(error, None);
+    for stop in 0..=all.split(' ').count() {
+        let parser = Parser::new(text).ok();
+        // moved, so that the parser is used from another place than the one that made it
+        let mut moved = Vec::from_iter(parser);
+        if let Some(parser) = moved.first_mut() {
+            for _ in 0..stop {
+                assert!(parser.next_event().is_ok());
+            }
+        }
     }
 }
