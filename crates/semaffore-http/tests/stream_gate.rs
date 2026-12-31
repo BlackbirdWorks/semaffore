@@ -239,34 +239,36 @@ mod rows {
     }
 
     const LIMIT: usize = 10_000;
+    const PARAM: &str = "apiKey";
+    const LOWERED: &str = "apikey";
 
     fn pad(count: usize) -> String {
         "&x=1".repeat(count)
     }
 
     #[rstest]
-    #[case::limit_minus_one(format!("apiKey=k{}", pad(LIMIT - 2)), Some(&b"k"[..]))]
-    #[case::the_limit(format!("apiKey=k{}", pad(LIMIT - 1)), Some(&b"k"[..]))]
-    #[case::limit_plus_one(format!("apiKey=k{}", pad(LIMIT)), None)]
-    #[case::key_after_the_limit(format!("{}&apiKey=k", pad(LIMIT)), None)]
-    #[case::huge_query(format!("apiKey=k{}", pad(200_000)), None)]
-    #[case::empty_pairs(format!("apiKey=k{}", "&".repeat(LIMIT + 5)), None)]
-    #[case::bad_escape_in_another_value("x=%zz&apiKey=k".to_owned(), Some(&b"k"[..]))]
-    #[case::bad_escape_in_another_name("%zz=1&apiKey=k&y=2".to_owned(), Some(&b"k"[..]))]
-    #[case::bad_escape_in_the_value("apiKey=%zz".to_owned(), None)]
-    #[case::a_good_one_after_a_bad_one("apiKey=%zz&apiKey=k".to_owned(), Some(&b"k"[..]))]
-    #[case::semicolon_before_the_key("a=1;b=2&apiKey=k".to_owned(), Some(&b"k"[..]))]
-    #[case::semicolon_in_the_pair("apiKey=k;x=1".to_owned(), None)]
-    #[case::semicolon_in_the_pair_after("apiKey=k&b=1;c=2".to_owned(), Some(&b"k"[..]))]
-    #[case::escaped_semicolon("apiKey=a%3Bb".to_owned(), Some(&b"a;b"[..]))]
-    #[case::escapes_and_a_plus("apiKey=a%20b+c".to_owned(), Some(&b"a b c"[..]))]
+    #[case::limit_minus_one(format!("{PARAM}=k{}", pad(LIMIT - 2)), Some(&b"k"[..]))]
+    #[case::the_limit(format!("{PARAM}=k{}", pad(LIMIT - 1)), Some(&b"k"[..]))]
+    #[case::limit_plus_one(format!("{PARAM}=k{}", pad(LIMIT)), None)]
+    #[case::key_after_the_limit(format!("{}&{PARAM}=k", pad(LIMIT)), None)]
+    #[case::huge_query(format!("{PARAM}=k{}", pad(200_000)), None)]
+    #[case::empty_pairs(format!("{PARAM}=k{}", "&".repeat(LIMIT + 5)), None)]
+    #[case::bad_escape_in_another_value(format!("x=%zz&{PARAM}=k"), Some(&b"k"[..]))]
+    #[case::bad_escape_in_another_name(format!("%zz=1&{PARAM}=k&y=2"), Some(&b"k"[..]))]
+    #[case::bad_escape_in_the_value(format!("{PARAM}=%zz"), None)]
+    #[case::a_good_one_after_a_bad_one(format!("{PARAM}=%zz&{PARAM}=k"), Some(&b"k"[..]))]
+    #[case::semicolon_before_the_key(format!("a=1;b=2&{PARAM}=k"), Some(&b"k"[..]))]
+    #[case::semicolon_in_the_pair(format!("{PARAM}=k;x=1"), None)]
+    #[case::semicolon_in_the_pair_after(format!("{PARAM}=k&b=1;c=2"), Some(&b"k"[..]))]
+    #[case::escaped_semicolon(format!("{PARAM}=a%3Bb"), Some(&b"a;b"[..]))]
+    #[case::escapes_and_a_plus(format!("{PARAM}=a%20b+c"), Some(&b"a b c"[..]))]
     #[case::escaped_name("api%4Bey=k".to_owned(), Some(&b"k"[..]))]
-    #[case::the_name_in_another_case("apikey=k".to_owned(), None)]
-    #[case::the_first_value_empty("apiKey=&apiKey=k".to_owned(), Some(&b""[..]))]
+    #[case::the_name_in_another_case(format!("{LOWERED}=k"), None)]
+    #[case::the_first_value_empty(format!("{PARAM}=&{PARAM}=k"), Some(&b""[..]))]
     #[case::no_equals_sign("apiKey".to_owned(), Some(&b""[..]))]
     #[case::two_equals_signs(["apiKey", "=="].concat(), Some(&b"="[..]))]
-    #[case::a_cut_escape("apiKey=%4".to_owned(), None)]
-    #[case::bytes_that_are_no_text("apiKey=%00%ff".to_owned(), Some(&b"\x00\xff"[..]))]
+    #[case::a_cut_escape(format!("{PARAM}=%4"), None)]
+    #[case::bytes_that_are_no_text(format!("{PARAM}=%00%ff"), Some(&b"\x00\xff"[..]))]
     #[case::nothing(String::new(), None)]
     fn the_query_value_is_the_one_of_url_parse_query(
         #[case] query: String,
