@@ -1,0 +1,9 @@
+
+f:
+  variations: {on: true, off: false}
+  defaultRule: {variation: off}
+  scheduledRollout:
+    - date: 1969-01-01T00:00:00Z
+      targeting:
+        - query: '{"%":[1]}'
+          variation: off

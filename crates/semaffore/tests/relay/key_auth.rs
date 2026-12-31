@@ -235,6 +235,7 @@ fn label(key: &str) -> &str {
 }
 
 /// Every flag set state, every key and both routes answer what the Go relay answers, status and body.
+#[rstest]
 #[tokio::test]
 async fn every_state_answers_what_the_go_relay_answers() {
     let rows = rows();
@@ -245,7 +246,7 @@ async fn every_state_answers_what_the_go_relay_answers() {
         }
     }
     assert_eq!(states.len(), 14, "the fixture covers fourteen states");
-    let mut checked = 0;
+    let mut checked = 0_usize;
     for state in states {
         let rig = Rig::start(&files(state), "").await;
         for row in rows.iter().filter(|row| row.state == state) {
@@ -253,7 +254,7 @@ async fn every_state_answers_what_the_go_relay_answers() {
             let got = ask_raw(&rig, &row.route, key_of(label(&row.key))).await;
             assert_eq!(got.status, row.status, "{name}: {}", got.body);
             assert_eq!(got.want, row.want, "{name}");
-            checked += 1;
+            checked = checked.saturating_add(1);
         }
         rig.stop().await;
     }
@@ -351,6 +352,7 @@ async fn only_a_public_set_serves_no_key(
 }
 
 /// Nothing a request sends, and no key of the files, reaches a log line.
+#[rstest]
 #[tokio::test]
 async fn no_key_reaches_a_log() {
     let sink = crate::capture();

@@ -1,0 +1,11 @@
+//! Tests for configuration loading and folder scanning.
+
+#![cfg(test)]
+
+mod folder_scan;
+mod limit_round;
+mod loader_lifetimes;
+mod pass_definitions;
+mod publish_order;
+mod reload_lines;
+mod small_batch;

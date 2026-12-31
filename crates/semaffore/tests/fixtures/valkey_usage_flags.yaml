@@ -1,0 +1,11 @@
+f:
+  colour: blue
+  variations: {on: true, off: false}
+  targeting:
+    - query: targetingKey in segment("look")
+      variation: on
+    - query: targetingKey in segment("snap")
+      variation: on
+    - query: targetingKey in segment("always")
+      variation: on
+  defaultRule: {variation: off}

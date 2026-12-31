@@ -789,6 +789,7 @@ impl Rig {
     }
 }
 
+#[rstest]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_hanging_place_does_not_delay_the_others() {
     let (a, b) = (
@@ -822,6 +823,7 @@ async fn a_hanging_place_does_not_delay_the_others() {
     rig.stopped().await;
 }
 
+#[rstest]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_failing_place_leaves_the_others_unaffected() {
     let (a, b) = (
@@ -845,6 +847,7 @@ async fn a_failing_place_leaves_the_others_unaffected() {
     rig.stopped().await;
 }
 
+#[rstest]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_panic_in_a_place_is_a_failed_pass_and_the_lane_goes_on() {
     let (a, b) = (
@@ -875,6 +878,7 @@ async fn a_panic_in_a_place_is_a_failed_pass_and_the_lane_goes_on() {
     rig.stopped().await;
 }
 
+#[rstest]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_pass_past_its_bound_is_abandoned_and_the_lane_reads_again() {
     let (a, b) = (
@@ -1058,6 +1062,7 @@ async fn the_first_definition_wins_whichever_place_ends_first(#[case] case: Firs
     rig.stopped().await;
 }
 
+#[rstest]
 #[tokio::test(flavor = "multi_thread")]
 async fn an_asked_pass_wakes_its_own_place_only_and_starves_nobody() {
     let (a, b) = (
@@ -1069,12 +1074,16 @@ async fn an_asked_pass_wakes_its_own_place_only_and_starves_nobody() {
     b.listed(1).await;
     rig.passes(2).await;
     let gate = rig.places.get(0).unwrap().clone();
-    for asked in 1..=3 {
+    for asked in 1_u64..=3 {
         tokio::time::timeout(test_timeout(), gate.refresh_for(None))
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(a.lists(), 1 + asked, "each ask is one pass of its place");
+        assert_eq!(
+            a.lists(),
+            1_u64.saturating_add(asked),
+            "each ask is one pass of its place"
+        );
         assert_eq!(b.lists(), 1, "the other place is not touched by the asks");
     }
     let (da, db) = (Arc::clone(&a), Arc::clone(&b));
@@ -1087,6 +1096,7 @@ async fn an_asked_pass_wakes_its_own_place_only_and_starves_nobody() {
 
 /// Go `nudged` (`clearMisses`): a pass that a caller asked for looks again for a missing file, one of the schedule that
 /// is inside its wait does not.
+#[rstest]
 #[tokio::test(flavor = "multi_thread")]
 async fn an_asked_pass_looks_again_for_a_missing_file() {
     let a = Double::new(SET, ONE);
@@ -1106,6 +1116,7 @@ async fn an_asked_pass_looks_again_for_a_missing_file() {
     rig.stopped().await;
 }
 
+#[rstest]
 #[tokio::test(flavor = "multi_thread")]
 async fn shutdown_joins_every_lane_while_one_place_hangs() {
     let (a, b) = (
@@ -1122,6 +1133,7 @@ async fn shutdown_joins_every_lane_while_one_place_hangs() {
 const Y_SET: &str = "name: y\npublic: true\nflags:\n  - key: f.yaml\n";
 
 /// A lane whose source blocks its thread holds no other lane (the lanes are tasks on all the workers).
+#[rstest]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_lane_that_blocks_its_thread_does_not_stop_another_lane() {
     let (a, b) = (Double::new(SET, ONE), Double::new(Y_SET, TWO));
@@ -1141,6 +1153,7 @@ async fn a_lane_that_blocks_its_thread_does_not_stop_another_lane() {
 
 /// The stop reaches a lane that cannot see it: after the bound the lane is aborted, after a second bound it is left
 /// behind and `run_lanes` returns (a blocked thread cannot be stopped, and must not hold the shutdown).
+#[rstest]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn shutdown_returns_when_a_lane_is_stuck_on_a_blocked_thread() {
     let (a, b) = (Double::new(SET, ONE), Double::new(Y_SET, ONE));
@@ -1166,6 +1179,7 @@ async fn shutdown_returns_when_a_lane_is_stuck_on_a_blocked_thread() {
 }
 
 /// The lane that was aborted ends once its thread is free, within the first bound.
+#[rstest]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn shutdown_joins_a_lane_whose_thread_is_freed_after_the_stop() {
     let (a, b) = (Double::new(SET, ONE), Double::new(Y_SET, ONE));
@@ -1181,6 +1195,7 @@ async fn shutdown_joins_a_lane_whose_thread_is_freed_after_the_stop() {
 
 /// Semaphore `laneSet.follow`: a place that stays keeps its lane, a removed one is joined and what it served goes at
 /// once, unless a new place covers its flag set file, which then holds it until that place has answered.
+#[rstest]
 #[tokio::test]
 async fn a_changed_source_list_replaces_the_lanes_of_the_places_that_changed() {
     struct Case {
@@ -2003,6 +2018,7 @@ async fn a_place_that_takes_over_keeps_what_it_cannot_read_yet(#[case] case: Pla
 
 /// A copy is given back to the source of the same prefix only, so what a place takes over is saved under the prefix
 /// of that place: a restart while the store is down finds it.
+#[rstest]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_taken_over_flag_set_is_saved_under_the_prefix_of_its_new_place() {
     let a = Double::new(SET, ONE);
@@ -2334,6 +2350,7 @@ async fn a_file_that_leaves_a_taken_over_flag_set_is_forgotten(#[case] case: Fil
 
 /// A file that a build dropped is not handed to a place that takes the flag set over, also when that build failed the
 /// flag set as a whole and it goes on serving what it served before.
+#[rstest]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_dropped_file_is_not_handed_over_by_a_flag_set_that_failed_whole() {
     let set = |flags: &str, segments: &str| {
@@ -2371,6 +2388,7 @@ async fn a_dropped_file_is_not_handed_over_by_a_flag_set_that_failed_whole() {
 
 /// What was taken over stands in the way of no other flag set file: one that defines the same name is built as any new
 /// one: it serves nothing while its segments cannot be listed (semaphore `resolveLoc`).
+#[rstest]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_taken_over_flag_set_does_not_hold_back_another_file_of_its_name() {
     let double = Double::new(SET, ONE);
@@ -2408,6 +2426,7 @@ fn keyed(name: &str) -> String {
 
 /// A flag set file that takes the API key of a flag set of another place loses, and neither what it served nor what it
 /// holds stands in once the winner is gone: its keys changed (semaphore `dropChangedUnserved`).
+#[rstest]
 #[tokio::test(flavor = "multi_thread")]
 async fn what_a_set_of_another_place_holds_while_it_loses_a_claim_never_stands_in() {
     let z = format!(
@@ -2524,6 +2543,7 @@ async fn content_of_the_old_key_never_answers_a_winner_that_left_before_the_next
 
 /// The build of a flag set that loses a claim is served as soon as the winner is gone, with its own date: `/info` and
 /// the date check of the config sync read it from the snapshot (semaphore `stage.dateOf`).
+#[rstest]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_losing_build_is_served_with_its_own_date() {
     let z = format!(
@@ -2630,6 +2650,7 @@ async fn a_lost_claim_is_told_once_until_the_clash_goes(#[case] case: LostClaimC
 
 /// Semaphore `maxProblems`: with more losing files than the bound, the files that were told stay told, and no more
 /// are named while they go on losing.
+#[rstest]
 #[tokio::test]
 async fn files_told_of_a_lost_claim_keep_their_places_in_the_bound() {
     const TOLD: &str = "lost a name, API key or public flag key to another file";
@@ -2656,6 +2677,7 @@ async fn files_told_of_a_lost_claim_keep_their_places_in_the_bound() {
 
 /// A flag set file that loses its API key in one place does not stop the served flag set of the same name of another
 /// place from being kept as served: its last good content is what stands in (semaphore `choose`, by file).
+#[rstest]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_loser_of_the_same_name_does_not_stop_the_served_set_from_being_kept() {
     let other = format!(
@@ -2677,6 +2699,7 @@ async fn a_loser_of_the_same_name_does_not_stop_the_served_set_from_being_kept()
 }
 
 /// A flag set that was taken over and is kept unread by a bound hands its content on to the next place.
+#[rstest]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_taken_over_flag_set_kept_unread_hands_its_content_on() {
     const BOTH: &str = "name: x\npublic: true\nflags:\n  - key: f.yaml\n  - key: g.yaml\n";
@@ -2917,6 +2940,7 @@ async fn a_segments_prefix_that_cannot_be_listed_is_told(#[case] case: SegmentsP
 }
 
 /// The count of the rejected flags is of one build: what an abandoned pass had counted is not added to the next.
+#[rstest]
 #[tokio::test(flavor = "multi_thread")]
 async fn an_abandoned_pass_leaves_no_rejected_count_behind() {
     let asks = format!(
@@ -2949,6 +2973,7 @@ async fn an_abandoned_pass_leaves_no_rejected_count_behind() {
 }
 
 /// A segments file that a taken-over flag set serves and that has not changed stays listed on `/info`.
+#[rstest]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_taken_over_segments_file_stays_listed() {
     let double = Double::new(
@@ -3032,6 +3057,7 @@ async fn a_build_that_is_not_served_keeps_the_segments_file_listed(#[case] case:
 
 /// The segments kept through a revocation are those of the revoked file's flag set: once another file has had the name,
 /// the fixed file is not given what that one built.
+#[rstest]
 #[tokio::test]
 async fn a_fixed_file_is_not_given_the_segments_of_another_file_of_its_name() {
     let set = |segments: &str| {
@@ -3071,6 +3097,7 @@ async fn a_fixed_file_is_not_given_the_segments_of_another_file_of_its_name() {
 
 /// semaphore `unit.good`: a file that is fixed after its keys revoked it keeps its segments while their entry cannot
 /// be listed, and so does the saved copy of it: a relay restored from the copy with the store down serves them.
+#[rstest]
 #[tokio::test]
 async fn the_saved_copy_of_a_fixed_file_keeps_its_segments() {
     const SEGMENTED: &str =
@@ -3131,6 +3158,7 @@ async fn the_saved_copy_of_a_fixed_file_keeps_its_segments() {
 
 /// The provider that is kept for a fixed file was built in the order of the entries before the revocation, so the
 /// saved copy lists the segments files in that order, also when the fixed file names them in another one.
+#[rstest]
 #[tokio::test]
 async fn the_saved_copy_of_a_fixed_file_keeps_the_build_order_of_its_segments() {
     let set = |first: &str, second: &str| {
@@ -3172,6 +3200,7 @@ async fn the_saved_copy_of_a_fixed_file_keeps_the_build_order_of_its_segments() 
 }
 
 /// A public flag set of the saved copy is served at once, so it is named then: the first pass may take it away.
+#[rstest]
 #[tokio::test]
 async fn a_restored_public_flag_set_that_the_first_pass_removes_is_named() {
     const TOLD: &str = "flag set is served without an API key (public)";
@@ -3322,6 +3351,7 @@ async fn a_losing_build_is_not_taken_over_by_a_new_place(#[case] case: LosingBui
 
 /// A flag set that only ever lost a claim was never served, so a broken flag file leaves nothing for it to serve once
 /// the winner is gone (semaphore `lastGood` takes nothing of a loser).
+#[rstest]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_set_that_only_ever_lost_is_not_served_from_what_it_loaded() {
     let other = format!(
@@ -3350,6 +3380,7 @@ async fn a_set_that_only_ever_lost_is_not_served_from_what_it_loaded() {
 
 /// A claim that is released while the losing lane is in a pass, with a flag file that it cannot use, serves the build
 /// that had lost, and the pass does not take it back: what was served is what stays.
+#[rstest]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_build_released_while_its_lane_is_in_a_pass_stays_served() {
     let z = format!(
@@ -3389,6 +3420,7 @@ async fn a_build_released_while_its_lane_is_in_a_pass_stays_served() {
 
 /// A build released while its lane is in a pass that no longer lists its flag set file is not kept: the file coming back
 /// with nothing usable does not serve the content from before it was removed.
+#[rstest]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_build_released_by_a_pass_without_its_file_is_not_kept() {
     let z = format!("{}#\n", keyed("z"));
@@ -3426,6 +3458,7 @@ async fn a_build_released_by_a_pass_without_its_file_is_not_kept() {
 }
 
 /// A flag set file renamed while its segments file is not valid serves nothing, and is not told as kept.
+#[rstest]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_renamed_flag_set_file_with_broken_segments_is_not_told_as_kept() {
     let set = "name: z\npublic: true\nflags:\n  - key: f.yaml\n";
@@ -3551,6 +3584,7 @@ async fn a_loser_serves_the_content_from_before_the_loss(#[case] case: LoserServ
 
 /// A lane that finishes before an earlier place has published its claim is served until it does, so what it served then
 /// is what it keeps.
+#[rstest]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_build_served_before_an_earlier_place_claims_is_kept() {
     let z = format!(
@@ -3830,6 +3864,7 @@ async fn a_refused_file_of_a_losing_set_serves_nothing_read_while_losing(
 
 /// A failed pass says again what its lane delivered last. A build that was served and committed since is not told as
 /// one that no merge has served: a new place takes over that build, not what was served before it.
+#[rstest]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_failed_pass_after_a_commit_hands_on_what_was_served() {
     let z = format!(
@@ -3994,6 +4029,7 @@ async fn a_child_file_never_stands_in_for_another_flag_set_file(#[case] case: Ch
 
 /// A build that loses a claim keeps its own segment provider: once it is served, a later listing that fails keeps that
 /// one, not one that an overlapping pass made and never served.
+#[rstest]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_released_build_keeps_its_own_segment_provider() {
     let z = format!(
@@ -4041,6 +4077,7 @@ async fn a_released_build_keeps_its_own_segment_provider() {
 
 /// A release during a pass gives the losing set its content back, not its turn: a flag set file that the pass found
 /// invalid still yields its API key to a readable one.
+#[rstest]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_release_during_a_pass_leaves_an_invalid_file_yielding() {
     let doubles = [
@@ -4128,6 +4165,7 @@ async fn a_release_during_a_pass_with_only_a_fallback_keeps_the_released_build(
 }
 
 /// A new build under other API keys that overlaps a release hands on the released build, not what was served before it.
+#[rstest]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_held_build_hands_on_what_the_release_served() {
     let doubles = [
@@ -4176,6 +4214,7 @@ async fn a_held_build_hands_on_what_the_release_served() {
 
 /// A build that a cut pass says again has the API keys of the definition on what a new place takes over too: a key that
 /// was rotated out serves nothing there.
+#[rstest]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_last_read_hands_on_the_current_api_keys() {
     let z = format!(
@@ -4957,6 +4996,7 @@ fn seen_by(rig: &Rig) -> [Seen; 2] {
 
 /// A pass that reads the flags for the old block and ends after the reload publishes nothing, and what it read does not
 /// stand in for the pass of the new block when that one fails.
+#[rstest]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_pass_made_for_the_old_default_set_does_not_bring_a_removed_key_back() {
     let double = Double::new(ONE, ONE);
@@ -5006,6 +5046,7 @@ async fn a_pass_made_for_the_old_default_set_does_not_bring_a_removed_key_back()
 
 /// A reload that points the `flags` block at another connection serves its file, also when both stores give the same
 /// name and version for it.
+#[rstest]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_reloaded_default_set_reads_the_file_of_its_new_connection() {
     let doubles = [
@@ -5034,6 +5075,7 @@ async fn a_reloaded_default_set_reads_the_file_of_its_new_connection() {
 
 /// An entry that names no connection reads the one of the block: a reload that changes that one changes where the
 /// flags are read, and a key added with it waits.
+#[rstest]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_key_added_with_a_new_fallback_connection_waits_for_it() {
     let doubles = [
@@ -5161,6 +5203,7 @@ async fn a_reload_that_removes_every_key_never_serves_what_was_behind_them(
 
 /// What a new place takes over from a removed one was read under keys, also when the new place never reads the file
 /// with valid keys.
+#[rstest]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_flag_set_taken_over_by_a_reload_is_never_served_without_a_key() {
     const BODY: &str = "flags:\n  - key: f.yaml\n  - key: g.yaml\n";
@@ -5208,6 +5251,7 @@ async fn a_flag_set_taken_over_by_a_reload_is_never_served_without_a_key() {
 }
 
 /// A pass of the new block that the request limit cuts does not serve what the dropped pass of the old block read.
+#[rstest]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_cut_pass_does_not_serve_what_a_dropped_pass_read() {
     let double = Double::new(ONE, ONE);
@@ -5344,6 +5388,7 @@ async fn a_key_that_waits_for_the_block_is_its_own_once_a_pass_ends(#[case] case
 
 /// A reload that replaces every key of the `flags` block leaves the block unanswered until its new read ends: `/readyz`
 /// does not report it as read.
+#[rstest]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_block_that_lost_every_key_has_not_answered() {
     let double = Double::new(SET, ONE);
@@ -5528,6 +5573,7 @@ async fn a_failed_read_after_a_key_refusal_serves_no_older_keys(
 /// A public flag set file beside a `flags` block whose keys and files change: with no key of the old block left, nothing
 /// of the block is served, not without a key either; the public flag set file still is, and a file without `public: true`
 /// and without keys stays refused.
+#[rstest]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_reload_of_the_block_keys_leaves_the_flag_set_files_as_they_are() {
     let double = Double::new(SET, ONE);
@@ -5866,6 +5912,7 @@ async fn what_a_release_serves_is_kept_with_its_commands_files_and_date(
 /// An abandoned pass says nothing of what there is: a release serves the build that the last whole pass made, and the
 /// lane keeps it, also when the listing of the abandoned pass no longer had its flag set file (semaphore `carry`: a
 /// stopped pass drops what its round listed).
+#[rstest]
 #[tokio::test]
 async fn a_build_released_after_an_abandoned_pass_is_kept() {
     let doubles = winner_and_loser(true, &looked_up("first"));
@@ -5894,6 +5941,7 @@ async fn a_build_released_after_an_abandoned_pass_is_kept() {
 
 /// A pass that was running while its claim was released, and that read everything, is served when it is merged
 /// (semaphore `consumer.go`: `onSet`, then `choose` takes the new build).
+#[rstest]
 #[tokio::test]
 async fn a_whole_read_that_overlaps_a_release_is_served() {
     let doubles = winner_and_loser(true, &looked_up("first"));
@@ -5957,6 +6005,7 @@ async fn a_throttled_set_file_alone_keeps_the_last_full_read_of_a_losing_set(
 
 /// A narrower prefix that was never listed is not stood in by the files that a wider one listed: the whole last good
 /// version stays.
+#[rstest]
 #[tokio::test]
 async fn a_narrower_prefix_that_was_never_listed_keeps_the_whole_version() {
     let set = |prefix: &str| format!("name: x\npublic: true\nflags:\n  - prefix: {prefix}\n");
@@ -6015,6 +6064,7 @@ async fn a_set_without_its_key_keeps_no_previous_version(#[case] served: bool) {
 
 /// A served flag set that loses, with changed segments files, makes its segment provider once and not on every pass:
 /// each provider that is made reads the metadata of its snapshot segment once.
+#[rstest]
 #[tokio::test]
 async fn a_served_loser_makes_its_segment_provider_once() {
     let snapshot = "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: s, connection: mem, mode: snapshot}\n";
@@ -7049,6 +7099,7 @@ async fn every_state_of_the_flags_block_is_as_semaphore_has_it(#[case] history: 
 
 /// A `flags` block that the start bound cut, and whose read keeps failing, is `degraded` and no more: the unknown
 /// fields of the flag set sources are still told.
+#[rstest]
 #[tokio::test]
 async fn a_cut_flags_block_does_not_hold_back_the_unknown_fields_of_the_sources() {
     let logs = capture_logs();
@@ -7229,6 +7280,7 @@ async fn a_restored_block_at_the_start_bound_in_every_order(
 
 /// The start bound can fall while the copy of the cache directory is still being made ready: the copy that arrives
 /// afterwards is served all the same, as semaphore keeps restored flags at the bound.
+#[rstest]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_copy_restored_after_the_start_bound_is_served() {
     let (a, cache) = restored_block().await;
@@ -7284,6 +7336,7 @@ async fn a_copy_restored_after_the_start_bound_is_served() {
 
 /// The cut of the start bound belongs to the read it cut: a `flags` block that a later reload adds again is not listed
 /// as cut.
+#[rstest]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_flags_block_added_after_the_start_bound_was_not_cut() {
     let a = Double::new(SET, ONE);
@@ -7329,6 +7382,7 @@ async fn a_flags_block_added_after_the_start_bound_was_not_cut() {
 /// semaphore `/readyz` and `/info` of a restored `flags` block whose first listing fails: ready, `degraded`, at once and
 /// at the start bound alike; the look is over, so nothing counts as `restoredUnconfirmed` and no start timed out; the
 /// block is listed as not usable and keeps the restored flags. Run against semaphore `main`.
+#[rstest]
 #[tokio::test(flavor = "multi_thread")]
 async fn info_of_a_restored_block_whose_first_listing_fails() {
     let (a, cache) = restored_block().await;
@@ -7376,6 +7430,7 @@ async fn info_of_a_restored_block_whose_first_listing_fails() {
 
 /// semaphore `Consumer.apply`: the cut read of the `flags` block has its place in the name order of the files that are
 /// not usable, so with a full list of files before it, it is counted and not listed.
+#[rstest]
 #[tokio::test(flavor = "multi_thread")]
 async fn info_lists_the_first_files_by_name_with_a_cut_block_among_them() {
     let (block, set) = (Double::new(SET, ONE), Double::new(SET, ONE));
@@ -7490,13 +7545,17 @@ async fn a_keyed_block_cut_at_the_start_bound_never_comes_back_public(
 
 /// Versions say nothing of keys: a public file that takes a name from a keyed one with the same version strings takes
 /// nothing of the keyed build, and serves its own files.
+#[rstest]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_public_file_with_the_same_versions_never_takes_the_keyed_build() {
     const ENTRY: &str = "flags:\n  - key: f.yaml\n    connection: c";
     let keyed = format!("name: x\napiKeys: [{}]\n{ENTRY}0\n", word_of(SERVED_KEY));
     // the double's version of a file is its length: both set files and both flag files are as long as each other
     let head = format!("name: x\npublic: true\n{ENTRY}1\n#");
-    let public = format!("{head}{}\n", "-".repeat(keyed.len() - head.len() - 1));
+    let public = format!(
+        "{head}{}\n",
+        "-".repeat(keyed.len().saturating_sub(head.len()).saturating_sub(1))
+    );
     assert_eq!(public.len(), keyed.len());
     let other = ONE.replace("one:", "two:");
     let (a, b) = (Double::new(&keyed, ONE), Double::new(SET, &other));
@@ -7524,6 +7583,7 @@ async fn a_public_file_with_the_same_versions_never_takes_the_keyed_build() {
 
 /// semaphore `carry`: a pass that was stopped drops what its round listed. After a pass was abandoned at its bound the
 /// next one lists again, and sees a flag set file written meanwhile.
+#[rstest]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_pass_after_an_abandoned_one_lists_again() {
     let a = Double::new(SET, ONE);
@@ -7542,6 +7602,7 @@ async fn a_pass_after_an_abandoned_one_lists_again() {
 
 /// semaphore `waitingFor`: once another place has reported, the `flags` block whose first look has not ended is named,
 /// as `$bootstrap/`, until the start bound cuts its read.
+#[rstest]
 #[tokio::test(flavor = "multi_thread")]
 async fn info_names_the_flags_block_that_the_start_waits_for() {
     let (block, set) = (Double::new(SET, ONE), Double::new(SET, ONE));
@@ -7578,6 +7639,7 @@ fn slow_of_info(rig: &Rig) -> serde_json::Value {
 
 /// semaphore `loopConfig`: the wait after a first pass that worked is shortened by a random part of up to 5 s, so
 /// that relays started together do not poll in step; the start itself waits for nothing.
+#[rstest]
 #[tokio::test]
 async fn the_wait_after_the_first_good_pass_is_shortened_by_the_start_phase() {
     let a = Double::new(SET, ONE);
@@ -7600,6 +7662,7 @@ async fn the_wait_after_the_first_good_pass_is_shortened_by_the_start_phase() {
 
 /// semaphore `poller.pause`: the start phase is for the wait after the very first pass. A first pass that failed uses
 /// it up, so no later wait is shortened.
+#[rstest]
 #[tokio::test]
 async fn a_failed_first_pass_leaves_no_start_phase() {
     let a = Double::new(SET, ONE);
@@ -7636,6 +7699,7 @@ fn asked(double: &Double, key: &str) -> usize {
 /// semaphore `boundedRead`: a flag file whose read passes its bound keeps the last good version, the pass goes on
 /// with the other flag sets and `/info` counts the read. No second read of it starts, and its answer is applied by a
 /// pass of its own, with no new request.
+#[rstest]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_read_past_its_bound_is_left_running_and_its_answer_is_applied() {
     let a = Double::new(SET, ONE);
@@ -7716,6 +7780,7 @@ async fn a_read_past_its_bound_is_left_running_and_its_answer_is_applied() {
 
 /// semaphore `Stats.SlowObjects`: a read that the start gave up and that then ends in a failure is no longer counted
 /// once a later read of the object answers, also with an error (semaphore `noteRead`).
+#[rstest]
 #[tokio::test]
 async fn a_read_the_start_gave_up_is_not_counted_once_the_object_is_read() {
     let a = Double::new(SET, ONE);
@@ -7753,6 +7818,7 @@ async fn a_read_the_start_gave_up_is_not_counted_once_the_object_is_read() {
 
 /// A read that was started for a flag set with API keys and answered late gives a flag set without keys nothing: the
 /// file is read again.
+#[rstest]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_late_answer_of_a_keyed_read_is_read_again_without_keys() {
     let a = Double::new(&keyed("x"), ONE);
@@ -7910,6 +7976,7 @@ async fn a_read_started_under_keys_alone_is_not_given_to_a_public_set_that_names
 /// is read again.
 /// semaphore `Consumer.decide`: a source that the cache directory brought back and whose first pass fails does not keep
 /// the first pull open (issue #278).
+#[rstest]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_restored_source_whose_first_listing_fails_is_ready_at_once() {
     let (a, cache) = restored_source().await;
@@ -7945,6 +8012,7 @@ async fn restored_source() -> (Arc<Double>, Saved) {
 
 /// semaphore restores the cache directory before it looks at the start bound: a restore that runs past `startTimeout`
 /// beside a source that hangs does not fail the start (issue #278).
+#[rstest]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_restore_slower_than_the_start_bound_does_not_fail_the_start() {
     let (a, cache) = restored_source().await;
@@ -7970,11 +8038,18 @@ async fn a_restore_slower_than_the_start_bound_does_not_fail_the_start() {
         START,
         &waiter
     ));
-    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
-    assert!(watchdog.as_mut().poll(&mut context).is_pending());
+    assert!(
+        watchdog
+            .as_mut()
+            .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+            .is_pending()
+    );
     waiter.tick();
     assert!(
-        watchdog.as_mut().poll(&mut context).is_pending(),
+        watchdog
+            .as_mut()
+            .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+            .is_pending(),
         "the start failed while the copy was being restored"
     );
 
@@ -7982,7 +8057,12 @@ async fn a_restore_slower_than_the_start_bound_does_not_fail_the_start() {
     // the place is looked at once the copy is served
     a.parked().await;
     waiter.tick();
-    assert!(watchdog.as_mut().poll(&mut context).is_pending());
+    assert!(
+        watchdog
+            .as_mut()
+            .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+            .is_pending()
+    );
     assert_eq!(rig.status.readiness(), Readiness::Ready("degraded"));
     assert_eq!(rig.serves("x"), Some(1), "the restored copy");
     rig.stopped().await;
@@ -7990,6 +8070,7 @@ async fn a_restore_slower_than_the_start_bound_does_not_fail_the_start() {
 
 /// A reload that removes the `flags` block merges once: no look finds the block without an answer (issue #278). The
 /// lane of the block cannot be joined while the test looks, so what is seen is what the first merge left.
+#[rstest]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_reload_that_removes_the_flags_block_is_empty_at_once() {
     let a = Double::new(SET, ONE);
@@ -8031,6 +8112,7 @@ fn tracer() -> SharedTracer {
 }
 
 /// The reads of a later pass run on tasks of their own; they are still under the span of the pass that asked.
+#[rstest]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_read_of_a_later_pass_is_under_the_span_of_its_pass() {
     let a = Double::new(SET, ONE);
@@ -8058,6 +8140,7 @@ async fn a_read_of_a_later_pass_is_under_the_span_of_its_pass() {
 
 /// semaphore `starting = started == 1 && now < StartDeadline`: a place that a reload adds after the start deadline has
 /// the read bound at its first pass.
+#[rstest]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_place_added_by_a_reload_has_the_read_bound() {
     let (a, b) = (
@@ -8097,6 +8180,7 @@ async fn a_place_added_by_a_reload_has_the_read_bound() {
 }
 
 /// The watchdog tells that the start deadline passed also after a start that ended before it.
+#[rstest]
 #[tokio::test]
 async fn the_start_deadline_passes_after_a_start_that_ended_in_time() {
     let status = Arc::new(Status::new());
@@ -8165,6 +8249,7 @@ async fn a_late_bad_answer_does_not_block_the_fixed_file(
 
 /// semaphore `settle`: a read that failed late wakes no pass, the next scheduled one asks again; and it does not count
 /// as a file that can be read.
+#[rstest]
 #[tokio::test]
 async fn a_late_failure_wakes_no_pass_and_is_not_a_read() {
     let a = Double::new(SET, ONE);
@@ -8210,7 +8295,7 @@ async fn a_late_failure_wakes_no_pass_and_is_not_a_read() {
 }
 
 /// Three contents of a flag file, one, two and three flags: the double versions a content by its length.
-const THREE: &str = "one:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\ntwo:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\nthree:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n";
+const THREE: &str = include_str!("fixtures/lanes_flags.yaml");
 
 /// semaphore `admit`: the answer of a slow read is taken by the next pass that asks for the object, whatever the listing
 /// says then, and is gone after that. An answer that was left for a later version would serve a withdrawn content
@@ -8264,6 +8349,7 @@ async fn a_late_answer_is_taken_by_the_next_pass_and_never_for_a_later_version(
 }
 
 /// semaphore `boundedRead`: a late answer that the listing does not name wakes the next pass at once.
+#[rstest]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_late_answer_that_the_listing_does_not_name_is_followed_by_a_pass() {
     let a = Double::new(SET, ONE);
@@ -8316,6 +8402,7 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for HeldRead {
 
 /// The wake of a pass comes before the task of the read has returned. That pass still takes the read as ended: it
 /// describes the key, so that it knows what the listing names now and can ask for the pass after it.
+#[rstest]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_pass_woken_by_a_read_that_has_not_returned_describes_its_key() {
     use tracing::instrument::{Instrument as _, WithSubscriber as _};
@@ -8368,6 +8455,7 @@ async fn a_pass_woken_by_a_read_that_has_not_returned_describes_its_key() {
 
 /// semaphore `startRead`: a read that a pass left has the pass timeout (five minutes here) from its start, so that a
 /// read that never ends does not keep its object from being read for good.
+#[rstest]
 #[tokio::test(start_paused = true)]
 async fn an_abandoned_read_ends_at_the_pass_timeout() {
     let a = Double::new(SET, ONE);
@@ -8537,6 +8625,7 @@ fn nine_files() -> Arc<Double> {
 
 /// semaphore `takeSlot`, `settle`: with 8 reads still running no other is started, and the first of them that ends
 /// wakes a pass for it, also when it failed.
+#[rstest]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_read_that_found_no_free_reader_is_started_when_one_ends() {
     let a = nine_files();
@@ -8637,6 +8726,7 @@ async fn a_late_answer_that_no_pass_asks_for_is_dropped_in_time(
 }
 
 /// A read that panics after its pass left it is logged once, when it panics.
+#[rstest]
 #[tokio::test]
 async fn a_panic_in_an_abandoned_read_is_logged() {
     let logs = capture_logs();
@@ -8670,6 +8760,7 @@ async fn a_panic_in_an_abandoned_read_is_logged() {
 
 /// semaphore counts a pass whose listing of a `flags` block prefix the start bound cut as a pass, and not as a failed
 /// one.
+#[rstest]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_listing_of_the_block_cut_at_the_start_bound_is_counted_as_a_pass() {
     let (rig, hung, passes) = rig_at_bound(AtBound::Block);
@@ -8694,6 +8785,7 @@ async fn a_listing_of_the_block_cut_at_the_start_bound_is_counted_as_a_pass() {
 }
 
 /// semaphore `failPrefix`: a listing that the request limit refused is told by the text of the limit.
+#[rstest]
 #[tokio::test]
 async fn a_prefix_that_the_request_limit_refuses_to_list_is_told_as_semaphore_tells_it() {
     let log = capture_logs();
@@ -8730,6 +8822,7 @@ async fn a_prefix_that_the_request_limit_refuses_to_list_is_told_as_semaphore_te
 
 /// semaphore `keyedOnlyOf`: a public flag set that names a file as a segments file does not name it as a flag file, and
 /// one with a problem names nothing. What was read under keys alone is read again for a public one.
+#[rstest]
 #[tokio::test]
 async fn what_names_a_file_publicly_is_told_by_the_kind_of_naming() {
     let other = "other:\n  variations: {a: 1, b: 0}\n  defaultRule: {name: d, variation: a}\n";
@@ -8745,7 +8838,11 @@ async fn what_names_a_file_publicly_is_told_by_the_kind_of_naming() {
     rig.schedule.tick();
     rig.passes(2).await;
     assert_eq!(rig.serves("z"), Some(2));
-    assert_eq!(asked(&double, "f.yaml"), before + 1, "read again");
+    assert_eq!(
+        asked(&double, "f.yaml"),
+        before.saturating_add(1),
+        "read again"
+    );
     rig.stopped().await;
 
     // a public flag set whose other entry cannot be listed: it is not given what a keyed one read
@@ -8770,6 +8867,7 @@ fn block_of_one_key() -> DefaultSet {
 
 /// semaphore `Consumer.expire`: the restored copy of a block that the start bound cut stays, also over a later pass
 /// whose `HeadObject` says nothing and whose read fails.
+#[rstest]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_cut_block_that_names_a_key_keeps_its_copy_while_the_store_does_not_answer() {
     let (a, cache) = restored_block_of(block_of_one_key).await;
@@ -8808,6 +8906,7 @@ async fn a_cut_block_that_names_a_key_keeps_its_copy_while_the_store_does_not_an
 
 /// The prefix of the flag set file is a shorter start of the one the copy was read from: the copy is served until the
 /// new folder is listed, as semaphore.
+#[rstest]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_restored_set_serves_its_copy_while_its_shortened_folder_cannot_be_listed() {
     let object = |key: &str, text: &str| ObjectRecord {
@@ -8843,6 +8942,7 @@ async fn a_restored_set_serves_its_copy_while_its_shortened_folder_cannot_be_lis
 
 /// A file whose key settings are invalid keeps nothing, also one that was taken over from a removed place: its report
 /// does not say that the flag set is still served.
+#[rstest]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_revoked_file_of_a_taken_over_flag_set_is_not_reported_as_kept() {
     let double = Double::new(SET, ONE);
@@ -8913,6 +9013,7 @@ async fn a_full_outage_of_the_files_named_by_key_is_a_failed_pass(
 
 /// semaphore counts a pass with trouble as failed, also the start pass that the start bound cut: a read that failed
 /// counts although another read of its connection answered.
+#[rstest]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_start_pass_with_a_failed_read_beside_a_cut_one_is_a_failed_pass() {
     let mut block = block_of_one_key();
@@ -8953,6 +9054,7 @@ async fn a_start_pass_with_a_failed_read_beside_a_cut_one_is_a_failed_pass() {
 
 /// semaphore `polling`: a pass that cannot list reads no file, so its error does not repeat the connection that an
 /// earlier pass could not read.
+#[rstest]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_failed_listing_does_not_repeat_the_read_error_of_an_earlier_pass() {
     let a = Double::new(SET, ONE);
@@ -9243,6 +9345,7 @@ async fn a_file_refused_for_the_key_of_a_file_that_is_not_served_does_not_block_
 
 /// A renamed file that changed its keys and lost a claim keeps no served version (semaphore `dropChangedUnserved`),
 /// also when the winner is gone before the file builds again.
+#[rstest]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_renamed_flag_set_file_that_loses_a_claim_keeps_nothing() {
     let other = word_of(OTHER_KEY);
@@ -9273,6 +9376,7 @@ async fn a_renamed_flag_set_file_that_loses_a_claim_keeps_nothing() {
 }
 
 /// Two files that exchange their names each keep their own last good content.
+#[rstest]
 #[tokio::test(flavor = "multi_thread")]
 async fn files_that_exchange_their_names_keep_their_own_content() {
     let set = |name: &str, key: &str, files: &str| {
@@ -9607,6 +9711,7 @@ async fn reads_at_once_give_the_results_of_one_at_a_time(#[case] case: ReadsAtCa
 
 /// After the first read a pass downloads only the files whose listing entry changed, as semaphore decides it by the
 /// marker of the listing (`polling.held`, `s3store`: `ETag/size`): the rest is known from the listing alone.
+#[rstest]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_pass_reads_only_the_files_that_changed() {
     struct Case {
@@ -9680,6 +9785,7 @@ async fn run_until_idle() {
 }
 
 /// Only a request that has not answered by the start bound is given up: an answer that was read ahead is taken.
+#[rstest]
 #[tokio::test]
 async fn an_answer_read_ahead_is_taken_after_the_start_bound() {
     let sets = Double::new(
@@ -9724,6 +9830,7 @@ async fn an_answer_read_ahead_is_taken_after_the_start_bound() {
 }
 
 /// Reads go on past a slow file until the answers the pass has not taken fill the byte budget.
+#[rstest]
 #[tokio::test]
 async fn reads_go_on_past_a_slow_file_up_to_the_byte_budget() {
     let double = twenty_sets();
@@ -9757,6 +9864,7 @@ async fn reads_go_on_past_a_slow_file_up_to_the_byte_budget() {
 }
 
 /// One hung file at the start costs the others nothing: all that answer are served at the start bound.
+#[rstest]
 #[tokio::test]
 async fn one_hung_file_among_100_leaves_99_served_at_the_start_bound() {
     let double = Double::new(SET, ONE);
@@ -9994,6 +10102,7 @@ async fn a_name_claimed_twice_is_decided_when_the_hung_file_answers(#[case] case
 
 /// After a pass has taken a refusal of the request limit it starts nothing more ahead, also not the files that it
 /// queues afterwards.
+#[rstest]
 #[tokio::test]
 async fn nothing_is_read_ahead_after_a_refusal() {
     let double = twenty_sets();
@@ -10026,6 +10135,7 @@ async fn nothing_is_read_ahead_after_a_refusal() {
 
 /// The report of a pass counts a flag set name once, also when the file that lost a key and the one that took the
 /// name both have a state (semaphore serves one flag set per name).
+#[rstest]
 #[tokio::test]
 async fn the_report_of_a_pass_counts_a_name_once() {
     let set = |name: &str, key: &str| {
@@ -10157,6 +10267,7 @@ async fn held_content_of_a_renamed_file_never_reaches_a_key_of_another_file(
 }
 
 /// Of two files with one name the one that was served is put back, not the first of the name, which lost its key.
+#[rstest]
 #[tokio::test]
 async fn the_put_back_takes_the_file_that_was_served_of_a_name() {
     let set = |name: &str, key: &str, flags: &str| {
@@ -10181,6 +10292,7 @@ async fn the_put_back_takes_the_file_that_was_served_of_a_name() {
 }
 
 /// Segments that are kept through a revocation go with a rename, as the rest of the file does.
+#[rstest]
 #[tokio::test]
 async fn segments_kept_through_a_revocation_follow_a_rename() {
     const SEGMENTED: &str =
@@ -10306,6 +10418,7 @@ fn set_of(keys: &[&str]) -> String {
 }
 
 /// A request that the request limit refuses is no read: a flag set that was never served goes on waiting for the file.
+#[rstest]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_first_read_that_the_request_limit_refuses_keeps_the_set_waiting() {
     let a = Double::new(&set_of(&["f.yaml", "g.yaml", "k.yaml"]), ONE);
@@ -10361,6 +10474,7 @@ async fn leave_reads(rig: &Rig, reads: &ManualWaiter, passes: u64) {
 }
 
 /// A read that was left running and ends refused by the request limit ends no wait.
+#[rstest]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_left_read_that_the_request_limit_refuses_ends_no_wait() {
     let a = Double::new(&set_of(&["f.yaml", "g.yaml"]), ONE);
@@ -10497,6 +10611,7 @@ async fn a_flag_set_file_that_does_not_decode_is_told_by_its_kind(
 
 /// A file that the start deadline cuts, not one that was left early, was never read: its flag set is not served
 /// without it.
+#[rstest]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_file_that_the_start_deadline_cuts_keeps_its_set_back() {
     let a = Double::new(&set_of(&["f.yaml", "g.yaml"]), ONE);
@@ -10515,6 +10630,7 @@ async fn a_file_that_the_start_deadline_cuts_keeps_its_set_back() {
 
 /// What was told of a slow read leaves with its file: without that the relay would remember every removed file that was
 /// slow once. So a file of the same name that comes back and reads well is not told to be read "again".
+#[rstest]
 #[tokio::test]
 async fn a_slow_file_that_is_removed_is_not_remembered() {
     let logs = capture_logs();
@@ -10569,6 +10685,7 @@ async fn a_slow_file_that_is_removed_is_not_remembered() {
 
 /// The same for files that a flag set names by their prefix, as dated files in a bucket: the prefix still covers the
 /// name of a removed file, but its listing no longer gives it.
+#[rstest]
 #[tokio::test]
 async fn slow_files_removed_from_under_a_named_prefix_are_not_remembered() {
     const FILES: usize = 200;
@@ -10968,6 +11085,7 @@ async fn a_wait_that_a_store_asked_for(#[case] case: AskedCase) {
 }
 
 /// A wait that ends after `startTimeout` is told as one that fails the start, and the next pass still waits for it.
+#[rstest]
 #[tokio::test]
 async fn a_wait_past_the_start_deadline_is_told_as_one() {
     let logs = capture_logs();

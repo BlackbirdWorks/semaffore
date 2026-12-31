@@ -1,0 +1,12 @@
+//! Tests for OFREP evaluation routes.
+
+#![cfg(test)]
+
+#[path = "../common/mod.rs"]
+pub mod common;
+
+mod behaviour;
+mod bulk_yields;
+mod flag_key;
+mod pretag;
+mod unasked;

@@ -1,0 +1,18 @@
+
+beta-only:
+  variations: {a: A, b: B}
+  targeting:
+    - {name: in-beta, query: '{"inSegment":[{"var":"userId"},"beta"]}', variation: a}
+  defaultRule: {name: default, variation: b}
+gamma-only:
+  variations: {a: A, b: B}
+  targeting:
+    - {name: in-gamma, query: '{"inSegment":[{"var":"userId"},"gamma"]}', variation: a}
+  defaultRule: {name: default, variation: b}
+both:
+  variations: {a: A, b: B}
+  targeting:
+    - name: in-both
+      query: '{"and":[{"inSegment":[{"var":"userId"},"beta"]},{"inSegment":[{"var":"userId"},"gamma"]},{">":[{"var":"age"},17]}]}'
+      variation: a
+  defaultRule: {name: default, variation: b}

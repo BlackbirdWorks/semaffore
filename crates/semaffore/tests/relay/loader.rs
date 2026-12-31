@@ -199,7 +199,7 @@ async fn loader_pass_after_a_write(#[case] passes: Vec<Write>) {
 
 const UNKNOWN_SET: &str =
     "name: s\napiKeys: [KEY]\nflags:\n  - key: flags.yaml\n  - key: a/flags2.yaml\n";
-const UNKNOWN_F1: &str = "f:\n  variations: {a: 1}\n  defaultRule: {variation: a, bogusDefault: 1}\n  bogusFlag: 1\n  targeting:\n    - {name: r, query: 'a eq 1', variation: a, bogusRule: 2}\n    - {name: r2, query: 'a eq 2', variation: a, zz: 1, aa: 2}\n  metadata: {free: 1}\n";
+const UNKNOWN_F1: &str = semaffore_testhelpers::fixtures::UNKNOWN_FIELDS_FLAG;
 const UNKNOWN_CLEAN: &str = "f:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n";
 const UNKNOWN_F2: &str = "g:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n  zzz: 1\n";
 const UNKNOWN_F1_FILE: &str = "control/flags.yaml";
@@ -420,6 +420,7 @@ async fn loader_pass_tells_unknown_keys(#[case] telling: Telling) {
     assert!(!sink.text().contains("bogusRule: 2"), "no value is logged");
 }
 
+#[rstest]
 #[tokio::test]
 async fn flag_sets_load_independently_and_the_first_wins() {
     let files = vec![
@@ -470,6 +471,7 @@ async fn flag_sets_load_independently_and_the_first_wins() {
     assert_eq!(prepared.status.readiness(), Readiness::Ready("degraded"));
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_source_that_was_never_read_keeps_the_relay_unready() {
     let down: Arc<dyn Source> = Arc::new(FailingSource::default());
@@ -523,7 +525,7 @@ fn poll_settings_delay(
     assert_eq!(settings.delay(failures, unit).as_millis(), want);
 }
 
-#[test]
+#[rstest]
 fn poll_settings_from_no_bootstrap_block() {
     let defaults = PollSettings::from_bootstrap(None);
     assert_eq!(
@@ -543,6 +545,7 @@ impl Waiter for Ticks {
     }
 }
 
+#[rstest]
 #[tokio::test]
 async fn the_poll_loop_applies_changes_one_tick_at_a_time() {
     let prepared = Rig::prepare(&standard_files(), "").await;
@@ -599,6 +602,7 @@ async fn the_poll_loop_applies_changes_one_tick_at_a_time() {
     task.await.unwrap();
 }
 
+#[rstest]
 #[tokio::test]
 async fn queries_are_parsed_at_load_and_not_by_requests_or_unchanged_passes() {
     let mut rig = Rig::start(&standard_files(), "").await;
@@ -639,7 +643,7 @@ async fn queries_are_parsed_at_load_and_not_by_requests_or_unchanged_passes() {
     rig.loader.pass().await;
     assert_eq!(
         rig.loader.stats().queries_parsed,
-        loaded + 1,
+        loaded.saturating_add(1),
         "a changed file parses its own queries"
     );
     rig.stop().await;

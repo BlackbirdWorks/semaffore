@@ -205,7 +205,10 @@ fn http_error_status_is_logged_without_collector_url_or_body(
     let tracer = OtelTracer::otlp(&settings).unwrap();
     drop(tracer.background(Component::FlagSource, "poll"));
     let _ = tracer.shutdown(Duration::from_secs(5));
-    assert!(rx.recv_timeout(Duration::from_secs(5)).is_ok());
+    assert!(
+        rx.recv_timeout(semaffore_testhelpers::test_timeout())
+            .is_ok()
+    );
     handle.join().unwrap();
 
     let text = log.text();

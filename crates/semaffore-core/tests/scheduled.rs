@@ -14,29 +14,7 @@ use semaffore_core::{
 };
 use semaffore_eval::Queries;
 
-const FLAGS: &str = "
-s:
-  variations: {a: 1, b: 2}
-  defaultRule: {variation: a}
-  scheduledRollout:
-    - date: 2030-01-01T12:00:00Z
-      defaultRule: {variation: b}
-n:
-  variations: {a: 1, b: 2}
-  defaultRule: {variation: a}
-  scheduledRollout:
-    - date: 2030-01-01T12:00:00Z
-      defaultRule: {variation: a}
-e:
-  variations: {a: 1, b: 2}
-  defaultRule: {variation: a}
-  experimentation:
-    start: 2030-01-01T11:00:00Z
-    end: 2030-01-01T13:00:00Z
-p:
-  variations: {a: 1, b: 2}
-  defaultRule: {variation: a}
-";
+const FLAGS: &str = include_str!("fixtures/scheduled_flags.yaml");
 
 const SET: &str = "a";
 
@@ -70,6 +48,7 @@ fn at(text: &str) -> Result<Timestamp, jiff::Error> {
     format!("2030-01-01T{text}Z").parse()
 }
 
+#[rstest]
 #[tokio::test]
 async fn each_border_passed_since_the_tick_before_is_one_change()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -117,7 +96,7 @@ async fn each_border_passed_since_the_tick_before_is_one_change()
     Ok(())
 }
 
-#[test]
+#[rstest]
 fn a_tick_with_nobody_listening_tells_nothing() -> Result<(), Box<dyn std::error::Error>> {
     let (registry, _feed, lane) = rig()?;
     drop(lane);
@@ -210,6 +189,7 @@ async fn every_flag_set_with_a_due_date_gets_one_change(
 
 /// semaphore `TestEngine_ScheduleTick_SwapAndStepInTheSameWindow`: a swap and a step that fall before the reader takes
 /// them are one change.
+#[rstest]
 #[tokio::test]
 async fn a_swap_and_a_step_in_one_window_are_one_change() -> Result<(), Box<dyn std::error::Error>>
 {
@@ -356,9 +336,10 @@ async fn flag_sets_that_step_at_once_are_told_once_each(
 
 /// semaphore `schedule_refused_test.go`: a step of a flag that uses segments is told with both sides as the
 /// configuration route serves them, the stored flag refused: nothing of the step.
+#[rstest]
 #[tokio::test]
 async fn a_step_of_a_segment_flag_is_shown_as_stored() -> Result<(), Box<dyn std::error::Error>> {
-    const SEGMENT: &str = "seg:\n  variations: {a: 1, b: 2}\n  targeting:\n    - {name: members, query: 'targetingKey in segment(\"crowd\")', variation: a}\n  defaultRule: {variation: a}\n  version: stored\n  metadata: {origin: stored}\n  trackEvents: true\n  scheduledRollout:\n    - date: 2030-01-01T12:00:00Z\n      defaultRule: {variation: b}\n      version: stepped\n      metadata: {origin: stepped}\n      trackEvents: false\n";
+    const SEGMENT: &str = include_str!("fixtures/scheduled_segment.yaml");
     let (registry, _feed, mut lane) = serve(SEGMENT, &[("a", Some("a"))])?;
     let mut schedule = ScheduleTicks::default();
     assert_eq!(schedule.tick(&registry, at("10:00:00")?), 0);
@@ -403,9 +384,7 @@ async fn the_change(lane: &mut ChangeLane) -> Result<semaffore_core::Change, &'s
 async fn two_ticks_keep_the_later_stamp(
     #[case] year: i32,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let flags = format!(
-        "s:\n  variations: {{a: 1, b: 2, c: 3}}\n  defaultRule: {{variation: a}}\n  scheduledRollout:\n    - date: {year}-01-01T12:00:00Z\n      defaultRule: {{variation: b}}\n    - date: {year}-01-02T12:00:00Z\n      defaultRule: {{variation: c}}\n"
-    );
+    let flags = include_str!("fixtures/scheduled_01.txt").replace("@year@", &year.to_string());
     let extra = format!("{flags}extra:\n  variations: {{a: 1}}\n  defaultRule: {{variation: a}}\n");
     let (registry, _feed, mut lane) = serve(&flags, &[("a", Some("a"))])?;
     let mut schedule = ScheduleTicks::default();
@@ -427,6 +406,7 @@ async fn two_ticks_keep_the_later_stamp(
 }
 
 /// semaphore `TestEngine_ScheduleTick_FirstTick`, "first tick after elapsed dates".
+#[rstest]
 #[tokio::test]
 async fn a_first_tick_after_elapsed_dates_tells_nothing() -> Result<(), Box<dyn std::error::Error>>
 {

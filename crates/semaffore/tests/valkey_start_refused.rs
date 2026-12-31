@@ -92,10 +92,11 @@ fn write_flag_set(dir: &Path) {
 
 fn bootstrap(dir: &Path, port: u16, settings: &str) -> String {
     let api_port = free_port();
-    format!(
-        "version: 2\nconnections:\n  control: {{type: file, path: {}}}\n  v: {{type: valkey, addresses: [\"127.0.0.1:{port}\"]{settings}}}\nflagSets:\n  jitter: 0\n  sources:\n    - {{connection: control, prefix: flagsets/}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{api_port}\"}}\n",
-        dir.display()
-    )
+    include_str!("fixtures/valkey_start_refused_01.txt")
+        .replacen("@_@", &dir.display().to_string(), 1)
+        .replace("@port@", &port.to_string())
+        .replace("@settings@", settings)
+        .replace("@api_port@", &api_port.to_string())
 }
 
 struct Refused {
@@ -262,6 +263,7 @@ async fn a_connection_with_startup_starts_with_a_refused_command_and_the_flag_se
     refused_case(&case, &phrase, &log).await;
 }
 
+#[rstest]
 #[tokio::test]
 async fn skip_starts_the_relay_and_the_check_logs_the_refusal_once() {
     let server = Server::start().await;

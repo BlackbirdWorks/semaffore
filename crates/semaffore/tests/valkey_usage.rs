@@ -174,10 +174,12 @@ impl Relay {
             std::fs::write(target, text).unwrap();
         }
         let api_port = free_port();
-        let yaml = format!(
-            "version: 2\nconnections:\n  control: {{type: file, path: {}}}\n  w: {{type: valkey, addresses: [\"127.0.0.1:{exporter_port}\"], timeouts: {{io: 5s}}}}{connection}\nflagSets:\n  jitter: 0\n  sources:\n    - {{connection: control, prefix: flagsets/}}\nexporters:\n  usage: {{kind: valkey, connection: w, eventType: usage}}{exporter}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{api_port}\"}}\n",
-            dir.path().display()
-        );
+        let yaml = include_str!("fixtures/valkey_usage_01.txt")
+            .replacen("@_@", &(dir.path().display()).to_string(), 1)
+            .replace("@exporter_port@", &exporter_port.to_string())
+            .replace("@connection@", &connection)
+            .replace("@exporter@", &exporter)
+            .replace("@api_port@", &api_port.to_string());
         let bootstrap = semaffore_testhelpers::bootstrap(&yaml).unwrap();
         let parts = Box::pin(from_bootstrap(&bootstrap, &|_| None))
             .await
@@ -291,6 +293,7 @@ impl CallTimer for Timed {
 }
 
 /// Go `valkeyotel` is on the client of the exporter too: its commands are timed.
+#[rstest]
 #[tokio::test]
 async fn the_commands_of_the_usage_exporter_are_timed() {
     let server = Server::start("timed-usage", None).await;
@@ -316,6 +319,7 @@ fn markers(server: &Server) -> Vec<String> {
         .collect()
 }
 
+#[rstest]
 #[tokio::test]
 async fn evaluations_are_written_as_semaphores_keys_and_the_request_path_writes_nothing() {
     let server = Server::start("primary", None).await;
@@ -355,9 +359,11 @@ async fn evaluations_are_written_as_semaphores_keys_and_the_request_path_writes_
     assert_eq!(server.cli(&["EXPIRETIME", DAY_KEY]), DAY_EXPIRES);
     // the stored date, not `TTL`, for the reason given for the marker below; a year from the flush, to the hour
     let last_expires: i64 = server.cli(&["EXPIRETIME", LAST_KEY]).parse().unwrap();
-    let year_on = jiff::Timestamp::now().as_second() + 31_536_000;
+    let year_on = jiff::Timestamp::now()
+        .as_second()
+        .saturating_add(31_536_000);
     assert!(
-        (year_on - 3_600..=year_on + 3_600).contains(&last_expires),
+        (year_on.saturating_sub(3_600)..=year_on.saturating_add(3_600)).contains(&last_expires),
         "the last-use set expires: {last_expires}"
     );
     let held = markers(&server);
@@ -406,6 +412,7 @@ fn key_list(server: &Server) -> Vec<String> {
 
 /// The list semaphore leaves after the same traffic (its relay binary on a Valkey 9.1, `SCAN`, `TYPE`, `TTL`), with the
 /// retentions note of Go `announce`: written once for a connection, with no expiry.
+#[rstest]
 #[tokio::test]
 async fn the_keys_are_semaphores_keys_and_the_retentions_note_is_written_once() {
     const NOTE_KEY: &str = "semaphore:usage:v1:retention";
@@ -446,6 +453,7 @@ async fn the_keys_are_semaphores_keys_and_the_retentions_note_is_written_once() 
 
 /// semaphore names the merged public flag set `@public` (`flagruntime.PublicName`; its usage layout writes the name
 /// into the hash tag as it is, `{@public}`), so a request without an API key is counted under that tag.
+#[rstest]
 #[tokio::test]
 async fn an_evaluation_without_a_key_is_counted_under_the_public_flag_set() {
     let server = Server::start("primary", None).await;
@@ -482,6 +490,7 @@ async fn an_evaluation_without_a_key_is_counted_under_the_public_flag_set() {
     relay.stop().await;
 }
 
+#[rstest]
 #[tokio::test]
 async fn an_exporter_connection_on_a_replica_is_refused_told_once_and_the_relay_keeps_answering() {
     let log = capture_logs();
@@ -547,6 +556,7 @@ async fn an_exporter_connection_on_a_replica_is_refused_told_once_and_the_relay_
 
 /// Go `resendUnmarked`, `markerDue`, `noteMarker`: a user that may run everything but `SET` still has its counts
 /// written, with no marker, and the refusal is told once and not tried again at the next flush.
+#[rstest]
 #[tokio::test]
 async fn a_user_without_set_has_its_counts_written_without_markers_told_once() {
     let log = capture_logs();
@@ -817,6 +827,7 @@ async fn a_command_refused_inside_an_applied_transaction_drops_only_its_own_coun
 
 /// `FlagsPerTransaction`: a flag set of 501 flags is two transactions with a marker each, at the names of Go
 /// `newMarker` (`<instance>` and `<instance>-1`).
+#[rstest]
 #[tokio::test]
 async fn more_than_500_flags_of_one_set_are_two_transactions_with_two_markers() {
     use std::fmt::Write;
@@ -959,10 +970,7 @@ fn segment_files() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir(dir.path().join("flagsets")).unwrap();
     for (file, text) in [
-        (
-            "f.yaml",
-            "f:\n  colour: blue\n  variations: {on: true, off: false}\n  targeting:\n    - query: targetingKey in segment(\"look\")\n      variation: on\n    - query: targetingKey in segment(\"snap\")\n      variation: on\n    - query: targetingKey in segment(\"always\")\n      variation: on\n  defaultRule: {variation: off}\n",
-        ),
+        ("f.yaml", include_str!("fixtures/valkey_usage_flags.yaml")),
         (
             "segs.yaml",
             "apiVersion: semaphore/v1\nkind: Segments\nflavour: x\nsegments:\n  - {name: snap, connection: v, mode: snapshot, key: \"semaphore:segment:{snap}\", version: {key: \"semaphore:segment:snap:version\", interval: 1s}}\n  - {name: always, connection: v, mode: snapshot, key: \"semaphore:segment:{always}\"}\n  - {name: look, connection: v, mode: lookup, key: \"semaphore:segment:{look}\", version: {key: \"semaphore:segment:look:version\", interval: 1s}}\n",
@@ -1040,12 +1048,13 @@ async fn info_tells_of_segments_exporters_and_unknown_fields_as_semaphore_does(
     let (api, ops, gone) = (free_port(), free_port(), free_port());
     let (otlp, exported) = collector();
     let valkey = |port: u16| format!("{{type: valkey, addresses: [\"127.0.0.1:{port}\"]}}");
-    let yaml = format!(
-        "version: 2\nconnections:\n  v: {v}\n  spare: {v}\n  gone: {other}\n  control: {{type: file, path: {path}}}\nexporters:\n  counts: {{kind: valkey, eventType: usage, connection: v, flushInterval: 1h}}\nflagSets:\n  jitter: 0\n  sources:\n    - {{connection: control, prefix: flagsets/}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{api}\"}}\n    - {{name: ops, address: \"127.0.0.1:{ops}\", role: ops}}\nobservability:\n  tracing: {{otlpEndpoint: \"http://127.0.0.1:{otlp}\"}}\ncacheDir: {path}/cache\n",
-        v = valkey(server.port),
-        other = valkey(gone),
-        path = dir.path().display(),
-    );
+    let yaml = include_str!("fixtures/valkey_usage_02.txt")
+        .replace("@v@", &valkey(server.port))
+        .replace("@other@", &valkey(gone))
+        .replace("@path@", &(dir.path().display()).to_string())
+        .replace("@api@", &api.to_string())
+        .replace("@ops@", &ops.to_string())
+        .replace("@otlp@", &otlp.to_string());
     let config = dir.path().join("bootstrap.yaml");
     std::fs::write(&config, yaml).unwrap();
     let mut running = Running(relay_process(&config));
@@ -1141,6 +1150,7 @@ fn want(alpha: &str, beta: &str) -> (String, String) {
 
 /// Two exporters on two connections: both stores get every record; one that is paused does not stop the other, and
 /// gets its counts when it answers again.
+#[rstest]
 #[tokio::test]
 async fn two_exporters_both_receive_every_record_and_a_paused_store_stops_only_its_own() {
     let first = Server::start("pair-a", None).await;
@@ -1199,6 +1209,7 @@ async fn two_exporters_both_receive_every_record_and_a_paused_store_stops_only_i
 
 /// A store that goes away and comes back empty on the same address: nothing of the other exporter is lost, and the
 /// counts of the time it was away reach the new server.
+#[rstest]
 #[tokio::test]
 async fn a_restart_of_one_store_loses_nothing_of_the_other() {
     let first = Server::start("pair-a", None).await;

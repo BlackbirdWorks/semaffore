@@ -37,6 +37,6 @@ flowchart LR
 
 ## Testing & links
 
-- Integration tests: `tests/events.rs`.
+- Integration tests: `tests/parser.rs`.
 - Fuzzing of YAML documents runs through `semaffore-config` and `fuzz/`.
 - Repo architecture docs: [docs/dev/architecture.md](../../docs/dev/architecture.md) · [docs/dev/README.md](../../docs/dev/README.md).

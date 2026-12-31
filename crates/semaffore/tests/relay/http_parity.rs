@@ -6,6 +6,7 @@
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use rstest::rstest;
 use semaffore_testhelpers::word_of;
 use serde::Deserialize;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -127,6 +128,7 @@ fn replaced(value: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
 }
 
 /// Every conditional and date header is answered 200 or 304 as the Go relay answers it.
+#[rstest]
 #[tokio::test]
 async fn conditional_headers_are_read_as_the_go_relay_reads_them() {
     let (served, rows) = conditional();

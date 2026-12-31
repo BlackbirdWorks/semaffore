@@ -164,6 +164,7 @@ async fn waiting_changes_merge_to_their_net_effect(
 }
 
 /// `TestStreams_ManyFlagSetsWaitWithoutLoss` and `TestStreams_EveryFlagSetIsToldItsNewestState`.
+#[rstest]
 #[tokio::test]
 async fn every_flag_set_waits_once_and_is_told_its_newest_state() {
     const SETS: usize = 200;
@@ -199,6 +200,7 @@ async fn every_flag_set_waits_once_and_is_told_its_newest_state() {
 }
 
 /// `TestStreams_QueuedPublicChangesDieWithTheWithdrawal`.
+#[rstest]
 #[tokio::test]
 async fn waiting_public_changes_die_with_the_withdrawal() {
     let rig = Rig::new();
@@ -240,6 +242,7 @@ async fn a_flag_set_that_came_and_went_unread_leaves_nothing_waiting(#[case] tra
     assert_eq!(told, want);
 }
 
+#[rstest]
 #[tokio::test]
 async fn nothing_is_compared_while_nobody_listens() {
     let rig = Rig::new();
@@ -254,6 +257,7 @@ async fn nothing_is_compared_while_nobody_listens() {
     assert_eq!(compared(), 1, "the lane is gone");
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_reader_that_waits_is_woken_by_a_change_and_by_the_end() {
     let rig = Rig::new();
@@ -317,7 +321,7 @@ proptest! {
 
 /// What an open stream keeps of its key asks every snapshot that its registry publishes, also one that was not made
 /// from the snapshot before it; another registry has keys of its own.
-#[test]
+#[rstest]
 fn a_key_identifier_holds_for_the_publications_of_its_registry() {
     let key = word_of("caller of a");
     let sets = || {

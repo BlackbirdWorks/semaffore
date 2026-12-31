@@ -38,6 +38,7 @@ fn comparable(mut headers: Vec<(String, String)>) -> Vec<(String, String)> {
 }
 
 /// Every flag set state answers each way of sending a key with the status, headers and body of the Go relay.
+#[rstest]
 #[tokio::test]
 async fn refusals_carry_the_headers_of_the_go_relay() {
     let rows: Vec<Refused> = UNAUTHORIZED

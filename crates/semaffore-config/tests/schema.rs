@@ -141,9 +141,42 @@ fn told(document: &str, root: &Node) -> String {
     }
 }
 
+/// Each document; under Miri one of them, the one at `turn`, so that the rows take each shape in turn.
+fn in_turn(documents: [String; 2], turn: usize) -> Vec<String> {
+    let [first, second] = documents;
+    match (cfg!(miri), turn % 2) {
+        (false, _) => vec![first, second],
+        (true, 0) => vec![first],
+        (true, _) => vec![second],
+    }
+}
+
+/// The places below the four roots whose keys are never told.
+fn silent_places(root: &'static Node) -> Vec<Place> {
+    // a key directly in a mapping of settings or of names is told; a secret reference and `auth` tell none
+    places(root)
+        .into_iter()
+        .filter(|at| matches!(at.node, Node::Value | Node::Struct { open: false, .. }))
+        .collect()
+}
+
+/// The walk of the schema still finds its places: the rows below prove nothing over a walk that lost them.
+#[rstest]
+fn the_schema_has_the_places_the_rows_below_walk() {
+    let silent: usize = [BOOTSTRAP, SET_FILE, FLAG_FILE, SEGMENTS_FILE]
+        .into_iter()
+        .map(|root| silent_places(root).len())
+        .sum();
+    assert!(silent > 150, "{silent}");
+}
+
 /// No key written below a setting that takes no mapping of settings is named, however it stands there.
-#[test]
-fn keys_below_a_value_are_never_told() {
+#[rstest]
+#[case::bootstrap(BOOTSTRAP)]
+#[case::set_file(SET_FILE)]
+#[case::flag_file(FLAG_FILE)]
+#[case::segments_file(SEGMENTS_FILE)]
+fn keys_below_a_value_are_never_told(#[case] root: &'static Node) {
     let shapes = [
         format!("{{{MARK}: 1}}"),
         format!("{{{MARK}: 1, {MARK}: 2}}"),
@@ -152,17 +185,10 @@ fn keys_below_a_value_are_never_told() {
         format!("[[{{{MARK}: {{{MARK}: 1}}}}]]"),
         format!("{{a.b: {{{MARK}: 1, {MARK}: 2}}}}"),
     ];
-    let mut silent = Vec::new();
-    for root in [BOOTSTRAP, SET_FILE, FLAG_FILE, SEGMENTS_FILE] {
-        // a key directly in a mapping of settings or of names is told; a secret reference and `auth` tell none
-        let quiet = places(root)
-            .into_iter()
-            .filter(|at| matches!(at.node, Node::Value | Node::Struct { open: false, .. }));
-        silent.extend(quiet.map(|place| (root, place)));
-    }
-    assert!(silent.len() > 150, "{}", silent.len());
-    let sampled = semaffore_testhelpers::sample(silent, 10);
-    for (at, (root, place)) in sampled.into_iter().enumerate() {
+    let silent = silent_places(root);
+    assert!(!silent.is_empty(), "{root:?}");
+    let sampled = semaffore_testhelpers::sample(silent, 4);
+    for (at, place) in sampled.into_iter().enumerate() {
         // a key directly in the `client` block of a valkey connection is an option name: an unknown one is told,
         // as semaphore tells it, so only what stands below such a key is looked for
         let options = matches!(place.steps.last(), Some(Step::Key("client")))
@@ -182,43 +208,52 @@ fn keys_below_a_value_are_never_told() {
     }
 }
 
-/// The same below a key that no setting has: its own name is told, and nothing under it. So for a connection or an
-/// exporter named like a word of the schema.
-#[test]
-fn keys_below_a_mistyped_setting_and_under_schema_words_are_never_told() {
+/// The same below a key that no setting has: its own name is told, and nothing under it.
+#[rstest]
+#[case::passwd("passwd")]
+#[case::capital_password("Password")]
+#[case::admin_key("adminKey")]
+#[case::apikeys("apikeys")]
+#[case::headers("headers")]
+#[case::secret("secret")]
+fn keys_below_a_mistyped_setting_are_never_told(#[case] name: &str) {
     let twice = format!("{{{MARK}: 1, {MARK}: 2}}");
-    let mut documents = Vec::new();
-    for name in [
-        "passwd", "Password", "adminKey", "apikeys", "headers", "secret",
-    ] {
-        documents.push(format!("{{version: 2, {name}: {twice}}}"));
-        documents.push(format!(
-            "{{version: 2, connections: {{v: {{type: valkey, {name}: {twice}}}}}}}"
-        ));
+    let documents = [
+        format!("{{version: 2, {name}: {twice}}}"),
+        format!("{{version: 2, connections: {{v: {{type: valkey, {name}: {twice}}}}}}}"),
+    ];
+    for document in in_turn(documents, name.len()) {
+        let told = told(&document, BOOTSTRAP);
+        assert!(!told.contains(MARK), "{document}\n{told}");
     }
-    for name in [
-        "connections",
-        "exporters",
-        "x.exporters",
-        "x.connections",
-        "a[0]",
-    ] {
-        for setting in ["password", "endpoint", "addresses", "client"] {
-            // the keys directly in a `client` block are option names, which are told
-            let below = if setting == "client" {
-                format!("{{maxFlushDelay: {twice}}}")
-            } else {
-                twice.clone()
-            };
-            documents.push(format!(
-                "{{version: 2, connections: {{\"{name}\": {{type: valkey, {setting}: {below}}}}}}}"
-            ));
-            documents.push(format!(
-                "{{version: 2, server: {{collector: {{connections: {{\"{name}\": {{{setting}: {twice}}}}}}}}}}}"
-            ));
-        }
-    }
-    for document in semaffore_testhelpers::sample(documents, 18) {
+}
+
+/// The same for a connection or an exporter named like a word of the schema.
+#[rstest]
+#[case::password("password")]
+#[case::endpoint("endpoint")]
+#[case::addresses("addresses")]
+#[case::client("client")]
+fn keys_under_schema_words_are_never_told(
+    #[values("connections", "exporters", "x.exporters", "x.connections", "a[0]")] name: &str,
+    #[case] setting: &str,
+) {
+    let twice = format!("{{{MARK}: 1, {MARK}: 2}}");
+    // the keys directly in a `client` block are option names, which are told
+    let below = if setting == "client" {
+        format!("{{maxFlushDelay: {twice}}}")
+    } else {
+        twice.clone()
+    };
+    let documents = [
+        format!(
+            "{{version: 2, connections: {{\"{name}\": {{type: valkey, {setting}: {below}}}}}}}"
+        ),
+        format!(
+            "{{version: 2, server: {{collector: {{connections: {{\"{name}\": {{{setting}: {twice}}}}}}}}}}}"
+        ),
+    ];
+    for document in in_turn(documents, name.len().saturating_add(setting.len())) {
         let told = told(&document, BOOTSTRAP);
         assert!(!told.contains(MARK), "{document}\n{told}");
     }
@@ -275,81 +310,82 @@ fn way(place: &Place) -> String {
 }
 
 /// Each mapping of settings of the table has the fields that the reader of its type lists.
-#[test]
-fn the_table_has_the_fields_of_the_readers() {
-    for root in [BOOTSTRAP, SET_FILE] {
-        // by place, what the readers of every type list there, and the fields of the table
-        let mut read = BTreeMap::<String, (BTreeSet<String>, BTreeSet<String>)>::new();
-        let mut all = BTreeSet::new();
-        let places = places(root);
-        // under Miri some of the places of the table, each with the places of every type that reads it
-        let ways: BTreeSet<String> = places.iter().map(way).collect();
-        let ways = semaffore_testhelpers::sample(ways.into_iter().collect(), 6);
-        for place in places.into_iter().filter(|it| ways.contains(&way(it))) {
-            let Node::Struct { fields, tag, .. } = place.node else {
-                continue;
-            };
-            // an admin key is a text or a reference: the reader of that choice lists no fields, and its reference is
-            // the one of every other secret
-            if way(&place) == "auth.adminKeys.[]" {
-                continue;
-            }
-            all.insert(way(&place));
-            let document = place.document(&format!("{{{UNKNOWN}: 1}}"), root);
-            let told = told(&document, root);
-            // the key that stands in for the unknown one, told by where it stands
-            let before = document
-                .split_once(UNKNOWN)
-                .map_or_default(|(before, _)| before);
-            let line = before.matches('\n').count().saturating_add(1);
-            let column = before
-                .rsplit('\n')
-                .next()
-                .unwrap_or_default()
-                .chars()
-                .count();
-            // a quoted key stands at its quote
-            let column = column.saturating_add(usize::from(!before.ends_with(['"', '\''])));
-            let unknown = format!("unknown field `<name on line {line} column {column}>`");
-            let listed: BTreeSet<&str> = told
-                .lines()
-                .next()
-                .into_iter()
-                .chain(told.lines())
-                .filter(|line| line.contains(&unknown) || line.contains("unknown field,"))
-                .flat_map(|line| line.split("unknown field").skip(1))
-                .filter_map(|rest| rest.split_once("expected "))
-                .flat_map(|(_, list)| {
-                    let list = list.split(" at line ").next().unwrap_or_default();
-                    list.split('`').skip(1).step_by(2)
-                })
-                .collect();
-            // the type of this connection does not have the settings on the way: another one reads them
-            let under_type = place.kinds.iter().any(|(_, tag, _)| *tag == "type");
-            if listed.is_empty() && under_type && place.steps.len() > 2 {
-                continue;
-            }
-            assert!(!listed.is_empty(), "no field list: {document}\n{told}");
-            let (listed_there, table) = read.entry(way(&place)).or_default();
-            listed_there.extend(listed.iter().map(|name| (*name).to_owned()));
-            let fields = fields.iter().map(|(name, _)| (*name).to_owned());
-            table.extend(fields.filter(|name| !(*tag == Some("type") && name == "type")));
+#[rstest]
+#[case::bootstrap(true)]
+#[case::set_file(false)]
+fn the_table_has_the_fields_of_the_readers(#[case] is_bootstrap: bool) {
+    let root = if is_bootstrap { BOOTSTRAP } else { SET_FILE };
+    // by place, what the readers of every type list there, and the fields of the table
+    let mut read = BTreeMap::<String, (BTreeSet<String>, BTreeSet<String>)>::new();
+    let mut all = BTreeSet::new();
+    let places = places(root);
+    // under Miri some of the places of the table, each with the places of every type that reads it
+    let ways: BTreeSet<String> = places.iter().map(way).collect();
+    let ways = semaffore_testhelpers::sample(ways.into_iter().collect(), 6);
+    for place in places.into_iter().filter(|it| ways.contains(&way(it))) {
+        let Node::Struct { fields, tag, .. } = place.node else {
+            continue;
+        };
+        // an admin key is a text or a reference: the reader of that choice lists no fields, and its reference is
+        // the one of every other secret
+        if way(&place) == "auth.adminKeys.[]" {
+            continue;
         }
-        assert_eq!(read.keys().cloned().collect::<BTreeSet<_>>(), all);
-        for (place, (listed, table)) in read {
-            assert_eq!(listed, table, "{place}");
+        all.insert(way(&place));
+        let document = place.document(&format!("{{{UNKNOWN}: 1}}"), root);
+        let told = told(&document, root);
+        // the key that stands in for the unknown one, told by where it stands
+        let before = document
+            .split_once(UNKNOWN)
+            .map_or_default(|(before, _)| before);
+        let line = before.matches('\n').count().saturating_add(1);
+        let column = before
+            .rsplit('\n')
+            .next()
+            .unwrap_or_default()
+            .chars()
+            .count();
+        // a quoted key stands at its quote
+        let column = column.saturating_add(usize::from(!before.ends_with(['"', '\''])));
+        let unknown = format!("unknown field `<name on line {line} column {column}>`");
+        let listed: BTreeSet<&str> = told
+            .lines()
+            .next()
+            .into_iter()
+            .chain(told.lines())
+            .filter(|line| line.contains(&unknown) || line.contains("unknown field,"))
+            .flat_map(|line| line.split("unknown field").skip(1))
+            .filter_map(|rest| rest.split_once("expected "))
+            .flat_map(|(_, list)| {
+                let list = list.split(" at line ").next().unwrap_or_default();
+                list.split('`').skip(1).step_by(2)
+            })
+            .collect();
+        // the type of this connection does not have the settings on the way: another one reads them
+        let under_type = place.kinds.iter().any(|(_, tag, _)| *tag == "type");
+        if listed.is_empty() && under_type && place.steps.len() > 2 {
+            continue;
         }
+        assert!(!listed.is_empty(), "no field list: {document}\n{told}");
+        let (listed_there, table) = read.entry(way(&place)).or_default();
+        listed_there.extend(listed.iter().map(|name| (*name).to_owned()));
+        let fields = fields.iter().map(|(name, _)| (*name).to_owned());
+        table.extend(fields.filter(|name| !(*tag == Some("type") && name == "type")));
+    }
+    assert_eq!(read.keys().cloned().collect::<BTreeSet<_>>(), all);
+    for (place, (listed, table)) in read {
+        assert_eq!(listed, table, "{place}");
     }
 }
 
 /// Aliases that double at each step are not all built again field by field: the reading stops and says so.
-#[test]
+#[rstest]
 // the file has to pass the reader's probe limit, thousands of readings, so no smaller one reaches the cut
 #[cfg_attr(miri, ignore = "slow under Miri; this crate forbids unsafe code")]
 fn a_reading_of_multiplying_aliases_ends() {
     let mut text = "version: 2\nevaluation:\n  contextEnrichment:\n    a0: &a0 []\n".to_owned();
-    for at in 1..31 {
-        let below = at - 1;
+    for at in 1_u32..31 {
+        let below = at.saturating_sub(1);
         let _ = writeln!(text, "    a{at}: &a{at} [*a{below}, *a{below}]");
     }
     let checked = Bootstrap::check_rules(&text, &Overrides::default());

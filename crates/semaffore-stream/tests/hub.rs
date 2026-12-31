@@ -76,6 +76,7 @@ async fn a_client_that_leaves_counts_the_events_it_never_got(
     assert_eq!(hub.stale(), stale);
 }
 
+#[rstest]
 #[tokio::test]
 async fn keyed_and_anonymous_clients_and_late_ones_are_apart() {
     let hub = Arc::new(Hub::default());
@@ -94,6 +95,7 @@ async fn keyed_and_anonymous_clients_and_late_ones_are_apart() {
     assert_eq!(hub.stale(), 0);
 }
 
+#[rstest]
 #[tokio::test]
 async fn every_client_that_reconnects_at_once_is_counted_and_told_once() {
     let hub = Arc::new(Hub::default());
@@ -115,6 +117,7 @@ async fn every_client_that_reconnects_at_once_is_counted_and_told_once() {
 }
 
 /// The publication that follows may be served before a change is told: the id names one configuration all the same.
+#[rstest]
 #[tokio::test]
 async fn the_id_of_a_change_is_of_one_configuration() {
     let set = |date: &str| {
@@ -205,7 +208,7 @@ async fn no_event_of_an_earlier_date_follows_the_state_a_client_resumed_at(
 
 /// A flag set `a` with two scheduled steps, in 2000 and 2030.
 fn dated() -> Result<FlagSetState, Box<dyn std::error::Error>> {
-    let text = "f:\n  variations: {a: 1, b: 2}\n  defaultRule: {variation: a}\n  scheduledRollout:\n    - date: 2000-01-01T00:00:00Z\n      defaultRule: {variation: b}\n    - date: 2030-01-01T00:00:00Z\n      defaultRule: {variation: a}\n";
+    let text = include_str!("fixtures/hub_flag.yaml");
     let flags = semaffore_testhelpers::flags(text)?;
     Ok(semaffore_testhelpers::flag_set(
         "a".to_owned(),
@@ -216,6 +219,7 @@ fn dated() -> Result<FlagSetState, Box<dyn std::error::Error>> {
     ))
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_panic_in_the_publisher_does_not_stop_the_later_changes() {
     let registry = Registry::default();
@@ -254,7 +258,7 @@ async fn a_panic_in_the_publisher_does_not_stop_the_later_changes() {
     serve("2");
     assert!(calls.recv().await.is_some(), "the first change");
     serve("3");
-    let wait = tokio::time::timeout(std::time::Duration::from_secs(60), client.next());
+    let wait = tokio::time::timeout(semaffore_testhelpers::test_timeout(), client.next());
     assert!(
         matches!(wait.await, Ok(Some(Message::Event(_)))),
         "the change after the panic is not told"

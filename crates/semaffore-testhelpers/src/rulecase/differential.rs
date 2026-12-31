@@ -1,6 +1,6 @@
 //! JSON Logic cases for the comparison with the library that semaphore uses.
 //!
-//! They have the shapes of the generator of `semaffore-rules/tests/jsonlogic_generated.rs`, drawn from bytes, so that
+//! They have the shapes of the generator of `semaffore-rules/tests/jsonlogic/generated.rs`, drawn from bytes, so that
 //! coverage guides which rules are made.
 //!
 //! The library does not run beside the engine, so each case is compared with a recorded answer
@@ -251,7 +251,7 @@ pub const DATA_LIST_IN_WRITTEN_LIST: Known = Known {
     reason: "closing it means modelling a value that the library cannot read",
 };
 
-/// Every known difference. Each has a row in `semaffore-rules/tests/jsonlogic_differential.rs`.
+/// Every known difference. Each has a row in `semaffore-rules/tests/jsonlogic/differential.rs`.
 pub const KNOWN: &[Known] = &[OPERATION_IN_WRITTEN_LIST, DATA_LIST_IN_WRITTEN_LIST];
 
 /// The known difference that `rule` can meet on `context`.

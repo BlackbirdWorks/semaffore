@@ -1,0 +1,15 @@
+boolean:
+  variations: {a: true}
+  defaultRule: {variation: a}
+string:
+  variations: {a: word}
+  defaultRule: {variation: a}
+integer:
+  variations: {a: 100}
+  defaultRule: {variation: a}
+float:
+  variations: {a: 100.25}
+  defaultRule: {variation: a}
+object:
+  variations: {a: {k: v}}
+  defaultRule: {variation: a}

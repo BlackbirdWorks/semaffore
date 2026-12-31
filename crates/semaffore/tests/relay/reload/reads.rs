@@ -167,6 +167,7 @@ async fn a_pass_reads_a_flag_set_file_up_to_one_mib(
 /// Refused content is judged once per version: a flag file or a segments file that never loaded and is invalid is not
 /// read again while it stays the same (semaphore: `TestSource_Poll_UnchangedObjectsAreNotRead`; the source reads an object once per version and
 /// the consumer judges the bytes, so three polls of unchanged bad content cost the three reads of the first).
+#[rstest]
 #[tokio::test]
 async fn unchanged_bad_content_that_never_loaded_is_read_once() {
     let mem = Arc::new(Mem::default());
@@ -217,6 +218,7 @@ async fn unchanged_bad_content_that_never_loaded_is_read_once() {
 /// `redact` keeps the class, the count and the first problem of a rule that is broken, and the line of a document that
 /// does not decode: a segments file that moves from one broken rule to another is told again, as `problemKey` does
 /// (`TestLogs_BadFlagSetFilesAreToldOnceAReadIsComplete`), and no value reaches the log.
+#[rstest]
 #[tokio::test]
 async fn two_different_reasons_of_one_file_are_told_twice_and_no_value_is_logged() {
     const PLAIN_SAMPLE: &str = "looking word";
@@ -272,6 +274,7 @@ async fn two_different_reasons_of_one_file_are_told_twice_and_no_value_is_logged
 /// `relaycore.unknownFields` for a segments file: the unknown keys are told once, with the kind `segments`, the count,
 /// and the paths under the name of the object, the keys of each mapping sorted. The line and the name are what the Go
 /// relay logged for this file; a pass that reads the same file again tells nothing.
+#[rstest]
 #[tokio::test]
 async fn unknown_keys_of_a_segments_file_are_told_once() {
     let sink = capture();

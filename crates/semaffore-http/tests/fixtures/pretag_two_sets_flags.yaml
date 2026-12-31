@@ -1,0 +1,9 @@
+
+first:
+  variations: {on: true, off: false}
+  targeting:
+    - {query: '{"==": [{"var": "semaphore.flagList.0"}, "b"]}', variation: on}
+  defaultRule: {variation: off}
+b:
+  variations: {on: 1}
+  defaultRule: {variation: on}

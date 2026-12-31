@@ -22,11 +22,11 @@ The rows include the documents that use a feature semaffore leaves out by design
 ignored, and the test skips the rows that `semaffore-config` refuses as "not supported". After a refresh, list the rows that disagree in `bootstrap_gaps.txt`
 (one row name per line).
 The test
-`cargo test -p semaffore-config --test bootstrap_golden` needs no Go: it reads the rows and requires every row to agree
+`cargo test -p semaffore-config --test bootstrap bootstrap_golden::` needs no Go: it reads the rows and requires every row to agree
 with semaphore, except the rows of `bootstrap_gaps.txt` (rules not ported yet); a row that starts to agree must be
 removed from that list.
 
-The test `cargo test -p semaffore-config --test bootstrap_coverage` (`task bootstrap-coverage`) holds the keys of
+The test `cargo test -p semaffore-config --test bootstrap bootstrap_coverage::` (`task bootstrap-coverage`) holds the keys of
 `semaffore_config::schema::BOOTSTRAP` against the ones the base document (and `extra_rows.json`, mutations that need a
 place the base cannot hold, such as a second form of a secret) writes: a mutation only reaches a key that is written, so
 a missing key is a rule nobody tests. The keys that are not written yet are listed by name in the test.

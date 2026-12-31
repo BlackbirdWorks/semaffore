@@ -1,0 +1,8 @@
+version: 2
+startTimeout: @start_timeout@
+connections:
+  s: {type: s3, region: us-east-1, endpoint: "http://127.0.0.1:@port@", pathStyle: true, bucket: b, credentials: {type: static, accessKeyId: {fromEnvB64: AK}, secretAccessKey: {fromEnvB64: SK}}}
+@named@
+server:
+  listeners:
+    - {name: api, address: "@api@"}

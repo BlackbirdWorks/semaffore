@@ -11,28 +11,7 @@ use semaffore_testhelpers::ManualTicker;
 
 use super::{Rig, TENANT};
 
-const FLAGS: &str = "\
-plan-flag:
-  variations: {pro: pro, free: free}
-  targeting:
-    - {name: pro, query: 'plan eq \"pro\"', variation: pro}
-  defaultRule: {name: default, variation: free}
-in-flag:
-  variations: {listed: listed, other: other}
-  targeting:
-    - {name: listed, query: 'n in [5, 7]', variation: listed}
-  defaultRule: {name: default, variation: other}
-gt-flag:
-  variations: {above: above, other: other}
-  targeting:
-    - {name: above, query: 'n gt 100', variation: above}
-  defaultRule: {name: default, variation: other}
-env-flag:
-  variations: {prod: prod, other: other}
-  targeting:
-    - {name: prod, query: 'env eq \"prod\"', variation: prod}
-  defaultRule: {name: default, variation: other}
-";
+const FLAGS: &str = include_str!("fixtures/enrichment_flags.yaml");
 
 async fn value_of(rig: &Rig, flag: &str, context: &str) -> String {
     let response = rig

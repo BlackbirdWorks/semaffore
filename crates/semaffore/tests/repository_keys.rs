@@ -85,7 +85,7 @@ fn matching_lines(paths: &[&str], told: impl Fn(&str) -> bool) -> Vec<String> {
         .collect()
 }
 
-#[test]
+#[rstest]
 fn no_tracked_document_writes_a_text_beside_such_a_key() {
     let patterns = patterns();
     let found = matching_lines(
@@ -297,7 +297,7 @@ fn no_tracked_line_holds_a_dense_text() {
     assert_eq!(found, Vec::<String>::new());
 }
 
-#[test]
+#[rstest]
 fn no_tracked_line_writes_a_text_beside_such_a_name() {
     let (quoted, bare) = (named_values(), bare_values());
     let built = built_place();

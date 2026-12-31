@@ -3374,9 +3374,10 @@ impl Cursor<'_> {
 mod tests {
     use super::Tree;
     use crate::{ConfigError, Entry};
+    use rstest::rstest;
 
     /// The bound on text that aliases repeat holds over the whole file, past the entries that are read field by field.
-    #[test]
+    #[rstest]
     fn faulty_entries_do_not_restart_the_bound_on_aliased_text() {
         let entry = format!("&e {{key: \"{}\"}}", "k".repeat(900));
         let text = format!("flags: [{entry}{}]\n", ", {key: [1]}, *e".repeat(10));
@@ -3392,7 +3393,7 @@ mod tests {
     }
 
     /// The public read holds a file to the 64 MiB: no bound of its own replaces the one of the parsed tree.
-    #[test]
+    #[rstest]
     fn the_read_of_a_set_file_bounds_aliased_text() {
         let entry = format!("&e {{key: \"{}\"}}", "k".repeat(1 << 20));
         let text = format!("flags: [{entry}{}]\n", ", *e".repeat(80));

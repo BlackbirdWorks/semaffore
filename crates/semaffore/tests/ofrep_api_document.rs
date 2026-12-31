@@ -7,7 +7,6 @@
 #![cfg(test)]
 
 use std::collections::BTreeSet;
-use std::sync::LazyLock;
 
 use rstest::rstest;
 use semaffore_http::{Settings, api_document};
@@ -16,18 +15,16 @@ use serde_json::Value;
 const SINGLE: &str = "/ofrep/v1/evaluate/flags/{key}";
 const BULK: &str = "/ofrep/v1/evaluate/flags";
 
-static PINNED: LazyLock<Value> = LazyLock::new(|| {
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../provider_tests/ofrep-document/document.yaml"
-    );
-    yaml_serde::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
-});
+const PINNED_YAML: &str = include_str!("../../../provider_tests/ofrep-document/document.yaml");
 
-static OURS: LazyLock<Value> = LazyLock::new(|| {
+fn pinned() -> Value {
+    yaml_serde::from_str(PINNED_YAML).unwrap()
+}
+
+fn ours() -> Value {
     let text = serde_json::to_string(&api_document(&Settings::default())).unwrap();
     serde_json::from_str(&text.replace("{flagKey}", "{key}")).unwrap()
-});
+}
 
 /// Follow the `$ref` of a node, if it has one.
 fn resolved<'a>(document: &'a Value, node: &'a Value) -> &'a Value {
@@ -81,9 +78,12 @@ fn the_paths_methods_and_statuses_are_those_of_ofrep() {
     // the relay limits no request rate on OFREP, so it never answers 429 (semaphore lists none either)
     let not_served: BTreeSet<String> = [SINGLE, BULK].map(|path| format!("post {path} 429")).into();
 
-    let pinned: BTreeSet<String> = answers(&PINNED).difference(&not_served).cloned().collect();
+    let pinned: BTreeSet<String> = answers(&pinned())
+        .difference(&not_served)
+        .cloned()
+        .collect();
 
-    assert_eq!(answers(&OURS), pinned);
+    assert_eq!(answers(&ours()), pinned);
 }
 
 /// `more` names the fields that the relay always writes where OFREP does not ask for them.
@@ -116,10 +116,10 @@ fn the_required_fields_hold_those_of_ofrep(
         );
         required(document, &answer["content"]["application/json"]["schema"])
     };
-    let mut want = fields(&PINNED);
+    let mut want = fields(&pinned());
     want.extend(more.iter().map(|&name| name.to_owned()));
 
-    assert_eq!(fields(&OURS), want);
+    assert_eq!(fields(&ours()), want);
 }
 
 #[rstest]
@@ -129,5 +129,5 @@ fn the_request_asks_for_a_context(#[values(SINGLE, BULK)] path: &str) {
         required(document, &body["content"]["application/json"]["schema"])
     };
 
-    assert_eq!(fields(&OURS), fields(&PINNED));
+    assert_eq!(fields(&ours()), fields(&pinned()));
 }

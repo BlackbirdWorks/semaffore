@@ -250,6 +250,7 @@ async fn single_evaluation_tree(#[case] warm: bool, #[case] calls: u8) {
     assert_private(&tree);
 }
 
+#[rstest]
 #[tokio::test]
 async fn bulk_evaluation_tree_and_tracing_off() {
     let (tree, _) = Box::pin(run("/ofrep/v1/evaluate/flags", &context(), false, true)).await;
@@ -283,15 +284,7 @@ async fn bulk_evaluation_tree_and_tracing_off() {
     assert_eq!(off.spans.len(), 0);
 }
 
-const TAGGED: &str = "
-tagged:
-  variations: {a: A}
-  defaultRule: {name: default, variation: a}
-  metadata: {team: core, weight: 2, ratio: 0.5, live: true, list: [a]}
-  spanAttributes:
-    requestHeaders: [x-own, X-Internal, If-None-Match]
-    flagMetadata: [weight, ratio, live, list, absent, team]
-";
+const TAGGED: &str = include_str!("fixtures/spans_flags.yaml");
 
 /// The `http.request.header.*` and `flagEvaluation.metadata.*` attributes of one span, sorted.
 fn chosen(span: &SpanData) -> Vec<(String, String)> {
@@ -807,6 +800,7 @@ async fn a_lookup_refused_by_an_open_breaker_is_an_error_that_says_why(
     assert_private(&tree);
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_lookup_refused_while_the_probe_is_out_says_half_open() {
     let rig = BreakerRig::new().await;
@@ -854,6 +848,7 @@ async fn a_lookup_refused_while_the_probe_is_out_says_half_open() {
     probe.abort();
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_cache_hit_with_a_closed_breaker_is_no_error() {
     let rig = BreakerRig::new().await;

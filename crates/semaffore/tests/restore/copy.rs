@@ -50,6 +50,7 @@ async fn a_restored_flag_set_stays_only_while_its_connection_cannot_say_it_is_go
     assert_eq!(served, want, "after one more restart");
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_root_that_is_gone_empties_neither_the_relay_nor_the_copy() {
     let (files, cache) = source(true);
@@ -65,6 +66,7 @@ async fn a_root_that_is_gone_empties_neither_the_relay_nor_the_copy() {
     assert_eq!(served, ["a:1", "b:1"], "the root is back");
 }
 
+#[rstest]
 #[tokio::test]
 async fn an_empty_copy_counts_no_generation() {
     let (files, cache) = source(true);
@@ -184,6 +186,7 @@ struct Step {
     readiness: Readiness,
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_source_that_cannot_be_listed_keeps_what_it_published_and_reads_nothing() {
     let (files, _) = source(true);

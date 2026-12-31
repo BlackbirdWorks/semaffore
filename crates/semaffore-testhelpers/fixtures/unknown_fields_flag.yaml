@@ -1,0 +1,8 @@
+f:
+  variations: {a: 1}
+  defaultRule: {variation: a, bogusDefault: 1}
+  bogusFlag: 1
+  targeting:
+    - {name: r, query: 'a eq 1', variation: a, bogusRule: 2}
+    - {name: r2, query: 'a eq 2', variation: a, zz: 1, aa: 2}
+  metadata: {free: 1}

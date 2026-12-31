@@ -186,7 +186,7 @@ reason.
 
 `sdk_data.rs` runs the same two relays over segments that the Go SDK writes (`tools/sdkwriter`, a released semaphore
 version). The keys, commands and metadata that the SDK and the relays share are recorded from semaphore's code by
-`tools/golden/data_contract` and replayed by `semaffore-valkey/tests/data_contract.rs`: record the rows again, never edit
+`tools/golden/data_contract` and replayed by `semaffore-valkey/tests/valkey_store/data_contract.rs`: record the rows again, never edit
 them. The nightly job `drift` compares them with semaphore `main` (`tools/golden/drift.sh`).
 
 ## Benchmarks
@@ -215,15 +215,18 @@ meet the rule yet and new and changed code must.
   condition is fine; a virtual-clock advance is not a sleep. If the code gives a test nothing to wait on, add the signal
   to the code. A review finding a sleep replaces it; it is never made longer. A delay that
   is the input of the test (a slow server) is not a wait; assert only a lower bound on the time.
-- **Table tests.** From now on (other crates are converted in following pull requests). One table for each public
+- **Table tests.** One table for each public
   function, method or route, named after it: `#[rstest]` with one `#[case::name(...)]` for each row, so every row is its
   own test and runs in parallel. No loop over rows inside one test. A small literal cross
   product may be `#[values]` cases; only a large or generated sweep, a replay of a recorded golden file, a corpus run and
   a property test stay one test that walks its input. Tests that drive
   the same path with different data are cases of one table; a test stays alone only when its steps differ. Async rows use
-  `#[rstest]` with `#[tokio::test]` and build their own rig; no `#[once]` fixture. Long
-  inputs and expected outputs live in fixture files embedded at compile time (`include_str!`, `#[files(...)]`), short
-  literals stay inline. Cases are independent and order-free. The expected value is written out as a `want` value
+  `#[rstest]` with `#[tokio::test]` and build their own rig; no `#[once]` fixture or static parsed cache. Long
+  inputs and expected outputs live in fixture files embedded at compile time (`include_str!`, `include_bytes!`,
+  `#[files(...)]`), short literals stay inline; shared fixtures live in `crates/semaffore-testhelpers/fixtures/` and
+  fixtures of one test file in a `fixtures/` directory beside it. Tests are black box; one test file per public module or
+  type; in it one table per public function, method or route, named after it; scenario tests that cross several items
+  stay as their own named tests. Cases are independent and order-free. The expected value is written out as a `want` value
   (struct or string) and compared whole. Errors are asserted by variant (`matches!` or `assert_eq!` on the error
   type), not by `is_err()`. The `is_err()` left in the tests is where there is one way to fail (a time bound that
   passed, a closed socket, a refused stream).
@@ -280,7 +283,7 @@ meet the rule yet and new and changed code must.
   - **Crate architecture READMEs (`crates/<pkg>/README.md`)** hold package-scoped architecture decisions, dependency
     boundaries, module maps, Semaphore differences, and Mermaid diagrams (indexed from `docs/dev/README.md` and
     `docs/dev/architecture.md`).
-- **Schema and example checks**: `crates/semaffore/tests/reference.rs` holds
+- **Schema and example checks**: `crates/semaffore/tests/describe/reference.rs` holds
   `docs/userguide/reference/configuration.md` against the bootstrap schema and `SEMAPHORE_*` variables, and
   `crates/semaffore/tests/examples.rs` checks every YAML configuration example in `README.md` and `docs/` with
   `semaffore check`.

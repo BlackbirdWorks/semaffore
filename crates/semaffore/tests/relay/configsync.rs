@@ -254,6 +254,7 @@ async fn bulk_evaluation_with_a_config_check(
 }
 
 /// The tag decides when it is sent, whatever the date says: the tag the flag set serves is not behind.
+#[rstest]
 #[tokio::test]
 async fn the_tag_of_the_served_configuration_is_not_behind() {
     let relay = Box::pin(Sync::start(true)).await;
@@ -273,6 +274,7 @@ async fn the_tag_of_the_served_configuration_is_not_behind() {
 
 /// A pod that lags: the tag the client holds is that of what this pod still serves, and the request names a newer
 /// configuration. The pod looks first and answers in full.
+#[rstest]
 #[tokio::test]
 async fn a_lagging_pod_refreshes_before_it_compares_the_tag() {
     let relay = Box::pin(Sync::start(true)).await;
@@ -298,6 +300,7 @@ async fn a_lagging_pod_refreshes_before_it_compares_the_tag() {
 
 /// The check does not end within the bound: the answer is what the relay holds, 200, no error, after the timer of the
 /// bound (ticked here) and not after real seconds.
+#[rstest]
 #[tokio::test]
 async fn a_check_that_does_not_end_in_time_is_answered_with_what_is_held() {
     let relay = Box::pin(Sync::start(false)).await;
@@ -320,6 +323,7 @@ async fn a_check_that_does_not_end_in_time_is_answered_with_what_is_held() {
 
 /// Many clients that are ahead at once: the first one asks at once, the others wait for the end of the interval and
 /// share one pass.
+#[rstest]
 #[tokio::test]
 async fn many_clients_ahead_at_once_cost_one_look() {
     const CLIENTS: u64 = 8;
@@ -351,6 +355,7 @@ async fn many_clients_ahead_at_once_cost_one_look() {
 }
 
 /// `minInterval` holds between two asks, and a client that asks after the interval is answered at once.
+#[rstest]
 #[tokio::test]
 async fn the_interval_holds_between_two_asks() {
     let relay = Arc::new(Box::pin(Sync::start(true)).await);
@@ -382,6 +387,7 @@ async fn the_interval_holds_between_two_asks() {
 }
 
 /// The single evaluation does not take part: no check starts.
+#[rstest]
 #[tokio::test]
 async fn the_single_evaluation_ignores_the_parameters() {
     let relay = Box::pin(Sync::start(true)).await;

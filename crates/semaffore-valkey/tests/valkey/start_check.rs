@@ -169,6 +169,7 @@ fn refusals(server: &Server, command: &str) -> u64 {
 /// A user with `SMISMEMBER` and without `SCARD` and `SSCAN` on a held lookup set: the check of the watcher passes and
 /// is not asked again, so each command is refused once however many check intervals pass, and lookups are answered,
 /// also after a round of the holder, whose refused `SCARD` is counted and ends it before any `SSCAN`.
+#[rstest]
 #[tokio::test]
 async fn a_held_set_the_user_may_not_read_whole_is_refused_once_over_many_check_intervals() {
     let server = Server::start("probe-acl-log").await;
@@ -250,6 +251,7 @@ async fn a_held_set_the_user_may_not_read_whole_is_refused_once_over_many_check_
 }
 
 /// No lookup command in the plan: no `MULTI` probe (`probeTransaction`: `len(cmds) == 0`).
+#[rstest]
 #[tokio::test]
 async fn the_transaction_probe_runs_only_with_a_lookup_command() {
     let server = Server::start("probe-no-lookup").await;
@@ -275,6 +277,7 @@ async fn the_transaction_probe_runs_only_with_a_lookup_command() {
 }
 
 /// `atomic` unset: the probe only selects the mode, with one warning, and the check passes.
+#[rstest]
 #[tokio::test]
 async fn the_start_check_turns_the_transaction_off_with_one_warning_when_atomic_is_unset() {
     let server = Server::start("probe-plain").await;
@@ -294,6 +297,7 @@ async fn the_start_check_turns_the_transaction_off_with_one_warning_when_atomic_
 }
 
 /// A connection no segment uses is not checked past `PING`: `NotUsed`, which waiting cures.
+#[rstest]
 #[tokio::test]
 async fn a_connection_that_no_segment_uses_is_not_used() {
     let server = Server::start("probe-unused").await;
@@ -302,6 +306,7 @@ async fn a_connection_that_no_segment_uses_is_not_used() {
 }
 
 /// A refused login ends `startup: wait` at once (`ErrCredentials`): the wrong password and no password at all.
+#[rstest]
 #[tokio::test]
 async fn the_start_check_classifies_a_refused_login_as_auth() {
     let word = runtime_word("auth");
@@ -557,7 +562,7 @@ async fn the_start_check_classes_of_real_errors(
     let extra = format!("{bound}{extra}").replace("%w", WORD_FIELD);
     let store = connect(&[address], &extra, &GlideOptions::default()).await;
     store.declare(&ProbePlan::of(&[probed_lookup()]));
-    let got = tokio::time::timeout(Duration::from_secs(30), store.probe())
+    let got = tokio::time::timeout(test_timeout(), store.probe())
         .await
         .unwrap_or(Check::Failed(Class::Other, "the probe hung"));
     if let Some(task) = held.silent {
@@ -603,6 +608,7 @@ async fn a_server_certificate_with_and_without_the_ca_mark(
 }
 
 /// A store that is down is not a store that refuses: `Refused`, which waiting cures.
+#[rstest]
 #[tokio::test]
 async fn the_start_check_of_a_store_that_is_down_is_refused_and_cured_by_waiting() {
     let port = free_port();
@@ -659,7 +665,7 @@ async fn the_start_check_of_the_metadata(
     assert_eq!(state(&segments, "a", "alice").await.0, SegmentState::Member);
 }
 
-#[test]
+#[rstest]
 fn the_probe_commands_of_a_cluster_are_grouped_by_the_slot_of_their_key() {
     let words = |parts: &[&str]| parts.iter().map(|p| (*p).to_owned()).collect::<Vec<_>>();
     // known slots: `foo` 12182, `bar` 5061; a hash tag decides the slot, so the two `{user1000}` keys share one
@@ -771,6 +777,7 @@ impl semaffore_core::Tracer for DialSpans {
 
 /// A file that is emptied before the first dial succeeded makes no client, and one warning names the setting; the
 /// login the check makes to name a refused one has its own dial span.
+#[rstest]
 #[tokio::test]
 async fn the_first_dial_names_an_unread_password_and_the_check_login_has_a_span() {
     const UNREAD: &str = "password: the secret cannot be read or is empty";
@@ -793,7 +800,7 @@ async fn the_first_dial_names_an_unread_password_and_the_check_login_has_a_span(
     let tried = async |more: usize| {
         let from = spans.ended().len();
         wait_until(Duration::from_millis(100), async || {
-            spans.ended().len() >= from + more
+            spans.ended().len() >= from.saturating_add(more)
         })
         .await
     };

@@ -13,6 +13,7 @@ use proptest::prelude::{Just, Strategy, any, prop_oneof};
 use proptest::sample::{select, subsequence};
 use proptest::strategy::{BoxedStrategy, Union};
 use proptest::test_runner::{Config, RngAlgorithm, TestCaseError, TestRng, TestRunner};
+use rstest::rstest;
 use semaffore_testhelpers::{GO_RELAY_IMAGE, free_port, pulled};
 use serde_json::{Map, Value, json};
 
@@ -431,9 +432,9 @@ async fn start(
         ("go.yaml", "/cfg", ports[0]),
         ("rs.yaml", &folder, ports[1]),
     ] {
-        let bootstrap = format!(
-            "version: 2\nconnections:\n  files: {{type: file, path: \"{root}\"}}\nflagSets:\n  sources: [{{connection: files, prefix: sets/}}]\nserver:\n  versionHeader: false\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{port}\"}}\n"
-        );
+        let bootstrap = include_str!("../fixtures/common_random_differential_01.txt")
+            .replace("@root@", root)
+            .replace("@port@", &port.to_string());
         std::fs::write(dir.path().join(name), bootstrap).unwrap();
         readable(&dir.path().join(name), 0o644);
     }
@@ -519,7 +520,7 @@ struct Tally {
 async fn compare(world: &World, ports: [u16; 2], tally: &mut Tally) -> Result<(), String> {
     // a client for this world alone: no pooled connection leads to the relays of the last one
     let http = &reqwest::Client::builder()
-        .timeout(Duration::from_secs(10))
+        .timeout(semaffore_testhelpers::test_timeout())
         .build()
         .unwrap();
     let (_rig, _dir, [go_base, rs_base]) = start(world, ports, http).await;
@@ -640,7 +641,7 @@ fn run_seed(seed: u64, runtime: &tokio::runtime::Runtime, ports: [u16; 2], tally
     }
 }
 
-#[test]
+#[rstest]
 fn random_flag_sets_answer_alike() {
     if !image_present(GO_RELAY_IMAGE) {
         assert!(

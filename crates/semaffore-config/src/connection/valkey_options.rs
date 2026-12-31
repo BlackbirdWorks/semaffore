@@ -323,6 +323,7 @@ mod tests {
     use base64::engine::general_purpose::STANDARD;
 
     use super::{CLIENT, Field, Kind};
+    use rstest::rstest;
 
     const ROWS: &str = include_str!("../../tests/golden/valkey_client.jsonl");
 
@@ -355,7 +356,7 @@ mod tests {
         }
     }
 
-    #[test]
+    #[rstest]
     fn the_table_holds_no_name_that_semaphore_lacks() {
         let mut out = Vec::new();
         extra(CLIENT, "{", "}", &mut out);

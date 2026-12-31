@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use rstest::rstest;
 use semaffore_core::{
     CallBound, Change, ChangeFeed, ChangeLane, ConnStates, Normalize, SegmentSetup, Transport,
 };
@@ -131,6 +132,7 @@ async fn drain(lane: &mut ChangeLane) -> Vec<Change> {
     all
 }
 
+#[rstest]
 #[tokio::test]
 async fn the_changes_of_files_are_those_of_the_go_relay() {
     let steps: Vec<Step> =
@@ -176,6 +178,7 @@ async fn the_changes_of_files_are_those_of_the_go_relay() {
     }
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_changed_file_tells_its_flags_of_its_flag_set_and_a_quiet_pass_tells_nothing() {
     let (mut rig, mut sse, mut socket) = fed(&two_sets()).await;
@@ -204,9 +207,13 @@ async fn a_changed_file_tells_its_flags_of_its_flag_set_and_a_quiet_pass_tells_n
         assert!(!change.removed);
         assert_eq!(lane.waiting(), 0, "the other flag set did not change");
     }
-    assert_eq!(rig.registry.publications().differences, compared + 1);
+    assert_eq!(
+        rig.registry.publications().differences,
+        compared.saturating_add(1)
+    );
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_reader_that_does_not_read_holds_one_entry_with_the_newest_state() {
     let (mut rig, mut sse, mut socket) = fed(&two_sets()).await;
@@ -233,6 +240,7 @@ async fn a_reader_that_does_not_read_holds_one_entry_with_the_newest_state() {
     }
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_flag_that_did_not_change_is_the_same_object_after_its_file_did() {
     let mut rig = Rig::prepare(&two_sets(), "").await;
@@ -257,6 +265,7 @@ async fn a_flag_that_did_not_change_is_the_same_object_after_its_file_did() {
     assert_eq!(rig.registry.publications().differences, 0, "nobody listens");
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_removed_flag_set_is_told_as_removed() {
     let (mut rig, _sse, mut lane) = fed(&two_sets()).await;

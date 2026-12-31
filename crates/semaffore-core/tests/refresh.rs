@@ -77,15 +77,27 @@ impl Rig {
     }
 }
 
+#[rstest]
+#[case::first_call_asks_at_once(SECOND, 1, true, Ok(()))]
+#[case::no_interval_asks_every_time(Duration::ZERO, 3, true, Ok(()))]
+#[case::a_failed_pass_is_the_error_of_the_call(SECOND, 1, false, Err(RefreshError::Pass))]
 #[tokio::test]
-async fn first_call_asks_at_once() {
-    let rig = rig(SECOND);
-    let call = rig.call();
-    rig.pass(true).await;
-    assert_eq!(call.await.unwrap(), Ok(()));
+async fn immediate_refresh_calls(
+    #[case] interval: Duration,
+    #[case] calls: usize,
+    #[case] ok: bool,
+    #[case] want: Result<(), RefreshError>,
+) {
+    let rig = rig(interval);
+    for _ in 0..calls {
+        let call = rig.call();
+        rig.pass(ok).await;
+        assert_eq!(call.await.unwrap(), want);
+    }
     assert_eq!(rig.waiter.waits(), 0);
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_call_inside_the_interval_waits_for_its_end() {
     let rig = rig(SECOND);
@@ -104,6 +116,7 @@ async fn a_call_inside_the_interval_waits_for_its_end() {
     assert_eq!(second.await.unwrap(), Ok(()));
 }
 
+#[rstest]
 #[tokio::test]
 async fn calls_that_wait_for_one_end_share_one_pass() {
     let rig = rig(SECOND);
@@ -124,6 +137,7 @@ async fn calls_that_wait_for_one_end_share_one_pass() {
     assert!(!rig.pending_ask().await, "one pass answered all three");
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_call_after_the_interval_asks_at_once() {
     let rig = rig(SECOND);
@@ -138,17 +152,7 @@ async fn a_call_after_the_interval_asks_at_once() {
     assert_eq!(rig.waiter.waits(), 0);
 }
 
-#[tokio::test]
-async fn no_interval_asks_every_time() {
-    let rig = rig(Duration::ZERO);
-    for _ in 0..3 {
-        let call = rig.call();
-        rig.pass(true).await;
-        assert_eq!(call.await.unwrap(), Ok(()));
-    }
-    assert_eq!(rig.waiter.waits(), 0);
-}
-
+#[rstest]
 #[tokio::test]
 async fn the_pass_of_a_call_starts_after_the_call() {
     let rig = rig(SECOND);
@@ -172,6 +176,7 @@ impl Rig {
 
 /// The loop learns whether a call asked for the pass in the step that begins it: a call in between would else have the
 /// pass as its answer without the loop knowing.
+#[rstest]
 #[tokio::test]
 async fn begin_tells_whether_a_call_asked_for_the_pass() {
     let rig = rig(SECOND);
@@ -186,14 +191,7 @@ async fn begin_tells_whether_a_call_asked_for_the_pass() {
     assert!(!rig.refresher.begin().0, "the ask was taken");
 }
 
-#[tokio::test]
-async fn a_failed_pass_is_the_error_of_the_call() {
-    let rig = rig(SECOND);
-    let call = rig.call();
-    rig.pass(false).await;
-    assert_eq!(call.await.unwrap(), Err(RefreshError::Pass));
-}
-
+#[rstest]
 #[tokio::test]
 async fn stopping_ends_the_waiting_calls() {
     let rig = rig(SECOND);
@@ -243,6 +241,7 @@ async fn a_call_gets_the_result_of_its_own_pass(#[case] case: ACallGetsTheResult
 
 /// Requests of several flag sets ask at once while the loop runs passes and the loader replaces the map: every check
 /// ends with the result of a pass.
+#[rstest]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn checks_asked_at_once_all_end_while_the_map_is_replaced() {
     let gate = gate(Duration::ZERO);
@@ -319,6 +318,7 @@ async fn asked(places: &semaffore_core::Places, want: &[usize]) {
     until(async || asked_places(places) == want).await;
 }
 
+#[rstest]
 #[tokio::test]
 async fn an_ask_for_one_flag_set_looks_only_at_its_place() {
     let (places, _clock, _waiter) = places(SECOND);
@@ -330,6 +330,7 @@ async fn an_ask_for_one_flag_set_looks_only_at_its_place() {
     assert!(asked_places(&places).is_empty(), "place 1 was not asked");
 }
 
+#[rstest]
 #[tokio::test]
 async fn asks_for_two_places_do_not_wait_for_each_other() {
     let (places, _clock, waiter) = places(SECOND);
@@ -346,6 +347,7 @@ async fn asks_for_two_places_do_not_wait_for_each_other() {
     assert_eq!(first.await.unwrap(), Ok(()));
 }
 
+#[rstest]
 #[tokio::test]
 async fn the_interval_is_the_interval_of_a_place() {
     let (places, _clock, waiter) = places(SECOND);
@@ -369,6 +371,7 @@ async fn the_interval_is_the_interval_of_a_place() {
     again.abort();
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_failing_place_fails_only_its_own_asks() {
     let (places, _clock, _waiter) = places(SECOND);
@@ -383,6 +386,7 @@ async fn a_failing_place_fails_only_its_own_asks() {
     assert_eq!(second.await.unwrap(), Ok(()));
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_flag_set_that_no_place_holds_asks_every_place() {
     let (places, _clock, _waiter) = places(SECOND);
@@ -525,6 +529,7 @@ impl Gate {
 }
 
 // a check that runs when the relay stops is ended and waited for: its request is answered, and nothing is left
+#[rstest]
 #[tokio::test]
 async fn a_stop_ends_the_checks_that_run_and_waits_for_them() {
     let gate = gate(Duration::ZERO);
@@ -541,6 +546,7 @@ async fn a_stop_ends_the_checks_that_run_and_waits_for_them() {
 }
 
 // semaphore lets a check run on after the client that asked for it has left: it ends with its pass or at its own bound.
+#[rstest]
 #[tokio::test]
 async fn a_check_runs_on_after_its_only_request_has_gone() {
     let gate = gate(Duration::ZERO);
@@ -556,6 +562,7 @@ async fn a_check_runs_on_after_its_only_request_has_gone() {
 
 // The merged public flag set has one slot (Go `""`) whatever flag sets it merges: a check after its members changed
 // still waits for the rest of the interval of the check before.
+#[rstest]
 #[tokio::test]
 async fn the_public_slot_survives_a_change_of_its_members() {
     let gate = gate(SECOND);
@@ -575,6 +582,7 @@ async fn the_public_slot_survives_a_change_of_its_members() {
 }
 
 // Port of `TestGateWaitsForTheNextSlot`: the first check starts at once, the second waits the rest of the interval.
+#[rstest]
 #[tokio::test]
 async fn the_gate_waits_for_the_rest_of_the_interval() {
     let gate = gate(SECOND);
@@ -618,6 +626,7 @@ async fn the_gate_interval_is_the_one_it_was_given(#[case] interval: Duration) {
 
 // Port of `TestGate_CheckNow_FlagSets`, rows "each flag set has its own slot" and "many requests of one flag set share
 // one check".
+#[rstest]
 #[tokio::test]
 async fn each_flag_set_has_its_slot_and_requests_of_one_share_a_check() {
     let gate = gate(SECOND);
@@ -658,6 +667,7 @@ async fn each_flag_set_has_its_slot_and_requests_of_one_share_a_check() {
 // The flag sets "a" and "c" share place 0 (a lane). Go (`configsync.Gate` over `Source.RefreshFiles`): ask a at 0, c at
 // 0.1, a again at 0.5: passes at 0, 1.0 and 2.0, because the slot of a ends at 1.0, and the interval of the place that
 // c asked at 1.0 runs to 2.0.
+#[rstest]
 #[tokio::test]
 async fn two_flag_sets_of_one_place_pass_at_0_1_and_2() {
     let gate = gate(SECOND);
@@ -742,9 +752,12 @@ impl CountingSource {
 
     async fn listed(&self, count: u64) {
         let mut seen = self.lists.subscribe();
-        let ok = tokio::time::timeout(Duration::from_secs(10), seen.wait_for(|n| *n >= count))
-            .await
-            .is_ok_and(|res| res.is_ok());
+        let ok = tokio::time::timeout(
+            semaffore_testhelpers::test_timeout(),
+            seen.wait_for(|n| *n >= count),
+        )
+        .await
+        .is_ok_and(|res| res.is_ok());
         assert!(ok, "expected at least {count} listings");
     }
 
@@ -899,14 +912,15 @@ fn start_loop(
 }
 
 async fn await_join<T: std::fmt::Debug>(mut handle: JoinHandle<T>, what: &str) -> Option<T> {
-    let outcome = match tokio::time::timeout(Duration::from_secs(5), &mut handle).await {
-        Ok(res) => Ok(res),
-        Err(elapsed) => {
-            handle.abort();
-            let _ = handle.await;
-            Err(elapsed)
-        }
-    };
+    let outcome =
+        match tokio::time::timeout(semaffore_testhelpers::test_timeout(), &mut handle).await {
+            Ok(res) => Ok(res),
+            Err(elapsed) => {
+                handle.abort();
+                let _ = handle.await;
+                Err(elapsed)
+            }
+        };
     assert!(
         matches!(outcome, Ok(Ok(_))),
         "{what} did not finish cleanly: {outcome:?}"
@@ -1301,6 +1315,7 @@ async fn asked_passes_do_not_push_the_scheduled_deadline_later(
     await_join(task, "run_refreshable").await;
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_place_that_goes_ends_a_call_that_waits_for_its_interval() {
     let (places, _clock, waiter) = places(SECOND);
@@ -1313,6 +1328,6 @@ async fn a_place_that_goes_ends_a_call_that_waits_for_its_interval() {
     until(async || waiter.waits() >= 1).await;
     places.remove(0);
     // the interval never ends here: the bound is the guard against the hang
-    let ended = tokio::time::timeout(Duration::from_secs(10), again).await;
+    let ended = tokio::time::timeout(semaffore_testhelpers::test_timeout(), again).await;
     assert!(matches!(ended, Ok(Ok(Ok(())))), "{ended:?}");
 }

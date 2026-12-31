@@ -1,0 +1,10 @@
+beta-flag:
+  variations: {on: true, off: false}
+  targeting:
+    - {name: members, query: 'targetingKey in segment("beta")', variation: on}
+  defaultRule: {variation: off}
+staff-flag:
+  variations: {on: true, off: false}
+  targeting:
+    - {name: staff, query: 'targetingKey in segment("staff")', variation: on}
+  defaultRule: {variation: off}

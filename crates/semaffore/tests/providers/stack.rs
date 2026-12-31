@@ -38,8 +38,7 @@ const BUCKET: &str = "flags";
 /// The words of the emulator's word for both static credentials.
 const WORD: &str = "test";
 
-// The two statics hold what the rows share and take seconds to start; a row can change neither. The other statics of
-// this test are its parsed fixtures (`LazyLock` in `scenarios.rs`, `deviations.rs` and `sequences.rs`). rstest's
+// The two statics hold what the rows share and take seconds to start; a row can change neither. rstest's
 // `#[once]` fixture keeps its value in a static too, and could not end the relay with the last row that holds it.
 static SERVICES: OnceLock<Services> = OnceLock::new();
 static STACK: Mutex<Weak<Stack>> = Mutex::new(Weak::new());

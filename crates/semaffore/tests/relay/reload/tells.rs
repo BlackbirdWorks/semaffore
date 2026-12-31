@@ -152,7 +152,7 @@ fn good_and_bad() -> Vec<(&'static str, String)> {
     &["the object is not valid: 4 problems, first problem: undeclared-variation, in flags \"b1\", \"b2\", \"b3\" and 1 more"],
 )]
 #[case::a_query_that_does_not_parse_is_a_flag_check_failure(
-    bad_set("f:\n  variations:\n    a: 1\n  defaultRule:\n    variation: a\n  targeting:\n    - query: \"(((\"\n      variation: a\n"),
+    bad_set(include_str!("../fixtures/reload_tells_one.yaml")),
     &["the object is not valid: 1 flags do not pass the flag check: \"f\""],
 )]
 #[case::one_of_two_flag_files_is_refused_and_the_other_is_served(
@@ -160,7 +160,7 @@ fn good_and_bad() -> Vec<(&'static str, String)> {
     &["the file is not served until it is fixed, the other files of the flag set are served"],
 )]
 #[case::a_bad_date_is_told_with_its_path_the_expected_form_and_the_line(
-    bad_set("f:\n  variations:\n    a: 1\n    b: 2\n  defaultRule:\n    variation: a\n  scheduledRollout:\n    - date: notadate\n"),
+    bad_set(include_str!("../fixtures/reload_tells_two.yaml")),
     &["the object is not a valid document: f.scheduledRollout[0].date: expected a timestamp: RFC 3339 such as 2030-01-01T12:00:00Z or 2030-01-01T12:00:00+02:00, or without a zone (UTC) such as 2030-01-01T12:00:00, 2030-01-01 12:00:00 or 2030-01-01 at line 8"],
 )]
 #[case::a_date_as_a_variation_value_names_the_flag(
@@ -317,6 +317,7 @@ const CAP_SUMMARY: &str = "more flag set files are not usable than this log name
 /// `TestLogs_ManyBadFilesAreSummarised`, `TestLogs_FilesPastTheCapAreNamedWhenSlotsFree`,
 /// `TestLogs_AnUnchangedPassNamesNothingNew`: at most twenty files are named, one summary line says how many are not,
 /// an unchanged pass names nothing new, and a file past the cap is named when a slot is free.
+#[rstest]
 #[tokio::test]
 async fn many_bad_files_are_summarised_and_named_when_slots_free() {
     const SETS: usize = 25;
