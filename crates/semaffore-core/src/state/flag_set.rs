@@ -17,7 +17,7 @@ use crate::{
     rulefail::RuleFailureLog,
     scheduled::Dates,
     segments::Segments,
-    usage::{SetCounters, UsageLedger},
+    usage::{RetainCounters, SetCounters},
 };
 
 /// The name of the merged public flag set (semaphore `flagruntime.PublicName`): a real flag set cannot have it, the
@@ -326,13 +326,13 @@ impl FlagSetState {
 
     /// Give the flag set its counters: those of `before` when it held the same flags, so that a reload which adds and
     /// removes no flag registers nothing (semaphore `attachUsage`).
-    pub(super) fn attach_counters(&self, ledger: &UsageLedger, before: Option<&Self>) {
+    pub(super) fn attach_counters(&self, ledger: &dyn RetainCounters, before: Option<&Self>) {
         self.counters.0.get_or_init(|| {
             let keys = || self.flags.keys().map(String::as_str);
             before
                 .and_then(|old| old.counters.0.get())
                 .filter(|held| held.holds_all(self.flags.len(), keys()))
-                .map_or_else(|| ledger.retain(&self.name, keys()), Arc::clone)
+                .map_or_else(|| ledger.retain(&self.name, &mut keys()), Arc::clone)
         });
     }
 

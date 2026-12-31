@@ -1,6 +1,6 @@
 //! Readiness and the other facts that the probes and `/info` read.
 
-use crate::LoaderStats;
+use super::{LaneCount, LoaderStats};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -11,10 +11,9 @@ use jiff::Timestamp;
 use tokio::sync::watch;
 
 use crate::{
-    flush::Flusher,
     report::{LoadReport, RequestLimit},
-    segments::Stores,
-    supervisor::LaneCount,
+    store::Stores,
+    usage::ExporterStatus,
 };
 
 /// What `/readyz` says.
@@ -161,7 +160,7 @@ pub struct Status {
     report: ArcSwap<LoadReport>,
     limits: OnceLock<Vec<RequestLimit>>,
     segment_stores: OnceLock<Stores>,
-    exporters: OnceLock<Vec<Arc<Flusher>>>,
+    exporters: OnceLock<Vec<Arc<dyn ExporterStatus>>>,
     line_drops: OnceLock<LineDrops>,
     cache_dir: AtomicBool,
     saves: AtomicU64,
@@ -332,7 +331,7 @@ impl Status {
         self.limits.get().map_or(&[], Vec::as_slice)
     }
 
-    /// The segment stores and the usage flusher that `/info` asks for their state; set once, at the start.
+    /// The segment stores and the usage exporters that `/info` asks for their state; set once, at the start.
     ///
     /// ```
     /// use semaffore_core::Stores;
@@ -342,7 +341,7 @@ impl Status {
     /// status.set_adapters(Stores::default(), Vec::new());
     /// assert!(status.exporters().is_empty());
     /// ```
-    pub fn set_adapters(&self, stores: Stores, exporters: Vec<Arc<Flusher>>) {
+    pub fn set_adapters(&self, stores: Stores, exporters: Vec<Arc<dyn ExporterStatus>>) {
         let _ = self.segment_stores.set(stores);
         let _ = self.exporters.set(exporters);
     }
@@ -364,9 +363,9 @@ impl Status {
         self.line_drops.get().map(|drops| (drops.0)())
     }
 
-    /// The usage flushers, one for each exporter, in name order.
+    /// The usage exporters, in name order.
     #[must_use]
-    pub fn exporters(&self) -> &[Arc<Flusher>] {
+    pub fn exporters(&self) -> &[Arc<dyn ExporterStatus>] {
         self.exporters.get().map_or(&[], Vec::as_slice)
     }
 

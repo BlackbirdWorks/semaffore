@@ -23,7 +23,7 @@ flowchart LR
   end
   subgraph Core["semaffore-core"]
     Ports["Ports: Source, Store, UsageSink, Ticker, Waiter, Elapsed, Trace, PassTrace, Lookup"]
-    Logic["loader/, lanes/, poll/, state/, segments/, inprocess/, usage.rs"]
+    Logic["loader/, lanes/, poll/, state/, segments/, store.rs, inprocess/, usage.rs, ledger.rs"]
   end
   File --> Ports
   S3 --> Ports
@@ -45,7 +45,7 @@ flowchart TB
   State --> Serve["Immutable FlagSetState & readiness"]
   Resolver --> Serve
   Serve --> InProc["inprocess/ (bounded snapshot inlining)"]
-  Serve --> Usage["usage.rs & flush.rs (bounded export queue)"]
+  Serve --> Usage["ledger.rs & flush.rs (bounded export queue)"]
 ```
 
 ## Architecture decisions & module map
@@ -81,13 +81,14 @@ flowchart TB
 
 | Module | Responsibility |
 | --- | --- |
-| `src/source.rs`, `src/usage.rs`, `src/trace.rs`, `src/secret.rs` | Ports (`Source`, `UsageSink`, `Trace`, `PassTrace`, `Lookup`) and secret handling |
+| `src/source.rs`, `src/usage.rs`, `src/trace.rs`, `src/secret.rs` | Ports (`Source`, `UsageSink`, `RetainCounters`, `ExporterStatus`, `Trace`, `PassTrace`, `Lookup`) and secret handling |
 | `src/loader.rs`, `src/loader/` | Listing, prefetch, ahead-buffer, slow-read tracking (`slow.rs`, `history.rs`), parsing, publishing, `cacheDir` restore |
 | `src/lanes.rs`, `src/lanes/`, `src/poll/`, `src/supervisor.rs`, `src/guard.rs` | Source lanes, claim tracking, polling loops, supervision, panic catching |
 | `src/state.rs`, `src/state/` | `Registry`, `Snapshot`, `FlagSetState`, readiness status, `withdrawn` list |
-| `src/segments/` | Resolver, `lru`, `hold`, `flight`, `gate`, `meta`, `snapshots`, `probe`, `store` (`Store` port), `info`, `spans` |
+| `src/store.rs`, `src/store/` | The `Store` port, its argument types, `Members`, `ProbePlan`, the client spans and `Stores` |
+| `src/segments/` | Resolver, `lru`, `hold`, `flight`, `gate`, `meta`, `snapshots`, `info` |
 | `src/inprocess/` | Bounded snapshot/static segment inlining (`inline.rs`, `held.rs`) |
-| `src/refresh.rs`, `src/flush.rs`, `src/ratelimit.rs`, `src/rulefail.rs`, `src/scheduled.rs`, `src/pretag.rs` | Config sync, usage flushing, request rate limits, rule-failure log budget, scheduled ticks, bulk pre-tagging helpers |
+| `src/refresh.rs`, `src/ledger.rs`, `src/flush.rs`, `src/ratelimit.rs`, `src/rulefail.rs`, `src/scheduled.rs`, `src/pretag.rs` | Config sync, usage flushing, request rate limits, rule-failure log budget, scheduled ticks, bulk pre-tagging helpers |
 
 ## Differences from Semaphore
 

@@ -1,32 +1,16 @@
 //! What `GET /info` says of the dynamic segments: plain reads of what is held, no call to a store.
 
 use super::meta::{StoreCalls, UNKNOWN_REASONS};
+use crate::store::{Members, MetaFault};
 use std::borrow::Borrow;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
 
 use super::{
-    Breaker, BreakerState, BreakerTuning, ConnState, FileId, LookupSegment, Members, MetaFault,
-    MetaStatus, SegmentConflict, Segments, SettingMismatch, SnapshotSegment, SnapshotVersion,
-    Store,
+    Breaker, BreakerState, BreakerTuning, ConnState, FileId, LookupSegment, MetaStatus,
+    SegmentConflict, Segments, SettingMismatch, SnapshotSegment, SnapshotVersion,
 };
-
-/// The segment stores of the connections, by name.
-///
-/// ```
-/// use semaffore_core::Stores;
-///
-/// assert!(Stores::default().0.is_empty());
-/// ```
-#[derive(Clone, Default)]
-pub struct Stores(pub BTreeMap<String, Arc<dyn Store>>);
-
-impl std::fmt::Debug for Stores {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_set().entries(self.0.keys()).finish()
-    }
-}
 
 /// Where the version of a snapshot segment comes from.
 #[derive(Debug, Clone, PartialEq, Eq)]

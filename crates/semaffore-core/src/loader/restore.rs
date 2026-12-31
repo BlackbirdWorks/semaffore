@@ -476,7 +476,7 @@ impl Loader {
             let flags = Arc::clone(&parsed.flags);
             let queries = Arc::clone(&parsed.queries);
             let digest = ContentDigest::of(&object.body);
-            let parse = self.registry.parses().keep(digest.clone(), Ok(parsed));
+            let parse = self.parses.keep(digest.clone(), Ok(parsed));
             let read = ReadFile {
                 keyed: !record.api_keys.is_empty(),
                 version: Version::new("restored"),

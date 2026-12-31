@@ -32,6 +32,7 @@ use tokio_util::task::TaskTracker;
 use inline::Inliner;
 
 pub use inline::InlineLimits;
+pub(crate) use inline::{Definition, HeldMembers, NoList};
 
 use crate::{
     changes::ToldFlag,

@@ -21,8 +21,12 @@ use tokio::{
 };
 
 use crate::{
+    ledger::UsageLedger,
     poll::Waiter,
-    usage::{AttemptId, Settlement, UsageError, UsageLedger, UsageRecord, UsageSink},
+    usage::{
+        AttemptId, ExporterCounts, ExporterState, ExporterStatus, Settlement, UsageError,
+        UsageRecord, UsageSink,
+    },
 };
 
 /// Most flags of one flag set in one chunk, one `MULTI`/`EXEC` (Go `kvusage.FlagsPerTransaction`).
@@ -153,32 +157,6 @@ impl FlushStats {
     pub fn read_only(&self) -> u64 {
         self.read_only.load(Ordering::Relaxed)
     }
-}
-
-/// What `/info` says of the exporter (semaphore `ExporterInfo`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ExporterState {
-    /// The exporter of the bootstrap file.
-    pub name: String,
-    /// The kind of its sink.
-    pub kind: &'static str,
-    /// The class of the last flush that had something to send: `none`, `readOnly`, `timeout`, `other` or `panic`.
-    pub last_error: &'static str,
-    /// When that flush ended; none while [`Self::last_error`] is `none`.
-    pub last_error_at: Option<Timestamp>,
-    /// Flushes that failed.
-    pub flush_failures: u64,
-    /// Records taken from the ledger and not written yet.
-    pub queued: u64,
-    /// Uses refused by the store for good, or sent and never confirmed.
-    pub usage_lost: i64,
-    /// Every use given up for good: those of [`Self::usage_lost`], those over the bound of the owed records and those
-    /// of retries that are over with `onExhausted: drop`.
-    pub usage_dropped: i64,
-    /// The store refuses writes.
-    pub read_only: bool,
-    /// `running` while the task of the flusher lives, else `stopped` (semaphore `StateRunning`, `StateStopped`).
-    pub state: &'static str,
 }
 
 /// The counts owed, one record for each flag of a flag set and each hour of its latest use: the sink adds the counts up
@@ -1503,5 +1481,25 @@ impl Flusher {
                 }
             }
         }
+    }
+}
+
+impl ExporterStatus for Flusher {
+    fn state(&self) -> ExporterState {
+        Self::state(self)
+    }
+
+    fn counts(&self) -> ExporterCounts {
+        let stats = self.stats();
+        ExporterCounts {
+            flushes: stats.flushes(),
+            chunks: stats.chunks(),
+            written: stats.written(),
+            read_only: stats.read_only(),
+        }
+    }
+
+    fn open_attempts(&self) -> usize {
+        Self::open_attempts(self)
     }
 }

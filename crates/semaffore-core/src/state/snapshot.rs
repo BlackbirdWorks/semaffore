@@ -16,7 +16,7 @@ use super::{Collisions, FlagEntry, FlagMap, FlagSetState, PUBLIC_NAME};
 use crate::{
     changes::ConfigIdentity, changes::ContentSum, changes::ContentTag, inprocess::AwaitedSegments,
     inprocess::Captured, inprocess::InProcessForms, inprocess::InlineLimits, inprocess::Looked,
-    pretag::PreTags, rulefail::RuleFailureLog, scheduled::Dates, usage::UsageLedger,
+    pretag::PreTags, rulefail::RuleFailureLog, scheduled::Dates, usage::RetainCounters,
 };
 
 /// What a merge makes of the snapshot that is served ([`Snapshot::follow`]).
@@ -424,7 +424,7 @@ impl Snapshot {
     }
 
     /// Give every flag set of this snapshot its usage counters; `before` is the snapshot it follows.
-    pub(super) fn attach_counters(&self, ledger: &UsageLedger, before: &Self) {
+    pub(super) fn attach_counters(&self, ledger: &dyn RetainCounters, before: &Self) {
         let routed = self.by_key.values().flatten().map(|entry| &entry.set);
         for set in self.sets.values().chain(routed).chain(&self.keyless) {
             set.attach_counters(ledger, before.sets.get(&set.name).map(AsRef::as_ref));

@@ -288,7 +288,10 @@ async fn observe_relay() {
     let status = Arc::new(Status::new());
     status.set_adapters(
         Stores(BTreeMap::new()),
-        vec![Arc::clone(&flusher), Arc::clone(&second)],
+        vec![
+            Arc::<Flusher>::clone(&flusher),
+            Arc::<Flusher>::clone(&second),
+        ],
     );
     status.set_line_drops(LineDrops::new(Arc::new(|| 7)));
     metrics.observe_relay(&registry, &status, Arc::new(EPOCH));

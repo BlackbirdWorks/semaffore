@@ -6,8 +6,9 @@ use std::hash::{BuildHasher as _, RandomState};
 use std::sync::Arc;
 use std::sync::Weak;
 
+use super::inline::HeldMembers;
 use super::{FNV_OFFSET, count, inline::InlineLimits, mix_text};
-use crate::{segments::HeldMembers, segments::Segments, state::FlagSetState};
+use crate::{segments::Segments, state::FlagSetState};
 
 /// The sets of the snapshot segments that the flags of a flag set use, as they were at one time. `M` holds a set:
 /// [`Held`] keeps it alive, [`Seen`] does not.

@@ -590,7 +590,7 @@ fn usage(meter: &Meter, status: &Arc<Status>) {
         .with_callback(move |observer| {
             for flusher in read.exporters() {
                 let state = flusher.state();
-                let sent = u64::try_from(flusher.stats().written()).unwrap_or(0);
+                let sent = u64::try_from(flusher.counts().written).unwrap_or(0);
                 observer.observe(sent, &attributes(state.name, state.kind));
             }
         })

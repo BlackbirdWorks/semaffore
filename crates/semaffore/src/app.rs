@@ -13,9 +13,9 @@ use crate::{
 };
 use semaffore_config::{Bootstrap, ConfigError, Overrides};
 use semaffore_core::{
-    Awaited, BoundedCheck, Builds, CheckTally, Elapsed, Loader, LoaderConfig, Lookup, Monotonic,
-    PassTrace, Places, Registry, ReloadedPlaces, SegmentSetup, SharedTracer, Source, StartFailed,
-    StartGate, Status, Stores, TimerWaiter, WAIT, Waiter,
+    Awaited, BoundedCheck, Builds, CheckTally, Elapsed, ExporterStatus, Flusher, Loader,
+    LoaderConfig, Lookup, Monotonic, PassTrace, Places, Registry, ReloadedPlaces, SegmentSetup,
+    SharedTracer, Source, StartFailed, StartGate, Status, Stores, TimerWaiter, WAIT, Waiter,
 };
 use semaffore_eval::Clock;
 use semaffore_http::AppState;
@@ -131,7 +131,11 @@ fn shared_state(parts: &Parts, telemetry: &Telemetry) -> (Arc<Registry>, Arc<Sta
     status.set_request_limits(parts.request_limits.clone());
     status.set_adapters(
         Stores(parts.segment_setup.stores.clone()),
-        parts.flushers.clone(),
+        parts
+            .flushers
+            .iter()
+            .map(|one| -> Arc<dyn ExporterStatus> { Arc::<Flusher>::clone(one) })
+            .collect(),
     );
     let registry = Registry::guarded(parts.admin_keys.clone(), Arc::clone(&status));
     // `startup: wait`: the probes answer 503 `waiting-for-connections` until every such store answered

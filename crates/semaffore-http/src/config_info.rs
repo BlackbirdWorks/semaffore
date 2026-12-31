@@ -776,7 +776,7 @@ fn exporters(status: &Status) -> Vec<Exporter> {
                 last_error_at: state.last_error_at,
                 flush_failures: (state.flush_failures > 0).then_some(state.flush_failures),
                 queued: state.queued,
-                usage_written: Some(flusher.stats().written()).filter(|&n| n > 0),
+                usage_written: Some(flusher.counts().written).filter(|&n| n > 0),
                 usage_lost: state.usage_lost,
                 usage_dropped: state.usage_dropped,
                 read_only: state.read_only,

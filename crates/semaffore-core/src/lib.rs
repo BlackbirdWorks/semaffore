@@ -17,6 +17,7 @@ mod flush;
 mod guard;
 mod inprocess;
 mod lanes;
+mod ledger;
 mod loader;
 mod poll;
 mod pretag;
@@ -30,6 +31,7 @@ mod secret;
 mod segments;
 mod source;
 mod state;
+mod store;
 mod supervisor;
 mod text;
 mod trace;
@@ -41,14 +43,12 @@ pub use changes::{
     Change, ChangeFeed, ChangeLane, ChangeSink, ConfigIdentity, ContentTag, Difference, ToldFlag,
     Transport, Update,
 };
-pub use evaluation::{BulkEvaluation, TagInputs, evaluate_entry_in};
+pub use evaluation::{BulkEvaluation, SegmentTally, TagInputs, evaluate_entry_in, segment_id};
 pub use events::{
     ClientEvent, ENTRY_BYTES, EventCounts, EventIntake, EventKind, EventSink, FeatureEvent, Handed,
     MAX_ENTRIES, MAX_STRING_BYTES, MAX_VALUE_BYTES, MAX_VALUE_DEPTH, TrackingEvent,
 };
-pub use flush::{
-    ExporterState, FLAGS_PER_CHUNK, FlushSettings, FlushStats, Flusher, OnExhausted, RetrySettings,
-};
+pub use flush::{FLAGS_PER_CHUNK, FlushSettings, FlushStats, Flusher, OnExhausted, RetrySettings};
 pub use guard::{discard_panic, guarded, guarded_call, pause};
 pub use inprocess::{
     Builds, ChangeBody, Configuration, EncodeError, FlagChange, InProcess, InlineLimits,
@@ -58,10 +58,8 @@ pub use lanes::{
     Coverage, Gather, Ghost, LaneEntry, LaneKey, LaneOut, Listed, Listing, Missed, RestoredLane,
     Unkept,
 };
-pub use loader::{
-    DefaultSet, FileCopy, Loader, LoaderConfig, LoaderStats, MAX_PROBLEMS, PassReport,
-    ReloadedPlaces, SetSource, UnknownFields,
-};
+pub use ledger::UsageLedger;
+pub use loader::{FileCopy, Loader, LoaderConfig, MAX_PROBLEMS, PassReport, UnknownFields};
 pub use loader::{Finding, Severity};
 pub use poll::{
     Awaited, CHECK_BOUND, CHECK_RETRY_EVERY, Check, CheckOutcome, CheckTally, Checked, Class,
@@ -80,31 +78,35 @@ pub use rulefail::{FlagFailures, MAX_FLAG_SERIES, RuleFailureLog, RuleStats};
 pub use scheduled::{SCHEDULE_TICK, ScheduleTicks, stamp_of};
 pub use secret::{Lookup, Unresolved, decode_base64, resolve_secret_with};
 pub use segments::{
-    Bindings, Breaker, BreakerState, BreakerTuning, CallBound, CallOutcome, Command, ConnState,
-    ConnStates, ConnectionCounts, DEFAULT_CALL_TIMEOUT, DEFAULT_VERSION_INTERVAL, DialState, Due,
-    FileId, HeldSets, InitError, LookupEntries, LookupOutcome, LookupSpec, LookupTimer, Lru,
-    Members, MetaFault, MetaRead, MetaStatus, Normalize, PROBE_ID, PassLines, Plan, Prefetched,
-    ProbePlan, ProbeSegment, Reply, SdkMeta, SegmentConflict, SegmentSetup, SegmentStates,
-    SegmentTally, Segments, SettingMismatch, SnapshotProbe, SnapshotSpec, SnapshotState,
-    SnapshotVersion, SpanNames, Store, StoreCalls, StoreCheck, StoreError, Stores, SystemTicker,
-    Ticker, TooLong, VersionSource, WatchRead, WriterHints, client_span, connection_counts,
-    default_key, meta_key, normalize_id, segment_id, sent_span,
+    Bindings, Breaker, BreakerState, BreakerTuning, CallBound, CallOutcome, ConnState, ConnStates,
+    ConnectionCounts, DEFAULT_CALL_TIMEOUT, DEFAULT_VERSION_INTERVAL, Due, FileId, HeldSets,
+    LookupEntries, LookupOutcome, LookupSpec, LookupTimer, Lru, MetaStatus, Normalize, PassLines,
+    Plan, Prefetched, SegmentConflict, SegmentSetup, SegmentStates, Segments, SettingMismatch,
+    SnapshotSpec, SnapshotState, SnapshotVersion, StoreCalls, StoreCheck, SystemTicker, Ticker,
+    TooLong, VersionSource, connection_counts, default_key, meta_key, normalize_id,
 };
 pub use source::{
     Asked, BoxFuture, FolderPage, MAX_OBJECT_BYTES, MAX_SET_FILE_BYTES, Object, ObjectInfo, Source,
     SourceError, Version,
 };
 pub use state::{
-    CacheState, Collisions, FlagEntry, FlagMap, FlagSetState, IgnoredReloads, KeyId, LineDrops,
-    PUBLIC_NAME, Publications, Readiness, Registry, RejectedReloads, START_CUT, SegmentsHandle,
-    Snapshot, StartCause, StartPlaces, Status,
+    CacheState, Collisions, DefaultSet, FlagEntry, FlagMap, FlagSetState, IgnoredReloads, KeyId,
+    LaneCount, LineDrops, LoaderStats, PUBLIC_NAME, Publications, Readiness, Registry,
+    RejectedReloads, ReloadedPlaces, START_CUT, SegmentsHandle, SetSource, Snapshot, StartCause,
+    StartPlaces, Status,
 };
-pub use supervisor::{JOIN_BOUND, LaneCount, Schedule, run_lanes};
+pub use store::{
+    Command, DialState, InitError, Members, MetaFault, MetaRead, PROBE_ID, ProbePlan, ProbeSegment,
+    Reply, SdkMeta, SnapshotProbe, SpanNames, Store, StoreError, Stores, WatchRead, WriterHints,
+    client_span, sent_span,
+};
+pub use supervisor::{JOIN_BOUND, Schedule, run_lanes};
 pub use text::{document, hex};
 pub use trace::{
     Attr, BackgroundSpan, Child, Component, HeaderLookup, Parent, PassTrace, ServerStart,
     SharedTracer, Span, SpanEnd, SpanKind, SpanLink, Trace, Tracer, ids_span,
 };
 pub use usage::{
-    AttemptId, SetCounters, Settlement, UsageError, UsageLedger, UsageRecord, UsageSink,
+    AttemptId, ExporterCounts, ExporterState, ExporterStatus, RetainCounters, SetCounters,
+    Settlement, UsageError, UsageRecord, UsageSink, UsageSlot,
 };

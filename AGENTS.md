@@ -48,7 +48,7 @@ the crate graph (a core crate does not depend on an adapter, so a wrong import d
 Add an adapter in five steps (a name such as `foo` stands for the new one):
 1. New crate `crates/semaffore-foo`, listed in `members` of the root `Cargo.toml`, depending on `semaffore-core` (and
    `semaffore-config` for its settings), nothing else from the workspace; the client library stays inside it.
-2. Implement the port: `Source` (`semaffore-core/src/source.rs`, flags), `Store` (`core/src/segments/store.rs`,
+2. Implement the port: `Source` (`semaffore-core/src/source.rs`, flags), `Store` (`core/src/store.rs`,
    segment membership) or `UsageSink` (`core/src/usage.rs`, usage exporters).
    `crates/semaffore-core/tests/segments/new_adapter.rs` is a source and a store written from the public API alone.
 3. Make its errors one `thiserror` enum and map them into the port's error at the edge; logs and errors never carry

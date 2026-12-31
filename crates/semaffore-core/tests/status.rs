@@ -8,10 +8,11 @@ use std::time::Duration;
 use rstest::rstest;
 use semaffore_config::ApiKey;
 use semaffore_core::{
-    BoxFuture, CacheState, FlushSettings, Flusher, Gather, LaneKey, Limit, LineDrops, LoadReport,
-    Loader, LoaderConfig, Monotonic, Object, ObjectInfo, PollSettings, Readiness, Registry,
-    RequestLimit, Schedule, SetRecord, SetReport, SetSource, SnapshotCache, Source, SourceError,
-    Spread, StartCause, Status, Store, Stores, TimerWaiter, UsageLedger, Version,
+    BoxFuture, CacheState, ExporterStatus, FlushSettings, Flusher, Gather, LaneKey, Limit,
+    LineDrops, LoadReport, Loader, LoaderConfig, Monotonic, Object, ObjectInfo, PollSettings,
+    Readiness, Registry, RequestLimit, Schedule, SetRecord, SetReport, SetSource, SnapshotCache,
+    Source, SourceError, Spread, StartCause, Status, Store, Stores, TimerWaiter, UsageLedger,
+    Version,
 };
 use semaffore_testhelpers::{
     MemoryStore, MemoryUsageSink, flag_set, snapshot_of, wait_until, within_test_timeout,
@@ -588,7 +589,13 @@ fn exporters(#[case] given: &[usize], #[case] want: usize) {
     let status = Status::new();
     for &count in given {
         let flushers = std::iter::repeat_with(|| flusher("usage"));
-        status.set_adapters(Stores::default(), flushers.take(count).collect());
+        status.set_adapters(
+            Stores::default(),
+            flushers
+                .take(count)
+                .map(|one| -> Arc<dyn ExporterStatus> { one })
+                .collect(),
+        );
     }
     assert_eq!(status.exporters().len(), want);
 }

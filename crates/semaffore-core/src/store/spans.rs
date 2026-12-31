@@ -4,13 +4,13 @@ use super::Command;
 use crate::{trace::Attr, trace::Child, trace::SpanKind, trace::Trace};
 
 /// The Valkey client library caps a span name at this many commands.
-pub(super) const OPERATION_NAME_LIMIT: usize = 5;
+const OPERATION_NAME_LIMIT: usize = 5;
 
-pub(super) fn count(n: impl TryInto<i64>) -> i64 {
+pub(crate) fn count(n: impl TryInto<i64>) -> i64 {
     n.try_into().unwrap_or(i64::MAX)
 }
 
-pub(super) fn count_u64(n: usize) -> u64 {
+pub(crate) fn count_u64(n: usize) -> u64 {
     u64::try_from(n).unwrap_or(u64::MAX)
 }
 

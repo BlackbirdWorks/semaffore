@@ -16,9 +16,8 @@ use semaffore_eval::Clock;
 use tokio::sync::Notify;
 
 use crate::{
-    cache::set_id, inprocess::InProcess, loader::DefaultSet, loader::FileCopy,
-    loader::MAX_PROBLEMS, loader::SetSource, loader::ToldUnknown, loader::UnknownFields,
-    refresh::PlaceMap,
+    DefaultSet, SetSource, cache::set_id, inprocess::InProcess, loader::FileCopy,
+    loader::MAX_PROBLEMS, loader::ToldUnknown, loader::UnknownFields, refresh::PlaceMap,
 };
 mod applied;
 mod claims;
