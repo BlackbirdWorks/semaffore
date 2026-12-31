@@ -46,6 +46,7 @@ pub fn log_filter(level: tracing::Level) -> tracing_subscriber::filter::Targets 
         "semaffore_eval",
         "semaffore_file",
         "semaffore_http",
+        "semaffore_loader",
         "semaffore_otel",
         "semaffore_rules",
         "semaffore_s3",

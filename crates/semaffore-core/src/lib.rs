@@ -2,11 +2,12 @@
 //! no HTTP server, no AWS: the adapter crates depend on this one, never the other way round.
 //!
 //! Ports: [`Source`] (flag files), [`Store`] (segment membership), [`Ticker`] and [`Waiter`] (clocks). Logic: the
-//! loader (flag sets from sources, atomic swap), the poll loop, the segments (resolver, LRU, snapshots), the published
-//! snapshot with its readiness, the request limit. Every module is private: the list below is the whole surface.
+//! segments (resolver, LRU, snapshots), the published snapshot with its readiness, the connection start checks, the
+//! request limit. The loader and the poll loop are in `semaffore-loader`. Every module is private: the list below is
+//! the whole surface.
 //!
-//! Go to Rust map: `internal/relay/flagsource` and `flagruntime` -> `source`, `loader`, `poll`, `state`;
-//! `modules/core/segment` and `resolver` -> `segments`.
+//! Go to Rust map: `internal/relay/flagsource` and `flagruntime` -> `source`, `state` and the crate
+//! `semaffore-loader`; `modules/core/segment` and `resolver` -> `segments`.
 
 mod cache;
 mod calls;

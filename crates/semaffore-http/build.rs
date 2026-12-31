@@ -7,11 +7,12 @@ use std::path::{Path, PathBuf};
 use sha2::{Digest, Sha256};
 
 /// Relative to the directory of this crate, so no path of the build machine reaches the hash or the binary.
-const SOURCES: [&str; 7] = [
+const SOURCES: [&str; 8] = [
     "../semaffore-config/src",
     "../semaffore-eval/src",
     "../semaffore-rules/src",
     "../semaffore-core/src",
+    "../semaffore-loader/src",
     "src/ofrep.rs",
     "src/sse.rs",
     "src/tag.rs",
