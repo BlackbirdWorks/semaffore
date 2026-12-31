@@ -41,18 +41,31 @@ fn attribute(
     assert_eq!(context(request, enrichment).attribute(name), want.as_ref());
 }
 
+/// The key, the anonymous flag and the value of `plan` that a rule reads.
 #[rstest]
-#[case::a_named_user("u1", false)]
-#[case::an_anonymous_user("u2", true)]
-#[case::no_key("", false)]
-fn eval_context(#[case] key: &str, #[case] anonymous: bool) {
+#[case::a_named_user("u1", false, Some("free"), None, Some("free"))]
+#[case::an_anonymous_user("u2", true, None, None, None)]
+#[case::no_key("", false, Some("free"), None, Some("free"))]
+#[case::the_enrichment_goes_with_it("u1", false, Some("free"), Some("paid"), Some("paid"))]
+#[case::of_the_enrichment_alone("u1", false, None, Some("paid"), Some("paid"))]
+fn eval_context(
+    #[case] key: &str,
+    #[case] anonymous: bool,
+    #[case] request: Option<&str>,
+    #[case] enrichment: Option<&str>,
+    #[case] plan: Option<&str>,
+) {
     let context = Context {
         key: key.to_owned(),
         anonymous,
-        ..Context::default()
+        ..context(request, enrichment)
     };
     let got = context.eval_context();
-    assert_eq!(got.anonymous, anonymous);
+    let want = plan.map(Value::from);
+    assert_eq!(
+        (got.key, got.anonymous, got.attribute("plan")),
+        (key, anonymous, want.as_ref())
+    );
 }
 
 #[rstest]
@@ -124,4 +137,25 @@ fn counting(#[case] role: &str) {
     let steps = Cell::new(0);
     served(role, Some(&steps));
     assert!(steps.get() > 0);
+}
+
+fn layered(request: &str, enrichment: &str) -> Context {
+    Context {
+        key: "u1".to_owned(),
+        attributes: serde_json::from_str(request).unwrap_or_default(),
+        enrichment: Arc::new(serde_json::from_str(enrichment).unwrap_or_default()),
+        ..Context::default()
+    }
+}
+
+/// What two requests are compared by is the one map that holds both layers, so it differs when the enrichment does.
+#[rstest]
+#[case::no_enrichment(r#"{"b":1,"d":4}"#, "{}", r#"{"b":1,"d":4}"#)]
+#[case::a_new_and_a_shared_name(r#"{"b":1,"d":4}"#, r#"{"a":0,"d":9}"#, r#"{"a":0,"b":1,"d":9}"#)]
+#[case::a_shared_name(r#"{"b":1,"d":4}"#, r#"{"d":8}"#, r#"{"b":1,"d":8}"#)]
+#[case::no_request_attributes("{}", r#"{"d":8}"#, r#"{"d":8}"#)]
+fn merged_attributes(#[case] request: &str, #[case] enrichment: &str, #[case] want: &str) {
+    let ctx = layered(request, enrichment);
+    let got = serde_json::to_string(&ctx.merged_attributes()).unwrap();
+    assert_eq!(got, want);
 }
