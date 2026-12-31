@@ -2,7 +2,6 @@
 //! `tools/golden/body`): member names that differ in case, repeated members, invalid UTF-8, lone surrogates.
 
 use rstest::rstest;
-use semaffore_http::BodyError;
 use serde_json::Value;
 
 #[rstest]
@@ -52,20 +51,42 @@ fn decode_context_nesting(#[case] depth: usize, #[case] read: bool) {
     );
 }
 
+fn deep() -> Vec<u8> {
+    format!("{{\"flags\":{}{}}}", "[".repeat(1500), "]".repeat(1500)).into_bytes()
+}
+
+/// The rows of `flag_configuration_request` in `internal/jsoncompat/testdata/fixtures/input.txt`, and a few more.
 #[rstest]
-#[case::no_body_list("null", Ok(&[][..]))]
-#[case::no_member("{}", Ok(&[][..]))]
-#[case::a_null_list(r#"{"flags":null}"#, Ok(&[][..]))]
-#[case::an_empty_list(r#"{"flags":[]}"#, Ok(&[][..]))]
-#[case::names_in_the_order_sent(r#"{"flags":["b","a"]}"#, Ok(&["b", "a"][..]))]
-#[case::a_repeated_list_replaces(r#"{"flags":["a"],"flags":["b"]}"#, Ok(&["b"][..]))]
-#[case::a_list_that_is_a_number(r#"{"flags":3}"#, Err(BodyError))]
-#[case::a_name_that_is_a_number(r#"{"flags":[3]}"#, Err(BodyError))]
-#[case::a_body_that_is_a_list(r#"["a"]"#, Err(BodyError))]
-#[case::not_json("flags", Err(BodyError))]
-#[case::an_empty_body("", Err(BodyError))]
-fn decode_flag_list(#[case] body: &str, #[case] want: Result<&[&str], BodyError>) {
-    let got = semaffore_http::decode_flag_list(body.as_bytes());
-    let want = want.map(|names| names.iter().map(ToString::to_string).collect::<Vec<_>>());
-    assert_eq!(got, want);
+#[case::valid(br#"{"flags":["a","b"]}"#, Some(&["a", "b"][..]))]
+#[case::first_upper(br#"{"Flags":["a","b"]}"#, Some(&["a", "b"][..]))]
+#[case::all_upper(br#"{"FLAGS":["a","b"]}"#, Some(&["a", "b"][..]))]
+#[case::snake_case(br#"{"fl_ags":["a","b"]}"#, Some(&["a", "b"][..]))]
+#[case::duplicate_member(br#"{"flags":["a","b"],"flags":["c"]}"#, Some(&["c"][..]))]
+#[case::duplicate_wrong_case(br#"{"flags":["a","b"],"FLAGS":["c"]}"#, Some(&["c"][..]))]
+#[case::unknown_member(br#"{"flags":["a"],"x":{"y":[1]}}"#, Some(&["a"][..]))]
+#[case::null_document(b"null", Some(&[][..]))]
+#[case::empty_object(b"{}", Some(&[][..]))]
+#[case::null_list(br#"{"flags":null}"#, Some(&[][..]))]
+#[case::empty_list(br#"{"flags":[]}"#, Some(&[][..]))]
+#[case::lone_surrogate_elsewhere(br#"{"flags":["a"],"s":"\ud800A"}"#, Some(&["a"][..]))]
+#[case::invalid_utf8(b"{\"flags\":[\"a\xff\"]}", Some(&["a\u{fffd}"][..]))]
+#[case::array_document(b"[]", None)]
+#[case::number_document(b"1", None)]
+#[case::empty_input(b"", None)]
+#[case::trailing_value(b"{} {}", None)]
+#[case::trailing_garbage(b"{}x", None)]
+#[case::trailing_comma(br#"{"flags":["a"],}"#, None)]
+#[case::text_for_a_list(br#"{"flags":"a"}"#, None)]
+#[case::number_for_a_list(br#"{"flags":3}"#, None)]
+#[case::object_for_a_list(br#"{"flags":{}}"#, None)]
+#[case::number_in_the_list(br#"{"flags":[1]}"#, None)]
+#[case::byte_order_mark(b"\xef\xbb\xbf{}", None)]
+#[case::deep_nesting(&deep(), None)]
+fn decode_flag_list(
+    #[case] body: &[u8],
+    // the list the body holds; none for one that is refused
+    #[case] want: Option<&[&str]>,
+) {
+    let want = want.map(|list| list.iter().map(ToString::to_string).collect::<Vec<_>>());
+    assert_eq!(semaffore_http::decode_flag_list(body).ok(), want);
 }

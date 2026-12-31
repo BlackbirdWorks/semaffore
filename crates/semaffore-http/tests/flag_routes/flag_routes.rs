@@ -26,7 +26,6 @@ use semaffore_core::{
     SegmentsHandle, ShownEnrichment, Snapshot, Store, SystemTicker,
 };
 use semaffore_eval::Queries;
-use semaffore_http::decode_flag_list;
 use semaffore_http::{AppState, FLAG_CHANGE, FLAG_CONFIGURATION, MainService, Settings, router};
 use semaffore_testhelpers::{MemoryStore, segments_file};
 use serde_json::{Map, Value, json};
@@ -294,7 +293,7 @@ async fn the_routes_are_there_for_their_methods_only(
 
 #[rstest]
 #[tokio::test]
-async fn head_of_flag_change_answers_as_get_without_a_body() {
+async fn get_v1_flag_change_head() {
     let on = plain(true);
     let head = on.ask(Method::HEAD, FLAG_CHANGE, None).await;
     let get = on.ask(Method::GET, FLAG_CHANGE, None).await;
@@ -303,6 +302,22 @@ async fn head_of_flag_change_answers_as_get_without_a_body() {
     let tag = get.header(header::ETAG);
     let known = on.ask(Method::HEAD, FLAG_CHANGE, Some(tag)).await;
     assert_eq!(known.status, StatusCode::NOT_MODIFIED);
+}
+
+#[rstest]
+#[case::no_tag(None, StatusCode::OK, CHANGE)]
+#[case::the_served_tag(Some(CHANGE_TAG), StatusCode::NOT_MODIFIED, "")]
+#[case::another_tag(Some("\"other\""), StatusCode::OK, CHANGE)]
+#[tokio::test]
+async fn get_v1_flag_change(
+    #[case] tag: Option<&str>,
+    #[case] status: StatusCode,
+    #[case] body: &str,
+) {
+    let relay = Relay::new(set_of(FLAGS, None, true), Some(ShownEnrichment::default()));
+    let got = relay.ask(Method::GET, FLAG_CHANGE, tag).await;
+    assert_eq!((got.status, got.body.as_str()), (status, body));
+    assert_eq!(got.header(header::ETAG), CHANGE_TAG);
 }
 
 const UNAUTHORIZED: &str = "{\"message\":\"Unauthorized\"}\n";
@@ -436,46 +451,6 @@ fn a_configuration_build_holds_no_count_of_the_relay_snapshot() {
     });
 }
 
-fn deep() -> Vec<u8> {
-    format!("{{\"flags\":{}{}}}", "[".repeat(1500), "]".repeat(1500)).into_bytes()
-}
-
-/// The rows of `flag_configuration_request` in `internal/jsoncompat/testdata/fixtures/input.txt`, and a few more.
-#[rstest]
-#[case::valid(br#"{"flags":["a","b"]}"#, Some(&["a", "b"][..]))]
-#[case::first_upper(br#"{"Flags":["a","b"]}"#, Some(&["a", "b"][..]))]
-#[case::all_upper(br#"{"FLAGS":["a","b"]}"#, Some(&["a", "b"][..]))]
-#[case::snake_case(br#"{"fl_ags":["a","b"]}"#, Some(&["a", "b"][..]))]
-#[case::duplicate_member(br#"{"flags":["a","b"],"flags":["c"]}"#, Some(&["c"][..]))]
-#[case::duplicate_wrong_case(br#"{"flags":["a","b"],"FLAGS":["c"]}"#, Some(&["c"][..]))]
-#[case::unknown_member(br#"{"flags":["a"],"x":{"y":[1]}}"#, Some(&["a"][..]))]
-#[case::null_document(b"null", Some(&[][..]))]
-#[case::empty_object(b"{}", Some(&[][..]))]
-#[case::null_list(br#"{"flags":null}"#, Some(&[][..]))]
-#[case::empty_list(br#"{"flags":[]}"#, Some(&[][..]))]
-#[case::lone_surrogate_elsewhere(br#"{"flags":["a"],"s":"\ud800A"}"#, Some(&["a"][..]))]
-#[case::invalid_utf8(b"{\"flags\":[\"a\xff\"]}", Some(&["a\u{fffd}"][..]))]
-#[case::array_document(b"[]", None)]
-#[case::number_document(b"1", None)]
-#[case::empty_input(b"", None)]
-#[case::trailing_value(b"{} {}", None)]
-#[case::trailing_garbage(b"{}x", None)]
-#[case::trailing_comma(br#"{"flags":["a"],}"#, None)]
-#[case::text_for_a_list(br#"{"flags":"a"}"#, None)]
-#[case::number_for_a_list(br#"{"flags":3}"#, None)]
-#[case::object_for_a_list(br#"{"flags":{}}"#, None)]
-#[case::number_in_the_list(br#"{"flags":[1]}"#, None)]
-#[case::byte_order_mark(b"\xef\xbb\xbf{}", None)]
-#[case::deep_nesting(&deep(), None)]
-fn the_list_is_read_as_semaphore_reads_it(
-    #[case] body: &[u8],
-    // the list the body holds; none for one that is refused
-    #[case] want: Option<&[&str]>,
-) {
-    let want = want.map(|list| list.iter().map(ToString::to_string).collect::<Vec<_>>());
-    assert_eq!(decode_flag_list(body).ok(), want);
-}
-
 const BAD: &str = "{\"errorCode\":\"INVALID_REQUEST\",\"errorDetails\":\"impossible to read request body: code=400, message=Bad Request\"}\n";
 const TYPE: &str = "{\"errorCode\":\"INVALID_REQUEST\",\"errorDetails\":\"impossible to read request body: code=415, message=Unsupported Media Type\"}\n";
 const LARGE: &str = "{\"message\":\"Request Entity Too Large\"}\n";
@@ -499,7 +474,7 @@ fn padded(size: usize) -> String {
 #[case::over_the_limit(JSON, padded(BODY_LIMIT + 1), StatusCode::PAYLOAD_TOO_LARGE, Some(LARGE))]
 #[case::unknown_names_only(JSON, r#"{"flags":["nope"]}"#.to_owned(), StatusCode::OK, Some("{\"flags\":{}}\n"))]
 #[tokio::test]
-async fn a_body_that_is_no_list_is_told_as_semaphore_tells_it(
+async fn post_v1_flag_configuration(
     #[case] content_type: Option<&str>,
     #[case] body: String,
     #[case] status: StatusCode,
