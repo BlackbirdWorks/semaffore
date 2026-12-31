@@ -225,9 +225,36 @@ fn stopping_flusher(
 
 mod stop_tasks {
     use super::{
-        Arc, Duration, Held, MemoryUsageSink, Stuck, UsageSink, rstest, stop_tasks,
+        Arc, BOUND, Duration, Held, MemoryUsageSink, Stuck, UsageSink, rstest, stop_tasks,
         stopping_flusher, stuck,
     };
+    use semaffore_testhelpers::Bomb;
+
+    /// Throws a [`Bomb`] when it is dropped.
+    struct ThrowsWhenDropped;
+
+    impl Drop for ThrowsWhenDropped {
+        fn drop(&mut self) {
+            std::panic::resume_unwind(Box::new(Bomb));
+        }
+    }
+
+    /// The payload of a task that panicked is dropped where its panicking `Drop` is caught: the task that ended by
+    /// itself and the one that threw as it was aborted.
+    #[rstest]
+    #[case::it_threw_by_itself(false, true)]
+    #[case::it_throws_as_it_is_aborted(true, false)]
+    #[tokio::test(start_paused = true)]
+    async fn a_task_that_throws_a_bomb(#[case] stuck: bool, #[case] want: bool) {
+        let task = tokio::spawn(async move {
+            let _thrown = ThrowsWhenDropped;
+            if stuck {
+                std::future::pending::<()>().await;
+            }
+        });
+        let all = stop_tasks(Vec::new(), vec![task], Held::default(), BOUND).await;
+        assert_eq!(all, want);
+    }
 
     /// The final usage flush has the window of the exporter, not what the timeout left (Go `drainEvents`): the store is
     /// slow, the timeout is shorter than the window, and every count is written; a flusher that never ends is cut at its

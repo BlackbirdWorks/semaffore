@@ -12,7 +12,7 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 export GOWORK=off
 
-recorded="$root/crates/semaffore-rules/tests/jsonlogic_fuzz_rows.jsonl"
+recorded="$root/crates/semaffore-rules/tests/fixtures/jsonlogic_fuzz_rows.jsonl"
 corpus="$root/fuzz/corpus/jsonlogic_differential"
 kept="$root/fuzz/kept/jsonlogic_differential"
 record=0

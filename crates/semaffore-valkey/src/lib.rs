@@ -159,7 +159,7 @@ impl Owned {
         }
         drop(slot);
         ended.map(|ended| {
-            if ended.is_err_and(|error| error.is_panic()) {
+            if discard(ended) {
                 tracing::warn!("a task of the valkey store panicked");
             }
         })
@@ -173,9 +173,18 @@ impl Owned {
             .take();
         if let Some(task) = task {
             task.abort();
-            let _ = task.await;
+            discard(task.await);
         }
     }
+}
+
+/// Drops the payload of a task that panicked where its panicking `Drop` is caught: whether the task panicked.
+fn discard(ended: Result<(), tokio::task::JoinError>) -> bool {
+    let Some(payload) = ended.err().and_then(|error| error.try_into_panic().ok()) else {
+        return false;
+    };
+    semaffore_core::discard_panic(payload);
+    true
 }
 
 impl Drop for Owned {

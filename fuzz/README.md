@@ -78,7 +78,7 @@ byte `0xFF` is padded to a byte limit of a rule, or one past it.
 ### Comparing with the Go library
 
 The library does not run inside the fuzz process. Its answers for every seed of `jsonlogic_differential` are in
-`crates/semaffore-rules/tests/jsonlogic_fuzz_rows.jsonl`, which a test of `semaffore-rules` replays. New cases are
+`crates/semaffore-rules/tests/fixtures/jsonlogic_fuzz_rows.jsonl`, which a test of `semaffore-rules` replays. New cases are
 compared by a script that needs `cargo` and Go:
 
 ```shell

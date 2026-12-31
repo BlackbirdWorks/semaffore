@@ -25,7 +25,7 @@ use tokio::time::Instant;
 
 use crate::{
     Address, Client, GlideError, GlideNode, Link, LoadGate, Owned, ReadFrom, Shards, Table,
-    ValkeyStore, ValkeyValue, dial, pipe, reply::slot_ranges, reply_code,
+    ValkeyStore, ValkeyValue, dial, discard, pipe, reply::slot_ranges, reply_code,
 };
 
 /// The least time between two reads of the slots.
@@ -100,7 +100,7 @@ impl<N: Node> Shard<N> {
         };
         if let Some(task) = task {
             task.abort();
-            drop(task.await);
+            discard(task.await);
         }
     }
 

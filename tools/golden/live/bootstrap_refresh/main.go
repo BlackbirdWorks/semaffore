@@ -223,7 +223,7 @@ func run(ctx context.Context, semaphore, semaffore string) (err error) {
 	return paths{
 		semaphore: semaphore,
 		recorder:  filepath.Join(root, "tools/golden/bootstrap"),
-		golden:    filepath.Join(root, "crates/semaffore-config/tests/golden"),
+		golden:    filepath.Join(root, "crates/semaffore-config/tests/fixtures/golden"),
 		work:      work,
 	}.record(ctx)
 }

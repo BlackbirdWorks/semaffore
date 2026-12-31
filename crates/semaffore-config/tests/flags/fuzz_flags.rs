@@ -54,7 +54,7 @@ fn seeds() -> Vec<String> {
             }
         }
     }
-    let go = include_str!("../fuzz_seeds/FuzzParseConfig-159b86cba7016a58");
+    let go = include_str!("../fixtures/fuzz_seeds/FuzzParseConfig-159b86cba7016a58");
     out.extend(
         gofuzz::bytes(go)
             .into_iter()

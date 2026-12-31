@@ -14,4 +14,4 @@ commands:
       - {"run": ["go", "run", "."], "dir": "tools/golden/jsonlogic", "stdin": "{out}/inputs.jsonl", "stdout": "{out}/jsonlogic_fuzz_rows.jsonl"}
       - {"run": ["cargo", "test", "--locked", "-p", "semaffore-rules", "--test", "jsonlogic_differential", "fuzz_inputs_answer_as_the_library"], "env": ["SEMAFFORE_FUZZ_CORPUS={root}/fuzz/corpus/jsonlogic_differential", "SEMAFFORE_FUZZ_ROWS={out}/jsonlogic_fuzz_rows.jsonl"]}
     outputs:
-      - {"path": "crates/semaffore-rules/tests/jsonlogic_fuzz_rows.jsonl"}
+      - {"path": "crates/semaffore-rules/tests/fixtures/jsonlogic_fuzz_rows.jsonl"}

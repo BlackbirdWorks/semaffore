@@ -1,56 +1,17 @@
 //! `Segments::prefetch_traced`, `prefetch_terms_traced`, `Prefetched::tally` and `SegmentTally::add`.
 
 use std::collections::BTreeMap;
-use std::future::pending;
 use std::sync::Arc;
 
 use rstest::rstest;
+use semaffore_config::Layout;
 use semaffore_core::{
-    BoxFuture, Class, Command, Members, MetaRead, Reply, SegmentSetup, SegmentTally, Segments,
-    Store, StoreError, Trace,
+    Class, SegmentSetup, SegmentTally, Segments, Store, StoreError, Trace, default_key,
 };
 use semaffore_rules::SegmentState::{self, Member, NotMember};
 use semaffore_rules::{EvalContext, Query, SegmentLookup, SegmentTerm};
-use semaffore_testhelpers::{ManualTicker, MemoryStore};
+use semaffore_testhelpers::{ManualTicker, MemoryStore, ScriptedStore};
 use serde_json::Map;
-
-/// A store that answers each command with the next of its failures.
-struct Failing([StoreError; 2]);
-
-impl Store for Failing {
-    fn round_trip<'a>(
-        &'a self,
-        commands: &'a [Command],
-    ) -> BoxFuture<'a, Result<Vec<Result<Reply, StoreError>>, StoreError>> {
-        let replies = self
-            .0
-            .iter()
-            .take(commands.len())
-            .cloned()
-            .map(Err)
-            .collect();
-        Box::pin(async { Ok(replies) })
-    }
-
-    fn members<'a>(&'a self, _key: &'a str) -> BoxFuture<'a, Result<Option<Members>, StoreError>> {
-        Box::pin(pending())
-    }
-
-    fn size<'a>(&'a self, _key: &'a str) -> BoxFuture<'a, Result<Option<usize>, StoreError>> {
-        Box::pin(pending())
-    }
-
-    fn metadata<'a>(
-        &'a self,
-        _keys: &'a [String],
-    ) -> BoxFuture<'a, Result<Vec<MetaRead>, StoreError>> {
-        Box::pin(pending())
-    }
-
-    fn version<'a>(&'a self, _key: &'a str) -> BoxFuture<'a, Result<Option<String>, StoreError>> {
-        Box::pin(pending())
-    }
-}
 
 /// Go (`LookupError.Class` is the most severe class): a timeout of any command is the timeout of the call, whatever
 /// failed before it.
@@ -59,7 +20,11 @@ impl Store for Failing {
 #[case::timeout_last([StoreError::Unavailable, StoreError::Timeout])]
 #[tokio::test]
 async fn prefetch_traced_timeout_class(#[case] failures: [StoreError; 2]) {
-    let store: Arc<dyn Store> = Arc::new(Failing(failures));
+    let scripted = ScriptedStore::new();
+    for (segment, failure) in ["s", "t"].into_iter().zip(failures) {
+        scripted.fail_key(&default_key("", segment, Layout::Set), failure);
+    }
+    let store: Arc<dyn Store> = Arc::new(scripted);
     let setup = SegmentSetup {
         stores: BTreeMap::from([("a".to_owned(), store)]),
         ..semaffore_testhelpers::segment_setup()

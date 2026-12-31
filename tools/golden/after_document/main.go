@@ -1,5 +1,5 @@
 // What the readers of semaphore say of files with something behind the first document: the rows of
-// crates/semaffore-config/tests/golden/after_document_rows.jsonl, answered again.
+// crates/semaffore-config/tests/fixtures/golden/after_document_rows.jsonl, answered again.
 //
 // usage (inside the semaphore tree): go run ./zz_golden/after_document <recorded rows>
 package main

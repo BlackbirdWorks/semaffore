@@ -32,7 +32,7 @@ fn cases() -> Vec<(Value, Value)> {
 }
 
 #[rstest]
-#[case::jsonlogic_generated_rows(include_str!("../jsonlogic_generated_rows.jsonl"))]
+#[case::jsonlogic_generated_rows(include_str!("../fixtures/jsonlogic_generated_rows.jsonl"))]
 #[cfg_attr(miri, ignore = "writes a file, which Miri isolation refuses")]
 fn generated_expressions_answer_as_the_library(#[case] text: &str) {
     let inputs: Vec<String> = cases()

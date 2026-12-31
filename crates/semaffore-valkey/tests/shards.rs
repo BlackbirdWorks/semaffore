@@ -8,8 +8,8 @@ use std::time::Duration;
 use futures::future::BoxFuture;
 use glide::ValkeyValue;
 use rstest::rstest;
-use semaffore_core::Class;
-use semaffore_testhelpers::ManualWaiter;
+use semaffore_core::{Class, Waiter};
+use semaffore_testhelpers::{Bomb, ManualWaiter, wait_until};
 use semaffore_valkey::{GlideError, Node, Sent, Shard};
 
 /// The bound the caller puts on one request.
@@ -324,4 +324,32 @@ async fn close(#[case] closed: bool, #[case] dials: u64) {
     }
     asked(&shard).await;
     assert_eq!(node.0.dials.load(Ordering::SeqCst), dials);
+}
+
+/// A retry waiter that counts what it is asked and throws a [`Bomb`].
+#[derive(Default)]
+struct Throws(AtomicU64);
+
+impl Waiter for Throws {
+    fn wait(&self, _: Duration) -> semaffore_core::BoxFuture<'_, ()> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { std::panic::resume_unwind(Box::new(Bomb)) })
+    }
+}
+
+/// The payload of a dial task that panicked is dropped where its panicking `Drop` is caught.
+#[rstest]
+#[tokio::test(start_paused = true)]
+async fn close_returns_when_the_dial_task_threw_a_bomb() {
+    let node = Double::new(Behaviour::Refuses);
+    let waiter = Arc::new(Throws::default());
+    let shard = Shard::new(node.clone(), Arc::<Throws>::clone(&waiter));
+    // a request that ends before the wait for a dial starts the dial as it is dropped
+    assert_eq!(send_within(&shard, ms(50)).await.0, Got::Held);
+    // the task runs on this thread: once it has asked the waiter it has ended
+    let threw = wait_until(ms(1), async || waiter.0.load(Ordering::SeqCst) == 1);
+    assert!(threw.await);
+    shard.close().await;
+    asked(&shard).await;
+    assert_eq!(node.0.dials.load(Ordering::SeqCst), 1);
 }

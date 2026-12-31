@@ -5,7 +5,9 @@
 
 use rstest::rstest;
 use semaffore_config::{Connection, ValkeyConnection};
-use semaffore_core::{BoxFuture, Class, Command, Store, StoreError, Waiter};
+use semaffore_core::{BoxFuture, Class, Store, StoreError, Waiter};
+use semaffore_testhelpers::Bomb;
+use semaffore_testhelpers::alice_in;
 use semaffore_valkey::{GlideOptions, RetryWaiter, ValkeyBuildError, ValkeyStore};
 use std::sync::Arc;
 use std::time::Duration;
@@ -139,14 +141,6 @@ async fn silent() -> (u16, tokio::task::JoinHandle<()>) {
     (port, task)
 }
 
-/// The one command every `with_call_timeout` row sends.
-fn members() -> [Command; 1] {
-    [Command::Members {
-        key: "k".to_owned(),
-        ids: vec!["alice".to_owned()],
-    }]
-}
-
 /// The call ends at the lowest bound: `lookupTimeout` (also below its default of 100 ms), or the call bound
 /// (`segments.resolver.callTimeout`), which bounds the wait for the first dial too.
 #[rstest]
@@ -175,7 +169,7 @@ async fn with_call_timeout(
         store = store.with_call_timeout(Duration::from_millis(millis));
     }
     let start = tokio::time::Instant::now();
-    let got = store.round_trip(&members()).await;
+    let got = store.round_trip(&[alice_in("k")]).await;
     let took = start.elapsed();
     server.abort();
     assert!(
@@ -232,16 +226,8 @@ async fn reconnect_strategy(#[case] cluster: bool) {
     );
 }
 
-/// A panic payload that panics as it is dropped.
-struct Bomb;
-
-impl Drop for Bomb {
-    fn drop(&mut self) {
-        std::panic::resume_unwind(Box::new("the payload fails as it is dropped"));
-    }
-}
-
-/// A retry waiter that counts what it is asked, throws a [`Bomb`] the first `bombs` times and then never ends.
+/// A retry waiter that counts what it is asked, throws a [`Bomb`] the first `bombs` times, ends the next wait at
+/// once and never ends a later one.
 struct Bombs {
     bombs: usize,
     asked: watch::Sender<usize>,
@@ -251,17 +237,22 @@ impl Waiter for Bombs {
     fn wait(&self, _: Duration) -> BoxFuture<'_, ()> {
         self.asked
             .send_modify(|asked| *asked = asked.saturating_add(1));
-        let throws = *self.asked.borrow() <= self.bombs;
+        let asked = *self.asked.borrow();
+        let throws = asked <= self.bombs;
+        let ends = asked == self.bombs.saturating_add(1);
         Box::pin(async move {
             if throws {
                 std::panic::resume_unwind(Box::new(Bomb));
             }
-            std::future::pending::<()>().await;
+            if !ends {
+                std::future::pending::<()>().await;
+            }
         })
     }
 }
 
-/// The dial task goes on after a panic whose payload panics too: it asks for the wait after the last bomb.
+/// The dial task goes on after a panic whose payload panics too: the wait after the panic ends, and so does the arm
+/// that caught it, and the next try asks for its wait.
 #[rstest]
 #[case::of_a_try(1)]
 #[case::of_the_wait_after_it_too(2)]
@@ -283,7 +274,7 @@ async fn a_dial_that_throws_a_bomb_is_dialled_again(#[case] bombs: usize) {
     let _ = store.ping().await;
     let went_on = tokio::time::timeout(
         semaffore_testhelpers::test_timeout(),
-        seen.wait_for(|asked| *asked > bombs),
+        seen.wait_for(|asked| *asked > bombs.saturating_add(1)),
     )
     .await
     .is_ok_and(|seen| seen.is_ok());

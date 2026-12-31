@@ -14,16 +14,18 @@ mod rows {
     use axum::routing::get;
     use rstest::rstest;
     use semaffore_http::{Connections, Counted, DEFAULT_DRAIN, ListenLimits, serve_any};
-    use semaffore_testhelpers::wait_until;
+    use semaffore_testhelpers::{Bomb, wait_until};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::{TcpListener, TcpStream};
-    use tokio::sync::oneshot;
+    use tokio::sync::{Notify, oneshot};
 
     struct Running {
         address: SocketAddr,
         connections: Arc<Connections>,
         /// Requests to `/late`.
         late: Arc<AtomicUsize>,
+        /// Lets the handler of `/bomb` throw.
+        throw: Arc<Notify>,
         stop: oneshot::Sender<()>,
         task: tokio::task::JoinHandle<std::io::Result<()>>,
     }
@@ -35,13 +37,25 @@ mod rows {
             let connections = Arc::new(Connections::new(NonZeroUsize::new(max)));
             let late = Arc::new(AtomicUsize::new(0));
             let counter = Arc::clone(&late);
-            let router = Router::new().route("/ok", get(|| async { "ok" })).route(
-                "/late",
-                get(move || {
-                    counter.fetch_add(1, Ordering::SeqCst);
-                    async { "ok" }
-                }),
-            );
+            let throw = Arc::new(Notify::new());
+            let thrown = Arc::clone(&throw);
+            // no panic catch of its own: the panic ends the connection task
+            let router = Router::new()
+                .route("/ok", get(|| async { "ok" }))
+                .route(
+                    "/late",
+                    get(move || {
+                        counter.fetch_add(1, Ordering::SeqCst);
+                        async { "ok" }
+                    }),
+                )
+                .route(
+                    "/bomb",
+                    get(move || async move {
+                        thrown.notified().await;
+                        throws()
+                    }),
+                );
             let (stop, stopped) = oneshot::channel::<()>();
             let task = tokio::spawn(serve_any(
                 Counted::new(listener, Arc::clone(&connections)),
@@ -56,6 +70,7 @@ mod rows {
                 address,
                 connections,
                 late,
+                throw,
                 stop,
                 task,
             }
@@ -77,6 +92,10 @@ mod rows {
             self.task.await.expect("joined").expect("served");
             assert_eq!(self.connections.open(), 0, "after the stop");
         }
+    }
+
+    fn throws() -> &'static str {
+        std::panic::resume_unwind(Box::new(Bomb))
     }
 
     async fn ask(stream: &mut TcpStream, path: &str) {
@@ -182,5 +201,28 @@ mod rows {
         assert!(server.becomes_open(0).await, "all are gone");
         assert_eq!(server.connections.accepted_without_delay(), clients);
         server.end().await;
+    }
+
+    /// The payload of a connection task that panicked is dropped where its panicking `Drop` is caught: while the
+    /// listener serves, and while it drains.
+    #[rstest]
+    #[case::while_it_serves(false)]
+    #[case::while_it_drains(true)]
+    #[tokio::test]
+    async fn a_connection_that_throws_a_bomb(#[case] draining: bool) {
+        let server = Running::start(0).await;
+        let mut client = server.connect().await;
+        ask(&mut client, "/bomb").await;
+        assert!(server.becomes_open(1).await, "accepted");
+        if draining {
+            drop(server.stop);
+            server.throw.notify_one();
+        } else {
+            server.throw.notify_one();
+            assert!(server.becomes_open(0).await, "gone");
+            drop(server.stop);
+        }
+        server.task.await.expect("joined").expect("served");
+        assert_eq!(server.connections.open(), 0, "after the stop");
     }
 }
