@@ -341,11 +341,7 @@ fn comparable(value: &mut Value) {
             let set_document = map.get("kind").is_some_and(|kind| kind == "flagSets");
             for (key, child) in map.iter_mut() {
                 let varies = match key.as_str() {
-                    "lastPass"
-                    | "lastConfirmed"
-                    | "lastSuccessfulReload"
-                    | "at"
-                    | "lastErrorAt" => {
+                    "lastConfirmed" | "lastSuccessfulReload" | "at" | "lastErrorAt" => {
                         let text = child.as_str().unwrap();
                         assert!(
                             text.ends_with('Z') && text.parse::<Timestamp>().is_ok(),
@@ -496,7 +492,10 @@ async fn a_listing_that_fails_is_counted_and_told_until_one_works() {
     let sources = &failed["flagSources"];
     assert_eq!(sources["failures"], 2);
     assert_eq!(sources["passes"], 1);
-    assert_eq!(sources["lastPass"], before["flagSources"]["lastPass"]);
+    assert_eq!(
+        failed["staleness"]["lastConfirmed"],
+        before["staleness"]["lastConfirmed"]
+    );
     assert_eq!(
         sources["lastError"],
         "polling: pass failed: cannot list control/flagsets/: unavailable"

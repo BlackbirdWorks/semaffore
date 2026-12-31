@@ -6,8 +6,6 @@ use std::str::FromStr;
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
 
-use semaffore_config::Duration as Written;
-
 /// The guard when `TEST_TIMEOUT` is not set.
 const DEFAULT: Duration = Duration::from_mins(5);
 
@@ -43,14 +41,14 @@ pub fn test_timeout() -> Duration {
 #[must_use]
 pub fn test_timeout_from(var: impl FnOnce(&str) -> Option<String>) -> Duration {
     var("TEST_TIMEOUT").map_or(DEFAULT, |value| {
-        let written = Written::from_str(&value);
+        let written = semaffore_config::Duration::from_str(&value);
         let problem = written.as_ref().err().map(ToString::to_string);
         assert!(
             written.is_ok(),
             "TEST_TIMEOUT is {value:?}, not a positive duration such as \"90s\" or \"10m\": {}",
             problem.unwrap_or_default()
         );
-        written.map_or(DEFAULT, Written::get)
+        written.map_or(DEFAULT, semaffore_config::Duration::get)
     })
 }
 
@@ -68,7 +66,30 @@ pub fn test_timeout_from(var: impl FnOnce(&str) -> Option<String>) -> Duration {
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub async fn within_test_timeout<F: Future>(what: &str, future: F) -> Result<F::Output, NoAnswer> {
-    guarded(future)
+    within(test_timeout(), what, future).await
+}
+
+/// [`within_test_timeout`] under `guard` in place of `TEST_TIMEOUT`, so that the end of a guard can be tested.
+///
+/// # Errors
+///
+/// [`NoAnswer::TimedOut`] when the guard is over first.
+///
+/// ```
+/// use std::time::Duration;
+///
+/// let runtime = tokio::runtime::Builder::new_current_thread().build()?;
+/// let never = std::future::pending::<()>();
+/// let got = runtime.block_on(semaffore_testhelpers::within(Duration::from_millis(1), "never", never));
+/// assert!(got.is_err());
+/// # Ok::<(), std::io::Error>(())
+/// ```
+pub async fn within<F: Future>(
+    guard: Duration,
+    what: &str,
+    future: F,
+) -> Result<F::Output, NoAnswer> {
+    guarded(guard, future)
         .await
         .ok_or_else(|| NoAnswer::TimedOut(format!("{what}: nothing within TEST_TIMEOUT")))
 }
@@ -92,9 +113,8 @@ pub enum NoAnswer {
     NoThread(#[source] std::io::Error),
 }
 
-/// What `future` gives, or `None` when [`test_timeout`] is over first.
-async fn guarded<F: Future>(future: F) -> Option<F::Output> {
-    let guard = test_timeout();
+/// What `future` gives, or `None` when `guard` is over first.
+async fn guarded<F: Future>(guard: Duration, future: F) -> Option<F::Output> {
     let (ended, running) = std::sync::mpsc::channel::<()>();
     let (late, overdue) = tokio::sync::oneshot::channel::<()>();
     std::thread::spawn(move || {
@@ -131,8 +151,33 @@ async fn guarded<F: Future>(future: F) -> Option<F::Output> {
 /// # Ok::<(), std::io::Error>(())
 /// ```
 #[must_use]
-pub async fn wait_until(every: Duration, mut done: impl AsyncFnMut() -> bool) -> bool {
-    guarded(async {
+pub async fn wait_until(every: Duration, done: impl AsyncFnMut() -> bool) -> bool {
+    wait_until_within(test_timeout(), every, done).await
+}
+
+/// [`wait_until`] under `guard` in place of `TEST_TIMEOUT`.
+///
+/// ```
+/// use std::time::Duration;
+///
+/// let runtime = tokio::runtime::Builder::new_current_thread()
+///     .enable_time()
+///     .build()?;
+/// let met = runtime.block_on(semaffore_testhelpers::wait_until_within(
+///     Duration::from_millis(1),
+///     Duration::from_millis(1),
+///     async || false,
+/// ));
+/// assert!(!met);
+/// # Ok::<(), std::io::Error>(())
+/// ```
+#[must_use]
+pub async fn wait_until_within(
+    guard: Duration,
+    every: Duration,
+    mut done: impl AsyncFnMut() -> bool,
+) -> bool {
+    guarded(guard, async {
         while !done().await {
             tokio::time::sleep(every).await;
         }

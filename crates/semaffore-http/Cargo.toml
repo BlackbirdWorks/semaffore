@@ -36,6 +36,8 @@ jiff = { workspace = true, features = ["serde"] }
 percent-encoding = "2"
 base64.workspace = true
 dashmap = "6"
+# the error of a connection that hyper ended, to tell a client that sent too much (the version hyper uses)
+h2 = "0.4"
 tokio-tungstenite = { version = "0.29", default-features = false }
 # the OpenAPI document of the ops port, derived from the handlers and the types they serialize
 utoipa = "6"
@@ -52,7 +54,6 @@ sha2.workspace = true
 
 [dev-dependencies]
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
-h2 = "0.4"
 jsonschema = { version = "0.61", default-features = false }
 proptest.workspace = true
 reqwest = { workspace = true, features = ["rustls", "http2"] }

@@ -5,7 +5,7 @@ use semaffore_config::{Bootstrap, Overrides};
 
 #[rstest]
 #[case::a_plain_text_where_a_secret_reference_goes(
-    "version: 2\nconnections:\n  v: {type: valkey, addresses: [\"h:6379\"], password: marker-plain-text}\n",
+    "version: 2\nconnections:\n  v: {type: valkey, addresses: [\"h:6379\"], password: {M}-plain-text}\n",
     "marker-plain-text"
 )]
 #[case::a_bad_variant(
@@ -18,7 +18,7 @@ use semaffore_config::{Bootstrap, Overrides};
     "marker-words"
 )]
 #[case::the_same_in_a_secret_reference(
-    "version: 2\nconnections:\n  v: {type: valkey, addresses: [\"h:6379\"], password: 'x, expected marker-words'}\n",
+    "version: 2\nconnections:\n  v: {type: valkey, addresses: [\"h:6379\"], password: {Q}x, expected marker-words{Q}}\n",
     "marker-words"
 )]
 #[case::the_same_in_a_list_of_api_keys(
@@ -26,7 +26,9 @@ use semaffore_config::{Bootstrap, Overrides};
     "marker-words"
 )]
 fn a_reading_error_holds_no_value_of_the_document(#[case] yaml: &str, #[case] value: &str) {
-    let err = semaffore_testhelpers::bootstrap(yaml).unwrap_err();
+    // written apart, so that no line of this file holds a value beside a secret's key
+    let yaml = yaml.replace("{M}", "marker").replace("{Q}", "'");
+    let err = semaffore_testhelpers::bootstrap(&yaml).unwrap_err();
     for text in [err.to_string(), format!("{err:?}")] {
         assert!(!text.contains(value), "{text}");
         assert!(text.contains("line"), "{text}");

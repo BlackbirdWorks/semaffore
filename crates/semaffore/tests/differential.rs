@@ -3803,16 +3803,7 @@ impl Behind {
         let sources = self.sources(side).await;
         let info: serde_json::Map<String, Value> = fields
             .iter()
-            .map(|&field| {
-                let value = sources[field].clone();
-                // a time: whether there is one is compared
-                let value = if field == "lastPass" {
-                    Value::Bool(!value.is_null())
-                } else {
-                    value
-                };
-                (field.to_owned(), value)
-            })
+            .map(|&field| (field.to_owned(), sources[field].clone()))
             .collect();
         serde_json::json!({
             "readyz": status, "body": body, "eval": answered, "value": value["value"], "info": info,
@@ -3928,7 +3919,6 @@ async fn hung_start(behind: &Behind, side: &Side, case: &StoreCase) -> Vec<Value
         "passes",
         "failures",
         "lastError",
-        "lastPass",
         "incompleteSources",
         "invalid",
         "invalidCount",
@@ -3986,7 +3976,7 @@ fn restored_hung_block() -> Vec<Value> {
     let at_bound = serde_json::json!({
         "readyz": 200, "body": DEGRADED, "eval": 200, "value": 1,
         "info": {
-            "passes": 1, "failures": 1, "lastPass": true, "incompleteSources": null,
+            "passes": 1, "failures": 1, "incompleteSources": null,
             "lastError": "polling: pass failed: cannot read the connection \"s\": no read answered before its \
                           deadline (1 objects took too long)",
             "invalid": [{
@@ -4007,7 +3997,7 @@ fn restored_hung_block() -> Vec<Value> {
         serde_json::json!({
             "readyz": 200, "body": SERVING, "eval": 200, "value": 1,
             "info": {
-                "passes": 2, "failures": 1, "lastPass": true, "incompleteSources": null, "lastError": null,
+                "passes": 2, "failures": 1, "incompleteSources": null, "lastError": null,
                 "invalid": [], "invalidCount": 0, "flags": 1, "flagSets": 1, "restoredUnconfirmed": null,
                 "generation": 1,
             },

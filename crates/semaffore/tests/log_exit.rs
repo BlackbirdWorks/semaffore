@@ -2,7 +2,9 @@
 //! semaphore, which writes each line before it goes on.
 //!
 //! No row depends on how fast the machine is: a signal is sent after something that shows where the process is, and the
-//! one bound of a wait is `TEST_TIMEOUT`.
+//! one bound of a wait is `TEST_TIMEOUT`. One row is the exception:
+//! `a_second_signal_during_the_telemetry_stop_is_reported_by_the_run` needs its signal to arrive within the 3 s bound
+//! of the telemetry stop.
 
 #![cfg(test)]
 

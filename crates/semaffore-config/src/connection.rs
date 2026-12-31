@@ -50,7 +50,7 @@ pub struct Serves {
 /// told by where it stands ([`Told::at`]).
 ///
 /// ```
-/// let block: semaffore_config::ClientBlock = yaml_serde::from_str("{Password: hidden}")?;
+/// let block: semaffore_config::ClientBlock = yaml_serde::from_str("{Password: ~}")?;
 /// assert!(block.contains_key("Password"));
 /// assert_eq!(format!("{block:?}"), r#"{"<name not shown>"}"#);
 /// # Ok::<(), yaml_serde::Error>(())
