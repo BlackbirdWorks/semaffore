@@ -183,6 +183,11 @@ pub trait Lifeline<P>: Send + Sync {
     /// What is done before an answered round is counted: the slots are read again, so that the breakers that probe
     /// then go to the node that has the slot now.
     fn answered(&self) -> Pending<'_, ()>;
+    /// Is `node`, as [`Wire::node`] named it, still one of the store? Asked after [`Lifeline::answered`], which may
+    /// find that a node is gone. A store whose nodes never change keeps the default.
+    fn serves(&self, _node: usize) -> bool {
+        true
+    }
     /// Tells the operator.
     fn report(&self, note: Note);
 }
@@ -240,6 +245,16 @@ impl<P> Nodes<P> {
         self.counted.insert(node, counts.saturating_add(1));
         self.asked.remove(at);
         true
+    }
+
+    /// Drops the counts of nodes that are gone: no lookup is served by one again, and a count that stayed would
+    /// have every served lookup take the lock from then on.
+    fn keep(&mut self, serves: impl Fn(usize) -> bool) {
+        self.counted.retain(|node, _| serves(*node));
+    }
+
+    fn noted(&self) -> bool {
+        !self.asked.is_empty() || !self.counted.is_empty()
     }
 }
 
@@ -399,8 +414,15 @@ impl<P: Clone> Recovery<P> {
                 nodes.asked.retain(|asked| asked.node != node);
             }
         }
-        let noted = !nodes.asked.is_empty() || !nodes.counted.is_empty();
-        self.noted.store(noted, Ordering::Release);
+        self.noted.store(nodes.noted(), Ordering::Release);
+        drop(nodes);
+    }
+
+    /// Forgets the counted nodes that the store no longer has.
+    fn forget_gone(&self, serves: impl Fn(usize) -> bool) {
+        let mut nodes = self.nodes();
+        nodes.keep(serves);
+        self.noted.store(nodes.noted(), Ordering::Release);
         drop(nodes);
     }
 
@@ -567,6 +589,7 @@ impl<P: Clone> Claim<P> {
     /// Reads the slots again and counts the answer.
     async fn publish(&self, link: &dyn Lifeline<P>) {
         link.answered().await;
+        self.recovery.forget_gone(|node| link.serves(node));
         self.recovery.succeeded.fetch_add(1, Ordering::Release);
         link.report(Note::Open);
     }
