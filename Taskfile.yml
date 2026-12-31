@@ -93,11 +93,11 @@ tasks:
       - cargo shear --deny-warnings --locked
       - cargo shear --deny-warnings fuzz
   secrets-check:
-    desc: Scan the tree for secrets (.gitleaks.toml), check go.sum shape, and run self-test (CI job checks, steps secrets; needs gitleaks, toolkit, and jq on PATH)
+    desc: Scan the tree for secrets (.gitleaks.toml), check go.sum shape, and run self-test (CI job checks, steps secrets; needs gitleaks and toolkit on PATH)
     cmds:
       - gitleaks dir . --config .gitleaks.toml --max-decode-depth 0 --no-banner --redact
       - toolkit check gosum .
-      - bash .github/ci-scripts/secrets-selftest.sh "$(command -v gitleaks)" .gitleaks.toml
+      - toolkit check secrets-selftest --config .github/secrets-selftest.yaml --gitleaks-config .gitleaks.toml --check-gosum
   workflows-check:
     desc: actionlint and zizmor over the workflows (CI job checks, steps actionlint and zizmor; need both on PATH)
     cmds:

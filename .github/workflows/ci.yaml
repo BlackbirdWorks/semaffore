@@ -86,7 +86,7 @@ jobs:
         run: toolkit check gosum .
       - name: secrets - self-test of the rules
         if: ${{ !cancelled() }}
-        run: bash .github/ci-scripts/secrets-selftest.sh "$(command -v gitleaks)" .gitleaks.toml
+        run: toolkit check secrets-selftest --config .github/secrets-selftest.yaml --gitleaks-config .gitleaks.toml --check-gosum
       - name: Install actionlint
         if: ${{ !cancelled() }}
         uses: BlackbirdWorks/toolkit/actions/tool-install@8c6349c636b1f73b2ceb50a779798b39d3964c02ec4e0f7b0622d7bd00c65eb4 # v0.2.4
