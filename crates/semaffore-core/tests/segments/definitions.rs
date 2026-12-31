@@ -5,30 +5,18 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rstest::rstest;
-use semaffore_config::{MissingKey, SegmentOnError};
 use semaffore_core::{
-    BoxFuture, CallBound, ConnStates, FileId, Normalize, Prefetched, Segments, SnapshotSpec,
-    SnapshotVersion, Store, Trace, Waiter, connection_counts,
+    BoxFuture, CallBound, ConnStates, FileId, Prefetched, Segments, Store, Trace, Waiter,
+    connection_counts,
 };
 use semaffore_rules::SegmentLookup;
 use semaffore_rules::SegmentState::{self, Member, NotMember};
 use semaffore_testhelpers::{ManualTicker, MemoryStore, SwitchStore};
 
+use crate::snapshot;
+
 fn empty() -> Segments {
     Segments::new(Arc::new(ManualTicker::default()), 8)
-}
-
-fn snapshot(connection: &str) -> SnapshotSpec {
-    SnapshotSpec {
-        connection: connection.to_owned(),
-        key: "set".to_owned(),
-        missing: MissingKey::NotMember,
-        on_error: SegmentOnError::NotMember,
-        normalize: Normalize::None,
-        version: SnapshotVersion::Always,
-        meta_key: None,
-        interval: Duration::from_secs(5),
-    }
 }
 
 /// One segment of each kind: static `s`, rejected `r` on `x`, lookup `l` on `v`, snapshot `n` on `w`.

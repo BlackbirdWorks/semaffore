@@ -3,13 +3,11 @@
 
 use std::future::pending;
 use std::sync::Arc;
-use std::time::Duration;
 
 use rstest::rstest;
-use semaffore_config::{MissingKey, SegmentOnError};
 use semaffore_core::{
-    BoxFuture, Command, DialState, Due, InitError, Members, MetaRead, Normalize, PassLines,
-    ProbePlan, Reply, Segments, SnapshotSpec, SnapshotVersion, Store, StoreError, Trace,
+    BoxFuture, Command, DialState, Due, InitError, Members, MetaRead, PassLines, ProbePlan, Reply,
+    Segments, Store, StoreError, Trace,
 };
 use semaffore_testhelpers::{ManualTicker, MemoryStore};
 
@@ -163,19 +161,7 @@ async fn health(#[case] down: bool, #[case] connection: &str, #[case] want: (boo
     let store = Arc::new(MemoryStore::new());
     store.put_set("set", &["alice"]);
     let mut segments = over(Arc::<MemoryStore>::clone(&store) as Arc<dyn Store>);
-    segments.add_snapshot(
-        "n",
-        SnapshotSpec {
-            connection: "v".to_owned(),
-            key: "set".to_owned(),
-            missing: MissingKey::NotMember,
-            on_error: SegmentOnError::NotMember,
-            normalize: Normalize::None,
-            version: SnapshotVersion::Always,
-            meta_key: None,
-            interval: Duration::from_secs(5),
-        },
-    );
+    segments.add_snapshot("n", crate::snapshot("v"));
     segments.refresh().await;
     store.set_down(down);
     let mut lines = PassLines::default();

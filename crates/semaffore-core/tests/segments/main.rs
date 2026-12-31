@@ -27,3 +27,17 @@ mod schedule;
 mod segment_lines;
 mod segments;
 mod store_check;
+
+/// A snapshot segment of the set `set` on `connection`, with no version.
+fn snapshot(connection: &str) -> semaffore_core::SnapshotSpec {
+    semaffore_core::SnapshotSpec {
+        connection: connection.to_owned(),
+        key: "set".to_owned(),
+        missing: semaffore_config::MissingKey::NotMember,
+        on_error: semaffore_config::SegmentOnError::NotMember,
+        normalize: semaffore_core::Normalize::None,
+        version: semaffore_core::SnapshotVersion::Always,
+        meta_key: None,
+        interval: std::time::Duration::from_secs(5),
+    }
+}
