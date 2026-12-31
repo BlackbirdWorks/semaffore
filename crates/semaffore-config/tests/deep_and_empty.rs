@@ -2,6 +2,7 @@
 
 use rstest::rstest;
 use semaffore_config::{ConfigError, SetFile};
+use semaffore_testhelpers::set_file_from_yaml;
 
 /// `yaml.v3` refuses flow nesting above 10,000 levels. The documents are closed, so only their depth can refuse them.
 #[rstest]
@@ -45,7 +46,7 @@ fn a_set_file_without_a_document_is_read_as_the_go_relay_reads_it(
     #[case] input: &str,
     #[case] want: Read,
 ) {
-    let got = SetFile::from_yaml(input);
+    let got = set_file_from_yaml(input);
     match want {
         Read::Empty => assert!(
             matches!(&got, Ok(file) if *file == SetFile::default()),
@@ -67,7 +68,7 @@ fn a_set_file_without_a_document_is_read_as_the_go_relay_reads_it(
 #[case::ls("# c\u{2028}name: s")]
 #[case::ps("# c\u{2029}name: s")]
 fn a_set_file_behind_a_comment_is_read_with_every_line_break(#[case] input: &str) {
-    let got = SetFile::from_yaml(input);
+    let got = set_file_from_yaml(input);
     assert!(
         matches!(&got, Ok(file) if file.name.as_deref() == Some("s")),
         "{got:?}"

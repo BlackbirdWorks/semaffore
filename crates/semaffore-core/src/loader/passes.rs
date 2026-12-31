@@ -481,7 +481,11 @@ impl Loader {
 
     /// Read the snapshot segment sets of the flag sets again.
     pub(super) async fn refresh_segments<'a>(states: impl Iterator<Item = &'a FlagSetState>) {
-        for state in states {
+        for (at, state) in states.enumerate() {
+            // sets that are loaded are refreshed without a wait: the same turn for the requests as in `load_claimed`
+            if at % 16 == 15 {
+                tokio::task::yield_now().await;
+            }
             if let Some(handle) = &state.segments {
                 let failed = handle.0.refresh().await;
                 if failed > 0 {

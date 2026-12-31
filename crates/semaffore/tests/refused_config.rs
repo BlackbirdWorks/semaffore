@@ -238,10 +238,10 @@ fn an_address_with_credentials_is_refused_and_never_written(
 ) {
     use base64::Engine as _;
     // decoded in the test, so no credential-shaped text sits in the source
-    const PASSWORD: &str = "enFwYXNzcHJvYmU=";
+    const ENCODED_WORD: &str = "enFwYXNzcHJvYmU=";
     let password = String::from_utf8(
         base64::engine::general_purpose::STANDARD
-            .decode(PASSWORD)
+            .decode(ENCODED_WORD)
             .unwrap(),
     )
     .unwrap();

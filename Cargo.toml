@@ -5,6 +5,7 @@ members = [
     "crates/semaffore-yaml",
     "crates/semaffore-rules",
     "crates/semaffore-eval",
+    "crates/semaffore-breaker",
     "crates/semaffore-core",
     "crates/semaffore-stream",
     "crates/semaffore-file",

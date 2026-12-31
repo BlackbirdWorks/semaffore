@@ -4,6 +4,7 @@
 pub mod common;
 
 use common::app_state;
+use semaffore_testhelpers::snapshot_of;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -14,7 +15,7 @@ use base64::engine::general_purpose::STANDARD;
 use http_body_util::BodyExt;
 use rstest::rstest;
 use semaffore_config::ApiKey;
-use semaffore_core::{Registry, Snapshot};
+use semaffore_core::Registry;
 use semaffore_eval::Queries;
 use semaffore_http::{Settings, router};
 use serde_json::Value;
@@ -58,7 +59,7 @@ async fn request_integers_are_rounded_as_in_semaphore(
         Arc::default(),
     );
     let registry = Arc::new(Registry::new());
-    registry.store(Snapshot::new(vec![set]));
+    registry.store(snapshot_of(vec![set]));
     let app = router(app_state(registry, Settings::default()));
 
     let request = Request::post(format!("/ofrep/v1/evaluate/flags/{flag}"))

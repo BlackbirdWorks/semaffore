@@ -130,7 +130,7 @@ const IGNORED: &str = "extra: {x: 1, x: 2}";
 #[case::segments(SegmentsDocument::read_faults(&format!(
     "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {{name: BAD, members: [a], {IGNORED}}}\n"
 )))]
-#[case::flags(Flags::read_faults(&format!("f:\n  disable: 7\n  {IGNORED}\n")))]
+#[case::flags(Flags::read_each(&format!("f:\n  disable: 7\n  {IGNORED}\n")).1)]
 fn a_repeated_key_inside_an_ignored_value_is_not_told(#[case] faults: Vec<String>) {
     assert_ne!(faults, Vec::<String>::new());
     assert!(
@@ -245,7 +245,7 @@ fn a_value_refused_below_a_merge_key_is_named_without_it() {
 /// refuses nothing: it takes no place of the twenty.
 #[rstest]
 #[case::broken_rules_of_a_definition(SegmentsDocument::read_faults(&duplicates()), "segments[0]: 9 more broken rules are not told")]
-#[case::faults_of_a_flag(Flags::read_faults(&bad_steps()), "f: 10 more faults are not told")]
+#[case::faults_of_a_flag(Flags::read_each(&bad_steps()).1, "f: 10 more faults are not told")]
 #[case::a_flag_file(
     Flags::read_each(&format!(
         "a:\n  extra:\n{}  defaultRule: {{variation: on1}}\nc:\n{}",

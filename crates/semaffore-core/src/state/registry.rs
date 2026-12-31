@@ -242,7 +242,7 @@ impl Registry {
     /// let content = Default::default();
     /// let failures = Arc::new(RuleFailureLog::new(Default::default()));
     /// let set = FlagSetState::shared(name, Vec::new(), content, version, failures);
-    /// registry.store(Snapshot::new(vec![set]));
+    /// registry.store(Snapshot::after(&Snapshot::default(), vec![set]));
     /// // the flag set, and the public set made of it
     /// assert_eq!(first.registrations(), 2);
     /// assert_eq!(second.registrations(), 0);
@@ -307,12 +307,6 @@ impl Registry {
     #[must_use]
     pub fn rule_failure_log(&self) -> Arc<RuleFailureLog> {
         Arc::clone(&self.rule_failures)
-    }
-
-    /// How many rule evaluations failed (an error or a limit), over all flag sets and loads.
-    #[must_use]
-    pub fn rule_failures(&self) -> u64 {
-        self.rule_failures.counter().load(Ordering::Relaxed)
     }
 
     /// The snapshot as of now.

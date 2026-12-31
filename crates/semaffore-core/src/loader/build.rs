@@ -87,7 +87,7 @@ pub(super) fn serve_state(def: &SetDef, state: FlagSetState, entries: &mut Vec<L
         yields: def.standing == Standing::Unreadable,
         file: def.file.clone(),
         unknown: Vec::new(),
-        objects: Vec::new(),
+        objects: Arc::default(),
         files: Vec::new(),
         unkept: None,
         unreadable: false,

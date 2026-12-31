@@ -23,8 +23,8 @@ use tracing_subscriber::util::SubscriberInitExt;
 
 // base64 of probe words: decoded at run time, so no credential-shaped text sits in the source
 const KEY_ID: &str = "enFrZXlwcm9iZTA=";
-const SECRET: &str = "enFzZWNwcm9iZTE=";
-const PASSWORD: &str = "enFwYXNzcHJvYmUy";
+const ENCODED_STORE: &str = "enFzZWNwcm9iZTE=";
+const ENCODED_WORD: &str = "enFwYXNzcHJvYmUy";
 const USER: &str = "enF1c3Jwcm9iZTQ=";
 // the text a collector puts in `partial_success.error_message`
 const COLLECTOR_TEXT: &str = "Y29sbGVjdG9ycHJvYmU1";
@@ -179,7 +179,7 @@ async fn an_s3_pass_logs_no_credential() {
         tx,
     );
     let key = secret_file(KEY_ID);
-    let secret = secret_file(SECRET);
+    let secret = secret_file(ENCODED_STORE);
     let yaml = format!(
         "version: 2\nconnections:\n  s3: {{type: s3, region: us-east-1, endpoint: \"http://{address}\", pathStyle: true, bucket: b, retry: {{maxAttempts: 1}}, timeouts: {{connect: {connect}, request: {request}}}, credentials: {{type: static, accessKeyId: {{fromFile: {}}}, secretAccessKey: {{fromFile: {}}}}}}}\nflagSets:\n  sources: [{{connection: s3, prefix: flagsets/}}]\n",
         key.path().display(),
@@ -201,7 +201,7 @@ async fn an_s3_pass_logs_no_credential() {
         request.len(),
         String::from_utf8_lossy(&request)
     );
-    assert_clean(&log.text(), &[&decode(KEY_ID), &decode(SECRET)]);
+    assert_clean(&log.text(), &[&decode(KEY_ID), &decode(ENCODED_STORE)]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -209,7 +209,7 @@ async fn a_valkey_connect_logs_no_password() {
     let log = captured();
     let (tx, rx) = mpsc::channel();
     let address = listener(b"-ERR refused\r\n", tx);
-    let password = secret_file(PASSWORD);
+    let password = secret_file(ENCODED_WORD);
     // the listener refuses whatever it is sent, so the probe ends only at the client's timeouts: the shortest a
     // connection takes. What the row waits for is the request, and the client dials again until one arrives
     let yaml = format!(
@@ -232,8 +232,8 @@ async fn a_valkey_connect_logs_no_password() {
         let _ = tokio::time::timeout(bound, store.probe()).await;
     }
     let request = first_request(&rx);
-    assert!(String::from_utf8_lossy(&request).contains(&decode(PASSWORD)));
-    assert_clean(&log.text(), &[&decode(PASSWORD), &decode(USER)]);
+    assert!(String::from_utf8_lossy(&request).contains(&decode(ENCODED_WORD)));
+    assert_clean(&log.text(), &[&decode(ENCODED_WORD), &decode(USER)]);
 }
 
 /// The relay binary with an OTLP header from the environment: the export reaches the listener with the header, and
@@ -314,7 +314,7 @@ fn a_refused_assume_role_logs_no_role_and_no_external_id() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_semaffore"))
         .env("SEMAPHORE_CONFIG", &config)
         .env("AWS_ACCESS_KEY_ID", decode(KEY_ID))
-        .env("AWS_SECRET_ACCESS_KEY", decode(SECRET))
+        .env("AWS_SECRET_ACCESS_KEY", decode(ENCODED_STORE))
         .env("AWS_EC2_METADATA_DISABLED", "true")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

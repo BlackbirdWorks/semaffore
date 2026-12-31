@@ -4,6 +4,7 @@
 
 #![cfg(test)]
 
+use semaffore_testhelpers::snapshot_of;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
@@ -18,7 +19,7 @@ use semaffore_config::ApiKey;
 use semaffore_core::{
     Builds, CallBound, ChangeFeed, ChangeLane, ConnStates, Due, FlagSetState, InProcess,
     InlineLimits, MetaRead, Normalize, PUBLIC_NAME, Registry, SegmentSetup, Segments,
-    SegmentsHandle, Snapshot, Status, Store, SystemTicker, Transport,
+    SegmentsHandle, Status, Store, SystemTicker, Transport,
 };
 use semaffore_eval::Queries;
 use semaffore_http::full_message;
@@ -126,7 +127,7 @@ impl Relay {
         };
         let segments = Arc::new(setup.build(&document.segments));
         let registry = Arc::new(Registry::new());
-        registry.store(Snapshot::new(vec![flag_set(case, &segments)]));
+        registry.store(snapshot_of(vec![flag_set(case, &segments)]));
         let ticker = Arc::new(ManualTicker::default());
         let status = Arc::new(Status::new());
         status.pass_done(false, false, false);
@@ -828,7 +829,7 @@ async fn the_readiness_waits_for_the_snapshots_and_never_goes_back() {
     // a flag set that comes later with a segment that is not loaded
     let later = Relay::new(&Case::of(SNAPSHOT), Some(InProcess::default()));
     let set = flag_set(&Case::of(SNAPSHOT), &later.segments);
-    relay.state.registry.store(Snapshot::new(vec![set]));
+    relay.state.registry.store(snapshot_of(vec![set]));
     assert_eq!(relay.unready().await, None, "ready once is ready");
 }
 

@@ -1,6 +1,7 @@
 //! Behaviour of the engine on small flags: reason, error code, cacheable.
 
 use semaffore_testhelpers::FixedClock;
+use semaffore_testhelpers::prepare_flag;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use jiff::Timestamp;
@@ -13,7 +14,7 @@ use semaffore_eval::{
 use serde_json::{Value, json};
 
 fn prepared(flag: &Flag) -> PreparedFlag {
-    PreparedFlag::new(flag.clone(), &Queries::for_flags([flag]))
+    prepare_flag(flag.clone(), &Queries::for_flags([flag]))
 }
 
 // one flag each: its name and its file

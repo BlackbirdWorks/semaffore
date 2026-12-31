@@ -2,11 +2,12 @@
 //! must give the same answer in every field.
 
 use semaffore_testhelpers::FixedClock;
+use semaffore_testhelpers::prepare_flag;
 use semaffore_testhelpers::same_json;
 use std::collections::BTreeMap;
 
 use jiff::Timestamp;
-use semaffore_eval::{Context, EvalInputs, Outcome, PreparedFlag, Queries, evaluate};
+use semaffore_eval::{Context, EvalInputs, Outcome, Queries, evaluate};
 use serde_json::{Map, Value};
 
 const FLAGS: &str = include_str!("golden/flags.yaml");
@@ -101,7 +102,7 @@ fn golden_agrees_with_semaphore() {
             attributes,
             ..Context::default()
         };
-        let flag = PreparedFlag::new(flags[&name].clone(), &queries);
+        let flag = prepare_flag(flags[&name].clone(), &queries);
         let got = evaluate(&flag, &name, &ctx, inputs);
         let want_metadata = want.get("metadata").cloned().unwrap_or(Value::Null);
         let want_rule = want_metadata

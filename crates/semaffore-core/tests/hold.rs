@@ -5,14 +5,15 @@
 use rstest::rstest;
 use semaffore_testhelpers::refresh_held;
 use semaffore_testhelpers::segments_on;
+use semaffore_testhelpers::snapshot_of;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 
 use semaffore_core::{
-    MetaRead, Registry, SdkMeta, SegmentSetup, Segments, SegmentsHandle, Snapshot, Store, Trace,
-    meta_key, run_holder_traced,
+    MetaRead, Registry, SdkMeta, SegmentSetup, Segments, SegmentsHandle, Store, Trace, meta_key,
+    run_holder_traced,
 };
 use semaffore_eval::Queries;
 use semaffore_rules::SegmentState::{self, Member, NotMember};
@@ -198,7 +199,7 @@ fn two_connections(
     let doc = semaffore_testhelpers::segments_document(&semaffore_testhelpers::segments_file(yaml))
         .unwrap();
     let registry = Arc::new(Registry::new());
-    registry.store(Snapshot::new(vec![
+    registry.store(snapshot_of(vec![
         semaffore_testhelpers::flag_set(
             "set".to_owned(),
             Vec::new(),

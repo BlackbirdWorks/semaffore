@@ -76,14 +76,9 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-    /// A snapshot of flag sets. A key listed by two sets belongs to the first; the keyless sets are merged into the
-    /// public flag set, the first definition of a flag key wins.
-    #[must_use]
-    pub fn new(sets: Vec<FlagSetState>) -> Self {
-        Self::after(&Self::default(), sets)
-    }
-
-    /// [`Self::new`] for the snapshot that follows `previous`: while the keyless flag sets hold the same content, the
+    /// A snapshot of flag sets that follows `previous` (the empty one for the first). A key listed by two sets belongs
+    /// to the first; the keyless sets are merged into the public flag set, the first definition of a flag key wins.
+    /// While the keyless flag sets hold the same content, the
     /// public flag set keeps the flags of `previous` and is not merged again (semaphore `buildPublic`).
     ///
     /// # Examples
@@ -91,7 +86,7 @@ impl Snapshot {
     /// ```
     /// use semaffore_core::Snapshot;
     ///
-    /// let first = Snapshot::new(Vec::new());
+    /// let first = Snapshot::after(&Snapshot::default(), Vec::new());
     /// assert!(Snapshot::after(&first, Vec::new()).public().is_none());
     /// ```
     #[must_use]
@@ -346,7 +341,7 @@ impl Snapshot {
     ///     "1".to_owned(),
     ///     Arc::new(RuleFailureLog::new(Default::default())),
     /// );
-    /// let snapshot = Snapshot::new(vec![set]);
+    /// let snapshot = Snapshot::after(&Snapshot::default(), vec![set]);
     /// let public = snapshot.public().expect("a flag set without a key is public");
     /// assert_eq!(snapshot.identity(&public).tag.to_string(), "0");
     /// ```
@@ -473,7 +468,7 @@ impl Snapshot {
     ///     "1".to_owned(),
     ///     Arc::new(RuleFailureLog::new(Default::default())),
     /// );
-    /// let snapshot = Snapshot::new(vec![set]);
+    /// let snapshot = Snapshot::after(&Snapshot::default(), vec![set]);
     /// let id = snapshot.key_id("example");
     /// assert!(snapshot.routes_to(id, "a"));
     /// assert!(!snapshot.routes_to(id, "b"));

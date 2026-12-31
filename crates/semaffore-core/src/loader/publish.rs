@@ -153,7 +153,7 @@ pub(super) struct Pending {
     pub(super) made: Made,
     pub(super) date: Option<jiff::Timestamp>,
     pub(super) touched: BTreeSet<ObjectId>,
-    pub(super) objects: Vec<ServedObject>,
+    pub(super) objects: Arc<[ServedObject]>,
     pub(super) clean: bool,
     pub(super) partial: bool,
 }
@@ -229,7 +229,7 @@ impl Loader {
     }
 
     /// The files of a build of `def`: its flag files, its flag set file and its segments files.
-    pub(super) fn built_objects(&self, def: &SetDef, content: &Good) -> Vec<ServedObject> {
+    pub(super) fn built_objects(&self, def: &SetDef, content: &Good) -> Arc<[ServedObject]> {
         let flags = content.flags.iter().map(|(id, cached)| {
             let counts = (cached.flags().len(), cached.rejected());
             ServedObject::flags(&id.0, &id.1, cached.digest(), counts)

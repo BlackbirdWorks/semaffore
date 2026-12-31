@@ -8,6 +8,7 @@
 use rstest::rstest;
 use semaffore_core::{Asked, PassTrace, RefreshError, START_CUT, SharedTracer};
 use semaffore_otel::{OtelTracer, Settings, Variables};
+use semaffore_testhelpers::snapshot_of;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -20,8 +21,8 @@ use semaffore_core::{
     BoxFuture, CallBound, ConnStates, DefaultSet, Elapsed, FlagSetState, Gather, IncompleteSource,
     LaneCount, LaneOut, Loader, LoaderConfig, LoaderStats, Monotonic, Object, ObjectInfo,
     ObjectRecord, Places, PollSettings, Readiness, Registry, ReloadedPlaces, Schedule,
-    SegmentSetup, SetRecord, SetSource, Snapshot, SnapshotCache, Source, SourceError, Spread,
-    Status, Store, Version, Waiter, run_lanes, set_id,
+    SegmentSetup, SetRecord, SetSource, SnapshotCache, Source, SourceError, Spread, Status, Store,
+    Version, Waiter, run_lanes, set_id,
 };
 use semaffore_testhelpers::{
     ManualTicker, ManualWaiter, MemoryStore, capture_logs, test_timeout, wait_until,
@@ -1949,7 +1950,7 @@ async fn a_source_list_followed_around_the_stop(#[case] case: SourceListCase) {
         for left in ["b", "c"] {
             let sets = served.sets().filter(|set| set.name == left);
             let sets = sets.map(|set| FlagSetState::clone(set)).collect();
-            rig.registry.store(Snapshot::new(sets));
+            rig.registry.store(snapshot_of(sets));
             let saved =
                 tokio::time::timeout(test_timeout(), names.subscribe().wait_for(|n| n == &[left]))
                     .await
@@ -3468,7 +3469,7 @@ struct LoserServesCase {
     want: Option<usize>,
 }
 
-const PRIVATE: &str = "name: z\napiKeys: [$KEY]\nflags:\n  - key: f.yaml\n  - key: g.yaml\n";
+const OWN_SET: &str = "name: z\napiKeys: [$KEY]\nflags:\n  - key: f.yaml\n  - key: g.yaml\n";
 
 const PUBLIC_LOSER_SET: &str = "name: z\npublic: true\nflags:\n  - key: f.yaml\n  - key: g.yaml\n";
 
@@ -3477,14 +3478,14 @@ const PUBLIC_LOSER_SET: &str = "name: z\npublic: true\nflags:\n  - key: f.yaml\n
 /// definition said while it lost (semaphore `choose`, `serveLastGood`).
 #[rstest]
 #[case::a_name_to_another_place(LoserServesCase {
-    loser: PRIVATE,
+    loser: OWN_SET,
     winner: "name: z\napiKeys: [$OTHER]\nflags:\n  - key: w.yaml\n",
     losing: None,
     same_place: false,
     want: Some(2),
 })]
 #[case::a_name_in_one_place(LoserServesCase {
-    loser: PRIVATE,
+    loser: OWN_SET,
     winner: "name: z\napiKeys: [$OTHER]\nflags:\n  - key: w.yaml\n",
     losing: None,
     same_place: true,
@@ -3492,7 +3493,7 @@ const PUBLIC_LOSER_SET: &str = "name: z\npublic: true\nflags:\n  - key: f.yaml\n
     want: Some(2),
 })]
 #[case::an_api_key_in_one_place(LoserServesCase {
-    loser: PRIVATE,
+    loser: OWN_SET,
     winner: "name: w\napiKeys: [$KEY]\nflags:\n  - key: w.yaml\n",
     losing: None,
     same_place: true,
@@ -3506,7 +3507,7 @@ const PUBLIC_LOSER_SET: &str = "name: z\npublic: true\nflags:\n  - key: f.yaml\n
     want: Some(2),
 })]
 #[case::a_file_that_the_losing_definition_leaves_out(LoserServesCase {
-    loser: PRIVATE,
+    loser: OWN_SET,
     winner: "name: w\napiKeys: [$KEY]\nflags:\n  - key: w.yaml\n",
     losing: Some("name: z\napiKeys: [$KEY]\nflags:\n  - key: f.yaml\n"),
     same_place: false,
@@ -5170,10 +5171,10 @@ async fn a_reload_that_removes_every_key_never_serves_what_was_behind_them(
 #[tokio::test(flavor = "multi_thread")]
 async fn a_flag_set_taken_over_by_a_reload_is_never_served_without_a_key() {
     const BODY: &str = "flags:\n  - key: f.yaml\n  - key: g.yaml\n";
-    const SECRET: &str =
+    const HIDDEN: &str =
         "secret-flag:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n";
     let key = decoded(SERVED_KEY);
-    let double = Double::new(&format!("apiKeys: [{key}]\n{BODY}"), SECRET);
+    let double = Double::new(&format!("apiKeys: [{key}]\n{BODY}"), HIDDEN);
     double.put("g.yaml", ONE);
     let rig = Rig::start(&[Arc::clone(&double)]);
     let keyed = || rig.registry.load().resolve(&key).is_some();

@@ -49,9 +49,7 @@ pub use changes::{
     Change, ChangeFeed, ChangeLane, ChangeSink, ConfigIdentity, ContentTag, Difference, ToldFlag,
     Transport, Update,
 };
-pub use evaluation::{
-    BulkEvaluation, TagInputs, evaluate_entry_in, evaluate_many_in, evaluate_one_in,
-};
+pub use evaluation::{BulkEvaluation, TagInputs, evaluate_entry_in};
 pub use events::{
     ClientEvent, ENTRY_BYTES, EventCounts, EventIntake, EventKind, EventSink, FeatureEvent, Handed,
     MAX_ENTRIES, MAX_STRING_BYTES, MAX_VALUE_BYTES, MAX_VALUE_DEPTH, TrackingEvent,

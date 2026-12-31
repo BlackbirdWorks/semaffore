@@ -1,16 +1,15 @@
 //! Evaluation benchmarks: one flag (plain, targeting rule, segment rule against an in-memory store) and a bulk of 20
 //! flags through the core service. No sockets. The numbers are a report; the real comparison is `bench/compare`.
 
+use semaffore_testhelpers::evaluate_many_in;
+use semaffore_testhelpers::evaluate_one_in;
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::sync::Arc;
 
 use criterion::Criterion;
 use semaffore_config::Layout;
-use semaffore_core::{
-    Child, FlagSetState, SegmentSetup, SegmentsHandle, Store, default_key, evaluate_many_in,
-    evaluate_one_in,
-};
+use semaffore_core::{Child, FlagSetState, SegmentSetup, SegmentsHandle, Store, default_key};
 use semaffore_eval::{Context, Queries};
 use semaffore_testhelpers::{FixedClock, ManualTicker, MemoryStore, segments_file};
 use tokio::runtime::Runtime;

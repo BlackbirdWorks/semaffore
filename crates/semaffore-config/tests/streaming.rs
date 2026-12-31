@@ -13,7 +13,7 @@ use semaffore_config::{Bootstrap, ConfigError};
 const HEAD: &str = "version: 2\nconnections:\n  c: {type: file, path: flags}\nflagSets:\n  sources:\n    - {connection: c, prefix: flagsets/}\nserver:\n";
 
 /// An origin with a user name and a password.
-const ORIGIN_WITH_CREDENTIALS: &str = "aHR0cHM6Ly91c2VyOnB3QGEuZXhhbXBsZS5jb20=";
+const ENCODED_ORIGIN_WITH_USER: &str = "aHR0cHM6Ly91c2VyOnB3QGEuZXhhbXBsZS5jb20=";
 
 fn read(server: &str) -> Result<Bootstrap, ConfigError> {
     semaffore_testhelpers::bootstrap(&format!("{HEAD}{server}\n"))
@@ -404,7 +404,7 @@ fn decoded(text: &str) -> String {
     refused(&format!("2 \"nope\": {FORM}"))
 )]
 #[case::credentials_are_not_echoed(
-    format!("{:?}", decoded(ORIGIN_WITH_CREDENTIALS)),
+    format!("{:?}", decoded(ENCODED_ORIGIN_WITH_USER)),
     refused(&format!("1 (not shown): {FORM}"))
 )]
 fn an_allowed_origin_is_an_origin_as_a_browser_sends_it(
@@ -527,10 +527,10 @@ fn a_size_below_one_byte_is_refused(#[case] server: &str) {
 }
 
 /// `http://a\<user>:<password>@h`: the library ends the host at the backslash, so the password would be part of the path.
-const BACKSLASH_CREDENTIALS: &str = "aHR0cDovL2FcdXNlcjpwd0Bo";
+const ENCODED_BACKSLASH_USER: &str = "aHR0cDovL2FcdXNlcjpwd0Bo";
 
 fn quoted_backslash_url() -> String {
-    let url = String::from_utf8(STANDARD.decode(BACKSLASH_CREDENTIALS).unwrap()).unwrap();
+    let url = String::from_utf8(STANDARD.decode(ENCODED_BACKSLASH_USER).unwrap()).unwrap();
     format!("'{url}'")
 }
 
