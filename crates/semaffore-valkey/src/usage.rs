@@ -142,6 +142,12 @@ impl Default for Retention {
 }
 
 /// Both kinds of bucket turned off.
+///
+/// ```
+/// use semaffore_valkey::NoBuckets;
+/// 
+/// assert_eq!(NoBuckets.to_string(), NoBuckets::REASON);
+/// ```
 #[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
 #[error("{}", Self::REASON)]
 pub struct NoBuckets;

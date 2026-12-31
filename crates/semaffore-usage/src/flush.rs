@@ -111,6 +111,13 @@ impl Default for FlushSettings {
 }
 
 /// A number of an exporter entry that the flusher cannot hold.
+///
+/// ```
+/// use semaffore_usage::ExporterSettingError;
+/// 
+/// let error = ExporterSettingError::MaxAttempts;
+/// assert_eq!(error.to_string(), error.reason());
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExporterSettingError {
     /// `maxEventInMemory`.

@@ -13,6 +13,11 @@ use std::time::Duration;
 use thiserror::Error;
 
 /// A bootstrap file that the settings of the server cannot be made from. The text names no key and no value.
+///
+/// ```
+/// let text = semaffore_http::SettingsError::Enrichment.to_string();
+/// assert_eq!(text, "evaluation.contextEnrichment: a value cannot be used as an attribute");
+/// ```
 #[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsError {
     /// A value of `evaluation.contextEnrichment` that JSON cannot hold.

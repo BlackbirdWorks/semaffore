@@ -197,6 +197,13 @@ pub enum CertSource {
 }
 
 /// A `tls.cert` or `tls.key` that cannot be resolved; the text names the key and the variable.
+///
+/// ```
+/// use semaffore_http::PemSecretError;
+/// 
+/// let error = PemSecretError { index: 0, key: "key", why: "not set".to_owned() };
+/// assert_eq!(error.to_string(), "server.listeners[0].tls: key: not set");
+/// ```
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 #[error("server.listeners[{index}].tls: {key}: {why}")]
 pub struct PemSecretError {

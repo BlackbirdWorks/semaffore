@@ -20,6 +20,11 @@ use semaffore_core::{
 use std::sync::Arc;
 
 /// A `file` connection that cannot be built.
+///
+/// ```
+/// let error = semaffore_file::FileBuildError::NoPath("one".to_owned());
+/// assert_eq!(error.to_string(), "connection \"one\": a file connection needs a path");
+/// ```
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum FileBuildError {
     /// A connection without a path; holds its name.
