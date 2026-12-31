@@ -425,9 +425,13 @@ impl<P: Clone> Recovery<P> {
         due
     }
 
-    /// Is every node that is noted held back? The time of a round does not run then: the store answered.
+    /// Is every node that is noted held back, with no try unanswered since? The time of a round does not run then: the
+    /// store answered.
     fn all_held(&self) -> bool {
-        self.nodes().asked.iter().all(|asked| asked.held)
+        self.nodes()
+            .asked
+            .iter()
+            .all(|asked| asked.held && !asked.down)
     }
 
     /// Takes the answers of one try of each node. True when one of them is to be counted now.

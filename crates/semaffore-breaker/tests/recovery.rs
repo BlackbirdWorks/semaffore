@@ -3,6 +3,7 @@
 #![cfg(test)]
 
 use std::collections::VecDeque;
+use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::Poll;
@@ -593,11 +594,14 @@ fn a_slow_probe_takes_no_answer_of_another_node(#[case] late_rounds: usize) {
 /// A round may last this many gaps.
 const ROUND_GAPS: usize = 2;
 
-/// A node that always answers, after the try that asks it has been looked at once, as a real send does; the time of a
-/// round is counted in the gaps waited since it began.
+/// A node that answers every try but those of `silent`, after the try that asks it has been looked at once, as a real
+/// send does; the time of a round is counted in the gaps waited since it began.
 struct Timed {
     cluster: bool,
     gaps: AtomicUsize,
+    tries: AtomicUsize,
+    silent: Range<usize>,
+    gave_up: AtomicBool,
 }
 
 impl Lifeline<Key> for Timed {
@@ -606,9 +610,15 @@ impl Lifeline<Key> for Timed {
     }
 
     fn probe(&self, _: Key) -> Pending<'_, Probed> {
-        Box::pin(async {
-            tokio::task::yield_now().await;
+        let nth = self.tries.fetch_add(1, Ordering::SeqCst);
+        let probed = if self.silent.contains(&nth) {
+            Probed::Silent
+        } else {
             Probed::Answered
+        };
+        Box::pin(async move {
+            tokio::task::yield_now().await;
+            probed
         })
     }
 
@@ -636,7 +646,24 @@ impl Lifeline<Key> for Timed {
         Box::pin(async {})
     }
 
-    fn report(&self, _: Note) {}
+    fn report(&self, note: Note) {
+        if note == Note::NotOpened {
+            self.gave_up.store(true, Ordering::SeqCst);
+        }
+    }
+}
+
+/// Two reconnects of one node: the second asks a node that was counted and not served since, so its answer is held.
+async fn reconnect_twice(node: &Timed) -> u64 {
+    let recovery = Arc::new(Recovery::default());
+    for _ in 0..2 {
+        recovery.heard(["a"], one_node, Some);
+        claims(&recovery, NO_PRIMARY, node.cluster)
+            .unwrap()
+            .run(node)
+            .await;
+    }
+    recovery.succeeded()
 }
 
 /// An answer that is held back longer than a round lasts is still counted: the time of a round does not run while
@@ -646,20 +673,36 @@ impl Lifeline<Key> for Timed {
 #[case::cluster(true)]
 #[tokio::test]
 async fn a_held_answer_keeps_its_count(#[case] cluster: bool) {
-    let recovery = Arc::new(Recovery::default());
     let node = Timed {
         cluster,
         gaps: AtomicUsize::new(0),
+        tries: AtomicUsize::new(0),
+        silent: 0..0,
+        gave_up: AtomicBool::new(false),
     };
-    // the second reconnect asks a node that was counted and not served since: its answer is held for three gaps
-    for _ in 0..2 {
-        recovery.heard(["a"], one_node, Some);
-        claims(&recovery, NO_PRIMARY, cluster)
-            .unwrap()
-            .run(&node)
-            .await;
-    }
-    assert_eq!(recovery.succeeded(), 2);
+    assert_eq!(reconnect_twice(&node).await, 2);
+}
+
+/// The time of a round runs again once a held node stops answering: one server gives the round up, a cluster goes on
+/// with the next.
+#[rstest]
+#[case::one_server(false, 1)]
+#[case::cluster(true, 2)]
+#[tokio::test]
+async fn a_held_node_that_goes_silent_ends_the_round(#[case] cluster: bool, #[case] counted: u64) {
+    let node = Timed {
+        cluster,
+        gaps: AtomicUsize::new(0),
+        tries: AtomicUsize::new(0),
+        // the first try of each reconnect is answered, then the node is silent for longer than a round lasts
+        silent: 2..22,
+        gave_up: AtomicBool::new(false),
+    };
+    let succeeded = reconnect_twice(&node).await;
+    assert_eq!(
+        (node.gave_up.load(Ordering::SeqCst), succeeded),
+        (true, counted)
+    );
 }
 
 /// A reconnect sends what `ask` made of a failed lookup, never the lookup itself.
