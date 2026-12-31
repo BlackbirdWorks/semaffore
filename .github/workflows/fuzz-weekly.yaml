@@ -118,7 +118,8 @@ jobs:
           require-checksum: "true"
       # an empty time takes the target's own one from fuzz/targets.yaml; another one must be from 10s to 30m
       - name: Run fuzz target
-        # The "-> kept" line shows that the kept corpus was replaced and bounded, so that line is required here.
+        # toolkit v0.2.4 does not fail when it cannot replace or bound the kept corpus: it only leaves out the
+        # "-> kept" line, so that line is required here.
         run: |
           set -euo pipefail
           toolkit fuzz run --lang rust --config fuzz/targets.yaml \
