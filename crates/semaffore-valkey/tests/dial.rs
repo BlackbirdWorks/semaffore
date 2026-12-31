@@ -11,10 +11,11 @@ use rstest::rstest;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use semaffore_config::{Connection, ValkeyConnection};
-use semaffore_core::{Class, TlsFault};
-use semaffore_valkey::{Dial, GlideError, GlideOptions, Roots, SystemRoots};
+use semaffore_core::{BoxFuture, Class, TlsFault, Waiter};
+use semaffore_valkey::{Dial, GlideError, GlideOptions, RetryWaiter, Roots, SystemRoots};
 use semaffore_valkey::{ValkeyBuildError, ValkeyStore, classify_check};
 use tokio::net::TcpListener;
+use tokio::sync::watch;
 
 const BOUND: Duration = Duration::from_secs(5);
 
@@ -276,4 +277,62 @@ fn the_cause_of_a_tls_fault_names_it(#[case] fault: TlsFault, #[case] want: &str
     let class = Class::Tls(fault);
     assert_eq!(class.word(), "tls");
     assert_eq!(class.cause(), want);
+}
+
+/// A panic payload that panics as it is dropped.
+struct Bomb;
+
+impl Drop for Bomb {
+    fn drop(&mut self) {
+        std::panic::resume_unwind(Box::new("the payload fails as it is dropped"));
+    }
+}
+
+/// A retry waiter that counts what it is asked, throws a [`Bomb`] the first `bombs` times and then never ends.
+struct Bombs {
+    bombs: usize,
+    asked: watch::Sender<usize>,
+}
+
+impl Waiter for Bombs {
+    fn wait(&self, _: Duration) -> BoxFuture<'_, ()> {
+        self.asked
+            .send_modify(|asked| *asked = asked.saturating_add(1));
+        let throws = *self.asked.borrow() <= self.bombs;
+        Box::pin(async move {
+            if throws {
+                std::panic::resume_unwind(Box::new(Bomb));
+            }
+            std::future::pending::<()>().await;
+        })
+    }
+}
+
+/// The dial task goes on after a panic whose payload panics too: it asks for the wait after the last bomb.
+#[rstest]
+#[case::of_a_try(1)]
+#[case::of_the_wait_after_it_too(2)]
+#[tokio::test]
+async fn a_dial_that_throws_a_bomb_is_dialled_again(#[case] bombs: usize) {
+    // a port that nothing listens on: the try fails and the task waits
+    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = free.local_addr().unwrap();
+    drop(free);
+    let (asked, mut seen) = watch::channel(0);
+    let options = GlideOptions {
+        retry_waiter: Some(RetryWaiter(Arc::new(Bombs { bombs, asked }))),
+        ..GlideOptions::default()
+    };
+    let conn = connection(&format!("addresses: [\"{address}\"], lookupTimeout: 300ms"));
+    let store = ValkeyStore::connect_with("v", &conn, &options, &|_| None)
+        .await
+        .unwrap();
+    let _ = store.ping().await;
+    let went_on = tokio::time::timeout(
+        semaffore_testhelpers::test_timeout(),
+        seen.wait_for(|asked| *asked > bombs),
+    )
+    .await
+    .is_ok_and(|seen| seen.is_ok());
+    assert!(went_on, "the dial task ended");
 }

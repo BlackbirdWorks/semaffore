@@ -1,5 +1,7 @@
 //! A background task that goes on after a panic.
 
+use std::any::Any;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -93,4 +95,33 @@ async fn pause(#[case] panics: bool, #[case] lines: usize) {
     );
     assert_eq!(waiter.asked.load(Ordering::SeqCst), 1);
     assert_eq!(logs.lines_with(TASK), lines);
+}
+
+/// Panics as it is dropped with a payload that panics as it is dropped too.
+struct DoubleBomb;
+
+impl Drop for DoubleBomb {
+    fn drop(&mut self) {
+        std::panic::resume_unwind(Box::new(Bomb));
+    }
+}
+
+#[rstest]
+#[case::a_plain_payload(|held: Arc<()>| -> Box<dyn Any + Send> { Box::new(held) })]
+#[case::a_payload_that_panics_as_it_is_dropped(|held: Arc<()>| -> Box<dyn Any + Send> {
+    Box::new((held, Bomb))
+})]
+#[case::a_drop_that_throws_a_payload_that_panics_as_it_is_dropped(
+    |held: Arc<()>| -> Box<dyn Any + Send> { Box::new((held, DoubleBomb)) }
+)]
+fn discard_panic(#[case] payload: fn(Arc<()>) -> Box<dyn Any + Send>) {
+    let held = Arc::new(());
+    let payload = payload(Arc::clone(&held));
+    let discarded = catch_unwind(AssertUnwindSafe(|| semaffore_core::discard_panic(payload)));
+    // forgotten, not dropped: what got out of a broken `discard_panic` panics once more
+    assert!(
+        discarded.map_err(std::mem::forget).is_ok(),
+        "a panic got out"
+    );
+    assert_eq!(Arc::strong_count(&held), 1, "the payload is dropped");
 }
