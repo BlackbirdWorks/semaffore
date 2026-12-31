@@ -14,7 +14,6 @@ use opentelemetry_sdk::trace::InMemorySpanExporter;
 use semaffore_core::{Component, Elapsed, Tracer};
 use semaffore_otel::{
     OtelTracer, RuntimeMetrics, Settings, ShutdownError, ShutdownOutcome, Variables,
-    shutdown_bounded, shutdown_pair,
 };
 use semaffore_testhelpers::{ManualWaiter, test_timeout};
 
@@ -63,7 +62,7 @@ const BOUND: Duration = Duration::from_millis(1000);
     Some((Duration::from_millis(200), Ok(()))), false, (Some(1000), None)
 )]
 #[case::both_absent(None, false, (None, None))]
-fn shutdown_pair_splits_bound_with_injected_clock(
+fn shutdown_pair(
     #[case] traces: Option<Signal>,
     #[case] with_metrics: bool,
     #[case] bounds: (Option<u64>, Option<u64>),
@@ -85,7 +84,7 @@ fn shutdown_pair_splits_bound_with_injected_clock(
             Ok(())
         }
     });
-    let result = shutdown_pair(traces_fn, metrics_fn, BOUND, &clock);
+    let result = semaffore_otel::shutdown_pair(traces_fn, metrics_fn, BOUND, &clock);
     assert_eq!(
         (traces_bound, metrics_bound),
         (
@@ -162,7 +161,7 @@ async fn run_silent_case(
     drop(tracer.background(Component::FlagSource, "poll"));
     let waiter_for_task = Arc::clone(&waiter);
     let task = tokio::spawn(async move {
-        shutdown_bounded(
+        semaffore_otel::shutdown_bounded(
             Some(tracer),
             metrics,
             bound,
@@ -201,9 +200,7 @@ async fn run_silent_case(
 #[case::traces_only_against_silent_collector(false)]
 #[case::traces_and_metrics_against_silent_collector(true)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn shutdown_bounded_ends_at_injected_bound_against_silent_collector(
-    #[case] with_metrics: bool,
-) {
+async fn shutdown_bounded(#[case] with_metrics: bool) {
     let clock: Arc<dyn Elapsed> = Arc::new(ManualTicker::default());
     let waiter = Arc::new(ManualWaiter::new());
     let outcome = run_silent_case(with_metrics, NEVER, clock, waiter).await;
@@ -230,7 +227,7 @@ async fn a_fast_in_memory_exporter_completes_before_the_bound() {
     let clock: Arc<dyn Elapsed> = Arc::new(ManualTicker::default());
     let outcome = tokio::time::timeout(
         ceiling(),
-        shutdown_bounded(Some(tracer), Some(metrics), NEVER, clock, &waiter),
+        semaffore_otel::shutdown_bounded(Some(tracer), Some(metrics), NEVER, clock, &waiter),
     )
     .await
     .expect("in-memory shutdown did not finish");
@@ -249,7 +246,7 @@ async fn a_panicking_shutdown_worker_reports_worker_failed() {
     let waiter = ManualWaiter::new();
     let outcome = tokio::time::timeout(
         ceiling(),
-        shutdown_bounded(None, None, NEVER, Arc::new(PanickingClock), &waiter),
+        semaffore_otel::shutdown_bounded(None, None, NEVER, Arc::new(PanickingClock), &waiter),
     )
     .await
     .expect("panicking shutdown worker did not resolve");
