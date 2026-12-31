@@ -3,7 +3,7 @@
 
 use opentelemetry::Key;
 use rstest::rstest;
-use semaffore_otel::{Variables, build_resource, parse_resource_attributes};
+use semaffore_otel::Variables;
 use semaffore_testhelpers::word_of;
 
 fn vars(pairs: &[(&str, &str)]) -> Variables {
@@ -27,15 +27,15 @@ fn attr(res: &opentelemetry_sdk::Resource, key: &str) -> Option<String> {
     &[("team", "core api"), ("region", "eu")]
 )]
 #[case::missing_key_skipped("=val,env=prod", &[("env", "prod")])]
-fn parse_resource_attributes_decodes_and_skips_empty_keys(
-    #[case] raw: &str,
-    #[case] want: &[(&str, &str)],
-) {
+#[case::percent_encoded_space_and_empty_entries("team=core%20api, , =ignored, bare", &[("team", "core api")])]
+#[case::truncated_and_invalid_percent_escapes_do_not_panic("a=%, b=%2, c=%ZZ, d=ok%2Fpath", &[("a", "%"), ("b", "%2"), ("c", "%ZZ"), ("d", "ok/path")])]
+#[case::duplicate_keys_preserved_in_order_and_utf_8_accepted("env=dev, env=prod, label=café", &[("env", "dev"), ("env", "prod"), ("label", "café")])]
+fn parse_resource_attributes(#[case] raw: &str, #[case] want: &[(&str, &str)]) {
     let want: Vec<(String, String)> = want
         .iter()
         .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
         .collect();
-    assert_eq!(parse_resource_attributes(raw), want);
+    assert_eq!(semaffore_otel::parse_resource_attributes(raw), want);
 }
 
 #[rstest]
@@ -64,13 +64,13 @@ fn parse_resource_attributes_decodes_and_skips_empty_keys(
     "from-bootstrap",
     &[("region", "us")]
 )]
-fn resource_attributes_and_precedence(
+fn build_resource(
     #[case] bootstrap: Option<&str>,
     #[case] env: &[(&str, &str)],
     #[case] service: &str,
     #[case] extra: &[(&str, &str)],
 ) {
-    let res = build_resource(bootstrap, "9.8.7", &vars(env));
+    let res = semaffore_otel::build_resource(bootstrap, "9.8.7", &vars(env));
     let fixed = [
         ("service.name", service),
         ("service.version", "9.8.7"),
@@ -102,7 +102,7 @@ fn resource_attributes_never_expose_command_args_or_secrets(
         pairs.push(("OTEL_EXPORTER_OTLP_ENDPOINT", endpoint_url.as_str()));
     }
     let variables = vars(&pairs);
-    let res = build_resource(service, "1.0.0", &variables);
+    let res = semaffore_otel::build_resource(service, "1.0.0", &variables);
     assert_eq!(attr(&res, "process.command_args"), None);
     assert_eq!(attr(&res, "process.command_line"), None);
     let shown: String = res

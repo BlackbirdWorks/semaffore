@@ -3,7 +3,6 @@
 #![cfg(test)]
 
 use rstest::rstest;
-use semaffore_otel::signal_url;
 
 #[rstest]
 #[case::host_only("http://collector:4318", "http://collector:4318/v1/traces")]
@@ -19,9 +18,6 @@ use semaffore_otel::signal_url;
     "http://collector/base?a=b#frag",
     "http://collector/base/v1/traces"
 )]
-fn the_signal_path_goes_on_the_path_and_the_query_is_dropped(
-    #[case] base: &str,
-    #[case] want: &str,
-) {
-    assert_eq!(signal_url(base, "v1/traces"), want);
+fn signal_url(#[case] base: &str, #[case] want: &str) {
+    assert_eq!(semaffore_otel::signal_url(base, "v1/traces"), want);
 }
