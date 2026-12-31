@@ -281,13 +281,10 @@ impl Breaker {
         }
     }
 
-    /// May a call go to the store at `now`? `Some` holds the generation to report the result with. An open breaker
+    /// May a call go to the store at `now`? `Ok` holds the generation to report the result with. An open breaker
     /// whose cool-down has passed lets exactly one call through, the probe.
-    pub fn allow(&self, now: Duration) -> Option<u64> {
-        self.admit(now).0.ok()
-    }
-
-    /// [`Breaker::allow`], with the state this call made the breaker enter. A refusal is of the very state that
+    ///
+    /// The answer comes with the state this call made the breaker enter. A refusal is of the very state that
     /// refused, so what the breaker does afterwards changes nothing of it.
     ///
     /// # Errors
@@ -306,7 +303,7 @@ impl Breaker {
     }
 
     /// The store is known to answer again (semaphore `Revive`): an open breaker lets the probe through at the next
-    /// [`Breaker::allow`], without the rest of the cool-down. It changes nothing in another state, and only the result
+    /// [`Breaker::admit`], without the rest of the cool-down. It changes nothing in another state, and only the result
     /// of the probe closes the breaker.
     pub fn revive(&self) {
         self.change(|machine| {
@@ -340,18 +337,8 @@ impl Breaker {
         }
     }
 
-    /// Report the result of a call that [`Breaker::allow`] let through. Returns the state the result made the breaker
-    /// enter, if it changed.
-    pub fn record(
-        &self,
-        generation: u64,
-        outcome: CallOutcome,
-        now: Duration,
-    ) -> Option<BreakerState> {
-        self.record_turn(generation, outcome, now).0
-    }
-
-    /// [`Breaker::record`], with the change to tell of. The compare and swap gives each change to one caller.
+    /// Report the result of a call that [`Breaker::admit`] let through. Returns the state the result made the breaker
+    /// enter, if it changed, and the change to tell of. The compare and swap gives each change to one caller.
     ///
     /// ```
     /// use std::time::Duration;
