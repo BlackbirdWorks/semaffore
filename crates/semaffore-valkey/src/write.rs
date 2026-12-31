@@ -19,6 +19,17 @@ impl ValkeyStore {
     ///
     /// # Errors
     /// [`WriteError`] when the transaction fails.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # async fn write(store: &semaffore_valkey::ValkeyStore) -> Result<(), semaffore_valkey::WriteError> {
+    /// let commands = [vec!["SADD".to_owned(), "vip".to_owned(), "alice".to_owned()]];
+    /// let refused = store.transaction_by(&commands, None).await?;
+    /// assert_eq!(refused, [None]);
+    /// # Ok(())
+    /// # }
+    /// ```
     pub async fn transaction_by(
         &self,
         commands: &[Vec<String>],

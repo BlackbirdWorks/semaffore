@@ -222,7 +222,8 @@ struct Keyless<'a> {
 }
 
 impl SetFile {
-    /// Every such reason with the key path it is about; the first is the one the loader tells.
+    /// Every reason why the `apiKeys` and `public` of the file are refused, each with the key path it is about; the
+    /// first is the one the loader tells. Empty when both are accepted.
     ///
     /// ```
     /// use semaffore_config::SetFile;
