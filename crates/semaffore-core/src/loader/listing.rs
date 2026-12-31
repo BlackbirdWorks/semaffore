@@ -3,8 +3,8 @@
 use super::history::ReadEnd;
 use super::set_file::CachedSetFile;
 use super::{
-    Loader, Owner, SetDef, SetRead, Standing, cut, is_listed, is_other_format, label, modified_of,
-    stem, unseen,
+    Loader, Owner, SetDef, SetRead, SetSource, Standing, cut, is_listed, is_other_format, label,
+    modified_of, stem, unseen,
 };
 use crate::report::UnreadFiles;
 use crate::{
@@ -13,6 +13,7 @@ use crate::{
 };
 use futures_util::StreamExt as _;
 use semaffore_config::Entry;
+use semaffore_config::SetFile;
 use semaffore_config::require_yaml;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
@@ -639,23 +640,7 @@ impl Loader {
     }
 
     pub(super) async fn discover(&mut self, failures: &mut usize) -> Vec<SetDef> {
-        let mut defs = Vec::new();
-        if let Some(default) = self.cfg.default_set.clone() {
-            defs.push(SetDef {
-                name: "default".to_owned(),
-                connection: default.connection,
-                api_keys: default.api_keys,
-                entries: default.sources,
-                segment_entries: default.segments,
-                object_version: Version::new("default"),
-                modified: None,
-                label: "the flags section of the bootstrap file".to_owned(),
-                file: None,
-                standing: Standing::Current,
-                place: self.cfg.set_sources.len(),
-                cached: false,
-            });
-        }
+        let mut defs = Vec::from_iter(self.default_def());
         self.pass.served_from = self.sets.served_from();
         for index in 0..self.cfg.set_sources.len() {
             let Some(spec) = self.cfg.set_sources.get(index).cloned() else {
@@ -668,68 +653,10 @@ impl Loader {
                 Ok((objects, keys)) if self.over_budget(index, objects.len(), keys) => {
                     *failures = failures.saturating_add(1);
                 }
-                Ok((objects, _)) => {
-                    let mut found = Vec::new();
-                    let mut any = false;
-                    let mut any_read = false;
-                    let mut names_read: HashMap<ObjectId, String> = HashMap::new();
-                    let mut unread: Option<UnreadFiles> = None;
-                    let taken_over = self.sets.taken_over();
-                    self.queue_set_files(&spec.connection, &objects);
-                    for info in objects.iter().filter(|o| require_yaml(&o.key).is_ok()) {
-                        any = true;
-                        let answer = self.set_file(&spec, info, failures).await;
-                        unread = unread.or(answer.unread);
-                        any_read |= !matches!(answer.read, SetRead::StoreFailed { .. });
-                        found.extend(self.stand_in(
-                            answer.file.is_none(),
-                            &spec.connection,
-                            &info.key,
-                            &taken_over,
-                        ));
-                        if let Some(file) = answer.file {
-                            let read = (spec.connection.clone(), info.key.clone());
-                            let named = file.name.clone().filter(|n| !n.is_empty());
-                            let named = named.unwrap_or_else(|| stem(&info.key));
-                            names_read.insert(read.clone(), named.clone());
-                            let (object_version, modified) = self.stamp_of_set(&read, info);
-                            found.push(SetDef {
-                                name: named,
-                                connection: spec.connection.clone(),
-                                api_keys: file.api_keys.clone(),
-                                entries: file.flags.clone(),
-                                segment_entries: file.segments.clone(),
-                                object_version,
-                                modified,
-                                label: label(&read),
-                                file: Some(read.clone()),
-                                standing: Standing::from(answer.read),
-                                place: index,
-                                cached: false,
-                            });
-                        }
-                    }
-                    self.forget_renamed(&names_read);
-                    if any && !any_read {
-                        self.pass.unread_files = unread;
-                    }
-                    // as semaphore: a place whose flag set files the store could give none of is not read yet
-                    if (!any || any_read)
-                        && let Some(read) = self.spec_read.get_mut(index)
-                    {
-                        *read = true;
-                    }
-                    // semaphore `assignClaims`: within a place too, a file that is not readable now yields its name to
-                    // a readable one
-                    found.sort_by_key(|def| def.standing == Standing::Unreadable);
-                    self.note_set_files(index, &objects, &spec.connection);
-                    self.listed.insert(index, found);
-                }
+                Ok((objects, _)) => self.take_place(index, &spec, &objects, failures).await,
                 Err(SourceError::NotFound) => {
                     self.note_set_files(index, &[], &spec.connection);
-                    if let Some(read) = self.spec_read.get_mut(index) {
-                        *read = true;
-                    }
+                    self.mark_read(index);
                     self.listed.insert(index, Vec::new());
                 }
                 Err(err) => {
@@ -740,6 +667,110 @@ impl Loader {
             defs.extend(self.listed.get(&index).into_iter().flatten().cloned());
         }
         defs
+    }
+
+    /// The flag set `default` of the flags section of the bootstrap file, when it has one.
+    fn default_def(&self) -> Option<SetDef> {
+        let default = self.cfg.default_set.clone()?;
+        Some(SetDef {
+            name: "default".to_owned(),
+            connection: default.connection,
+            api_keys: default.api_keys,
+            entries: default.sources,
+            segment_entries: default.segments,
+            object_version: Version::new("default"),
+            modified: None,
+            label: "the flags section of the bootstrap file".to_owned(),
+            file: None,
+            standing: Standing::Current,
+            place: self.cfg.set_sources.len(),
+            cached: false,
+        })
+    }
+
+    /// Mark the place as read.
+    fn mark_read(&mut self, index: usize) {
+        if let Some(read) = self.spec_read.get_mut(index) {
+            *read = true;
+        }
+    }
+
+    /// The definition of the flag set file `info` of the place `index`, under its name or else the stem of its key.
+    fn def_of(
+        &self,
+        (index, spec): (usize, &SetSource),
+        info: &ObjectInfo,
+        file: &SetFile,
+        read_as: SetRead,
+    ) -> SetDef {
+        let read = (spec.connection.clone(), info.key.clone());
+        let named = file.name.clone().filter(|n| !n.is_empty());
+        let named = named.unwrap_or_else(|| stem(&info.key));
+        let (object_version, modified) = self.stamp_of_set(&read, info);
+        SetDef {
+            name: named,
+            connection: spec.connection.clone(),
+            api_keys: file.api_keys.clone(),
+            entries: file.flags.clone(),
+            segment_entries: file.segments.clone(),
+            object_version,
+            modified,
+            label: label(&read),
+            file: Some(read.clone()),
+            standing: Standing::from(read_as),
+            place: index,
+            cached: false,
+        }
+    }
+
+    /// Read the flag set files of a listing of the place `index` and keep the definitions that stand for them.
+    async fn take_place(
+        &mut self,
+        index: usize,
+        spec: &SetSource,
+        objects: &[ObjectInfo],
+        failures: &mut usize,
+    ) {
+        let mut found = Vec::new();
+        let mut any = false;
+        let mut any_read = false;
+        let mut names_read: HashMap<ObjectId, String> = HashMap::new();
+        let mut unread: Option<UnreadFiles> = None;
+        let taken_over = self.sets.taken_over();
+        self.queue_set_files(&spec.connection, objects);
+        for info in objects.iter().filter(|o| require_yaml(&o.key).is_ok()) {
+            any = true;
+            let answer = self.set_file(spec, info, failures).await;
+            unread = unread.or(answer.unread);
+            any_read |= !matches!(answer.read, SetRead::StoreFailed { .. });
+            found.extend(self.stand_in(
+                answer.file.is_none(),
+                &spec.connection,
+                &info.key,
+                &taken_over,
+            ));
+            if let Some(file) = answer.file {
+                let def = self.def_of((index, spec), info, &file, answer.read);
+                names_read.insert(
+                    (spec.connection.clone(), info.key.clone()),
+                    def.name.clone(),
+                );
+                found.push(def);
+            }
+        }
+        self.forget_renamed(&names_read);
+        if any && !any_read {
+            self.pass.unread_files = unread;
+        }
+        // as semaphore: a place whose flag set files the store could give none of is not read yet
+        if !any || any_read {
+            self.mark_read(index);
+        }
+        // semaphore `assignClaims`: within a place too, a file that is not readable now yields its name to
+        // a readable one
+        found.sort_by_key(|def| def.standing == Standing::Unreadable);
+        self.note_set_files(index, objects, &spec.connection);
+        self.listed.insert(index, found);
     }
 
     /// A source may keep where a listing that the request limit cut goes on: a place that no flag set names any more

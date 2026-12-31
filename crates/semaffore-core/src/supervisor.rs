@@ -684,7 +684,7 @@ impl Supervisor {
         // a listing that fails keeps what was published after the last one; a place never read has nothing to keep
         if let Some(held) = held.as_ref().filter(|held| !held.unread) {
             lane.answered(held);
-            lane.mark_read();
+            lane.mark_place_read();
         }
         self.gather.lane_restarted(&key);
         let mut entry = self.spawned(lane, held.is_some());

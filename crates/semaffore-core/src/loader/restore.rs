@@ -118,20 +118,9 @@ impl Loader {
         };
         let mut entries = Vec::new();
         for record in records {
-            // a flag set file's copy is given back to a source that covers the one it was read from, as a reload hands
-            // a flag set on
-            let mine = match &key {
-                LaneKey::Default(_) => record.connection == BOOTSTRAP_CONNECTION,
-                LaneKey::Source(spec) => record
-                    .source
-                    .as_ref()
-                    .is_some_and(|read| spec.covers(&record.connection, read)),
-            };
-            // only a copy of this place is judged: the others are not said to be refused
-            let Some(record) = mine.then(|| under_keys(&key, record)).flatten() else {
+            let Some(record) = &saved_for(&key, record) else {
                 continue;
             };
-            let record = &record;
             // the lanes of a connection share one build: its segments are built, and read from the store, once
             let first = !built.built.contains_key(&record.id);
             if first {
@@ -231,13 +220,13 @@ impl Loader {
             defs: kept.defs.clone(),
         };
         if kept.retain(ghosts) {
-            self.mark_read();
+            self.mark_place_read();
             (self.unclaimed, self.restored) = (kept.unlisted, kept.defs);
         }
     }
 
     /// The place of this lane was read, or restored: a listing that fails is not of a place never read.
-    pub(crate) fn mark_read(&mut self) {
+    pub(crate) fn mark_place_read(&mut self) {
         self.spec_read.fill(true);
     }
 
@@ -587,4 +576,19 @@ impl Loader {
             listed
         });
     }
+}
+
+/// The record as the lane `key` restores it, when it is of the place of that lane.
+fn saved_for(key: &LaneKey, record: &Arc<SetRecord>) -> Option<Arc<SetRecord>> {
+    // a flag set file's copy is given back to a source that covers the one it was read from, as a reload hands a flag
+    // set on
+    let mine = match key {
+        LaneKey::Default(_) => record.connection == BOOTSTRAP_CONNECTION,
+        LaneKey::Source(spec) => record
+            .source
+            .as_ref()
+            .is_some_and(|read| spec.covers(&record.connection, read)),
+    };
+    // only a copy of this place is judged: the others are not said to be refused
+    mine.then(|| under_keys(key, record)).flatten()
 }
