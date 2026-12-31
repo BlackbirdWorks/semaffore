@@ -13,10 +13,10 @@ use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData, ScopeMetri
 use rstest::rstest;
 use semaffore_config::{Layout, MissingKey, SegmentOnError};
 use semaffore_core::{
-    CallBound, ConnStates, Due, FlagSetState, FlushSettings, Flusher, Limit, LineDrops, LoadReport,
-    LookupSpec, MAX_FLAG_SERIES, MetaRead, Monotonic, Normalize, PassLines, Registry, RequestLimit,
-    SegmentSetup, Segments, SegmentsHandle, SetReport, SourceReport, Status, Store, Stores,
-    TimedCall, Trace, UsageError, UsageLedger,
+    BoxFuture, CallBound, Command, ConnStates, Due, FlagSetState, FlushSettings, Flusher, Limit,
+    LineDrops, LoadReport, LookupSpec, MAX_FLAG_SERIES, Members, MetaRead, Monotonic, Normalize,
+    PassLines, Registry, Reply, RequestLimit, SegmentSetup, Segments, SegmentsHandle, SetReport,
+    SourceReport, Status, Store, StoreError, Stores, TimedCall, Trace, UsageError, UsageLedger,
 };
 use semaffore_eval::RuleFailure;
 use semaffore_otel::{CollectorCounts, ListenerCounts, RuntimeMetrics};
@@ -861,4 +861,60 @@ async fn the_counts_of_the_other_parts_are_exported(
     let mut found = exported(&metrics, &exporter);
     found.retain(|name, _| name.starts_with(prefix));
     assert_eq!(found, want(rows));
+}
+
+/// A store that says only whether its lookups run in a transaction.
+#[derive(Debug)]
+struct Transacting(Option<bool>);
+
+impl Store for Transacting {
+    fn transaction_enabled(&self) -> Option<bool> {
+        self.0
+    }
+
+    fn round_trip<'a>(
+        &'a self,
+        _commands: &'a [Command],
+    ) -> BoxFuture<'a, Result<Vec<Result<Reply, StoreError>>, StoreError>> {
+        Box::pin(async { Err(StoreError::Unavailable) })
+    }
+
+    fn members<'a>(&'a self, _key: &'a str) -> BoxFuture<'a, Result<Option<Members>, StoreError>> {
+        Box::pin(async { Err(StoreError::Unavailable) })
+    }
+
+    fn version<'a>(&'a self, _key: &'a str) -> BoxFuture<'a, Result<Option<String>, StoreError>> {
+        Box::pin(async { Err(StoreError::Unavailable) })
+    }
+}
+
+/// `semaffore.segment.transaction.enabled` has no series for a connection that asks for no transaction, so an alert on
+/// `0` means a refusal only.
+#[rstest]
+#[case::in_use(Some(true), Some(1))]
+#[case::refused(Some(false), Some(0))]
+#[case::not_asked_for(None, None)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_transaction_that_is_not_asked_for_has_no_series(
+    #[case] says: Option<bool>,
+    #[case] series: Option<u64>,
+) {
+    let settings = crate::common::settings();
+    let exporter = InMemoryMetricExporter::default();
+    let metrics = RuntimeMetrics::with_exporter(
+        &settings,
+        exporter.clone(),
+        None,
+        &tokio::runtime::Handle::current(),
+    )
+    .unwrap();
+    let store: Arc<dyn Store> = Arc::new(Transacting(says));
+    metrics.observe_segment_stores(Stores(BTreeMap::from([("main".to_owned(), store)])));
+    let found = exported(&metrics, &exporter);
+    assert_eq!(
+        found
+            .get("semaffore.segment.transaction.enabled main")
+            .copied(),
+        series
+    );
 }

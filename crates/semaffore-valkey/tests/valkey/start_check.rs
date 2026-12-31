@@ -269,8 +269,9 @@ async fn the_transaction_probe_runs_only_with_a_lookup_command() {
         store.probe().await,
         Check::Failed(Class::Other, _)
     ));
-    assert!(
+    assert_eq!(
         store.transaction_enabled(),
+        Some(true),
         "an explicit atomic never falls back"
     );
 }
@@ -286,7 +287,7 @@ async fn the_start_check_turns_the_transaction_off_with_one_warning_when_atomic_
     store.declare(&ProbePlan::of(&[seg("lookup", "k:lookup", false, None)]));
     assert_eq!(store.probe().await, Check::Passed);
     assert_eq!(store.probe().await, Check::Passed);
-    assert!(!store.transaction_enabled());
+    assert_eq!(store.transaction_enabled(), Some(false));
     assert_eq!(
         log.lines_with("MULTI or EXEC permission"),
         1,

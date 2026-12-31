@@ -1205,8 +1205,10 @@ impl Store for ValkeyStore {
         self.sends.load(Ordering::Relaxed)
     }
 
-    fn transaction_enabled(&self) -> bool {
-        self.tx.on.load(Ordering::Relaxed)
+    fn transaction_enabled(&self) -> Option<bool> {
+        // `atomic: false` is off from the start and stays off: nothing was asked for. `atomic: true` is never turned off
+        let on = self.tx.on.load(Ordering::Relaxed);
+        (on || !self.tx.explicit).then_some(on)
     }
 
     fn transaction_tries(&self) -> u64 {

@@ -14,6 +14,7 @@ const COMMAND: &str = "semaphore.segment.command";
 const KIND: &str = "semaphore.segment.kind";
 
 type StoreValue = fn(&dyn Store) -> u64;
+type GaugeValue = fn(&dyn Store) -> Option<u64>;
 type ConnectionValue = fn(&ConnectionCounts) -> u64;
 type FlusherValue = fn(&Flusher) -> u64;
 
@@ -61,14 +62,14 @@ pub(crate) fn observe(meter: &Meter, stores: &Stores) {
             })
             .build();
     }
-    let gauges: [(Named, StoreValue); 2] = [
+    let gauges: [(Named, GaugeValue); 2] = [
         (
             (
                 "semaffore.segment.transaction.enabled",
                 "1",
-                "1 while lookups run in a transaction, 0 after the store refused it",
+                "1 while lookups run in a transaction, 0 after the store refused it; no series when configuration turned it off",
             ),
-            |store| u64::from(store.transaction_enabled()),
+            |store| store.transaction_enabled().map(u64::from),
         ),
         (
             (
@@ -76,7 +77,7 @@ pub(crate) fn observe(meter: &Meter, stores: &Stores) {
                 "{client}",
                 "Clients of cluster nodes that are being made again",
             ),
-            |store| wide(store.node_remakes_running()),
+            |store| Some(wide(store.node_remakes_running())),
         ),
     ];
     for ((name, unit, description), value) in gauges {
@@ -86,8 +87,11 @@ pub(crate) fn observe(meter: &Meter, stores: &Stores) {
             .with_unit(unit)
             .with_description(description)
             .with_callback(move |observer| {
+                // a store with no value has no series
                 for (connection, store) in &stores.0 {
-                    observer.observe(value(store.as_ref()), &of_connection(connection.clone()));
+                    if let Some(value) = value(store.as_ref()) {
+                        observer.observe(value, &of_connection(connection.clone()));
+                    }
                 }
             })
             .build();

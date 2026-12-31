@@ -336,9 +336,11 @@ pub trait Store: Send + Sync {
         0
     }
 
-    /// Whether lookups run in a transaction now; false after the store refused one and until a try succeeds.
-    fn transaction_enabled(&self) -> bool {
-        true
+    /// Whether lookups run in a transaction now: `Some(true)` in use, `Some(false)` asked for and refused by the
+    /// store (until a try succeeds), `None` not asked for, because configuration turned it off (Valkey
+    /// `atomic: false`).
+    fn transaction_enabled(&self) -> Option<bool> {
+        Some(true)
     }
 
     /// Tries of a refused transaction that have ended.
