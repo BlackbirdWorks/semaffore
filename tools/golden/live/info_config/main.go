@@ -2,7 +2,7 @@
 //
 //	go run ./info_config <go-relay-binary> <work-dir> <recorded-dir> <out-dir>
 //
-// The states and the files are those of crates/semaffore/tests/info_config.rs, and for segments and segments_broken
+// The states and the files are those of crates/semaffore/tests/describe/info_config.rs, and for segments and segments_broken
 // those of info_tells_of_segments_exporters_and_unknown_fields_as_semaphore_does in valkey_usage.rs; these two need
 // Docker for a Valkey server. It also writes the openTelemetry object for the rows of info_otel.rs (info_otel_*.json,
 // which lie in the folder above the recorded one). An answer that differs from its recorded file only in what changes by

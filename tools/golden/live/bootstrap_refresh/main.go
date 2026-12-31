@@ -161,7 +161,7 @@ func (p paths) publish(literals, rows []byte) error {
 		return err
 	}
 
-	fmt.Println("put the new SHA-256 values into crates/semaffore-config/tests/bootstrap_golden.rs:")
+	fmt.Println("put the new SHA-256 values into crates/semaffore-config/tests/bootstrap/bootstrap_golden.rs:")
 	fmt.Printf("%x  bootstrap_rows.jsonl\n%x  literals.json\n", sha256.Sum256(rows), sha256.Sum256(literals))
 
 	return nil

@@ -6,19 +6,19 @@ writes `contexts.jsonl` and `eval.jsonl` next to it. Regenerate (the semaphore t
 
     cd <semaphore> && GOWORK=off go run <semaffore>/tools/golden/main.go <semaffore>/crates/semaffore-eval/tests/golden/flags.yaml <ctx-out>.jsonl > <eval-out>.jsonl
 
-Copy both outputs to `crates/semaffore-eval/tests/golden/`; `cargo test -p semaffore-eval --test golden` asserts that every
+Copy both outputs to `crates/semaffore-eval/tests/golden/`; `cargo test -p semaffore-eval --test engine golden::` asserts that every
 field of every line agrees.
 
 ## Segment rules
 
-`segments/main.go` evaluates `crates/semaffore-relay/tests/golden_segments/flags.yaml` with semaphore's engine and an
+`segments/main.go` evaluates `crates/semaffore-core/tests/golden_segments/flags.yaml` with semaphore's engine and an
 in-memory provider fed from `members.json` (healthy client for `seg-*` flags, a client whose store fails every lookup for
 `down-*` flags) and prints one line per flag and context (plus `segmentStatus`). Usage:
 
     cd <semaphore> && GOWORK=off go run <scratch copy>/main.go <flags.yaml> <members.json> <ctx-out>.jsonl > <eval-out>.jsonl
 
 `rows/main.go` also writes the rules with `segment(`: every term takes one membership (`states`), and `want` is
-yes/no/unknown/error. `cargo test -p semaffore-relay --test golden_segments` and `-p semaffore-rules --test go_corpus_rows`.
+yes/no/unknown/error. `cargo test -p semaffore-core --test segments golden_segments::` and `-p semaffore-rules --test eval go_corpus_rows::`.
 
 The rows of `go_corpus_rows.json` were last recorded at semaphore `2ec9cb502`.
 
@@ -29,7 +29,7 @@ It is its own module, pinned to the semaphore version of the rows in the tree. U
 
     GOWORK=off go run . > ../../../crates/semaffore-rules/tests/go_number_rows.json
 
-`cargo test -p semaffore-rules --test go_number_rows` asserts every row.
+`cargo test -p semaffore-rules --test eval go_number_rows::` asserts every row.
 
 ## Rule text with line breaks
 
@@ -39,13 +39,13 @@ from a scratch module that replaces the semaphore module with the semaphore tree
 
     GOWORK=off go run . > <semaffore>/crates/semaffore-rules/tests/rule_text_rows.json
 
-`cargo test -p semaffore-rules --test rule_text` asserts every field.
+`cargo test -p semaffore-rules --test parse` asserts every field.
 
 ## Request bodies
 
 `body/main.go` decodes request bodies as the OFREP routes of semaphore do (`jsonkit.Unmarshal` into the request type) and
 prints the context each gives, or an error. Run it like `text/main.go`, into
-`crates/semaffore-http/tests/request_body_rows.json`; `cargo test -p semaffore-http --test request_body` asserts every row.
+`crates/semaffore-http/tests/request_body_rows.json`; `cargo test -p semaffore-http --test request request_body::` asserts every row.
 
 ## Flag file matrix
 
@@ -56,7 +56,7 @@ bulk-route answer for two contexts. Usage, from `tools/golden/live`:
 
     GOWORK=off go run ./flag_matrix <go-relay-binary> <work-dir> <semaffore>/crates/semaffore-eval/tests/golden/flag_matrix_rows.jsonl [port]
 
-`cargo test -p semaffore-eval --test flag_matrix` asserts that this reader and engine serve or refuse each file as Go
+`cargo test -p semaffore-eval --test engine flag_matrix::` asserts that this reader and engine serve or refuse each file as Go
 does and give the same value, variant, reason, error code and metadata; the rows that differ are in
 `flag_matrix_gaps.jsonl` with the reason.
 
@@ -81,7 +81,7 @@ of sending a key) and `auth_states.jsonl` (the rows of the recorded file, answer
 duplicate, tagged, aliased, merged, and whole documents) and writes one row for each: its text, whether semaphore's
 reader and validation (`flagspec.UnmarshalSegments`, `ValidateSegments`) accept it, and for an accepted one its
 definitions. Run it like `text/main.go`, into `crates/semaffore-config/tests/golden/segments_reader.jsonl`.
-`cargo test -p semaffore-config --test segments_golden` asserts the same answers; the rows that differ because of the
+`cargo test -p semaffore-config --test segments segments_golden::` asserts the same answers; the rows that differ because of the
 YAML event parser are listed by name in its `PARSER_LEVEL` table.
 
 ## Flag set files
@@ -94,12 +94,12 @@ base64. The recorded file is stored as base64 as a whole (the recorder writes th
 
     GOWORK=off go run ./set_file <go-relay-binary> <work-dir> <semaffore>/crates/semaffore-config/tests/golden/set_file_rows.jsonl.b64
 
-`cargo test -p semaffore-config --test set_file_golden` asserts that the same keys open each file here.
+`cargo test -p semaffore-config --test setfile set_file_golden::` asserts that the same keys open each file here.
 
 ## Generated JSON Logic expressions
 
 `jsonlogic/` (its own module, pinned to a semaphore version, from which it takes the version of the JSON Logic library)
-answers the cases that `crates/semaffore-rules/tests/jsonlogic_generated.rs` draws, from a fixed seed, with the grammar
+answers the cases that `crates/semaffore-rules/tests/jsonlogic/generated.rs` draws, from a fixed seed, with the grammar
 of `semaffore-testhelpers/src/rulecase/differential.rs`. The first line
 of a recorded file names the semaphore version. A recorded file is an input too: its cases are answered again. Usage,
 from `tools/golden/jsonlogic`, into another file that then takes the place of the recorded one:
@@ -149,7 +149,7 @@ file names the semaphore version the rows came from. Usage, from `tools/golden/s
     GOWORK=off go run . ../../../crates/semaffore/tests/fixtures/segment_ids
 
 To move to another semaphore commit: `go get github.com/blackbirdworks/semaphore@<commit>`, then run it again.
-`cargo test -p semaffore --test segment_normalize` asserts every row: the named rows from a bootstrap file, by the id the
+`cargo test -p semaffore --test app segment_normalize::` asserts every row: the named rows from a bootstrap file, by the id the
 store is asked for.
 
 ## Segments of the in-process providers
@@ -188,7 +188,7 @@ Usage, from `tools/golden/data_contract`:
 
     GOWORK=off go run . ../../../crates/semaffore-valkey/tests/golden/data_contract
 
-`cargo test -p semaffore-valkey --test data_contract` compares each row with what this relay puts on the wire.
+`cargo test -p semaffore-valkey --test valkey_store data_contract::` compares each row with what this relay puts on the wire.
 
 ## URLs
 
@@ -200,7 +200,7 @@ module path lies under semaphore's so that the reader, an internal package, can 
 
     GOWORK=off go run . ../../../crates/semaffore-config/tests/golden
 
-`cargo test -p semaffore-config --test url_golden` asserts every row. This relay takes the verdict of the `url` library, so
+`cargo test -p semaffore-config --test connection url_golden::` asserts every row. This relay takes the verdict of the `url` library, so
 the test lists each row that it judges unlike semaphore under a named reason.
 
 ## Drift
@@ -261,7 +261,7 @@ edited one is recorded as a new case and fails only if its answer differs.
 
 `valkey_client/main.go` walks the fields of `valkey.ClientOption` and records, for each spelling and each shape of value,
 what semaphore says of a connection with that `client` block (`bootstrap.Parse`, then `valkeydial.CheckClient`).
-`cargo test -p semaffore-config --test valkey_client_golden` replays the rows. Usage, inside a semaphore tree with the
+`cargo test -p semaffore-config --test connection valkey_client_golden::` replays the rows. Usage, inside a semaphore tree with the
 tool copied to `zz_golden/valkey_client`:
 
     GOWORK=off go run ./zz_golden/valkey_client <commit of the tree> > <semaffore>/crates/semaffore-config/tests/golden/valkey_client.jsonl

@@ -48,5 +48,5 @@ flowchart LR
 
 ## Testing & links
 
-- Integration & fuzz tests: `tests/collector_events.rs`, `tests/cpu_time.rs`, `tests/endpoint_error.rs`, `tests/export_state.rs`, `tests/exporter_settings.rs`, `tests/fuzz_parsers.rs`, `tests/propagators.rs`, `tests/redirect.rs`, `tests/relay_metrics.rs`, `tests/resource.rs`, `tests/segments.rs`, `tests/shutdown_bound.rs`, `tests/signal_url.rs`, `tests/span_links_and_metrics.rs`, `tests/streams.rs`, `tests/timeout.rs`, `tests/tls.rs`, `tests/variables_debug.rs`.
+- Integration & fuzz tests: `tests/tracer/collector_events.rs`, `tests/metrics.rs`, `tests/endpoint_warning.rs`, `tests/export_state.rs`, `tests/tracer/exporter_settings.rs`, `tests/parse_headers.rs`, `tests/propagator.rs`, `tests/tracer/redirect.rs`, `tests/relay_metrics/relay_metrics.rs`, `tests/resource.rs`, `tests/relay_metrics/segments.rs`, `tests/shutdown_pair.rs`, `tests/signal_url.rs`, `tests/tracer/span_links_and_metrics.rs`, `tests/relay_metrics/streams.rs`, `tests/export_timeout.rs`, `tests/tracer/tls.rs`, `tests/variables.rs`.
 - Repo architecture docs: [docs/dev/architecture.md](../../docs/dev/architecture.md#metrics-of-the-relays-state) · [docs/dev/README.md](../../docs/dev/README.md).

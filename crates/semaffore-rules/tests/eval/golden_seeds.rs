@@ -1,5 +1,5 @@
 //! The `golden-*` seeds of the structured fuzz targets are every rule of the golden files, one file for each distinct
-//! rule. This test fails when the two differ; `SEMAFFORE_WRITE_SEEDS=1 cargo test -p semaffore-rules --test golden_seeds`
+//! rule. This test fails when the two differ; `SEMAFFORE_WRITE_SEEDS=1 cargo test -p semaffore-rules --test eval golden_seeds::`
 //! writes them again.
 
 use std::collections::BTreeMap;

@@ -186,7 +186,7 @@ reason.
 
 `sdk_data.rs` runs the same two relays over segments that the Go SDK writes (`tools/sdkwriter`, a released semaphore
 version). The keys, commands and metadata that the SDK and the relays share are recorded from semaphore's code by
-`tools/golden/data_contract` and replayed by `semaffore-valkey/tests/data_contract.rs`: record the rows again, never edit
+`tools/golden/data_contract` and replayed by `semaffore-valkey/tests/valkey_store/data_contract.rs`: record the rows again, never edit
 them. The nightly job `drift` compares them with semaphore `main` (`tools/golden/drift.sh`).
 
 ## Benchmarks
@@ -283,7 +283,7 @@ meet the rule yet and new and changed code must.
   - **Crate architecture READMEs (`crates/<pkg>/README.md`)** hold package-scoped architecture decisions, dependency
     boundaries, module maps, Semaphore differences, and Mermaid diagrams (indexed from `docs/dev/README.md` and
     `docs/dev/architecture.md`).
-- **Schema and example checks**: `crates/semaffore/tests/reference.rs` holds
+- **Schema and example checks**: `crates/semaffore/tests/describe/reference.rs` holds
   `docs/userguide/reference/configuration.md` against the bootstrap schema and `SEMAPHORE_*` variables, and
   `crates/semaffore/tests/examples.rs` checks every YAML configuration example in `README.md` and `docs/` with
   `semaffore check`.

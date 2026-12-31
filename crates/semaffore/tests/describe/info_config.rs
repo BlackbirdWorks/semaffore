@@ -326,7 +326,7 @@ fn source(connection: &str, prefix: &str) -> SetSource {
 fn comparable(value: &mut Value) {
     match value {
         Value::Object(map) => {
-            // additions of this relay, which semaphore does not write (`semaffore-http/tests/info_sources.rs`):
+            // additions of this relay, which semaphore does not write (`semaffore-http/tests/config_info.rs`):
             // `flagSources.sources`, and the `file` of a flag set (the one map with `apiKeys`)
             if map.contains_key("contentChecksum") {
                 map.remove("sources");

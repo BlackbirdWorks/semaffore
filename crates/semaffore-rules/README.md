@@ -66,5 +66,5 @@ Values over 16 MiB requested at once are refused before allocation. Evaluations 
 
 ## Testing & links
 
-- Integration & differential tests: `tests/chains.rs`, `tests/exhaustion.rs`, `tests/fold.rs`, `tests/fuzz_props.rs`, `tests/go_corpus_rows.rs`, `tests/go_number_rows.rs`, `tests/go_rows.rs`, `tests/golden_seeds.rs`, `tests/inline.rs`, `tests/jsonlogic.rs`, `tests/jsonlogic_corpus.rs`, `tests/jsonlogic_differential.rs`, `tests/jsonlogic_generated.rs`, `tests/rule_text.rs`, `tests/segment_subjects.rs`, `tests/steps.rs`.
+- Integration & differential tests: `tests/eval/chains.rs`, `tests/limits.rs`, `tests/fold.rs`, `tests/eval/fuzz_props.rs`, `tests/eval/go_corpus_rows.rs`, `tests/eval/go_number_rows.rs`, `tests/eval/go_rows.rs`, `tests/eval/golden_seeds.rs`, `tests/inline.rs`, `tests/jsonlogic/jsonlogic.rs`, `tests/jsonlogic/corpus.rs`, `tests/jsonlogic/differential.rs`, `tests/jsonlogic/generated.rs`, `tests/parse.rs`, `tests/ast/segment_subjects.rs`, `tests/eval/steps.rs`.
 - Repo architecture docs: [docs/dev/architecture.md](../../docs/dev/architecture.md#limits-of-a-targeting-rule) · [docs/dev/README.md](../../docs/dev/README.md).
