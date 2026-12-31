@@ -11,7 +11,6 @@ use super::SettingMismatch;
 use super::SnapshotSegment;
 use super::SnapshotVersion;
 use super::StoreError;
-use super::bump;
 use super::lock;
 use crate::Waiter;
 use semaffore_config::Layout;
@@ -279,7 +278,7 @@ impl Segments {
         }
         let set = read?;
         let missing = set.is_none();
-        bump(&self.stats.snapshot_loads, 1);
+        state.count_snapshot_load();
         // a missing set is held as empty when it means notMember, and not held (every answer Unknown) otherwise
         let held = match (set, snap.spec.missing) {
             (Some(set), _) => Some(set),

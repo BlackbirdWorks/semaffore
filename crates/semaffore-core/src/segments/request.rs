@@ -4,7 +4,7 @@ use super::call::Admitted;
 use super::gate::Gate;
 use super::{
     Answers, BreakerState, Command, LookupSegment, MAX_IDS_PER_COMMAND, NameMap, Normalize, Permit,
-    Prefetched, Refused, Reply, SegmentTally, Segments, SnapshotSegment, StoreError, Why, bump,
+    Prefetched, Refused, Reply, SegmentTally, Segments, SnapshotSegment, StoreError, Why,
     flight::Lead, flight::Part, flight::Told, flight::Waiting, meta::UnknownReason, normalize_id,
     set, spans::count, spans::count_u64,
 };
@@ -845,17 +845,14 @@ impl Segments {
             return Ok(Settled::Unsupported);
         }
         if let Some(state) = Self::held_answer(seg, &id, now) {
-            bump(&self.stats.hits, 1);
             seg.state.count_lookup(true);
             return Ok(Settled::Cached(state));
         }
         let hit = seg.cache.get(&id, now);
         if let Some(state) = hit {
-            bump(&self.stats.hits, 1);
             seg.state.count_lookup(true);
             return Ok(Settled::Cached(state));
         }
-        bump(&self.stats.misses, 1);
         seg.state.count_lookup(false);
         Err(Miss {
             segment: name.to_owned(),
@@ -1021,12 +1018,6 @@ impl Segments {
                     ats: chunk.to_vec(),
                     exists,
                 });
-            }
-        }
-        for command in &commands {
-            match command {
-                Command::Members { .. } => bump(&self.stats.members_commands, 1),
-                Command::Exists { .. } => bump(&self.stats.exists_commands, 1),
             }
         }
         (commands, slots)

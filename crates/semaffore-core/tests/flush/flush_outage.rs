@@ -427,7 +427,10 @@ async fn a_silent_store_after_a_read_only_refusal_is_told_and_named_a_timeout() 
         assert_eq!(flusher.state().last_error, "timeout", "flush {round}");
         assert_eq!(log.lines_with("the export failed"), 1, "flush {round}");
     }
-    assert_eq!((flusher.owed_count(), flusher.stats().dropped()), (1, 0));
+    assert_eq!(
+        (flusher.owed_count(), flusher.state().usage_dropped),
+        (1, 0)
+    );
 }
 
 /// Every write takes the given time; a write that ends is applied.
@@ -507,7 +510,7 @@ async fn the_last_chunk_of_a_large_flag_set_is_written_by_the_second_flush(#[cas
     }
     // both uses of each of the last 500 flags, each once
     assert_eq!(sink.uses(1_500, 2_000), 1_000);
-    assert_eq!(flusher.stats().dropped(), 0);
+    assert_eq!(flusher.state().usage_dropped, 0);
 }
 
 /// `onExhausted: drop` drops when the retries of the entry are over, not because the flush ran out of time (Go
@@ -539,7 +542,7 @@ async fn a_chunk_cut_by_the_end_of_the_flush_is_dropped_only_when_the_retries_ar
     count(&ledger, "a", 100);
     count(&ledger, "b", 100);
     flusher.flush(&TimerWaiter).await;
-    assert_eq!(flusher.stats().dropped(), dropped);
+    assert_eq!(flusher.state().usage_dropped, dropped);
     flusher.flush(&TimerWaiter).await;
     let written = i64::try_from(sink.applied.lock().unwrap().len()).unwrap();
     assert_eq!(written, 2_i64.saturating_sub(dropped));
@@ -566,7 +569,10 @@ async fn a_hung_question_at_shutdown_leaves_the_healthy_flag_sets_the_drain_wind
     let (_stop, stopped) = tokio::sync::watch::channel(true);
     flusher.run(&TimerWaiter, stopped).await;
     assert_eq!(*sink.applied.lock().unwrap(), vec!["b"]);
-    assert_eq!((flusher.owed_count(), flusher.stats().dropped()), (1, 0));
+    assert_eq!(
+        (flusher.owed_count(), flusher.state().usage_dropped),
+        (1, 0)
+    );
 }
 
 /// The writes of flag set `a` get no answer until it is healed; with `marked` their outcome can be asked about.
@@ -657,7 +663,10 @@ async fn one_unanswered_flag_set_leaves_the_others_written_within_two_flushes(
         .flat_map(|set| [1_i64, 2, 3, 4].map(|hour| ((*set).to_owned(), hour.saturating_mul(3600))))
         .collect();
     assert_eq!(got, want, "marked {marked}");
-    assert_eq!((flusher.owed_count(), flusher.stats().dropped()), (0, 0));
+    assert_eq!(
+        (flusher.owed_count(), flusher.state().usage_dropped),
+        (0, 0)
+    );
     assert_eq!(log.lines_with("the export failed"), 1, "marked {marked}");
     assert_eq!(
         log.lines_with("the exporter exports again"),

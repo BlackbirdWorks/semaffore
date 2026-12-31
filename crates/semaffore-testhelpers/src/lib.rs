@@ -19,6 +19,7 @@ mod port;
 mod proptest_cases;
 pub mod rulecase;
 mod sample;
+mod segment_stats;
 mod signal;
 mod spread;
 mod steps;
@@ -40,6 +41,7 @@ pub use helpers::{NoSpan, announced, count, lookup_spec, segment_setup, segments
 pub use logs::{LogBuffer, LogCapture, capture_all_logs, capture_logs, install_logs};
 pub use port::free_port;
 pub use sample::sample;
+pub use segment_stats::{SegmentStats, segment_stats};
 pub use signal::signal_target;
 pub use spread::spread_lines;
 pub use steps::Steps;
@@ -914,7 +916,7 @@ pub fn checked_by_file<'a>(
 ///     1,
 ///     Monotonic::start(),
 /// );
-/// assert_eq!(limited.refused(), 0);
+/// # let _ = limited;
 /// ```
 #[must_use]
 pub fn limited<S: Source>(inner: S, per_second: u32, clock: impl Elapsed + 'static) -> Limited<S> {

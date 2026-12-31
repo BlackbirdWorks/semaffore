@@ -17,7 +17,6 @@ use semaffore_eval::{Context, EvalInputs, PreparedFlag, Queries, evaluate};
 // past the ready stages and the steps applied for one request
 const STEPS: usize = if cfg!(miri) { 20 } else { 2000 };
 const HALF: usize = STEPS / 2;
-const LOADED_HALFWAY: usize = HALF + 4;
 const FIRST: i64 = 1_900_000_000;
 
 fn second(of: i64) -> i128 {
@@ -94,33 +93,39 @@ fn per_date(flag: &Flag, at: i128, role: &str) -> String {
     answer(&prepare_flag(stepped, &queries), at, role)
 }
 
-// `want`: stages held and steps applied to build them
+// `want`: the steps whose date needs no work at evaluation
 #[rstest]
-#[case::before_the_first_date_the_next_three(|flag: Flag, queries: &Queries| prepare_flag(flag, queries), (3, 3))]
+#[case::before_the_first_date_the_next_three(
+    |flag: Flag, queries: &Queries| prepare_flag(flag, queries),
+    0..3
+)]
 #[case::loaded_halfway_the_current_date_and_the_next_three(
     |flag: Flag, queries: &Queries| PreparedFlag::new_at(flag, queries, second(date_of(HALF))),
-    (4, LOADED_HALFWAY)
+    HALF..HALF + 4
 )]
-#[case::advanced_halfway_the_steps_already_applied_are_not_applied_again(
+#[case::advanced_halfway(
     |flag: Flag, queries: &Queries| {
         prepare_flag(flag, queries)
             .advanced(second(date_of(HALF)))
             .unwrap()
     },
-    (4, LOADED_HALFWAY)
+    HALF..HALF + 4
 )]
 #[case::loaded_after_the_last_date_the_current_one(
     |flag: Flag, queries: &Queries| PreparedFlag::new_at(flag, queries, second(date_of(STEPS))),
-    (1, STEPS)
+    STEPS - 1..STEPS
 )]
-fn stages_are_bounded_and_each_step_is_applied_once(
+fn only_the_stages_near_the_date_are_ready(
     #[case] prepare: fn(Flag, &Queries) -> PreparedFlag,
-    #[case] want: (usize, usize),
+    #[case] want: std::ops::Range<usize>,
 ) {
     let flag = scheduled();
     let queries = Queries::for_flags([&flag]);
     let flag = prepare(flag, &queries);
-    assert_eq!((flag.prepared_stages(), flag.steps_applied()), want);
+    let ready: Vec<usize> = (0..STEPS)
+        .filter(|step| flag.is_prepared(second(date_of(*step))))
+        .collect();
+    assert_eq!(ready, want.collect::<Vec<_>>());
 }
 
 #[rstest]
@@ -154,6 +159,79 @@ fn every_date_answers_as_its_steps_applied_alone() {
     assert!(!from_start.is_prepared(second(date_of(HALF))));
     assert!(late.is_prepared(second(date_of(last))));
     assert!(!late.is_prepared(second(date_of(1))));
+}
+
+/// Each step appends one unnamed rule that cannot be evaluated, so the answer names one failed rule for each time a
+/// step was applied.
+fn appending(steps: usize) -> Flag {
+    let mut yaml = String::from(
+        "f:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n  scheduledRollout:\n",
+    );
+    for step in 0..steps {
+        let at = Timestamp::from_second(date_of(step)).unwrap();
+        writeln!(
+            yaml,
+            "    - date: {at}\n      targeting:\n        - {{query: '{{\"%\":[1]}}', variation: a}}"
+        )
+        .unwrap();
+    }
+    semaffore_testhelpers::flags(&yaml)
+        .unwrap()
+        .0
+        .remove("f")
+        .unwrap()
+}
+
+/// The places of the rules that an evaluation at the date of `step` told as failed.
+fn failed_rules(flag: &PreparedFlag, step: usize) -> Vec<usize> {
+    let at = Timestamp::from_second(date_of(step)).unwrap();
+    let ctx = Context {
+        key: "u1".into(),
+        attributes: serde_json::from_str(&format!(
+            r#"{{"semaphore":{{"currentDateTime":"{at}"}}}}"#
+        ))
+        .unwrap(),
+        ..Context::default()
+    };
+    let got = evaluate(
+        flag,
+        "f",
+        &ctx,
+        EvalInputs::new(
+            &FixedClock(Timestamp::UNIX_EPOCH),
+            &semaffore_rules::NoSegments,
+        ),
+    );
+    got.rule_failures
+        .iter()
+        .map(|failure| failure.rule_index)
+        .collect()
+}
+
+const APPENDED: usize = 12;
+
+// `dates`: the steps whose dates the flag is moved to, one after the other
+#[rstest]
+#[case::as_loaded(0, &[])]
+#[case::advanced_one_date_at_a_time(0, &[1, 2, 3, 4, 5, 6])]
+#[case::advanced_over_several_dates(0, &[2, 7])]
+#[case::advanced_past_the_ready_ones(0, &[9])]
+#[case::asked_twice_for_one_date(0, &[5, 5])]
+#[case::loaded_late_then_advanced(6, &[8, APPENDED - 1])]
+fn every_date_has_each_due_step_once(#[case] loaded: usize, #[case] dates: &[usize]) {
+    let flag = appending(APPENDED);
+    let queries = Queries::for_flags([&flag]);
+    let mut flag = PreparedFlag::new_at(flag, &queries, second(date_of(loaded)));
+    for &step in dates {
+        if let Some(next) = flag.advanced(second(date_of(step))) {
+            flag = next;
+        }
+    }
+    // ready stages and the steps applied for one request
+    for step in 0..APPENDED {
+        let want: Vec<usize> = (0..=step).collect();
+        assert_eq!(failed_rules(&flag, step), want, "step {step}");
+    }
 }
 
 #[rstest]

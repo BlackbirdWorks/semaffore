@@ -427,7 +427,7 @@ async fn run_logged(
     );
     let gate = start_failure(failed_rx, signals.signalled);
     let outcome = tokio::select! {
-        result = serve_listeners(listeners, state, signals.drained, telemetry.tracer.clone()) => result,
+        result = serve_listeners(listeners, state, signals.drained, &telemetry) => result,
         ended = first_start_end(gate, watchdog) => ended,
         _ = hard_rx.wait_for(|hard| *hard) => Err(RunError::HardStop),
     };
@@ -551,6 +551,7 @@ fn own_config_checks(
     mut stopped: watch::Receiver<bool>,
 ) -> JoinHandle<()> {
     let checks = config_check(check, telemetry);
+    telemetry.report_config_checks(&checks);
     settings.config_check = Some(Arc::<BoundedCheck>::clone(&checks));
     tokio::spawn(async move {
         // an error is the sender gone, which is a stop too

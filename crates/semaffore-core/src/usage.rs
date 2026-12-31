@@ -114,6 +114,20 @@ pub trait UsageSink: Send + Sync {
 
     /// Exporter kind for telemetry (`semaphore.exporter.kind`, Go `bootstrap.ExporterValkey`).
     fn kind(&self) -> &'static str;
+
+    /// Writes whose answer was lost and that are not yet settled or given up. A sink that does not tell says zero.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_core::UsageSink;
+    /// use semaffore_testhelpers::MemoryUsageSink;
+    ///
+    /// assert_eq!(MemoryUsageSink::default().open_attempts(), 0);
+    /// ```
+    fn open_attempts(&self) -> usize {
+        0
+    }
 }
 
 #[derive(Debug, Default)]

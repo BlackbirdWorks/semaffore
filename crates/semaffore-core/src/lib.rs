@@ -94,7 +94,7 @@ pub use segments::{
     Members, MetaFault, MetaRead, MetaStatus, Normalize, PROBE_ID, PassLines, Plan, Prefetched,
     ProbePlan, ProbeSegment, Reply, SdkMeta, SegmentConflict, SegmentSetup, SegmentStates,
     SegmentTally, Segments, SettingMismatch, SnapshotProbe, SnapshotSpec, SnapshotState,
-    SnapshotVersion, SpanNames, StatsView, Store, StoreCheck, StoreError, Stores, SystemTicker,
+    SnapshotVersion, SpanNames, Store, StoreCalls, StoreCheck, StoreError, Stores, SystemTicker,
     Ticker, TooLong, VersionSource, WatchRead, WriterHints, client_span, connection_counts,
     default_key, meta_key, normalize_id, segment_id, sent_span,
 };

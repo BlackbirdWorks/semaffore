@@ -343,7 +343,7 @@ async fn evaluations_are_written_as_semaphores_keys_and_the_request_path_writes_
     assert_eq!(
         (
             relay.flusher.stats().chunks(),
-            relay.flusher.stats().dropped(),
+            relay.flusher.state().usage_dropped,
             relay.flusher.owed_count()
         ),
         (1, 0, 0)
@@ -576,7 +576,11 @@ async fn a_user_without_set_has_its_counts_written_without_markers_told_once() {
     relay.flusher.flush(&NoWait).await;
     let stats = relay.flusher.stats();
     assert_eq!(
-        (stats.chunks(), stats.written(), stats.dropped()),
+        (
+            stats.chunks(),
+            stats.written(),
+            relay.flusher.state().usage_dropped
+        ),
         (1, 6, 0)
     );
     assert_eq!(relay.flusher.owed_count(), 0);
@@ -608,7 +612,7 @@ async fn a_user_without_set_has_its_counts_written_without_markers_told_once() {
     assert_eq!(counts(&server, DAY_KEY, "beta"), "4");
     assert_eq!(server.rejected("set"), 2, "neither was tried again");
     assert_eq!(log.lines_with("runs without delivery markers"), 1);
-    assert_eq!(relay.flusher.stats().dropped(), 0);
+    assert_eq!(relay.flusher.state().usage_dropped, 0);
     relay.stop().await;
 }
 
@@ -757,7 +761,11 @@ async fn a_lost_answer_is_settled_by_the_marker_and_never_counted_twice(#[case] 
     assert_eq!(proxy.fired(), 1, "the fault happened");
     let stats = relay.flusher.stats();
     assert_eq!(
-        (stats.chunks(), stats.written(), stats.dropped()),
+        (
+            stats.chunks(),
+            stats.written(),
+            relay.flusher.state().usage_dropped
+        ),
         (1, 6, 0)
     );
     assert_eq!(relay.flusher.owed_count(), 0);
@@ -815,7 +823,11 @@ async fn a_command_refused_inside_an_applied_transaction_drops_only_its_own_coun
     relay.flusher.flush(&NoWait).await;
     let stats = relay.flusher.stats();
     assert_eq!(
-        (stats.written(), stats.dropped(), relay.flusher.owed_count()),
+        (
+            stats.written(),
+            relay.flusher.state().usage_dropped,
+            relay.flusher.owed_count()
+        ),
         (written, dropped, 0),
         "{broken}"
     );
@@ -861,7 +873,11 @@ async fn more_than_500_flags_of_one_set_are_two_transactions_with_two_markers() 
     relay.flusher.flush(&NoWait).await;
     let taken = relay.flusher.stats();
     assert_eq!(
-        (taken.chunks(), taken.written(), taken.dropped()),
+        (
+            taken.chunks(),
+            taken.written(),
+            relay.flusher.state().usage_dropped
+        ),
         (2, 501, 0)
     );
     assert_eq!(server.calls("exec"), 2);
@@ -1212,7 +1228,7 @@ async fn two_exporters_both_receive_every_record_and_a_paused_store_stops_only_i
     .await;
     assert!(caught_up, "the paused store never got its counts");
     assert_eq!(hourly(&other), want("8", "4"));
-    assert_eq!((second.stats().dropped(), second.owed_count()), (0, 0));
+    assert_eq!((second.state().usage_dropped, second.owed_count()), (0, 0));
     relay.stop().await;
 }
 
@@ -1245,6 +1261,6 @@ async fn a_restart_of_one_store_loses_nothing_of_the_other() {
         (hourly(&first), hourly(&other)),
         (want("4", "2"), want("4", "2"))
     );
-    assert_eq!((second.stats().dropped(), second.owed_count()), (0, 0));
+    assert_eq!((second.state().usage_dropped, second.owed_count()), (0, 0));
     relay.stop().await;
 }

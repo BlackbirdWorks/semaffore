@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use rstest::rstest;
-use semaffore_otel::{DEFAULT_EXPORT_TIMEOUT, export_timeout};
+use semaffore_otel::DEFAULT_EXPORT_TIMEOUT;
 
 #[rstest]
 #[case::none_set(None, None, DEFAULT_EXPORT_TIMEOUT)]
@@ -17,10 +17,10 @@ use semaffore_otel::{DEFAULT_EXPORT_TIMEOUT, export_timeout};
 )]
 #[case::nothing_readable_is_the_default(Some("abc"), Some("-5"), DEFAULT_EXPORT_TIMEOUT)]
 #[case::zero_is_ignored(Some("0"), None, DEFAULT_EXPORT_TIMEOUT)]
-fn the_export_timeout_is_resolved_as_the_standard_variables_say(
+fn export_timeout(
     #[case] signal: Option<&str>,
     #[case] general: Option<&str>,
     #[case] want: Duration,
 ) {
-    assert_eq!(export_timeout(signal, general), want);
+    assert_eq!(semaffore_otel::export_timeout(signal, general), want);
 }

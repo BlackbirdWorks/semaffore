@@ -20,6 +20,11 @@ use semaffore_testhelpers::{
 /// What is done to a status, in one row.
 type Steps = fn(&Status);
 
+/// The number of passes that ended, as a subscriber reads it.
+fn passes_of(status: &Status) -> u64 {
+    *status.subscribe().borrow()
+}
+
 fn flusher(name: &'static str) -> Arc<Flusher> {
     Arc::new(Flusher::new(
         name,
@@ -173,7 +178,7 @@ fn new() {
         (
             status.started(),
             status.flag_sources_read(),
-            status.passes()
+            passes_of(&status)
         ),
         (false, false, 0)
     );
@@ -277,7 +282,7 @@ fn shutting_down(#[case] before: Steps) {
 #[case::each_is_counted(|s: &Status| { unread(s); served(s); }, 2)]
 #[case::the_bound_is_no_pass(bound_ended, 0)]
 fn passes(#[case] steps: Steps, #[case] want: u64) {
-    assert_eq!(after(steps).passes(), want);
+    assert_eq!(passes_of(&after(steps)), want);
 }
 
 #[rstest]
@@ -286,7 +291,7 @@ fn passes(#[case] steps: Steps, #[case] want: u64) {
 fn pass_done(#[case] unread: bool, #[case] over: bool) {
     let status = Status::new();
     status.pass_done(unread, false, false);
-    assert_eq!((status.passes(), status.flag_sources_read()), (1, over));
+    assert_eq!((passes_of(&status), status.flag_sources_read()), (1, over));
 }
 
 #[rstest]

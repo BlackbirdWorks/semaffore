@@ -19,8 +19,8 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use super::{
-    DEFAULT_VERSION_INTERVAL, FileId, HeldSet, MetaFault, MetaRead, MetaTable, PassLines, SdkMeta,
-    Segments, SnapshotVersion, StoreCheck, StoreError, WatchRead, bump, lock,
+    Command, DEFAULT_VERSION_INTERVAL, FileId, HeldSet, MetaFault, MetaRead, MetaTable, PassLines,
+    SdkMeta, Segments, SnapshotVersion, StoreCheck, StoreError, WatchRead, lock,
 };
 use crate::{
     PassLine, ReadClass,
@@ -80,6 +80,8 @@ pub struct ConnState {
     store_errors: AtomicU64,
     /// Lookups left unknown, by [`UnknownReason`].
     unknown: [AtomicU64; 5],
+    /// The store calls of the lookups and of the background work, by kind.
+    store_calls: StoreCallCounters,
     /// Changes of the breakers into the closed, open and half open state.
     transitions: [AtomicU64; 3],
     /// The cap on the lookup calls of this connection, made by the first miss when one is configured.
@@ -90,6 +92,36 @@ pub struct ConnState {
     name: Arc<str>,
     /// See [`ConnStates::time_lookups`].
     timer: Arc<OnceLock<Arc<dyn LookupTimer>>>,
+}
+
+#[derive(Debug, Default)]
+struct StoreCallCounters {
+    round_trips: AtomicU64,
+    members_commands: AtomicU64,
+    exists_commands: AtomicU64,
+    snapshot_loads: AtomicU64,
+    meta_reads: AtomicU64,
+}
+
+/// What the relay asked of the store of one connection, since it started.
+///
+/// ```
+/// use semaffore_core::StoreCalls;
+///
+/// assert_eq!(StoreCalls::default().round_trips, 0);
+/// ```
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct StoreCalls {
+    /// Store calls made for lookups.
+    pub round_trips: u64,
+    /// `SMISMEMBER` commands of those calls.
+    pub members_commands: u64,
+    /// `EXISTS` commands of those calls.
+    pub exists_commands: u64,
+    /// Snapshot sets read.
+    pub snapshot_loads: u64,
+    /// Reads of the version and metadata keys that asked for metadata.
+    pub meta_reads: u64,
 }
 
 /// How one store call of the lookups ended.
@@ -151,6 +183,40 @@ impl ConnState {
     /// A lookup already counted that the cache answered after all.
     pub(crate) fn count_late_hit(&self) {
         self.cache_hits.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// One lookup call that carries `commands` goes to the store.
+    pub(super) fn count_round_trip(&self, commands: &[Command]) {
+        let calls = &self.store_calls;
+        calls.round_trips.fetch_add(1, Ordering::Relaxed);
+        for command in commands {
+            match command {
+                Command::Members { .. } => &calls.members_commands,
+                Command::Exists { .. } => &calls.exists_commands,
+            }
+            .fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    pub(super) fn count_snapshot_load(&self) {
+        self.store_calls
+            .snapshot_loads
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn count_meta_read(&self) {
+        self.store_calls.meta_reads.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(super) fn store_calls(&self) -> StoreCalls {
+        let calls = &self.store_calls;
+        StoreCalls {
+            round_trips: calls.round_trips.load(Ordering::Relaxed),
+            members_commands: calls.members_commands.load(Ordering::Relaxed),
+            exists_commands: calls.exists_commands.load(Ordering::Relaxed),
+            snapshot_loads: calls.snapshot_loads.load(Ordering::Relaxed),
+            meta_reads: calls.meta_reads.load(Ordering::Relaxed),
+        }
     }
 
     pub(crate) fn count_store_error(&self) {
@@ -382,6 +448,8 @@ pub struct ConnStates {
     installed: Arc<tokio::sync::Notify>,
     /// Shared with every [`ConnState`].
     timer: Arc<OnceLock<Arc<dyn LookupTimer>>>,
+    /// Lists of members written into rules, see [`ConnStates::member_lists`].
+    member_lists: Arc<AtomicU64>,
     /// The owner of the store calls of lookups, which may outlive their requests. Lock-free, as a request spawns here
     /// (`AGENTS.md`, rule 6).
     pub(super) calls: TaskTracker,
@@ -492,6 +560,22 @@ impl ConnStates {
         conns.insert(connection.to_owned(), Arc::clone(&made));
         drop(conns);
         made
+    }
+
+    pub(super) fn count_member_list(&self) {
+        self.member_lists.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// How many lists of members were made for the rules that are evaluated in the client, since the relay started.
+    ///
+    /// ```
+    /// use semaffore_core::ConnStates;
+    ///
+    /// assert_eq!(ConnStates::default().member_lists(), 0);
+    /// ```
+    #[must_use]
+    pub fn member_lists(&self) -> u64 {
+        self.member_lists.load(Ordering::Relaxed)
     }
 
     /// From now on `timer` is told of every store call of the lookups of these connections. The first one stands.
@@ -1192,7 +1276,7 @@ impl Segments {
             return Ok(None);
         }
         if !meta_keys.is_empty() {
-            bump(&self.stats.meta_reads, 1);
+            self.states.of(connection).count_meta_read();
         }
         let Some(store) = self.stores.get(connection) else {
             return Err(StoreError::Unavailable);
