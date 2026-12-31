@@ -165,10 +165,10 @@ mod with_cache {
         std::fs::read_dir(dir).unwrap().count()
     }
 
-    /// A loader saves what it serves into the directory it is given; with none it saves nowhere.
+    /// A loader saves what it serves into the directory it is given; with none it has no cache.
     #[rstest]
     #[case::a_cache_directory_is_written(true, true)]
-    #[case::no_cache_directory_writes_none(false, false)]
+    #[case::no_cache_directory_attaches_none(false, false)]
     #[tokio::test]
     async fn table(#[case] named: bool, #[case] want: bool) {
         let root = tempfile::tempdir().unwrap();
@@ -200,6 +200,8 @@ mod with_cache {
             .await
             .unwrap()
             .unwrap();
+        // what `/info` tells of the cache: a loader without one is told apart here, and a missing one fails at once
+        assert_eq!(status.cache_state().enabled, want, "a cache is attached");
         if want {
             let saved = wait_until(Duration::from_millis(1), async || {
                 files_in(cache.path()) > 0
@@ -211,6 +213,5 @@ mod with_cache {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(files_in(cache.path()) > 0, want);
     }
 }

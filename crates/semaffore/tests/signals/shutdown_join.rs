@@ -575,15 +575,14 @@ mod log_wait {
 
 mod cut_by_hard_stop {
     use super::{cut_by_hard_stop, hard_stop_pair, rstest};
-    use semaffore_testhelpers::within_test_timeout;
+    use futures_util::FutureExt;
 
     /// A stage that ends is given back unless the hard stop came first; one that does not end is cut by it.
     #[rstest]
     #[case::the_stage_ends_and_no_hard_stop_came(false, true, Some(7))]
     #[case::the_hard_stop_came_before_the_stage_ended(true, true, None)]
     #[case::a_stage_that_never_ends_is_cut(true, false, None)]
-    #[tokio::test]
-    async fn table(#[case] stopped: bool, #[case] ends: bool, #[case] want: Option<u32>) {
+    fn table(#[case] stopped: bool, #[case] ends: bool, #[case] want: Option<u32>) {
         let (hard, mut hard_rx) = hard_stop_pair();
         hard.send_replace(stopped);
         let stage = async {
@@ -592,7 +591,8 @@ mod cut_by_hard_stop {
             }
             7
         };
-        let got = within_test_timeout("the stage", cut_by_hard_stop(stage, &mut hard_rx)).await;
-        assert_eq!(got.unwrap(), want);
+        // every row is decided at the first poll
+        let got = cut_by_hard_stop(stage, &mut hard_rx).now_or_never();
+        assert_eq!(got, Some(want), "the stage is neither done nor cut at once");
     }
 }
