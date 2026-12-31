@@ -15,7 +15,7 @@ use semaffore_core::{Asked, PassTrace, RefreshError, START_CUT, SharedTracer};
 use semaffore_otel::{OtelTracer, RuntimeMetrics, Settings, Variables};
 use semaffore_testhelpers::snapshot_of;
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -63,8 +63,8 @@ struct Double {
     /// More prefixes whose listing is denied.
     unlisted: Mutex<Vec<&'static str>>,
     panics: AtomicBool,
-    /// Every listing of the flag set files raises a panic that ends the task of its lane ([`Fatal`]).
-    ends: AtomicBool,
+    /// Every listing raises a panic that ends the task of its lane: the [`Fatal`] of this many drops; none at 0.
+    ends: AtomicU8,
     gated: AtomicBool,
     gate: Semaphore,
     /// The listing parks its thread (a synchronous wait, not a task wait) until the test lets it go.
@@ -122,7 +122,8 @@ struct Double {
 }
 
 /// A panic payload whose drop panics again, this many times. The guard of a pass drops the first one and the guard of
-/// the lane loop the second, both outside what they catch: the third ends the task.
+/// the lane loop the second, both outside what they catch: with 2 the task ends, with 3 the payload of the ended task
+/// panics when dropped too.
 struct Fatal(u8);
 
 impl Drop for Fatal {
@@ -206,7 +207,7 @@ impl Double {
             wait: Mutex::new(None),
             unlisted: Mutex::new(Vec::new()),
             panics: AtomicBool::new(false),
-            ends: AtomicBool::new(false),
+            ends: AtomicU8::new(0),
             gated: AtomicBool::new(false),
             gate: Semaphore::new(0),
         })
@@ -240,8 +241,9 @@ impl Double {
     }
 
     async fn steer(&self) -> Result<(), SourceError> {
-        if self.ends.load(Ordering::SeqCst) {
-            std::panic::resume_unwind(Box::new(Fatal(2)));
+        let ends = self.ends.load(Ordering::SeqCst);
+        if ends > 0 {
+            std::panic::resume_unwind(Box::new(Fatal(ends)));
         }
         let panics = self.panics.load(Ordering::SeqCst);
         if panics {
@@ -11229,7 +11231,7 @@ impl Rig {
 
     /// The one lane, which has ended `ends` of its passes before this, ends in its next pass.
     async fn end_the_lane(&self, double: &Double, passes: u64) {
-        double.ends.store(true, Ordering::SeqCst);
+        double.ends.store(2, Ordering::SeqCst);
         self.schedule.tick();
         self.live(0).await;
         self.passes(passes).await;
@@ -11237,7 +11239,7 @@ impl Rig {
 
     /// The restart that is pending is due.
     fn restart(&self, double: &Double) {
-        double.ends.store(false, Ordering::SeqCst);
+        double.ends.store(0, Ordering::SeqCst);
         self.schedule.tick();
     }
 
@@ -11250,21 +11252,49 @@ impl Rig {
     }
 }
 
+/// A lane whose task is ended, by where it reads and what the ended task carries.
+struct EndedCase {
+    /// The lane of the `flags` block, not of a flag set source.
+    block: bool,
+    drops: u8,
+    set: &'static str,
+    place: &'static str,
+}
+
 /// Data is never stuck: a lane task that a panic ended outside its guards is started again, and until then what it
 /// served stays served and the relay stays ready (semaphore `Readiness.Ready`: once ready it stays ready, `degraded`
 /// while a source is incomplete).
 #[rstest]
+#[case::a_flag_set_source(EndedCase { block: false, drops: 2, set: "x", place: "c0/sets/" })]
+#[case::the_flags_block(EndedCase { block: true, drops: 2, set: "default", place: "$bootstrap/" })]
+#[case::the_payload_of_the_ended_task_panics_when_dropped(EndedCase {
+    block: false,
+    drops: 3,
+    set: "x",
+    place: "c0/sets/",
+})]
 #[tokio::test]
-async fn a_lane_whose_task_ends_is_started_again() {
+async fn a_lane_whose_task_ends_is_started_again(#[case] case: EndedCase) {
     let logs = capture_logs();
     let double = Double::new(SET, ONE);
-    let rig = Rig::start(&[Arc::clone(&double)]);
+    let block_file = format!("{BLOCK_PLACE}f.yaml");
+    double.put(&block_file, ONE);
+    let (which, block, file): (&[usize], _, _) = if case.block {
+        (&[], Some(block_of_one_file()), block_file.as_str())
+    } else {
+        (&[0], None, "f.yaml")
+    };
+    let rig = Rig::start_from(&[Arc::clone(&double)], which, None, block);
+    rig.status.bootstrapped();
     rig.passes(1).await;
-    rig.end_the_lane(&double, 2).await;
+    double.ends.store(case.drops, Ordering::SeqCst);
+    rig.schedule.tick();
+    rig.live(0).await;
+    rig.passes(2).await;
     assert_eq!(
         (
             rig.lane_counts(),
-            rig.flags_of_x(),
+            rig.serves(case.set),
             rig.status.readiness(),
             rig.missing()
         ),
@@ -11272,16 +11302,16 @@ async fn a_lane_whose_task_ends_is_started_again() {
             (1, 0),
             Some(1),
             Readiness::Ready("degraded"),
-            vec![no_reader("c0/sets/")]
+            vec![no_reader(case.place)]
         )
     );
-    double.put("f.yaml", TWO);
+    double.put(file, TWO);
     rig.restart(&double);
     rig.passes(3).await;
     assert_eq!(
         (
             rig.lane_counts(),
-            rig.flags_of_x(),
+            rig.serves(case.set),
             rig.status.readiness(),
             rig.missing()
         ),
@@ -11301,7 +11331,7 @@ async fn a_lane_whose_task_ends_is_started_again() {
 #[tokio::test]
 async fn the_wait_before_a_restart_doubles_up_to_the_poll_interval() {
     let double = Double::new(SET, ONE);
-    double.ends.store(true, Ordering::SeqCst);
+    double.ends.store(2, Ordering::SeqCst);
     let rig = Rig::start(&[Arc::clone(&double)]);
     for restart in 1..=8 {
         rig.waited(restart).await;
@@ -11358,7 +11388,7 @@ async fn a_reload_that_removes_a_place_without_a_lane_does_not_bring_it_back() {
     let rig = Rig::start_with(&[Arc::clone(&a), Arc::clone(&b)], &[0]);
     rig.passes(1).await;
     rig.end_the_lane(&a, 2).await;
-    a.ends.store(false, Ordering::SeqCst);
+    a.ends.store(0, Ordering::SeqCst);
     rig.sources.send_replace(vec![source_of(1)]);
     b.listed(1).await;
     rig.tick_until("the schedule goes on", || b.lists() >= 3)
@@ -11392,7 +11422,7 @@ async fn a_check_for_a_place_without_a_lane_ends_at_once() {
             .await
             .expect("the check ends")
     };
-    double.ends.store(true, Ordering::SeqCst);
+    double.ends.store(2, Ordering::SeqCst);
     assert_eq!(
         check().await,
         Err(RefreshError::Pass),
@@ -11454,7 +11484,7 @@ async fn a_place_without_a_lane_leaves_the_others_read() {
     );
     let rig = Rig::start(&[Arc::clone(&a), Arc::clone(&b)]);
     rig.passes(2).await;
-    a.ends.store(true, Ordering::SeqCst);
+    a.ends.store(2, Ordering::SeqCst);
     b.put("f.yaml", &(flag("bee") + &flag("wasp")));
     rig.ticks_until("the other place is read", || {
         rig.serves("y") == Some(2) && rig.count.started() >= 3

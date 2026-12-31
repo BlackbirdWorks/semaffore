@@ -18,8 +18,9 @@ use crate::{
 };
 use semaffore_config::MIN_POLL_INTERVAL;
 use std::collections::{BTreeMap, BTreeSet};
+use std::mem::ManuallyDrop;
 use std::ops::ControlFlow;
-use std::panic::AssertUnwindSafe;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
@@ -47,6 +48,17 @@ pub const JOIN_BOUND: Duration = Duration::from_secs(5);
 /// The wait before a lane is started again, doubled for each end in a row (semaphore has no such state: its lanes are
 /// goroutines that recover every panic).
 const RESTART_WAIT: Duration = Duration::from_secs(1);
+
+/// Drops what the panic of an ended task carried. A payload whose drop panics again must not stop the restart: what
+/// that drop threw is leaked, not run. `guard::discard_panic` replaces this once present.
+fn discard_panic(error: JoinError) {
+    let Ok(payload) = error.try_into_panic() else {
+        return;
+    };
+    if let Err(second) = catch_unwind(AssertUnwindSafe(move || drop(payload))) {
+        let _kept = ManuallyDrop::new(second);
+    }
+}
 
 /// The wait before the restart that follows `ends` ends in a row, at most the poll interval.
 fn restart_wait(ends: u32, settings: &PollSettings) -> Duration {
@@ -574,7 +586,11 @@ impl Supervisor {
     fn joined(&mut self, ended: Result<(Id, ()), JoinError>) {
         let (id, panicked) = match ended {
             Ok((id, ())) => (id, false),
-            Err(error) => (error.id(), error.is_panic()),
+            Err(error) => {
+                let told = (error.id(), error.is_panic());
+                discard_panic(error);
+                told
+            }
         };
         // before the lane is looked for: one that was left behind is no longer in `running`
         self.note_live();
