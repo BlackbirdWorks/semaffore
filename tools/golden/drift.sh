@@ -157,15 +157,13 @@ cp "$tools/inprocess_segments/record_test.go" "$runtime/zz_record_test.go"
 (cd "$tree" && CASES="$tools/inprocess_segments/cases.jsonl" ROWS="$new/inprocess_segments.jsonl" \
   FLAGS="$http/flag_routes_vectors/flags.yaml" OUT="$new" SOME='{"flags":["bool-flag","nope","obj-flag"]}' \
   go test -count=1 -run 'TestRecordInProcessSegments|TestRecordFlagRoutes' ./internal/relay/flagruntime) ||
-  { fail "tools/golden/inprocess_segments did not run"; rm -f "$new"/inprocess_segments.jsonl "$new"/flag_*.json; }
+  { fail "tools/golden/inprocess_segments did not run"; rm -f "$new"/inprocess_segments.jsonl "$new"/flag_*.json "$new"/tags.txt; }
 rm "$runtime/zz_record_test.go"
 compare "$http/flag_routes_vectors/inprocess_segments.jsonl" "$new/inprocess_segments.jsonl"
 for file in flag_change.json flag_configuration_all.json flag_configuration_some.json; do
   compare "$http/flag_routes_vectors/$file" "$new/$file"
 done
-while read -r tag; do
-  grep -qF "$tag" "$http/flag_routes.rs" || fail "the tag $tag of semaphore $version is not in flag_routes.rs"
-done <"$new/tags.txt"
+compare "$http/flag_routes_vectors/tags.txt" "$new/tags.txt"
 cp "$tools/change_feed/record_test.go" "$runtime/zz_record_test.go"
 (cd "$tree" && STEPS="$relay/change_feed/steps.json" ROWS="$new/rows.json" \
   go test -count=1 -run TestRecordChangeFeed ./internal/relay/flagruntime) ||

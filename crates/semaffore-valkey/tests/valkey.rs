@@ -893,7 +893,7 @@ impl Rotation {
             self.file.path().display()
         );
         let store = self.server.store_with(&extra).await;
-        assert!(store.wait_connected(test_timeout()).await);
+        assert!(semaffore_testhelpers::wait_up(test_timeout(), async || store.ping().await).await);
         store
     }
 

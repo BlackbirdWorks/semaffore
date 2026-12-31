@@ -640,15 +640,10 @@ impl S3Source {
     }
 
     fn waiting(&self) -> Option<Asked> {
-        let left = self
-            .hold
+        self.hold
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .left(self.clock.elapsed())?;
-        Some(Asked {
-            left,
-            until: hold::until((self.wall)(), left),
-        })
+            .asked(self.clock.elapsed())
     }
 
     /// Fails while the store's wait runs: nothing is sent.
@@ -666,11 +661,12 @@ impl S3Source {
         let Some(value) = header.filter(|_| hold::throttles(code_of(err), status_of(err))) else {
             return other;
         };
-        let wait = hold::wait_of(value, (self.wall)());
+        let now = (self.wall)();
+        let wait = hold::wait_of(value, now);
         self.hold
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .extend(self.clock.elapsed(), wait);
+            .extend(self.clock.elapsed(), wait, now);
         // a wait of zero holds nothing (zero, a past date, an unreadable value)
         if !wait.is_zero() {
             self.stats.holds.fetch_add(1, Ordering::AcqRel);

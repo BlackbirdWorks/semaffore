@@ -1,7 +1,6 @@
 //! The recovery of a lost connection, wired to this adapter: what a lookup call told, the probe commands, the sends,
 //! the read of the slots, the waits and the log lines. Every decision is in [`semaffore_breaker`].
 
-use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -33,32 +32,21 @@ pub fn no_primary(code: &str) -> bool {
     matches!(code, "MOVED" | "ASK" | "CLUSTERDOWN")
 }
 
-/// The commands a reconnect asks with, one for each slot of `commands`.
+/// The command a reconnect asks with in place of `command`.
 ///
-/// A probe is never one of those commands (one evaluation is one round trip: nothing sends a request's lookups again).
-/// Each is of the kind of the lookup it stands for, so the user that may run the lookup may run it: `SMISMEMBER` of the
-/// same set about a member of the relay's own, `EXISTS` of a key beside the looked up one (same prefix and slot, holds
-/// nothing).
+/// A probe is never the lookup itself (one evaluation is one round trip: nothing sends a request's lookups again). It is
+/// of the kind of the lookup it stands for, so the user that may run the lookup may run it: `SMISMEMBER` of the same set
+/// about a member of the relay's own, `EXISTS` of a key beside the looked up one (same prefix and slot, holds nothing).
+///
+/// `None`: no other key of the slot was found, so the slot is not asked about and its breakers wait their cool-down.
 ///
 /// ```
 /// use semaffore_core::Command;
 /// let lookup = Command::Exists { key: "segment:vip:alice".to_owned() };
-/// let asked = semaffore_valkey::probes(std::slice::from_ref(&lookup));
-/// assert_eq!(asked.len(), 1);
-/// assert_ne!(asked[0], lookup);
+/// assert_ne!(semaffore_valkey::probe_of(&lookup), Some(lookup));
 /// ```
 #[must_use]
-pub fn probes(commands: &[Command]) -> Vec<Command> {
-    let mut slots = HashSet::new();
-    commands
-        .iter()
-        .filter(|command| slots.insert(slot_of(key_of(command))))
-        .filter_map(probe_of)
-        .collect()
-}
-
-/// `None`: no other key of the slot was found, so the slot is not asked about and its breakers wait their cool-down.
-fn probe_of(command: &Command) -> Option<Command> {
+pub fn probe_of(command: &Command) -> Option<Command> {
     match command {
         Command::Members { key, .. } => Some(Command::Members {
             key: key.clone(),

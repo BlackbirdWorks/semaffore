@@ -514,8 +514,6 @@ impl ValkeyStore {
         let endpoint = Arc::new(Endpoint {
             client: ArcSwap::from_pointee(client),
             read_only: AtomicBool::new(read_only),
-            #[cfg(feature = "emulator")]
-            read_only_tx: tokio::sync::watch::Sender::new(read_only),
             rebuild: tokio::sync::Mutex::new(()),
             shards: Shards::new(options.waiter()),
             stall: Arc::default(),

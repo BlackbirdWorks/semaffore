@@ -7,15 +7,16 @@ pass to `Parse`) and one-key mutations of `crates/semaffore-config/tests/golden/
 deleted, set to 29 values of other types and sizes, and given an unknown sibling).
 
 The loader package is internal to semaphore, so the program runs in a throw-away copy of semaphore (`git archive`;
-the repository itself is not touched). `refresh.sh` does all of it:
+the repository itself is not touched). `live/bootstrap_refresh` does all of it, from
+`tools/golden/live` (the second argument is the path of this repository):
 
-    tools/golden/bootstrap/refresh.sh <semaphore>
+    GOWORK=off go run ./bootstrap_refresh <semaphore> ../../..
 
 It adds a hook to the copy's `Parse` that records every document the bootstrap tests pass to it, writes them sorted
 and numbered to `literals.json`, and runs `main.go` over the literals and the mutations to write `bootstrap_rows.jsonl`.
 Both are stored as base64 (`literals.json.b64`, `bootstrap_rows.jsonl.b64`; `base64 -d` shows one): their documents
 hold fake credentials, and a push scanner reads text and does not decode. `bootstrap_golden` pins the SHA-256 of both
-decoded files; `refresh.sh` prints the new values.
+decoded files; `bootstrap_refresh` prints the new values.
 The loader runs with the options of the relay (`AllowInlineSecrets` is off: the relay never sets it).
 The rows include the documents that use a feature semaffore leaves out by design: the keys of such a feature are
 ignored, and the test skips the rows that `semaffore-config` refuses as "not supported". After a refresh, list the rows that disagree in `bootstrap_gaps.txt`

@@ -1,4 +1,4 @@
-# Secret scan for the whole tree (CI job "secrets", `task secrets-check`).
+# Secret scan for the whole tree (CI job "checks", `task secrets-check`).
 # Rule: no secret-looking literal anywhere, fake ones included. Tests decode
 # secret-looking values from base64; docs use placeholders.
 title = "semaffore secret scan"
@@ -255,7 +255,7 @@ regexes = [
 ]
 
 # go.mod and go.sum are skipped by path, for every rule, by the built-in allowlist this config inherits through `useDefault`; that
-# cannot be narrowed here. `toolkit check gosum .` (CI job "secrets", `task secrets-check`) therefore requires every
+# cannot be narrowed here. `toolkit check gosum .` (CI job "checks", `task secrets-check`) therefore requires every
 # go.sum line to have the shape `<module> <version> h1:<hash>`, so nothing else can hide in those files.
 
 # Evaluation-context identifiers: a user id or targeting key, not a credential. The default generic-api-key rule matches

@@ -113,7 +113,7 @@ fn the_breaker_opens_probes_and_closes_as_semaphores_does(#[case] parts: &[&[Row
     for (at, (step, state)) in parts.concat().into_iter().enumerate() {
         match step {
             Allow(now, want) => {
-                let got = breaker.allow(ms(now));
+                let got = breaker.admit(ms(now)).0.ok();
                 assert_eq!(got.is_some(), want, "step {at}");
                 generations.extend(got);
             }
@@ -124,7 +124,7 @@ fn the_breaker_opens_probes_and_closes_as_semaphores_does(#[case] parts: &[&[Row
                     generations.last()
                 };
                 let generation = generation.copied().unwrap_or_default();
-                breaker.record(generation, outcome, ms(now));
+                breaker.record_turn(generation, outcome, ms(now));
             }
         }
         assert_eq!(breaker.state(), state, "step {at}");
@@ -136,8 +136,8 @@ async fn of_many_tasks_at_the_half_open_moment_exactly_one_probes() {
     const TASKS: usize = 64;
     for round in 0..50 {
         let breaker = Arc::new(Breaker::new(BreakerTuning::new(Some(1), Some(COOLDOWN))));
-        let generation = breaker.allow(Duration::ZERO).unwrap();
-        breaker.record(generation, Failure, Duration::ZERO);
+        let generation = breaker.admit(Duration::ZERO).0.ok().unwrap();
+        breaker.record_turn(generation, Failure, Duration::ZERO);
         let start = Arc::new(tokio::sync::Barrier::new(TASKS));
         let mut tasks = tokio::task::JoinSet::new();
         for _ in 0..TASKS {
@@ -147,7 +147,7 @@ async fn of_many_tasks_at_the_half_open_moment_exactly_one_probes() {
             );
             tasks.spawn(async move {
                 start.wait().await;
-                breaker.allow(COOLDOWN)
+                breaker.admit(COOLDOWN).0.ok()
             });
         }
         let probes = tasks.join_all().await.into_iter().flatten().count();
@@ -243,20 +243,20 @@ fn a_revived_breaker_probes_at_once_and_once(
     let second = Duration::from_secs(1);
     let breaker = Breaker::new(BreakerTuning::new(Some(2), Some(COOLDOWN)));
     for _ in 0..2 {
-        let generation = breaker.allow(Duration::ZERO).unwrap();
-        breaker.record(generation, Failure, Duration::ZERO);
+        let generation = breaker.admit(Duration::ZERO).0.ok().unwrap();
+        breaker.record_turn(generation, Failure, Duration::ZERO);
     }
     if revive {
         breaker.revive();
     }
-    let probe = breaker.allow(second);
+    let probe = breaker.admit(second).0.ok();
     if let Some(generation) = probe {
-        breaker.record(generation, outcome, second);
+        breaker.record_turn(generation, outcome, second);
     }
     let got = (
         probe.is_some(),
         breaker.state(),
-        breaker.allow(Duration::from_secs(2)).is_some(),
+        breaker.admit(Duration::from_secs(2)).0.ok().is_some(),
     );
     assert_eq!(got, want);
 }

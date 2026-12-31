@@ -46,14 +46,18 @@ const FLAGS: &str = include_str!("flag_routes_vectors/flags.yaml");
 const CHANGE: &str = include_str!("flag_routes_vectors/flag_change.json");
 const CHANGE_TAG: &str = "\"211-bd4e581c75ac104ecb283ab944c2dc653a60e9c6\"";
 const ALL: &str = include_str!("flag_routes_vectors/flag_configuration_all.json");
-const ALL_TAG: &str = "\"cfg-36e83c50bdb2a314\"";
 const SOME: &str = include_str!("flag_routes_vectors/flag_configuration_some.json");
-const SOME_TAG: &str = "\"cfg-f600fe664a82f55a\"";
 const SOME_LIST: &str = r#"{"flags":["bool-flag","nope","obj-flag"]}"#;
+/// The tags that semaphore gives the two configurations, every flag first: the recorder writes them.
+const TAGS: &str = include_str!("flag_routes_vectors/tags.txt");
 const PLAIN: &str = "f:\n  variations: {on: true, off: false}\n  defaultRule: {variation: on}\n";
 
 fn key() -> String {
     word_of(KEY)
+}
+
+fn semaphore_tag(line: usize) -> String {
+    format!("\"{}\"", TAGS.lines().nth(line).expect("a tag"))
 }
 
 /// A flag set of `flags` with the segments of `segments`, keyed or public.
@@ -192,8 +196,8 @@ impl Answer {
 
 #[rstest]
 #[case::flag_change(FLAG_CHANGE, "", CHANGE, CHANGE_TAG)]
-#[case::every_flag(FLAG_CONFIGURATION, "{}", ALL, ALL_TAG)]
-#[case::the_listed_flags(FLAG_CONFIGURATION, SOME_LIST, SOME, SOME_TAG)]
+#[case::every_flag(FLAG_CONFIGURATION, "{}", ALL, &semaphore_tag(0))]
+#[case::the_listed_flags(FLAG_CONFIGURATION, SOME_LIST, SOME, &semaphore_tag(1))]
 #[tokio::test]
 async fn the_answers_are_the_bytes_of_semaphore(
     #[case] path: &str,

@@ -22,7 +22,7 @@ struct Clock(AtomicU64);
 
 impl Elapsed for Clock {
     fn elapsed(&self) -> Duration {
-        Duration::from_secs(self.0.load(Ordering::Acquire))
+        Duration::from_millis(self.0.load(Ordering::Acquire))
     }
 }
 
@@ -42,7 +42,14 @@ async fn held(answers: &[(u16, &str, &str)]) -> (S3Source, Arc<Clock>) {
     let endpoint = common::server(steps).await.0;
     let clock = Arc::new(Clock::default());
     let source = source_of(&connection(&endpoint, &file_credentials())).await;
-    let source = source.with_clocks(Arc::<Clock>::clone(&clock), Arc::new(|| at(NOW)));
+    let wall = Arc::<Clock>::clone(&clock);
+    let source = source.with_clocks(
+        Arc::<Clock>::clone(&clock),
+        Arc::new(move || {
+            let passed = i64::try_from(wall.elapsed().as_millis()).unwrap();
+            Timestamp::from_millisecond(NOW.saturating_mul(1000).saturating_add(passed)).unwrap()
+        }),
+    );
     (source, clock)
 }
 
@@ -90,6 +97,21 @@ async fn asked_wait(
     assert_eq!((failed, source.asked_wait()), (told, wait));
 }
 
+/// The end that is told is that of the answer: a later look, when both clocks have moved by a part of a second, gives
+/// the same second, so one wait is warned of once.
+#[rstest]
+#[case::at_once(0)]
+#[case::half_a_second_later(500)]
+#[case::just_before_the_end(59_999)]
+#[tokio::test]
+async fn one_wait_has_one_end(#[case] later_ms: u64) {
+    let (source, clock) = held(&[(503, "Retry-After: 60\r\n", "SlowDown")]).await;
+    drop(source.list("p/").await);
+    clock.0.store(later_ms, Ordering::Release);
+    let until = source.asked_wait().map(|asked| asked.until);
+    assert_eq!(until, Some(at(NOW_AND_A_MINUTE)));
+}
+
 /// While the wait runs nothing is sent; at its end the store is asked again.
 #[tokio::test]
 async fn a_held_connection_sends_nothing_until_the_wait_ends() {
@@ -117,7 +139,7 @@ async fn a_held_connection_sends_nothing_until_the_wait_ends() {
             sent,
         )
     );
-    clock.0.store(60, Ordering::Release);
+    clock.0.store(60_000, Ordering::Release);
     assert_eq!(source.asked_wait(), None);
 }
 

@@ -1583,15 +1583,6 @@ impl Segments {
         })
     }
 
-    /// Does it define no segment at all?
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.statics.is_empty()
-            && self.rejected.is_empty()
-            && self.lookups.is_empty()
-            && self.snapshots.is_empty()
-    }
-
     /// Is the segment defined (static, snapshot or lookup)?
     #[must_use]
     pub fn defines(&self, name: &str) -> bool {
