@@ -855,13 +855,13 @@ impl Parties {
         }
         cli_of(standby, &["CLUSTER", "FAILOVER"]);
         // the proxies are not held up by this: it runs on a thread of the blocking pool
-        for _ in 0..600 {
-            if cli_of(from, &["INFO", "replication"]).contains("role:slave") {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        panic!("the replica was not promoted");
+        let demoted = wait_until(Duration::from_millis(50), async || {
+            cli_of(from, &["INFO", "replication"]).contains("role:slave")
+        });
+        assert!(
+            tokio::runtime::Handle::current().block_on(demoted),
+            "the replica was not promoted"
+        );
     }
 }
 

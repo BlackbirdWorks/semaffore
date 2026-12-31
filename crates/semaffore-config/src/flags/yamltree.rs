@@ -3487,22 +3487,4 @@ mod tests {
         // the written entry and, of the 10 aliases, those that fit into the bound
         assert!((2..=5).contains(&kept), "{kept}");
     }
-
-    /// The public read holds a file to the 64 MiB: no bound of its own replaces the one of the parsed tree.
-    #[rstest]
-    #[cfg_attr(
-        miri,
-        ignore = "reads 1 MiB of YAML, hours under Miri; this crate forbids unsafe code"
-    )]
-    fn the_read_of_a_set_file_bounds_aliased_text() {
-        let entry = format!("&e {{key: \"{}\"}}", "k".repeat(1 << 20));
-        let text = format!("flags: [{entry}{}]\n", ", *e".repeat(80));
-        let [flags] = ConfigError::set_file_items::<Entry, 1>(&text, ["flags"]);
-        let kept = flags
-            .iter()
-            .filter(|(_, entry, _)| entry.key.as_ref().is_some_and(|key| key.len() > 1))
-            .count();
-        // the written entry and the aliases of 1 MiB that fit into the bound, of the 80
-        assert!((60..=65).contains(&kept), "{kept}");
-    }
 }

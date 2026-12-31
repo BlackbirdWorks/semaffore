@@ -3,7 +3,7 @@
 
 use rstest::rstest;
 use semaffore_config::{ConfigError, Flags};
-use semaffore_eval::{self as eval, FindingKind};
+use semaffore_eval::FindingKind;
 use serde_json::Value;
 
 /// The text of semaphore's reason that the kind corresponds to.
@@ -77,7 +77,7 @@ fn validation_agrees_with_flagcheck(#[case] text: &str) {
                 }
             },
             |flags| {
-                let findings = eval::validate_flag_file(&flags);
+                let findings = semaffore_eval::validate_flag_file(&flags);
                 findings.first().map_or_else(
                     || "valid".to_owned(),
                     |first| {
@@ -121,7 +121,7 @@ fn every_flag_fault(
         format!("f: {{variations: {{a: 1}}, targeting: [{rules}]}}\ng: {{variations: {{a: 1}}}}\n");
     let flags = Flags::from_yaml_noting(&text).expect("a readable file").0;
     // f: no default rule and five unknown variations stand, its five missing queries do not
-    let (held, untold) = eval::every_flag_fault(&flags, most, |finding| {
+    let (held, untold) = semaffore_eval::every_flag_fault(&flags, most, |finding| {
         finding.kind != FindingKind::MissingQuery
     });
     let held: Vec<&str> = held.iter().map(|finding| finding.flag.as_str()).collect();
@@ -137,7 +137,7 @@ fn step_findings(step: &str) -> Result<Vec<(String, FindingKind)>, ConfigError> 
         "f:\n  variations: {{a: 1, b: 2}}\n  targeting:\n    - {{name: held, query: 'a eq 1', variation: b}}\n  defaultRule: {{variation: a}}\n  scheduledRollout:\n    - {step}\n"
     );
     let flags = Flags::from_yaml_noting(&file)?.0;
-    Ok(eval::validate_flag_file(&flags)
+    Ok(semaffore_eval::validate_flag_file(&flags)
         .into_iter()
         .map(|finding| (finding.path, finding.kind))
         .collect())

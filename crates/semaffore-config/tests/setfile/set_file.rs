@@ -250,3 +250,21 @@ fn from_yaml_a_set_file_behind_a_comment_is_read_with_every_line_break(#[case] i
         "{got:?}"
     );
 }
+
+/// The public read holds a file to the 64 MiB: no bound of its own replaces the one of the parsed tree.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "reads 1 MiB of YAML, hours under Miri; this crate forbids unsafe code"
+)]
+fn a_read_of_a_set_file_bounds_aliased_text() {
+    let entry = format!("&e {{key: \"{}\"}}", "k".repeat(1 << 20));
+    let text = format!("flags: [{entry}{}]\n", ", *e".repeat(80));
+    let [flags, _] = SetFile::sound_entries_told(&text, &BTreeMap::new());
+    let kept = flags
+        .iter()
+        .filter(|one| one.entry.key.as_ref().is_some_and(|key| key.len() > 1))
+        .count();
+    // the written entry and the aliases of 1 MiB that fit into the bound, of the 80
+    assert!((60..=65).contains(&kept), "{kept}");
+}
