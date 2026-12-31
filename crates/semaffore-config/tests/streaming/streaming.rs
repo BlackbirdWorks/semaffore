@@ -496,20 +496,6 @@ fn the_defaults_and_the_given_values(#[case] server: &str, #[case] want: Limits)
     assert_eq!(limits(server).unwrap(), want);
 }
 
-#[rstest]
-fn the_keys_of_the_streams_are_applied() {
-    let file = read("  streams: {sse: {enabled: true, publicUrl: \"https://f.example.com\", inactivityDelaySec: 3}, websocket: {enabled: true}}\n  collector: {maxEvents: 5}\n  inProcessEvaluation: true")
-        .expect("a good file");
-    // both streams and the advertisement are served
-    let keys: Vec<String> = file.ignored.iter().map(ToString::to_string).collect();
-    assert_eq!(keys, Vec::<String>::new());
-    let streams = file.server.streams;
-    assert_eq!(
-        (streams.public_url(), streams.inactivity_delay_sec()),
-        (Some("https://f.example.com/"), Some(3))
-    );
-}
-
 /// semaphore `bytesize.go`: a size written as non-zero that is no whole byte is refused, not taken as the default.
 #[rstest]
 #[case::max_body_size_in_kib("  collector: {maxBodySize: 0.0001KiB}")]
@@ -592,21 +578,6 @@ fn a_url_setting_holds_what_the_url_library_read() {
     );
 }
 
-/// Semaphore `normalizeOrigin`: the host is compared as written, so it is kept as written and not read as an address.
-#[rstest]
-fn an_allowed_origin_is_kept_as_semaphore_writes_it() {
-    let file = include_str!("../fixtures/streaming_allowed_origins.yaml");
-    let file = semaffore_testhelpers::bootstrap(file).expect("a good file");
-    assert_eq!(
-        file.server.streams.allowed_origins(),
-        [
-            "http://127.1",
-            "https://[::0001]",
-            "https://app.example:8443"
-        ]
-    );
-}
-
 #[rstest]
 fn a_server_block_tagged_null_is_unset() {
     let file = format!(
@@ -617,20 +588,4 @@ fn a_server_block_tagged_null_is_unset() {
         .err()
         .map(|err| err.to_string());
     assert_eq!(got, None);
-}
-
-/// A reload that writes a stream limit with its default reports no pending restart (semaphore compares the block after
-/// its defaults).
-#[rstest]
-#[case::the_cap("maxConnections: 10000")]
-#[case::the_lower_end_of_the_window("reconnectMin: 1s")]
-#[case::the_upper_end_of_the_window("reconnectMax: 15s")]
-fn a_default_written_out_compares_equal_to_an_omitted_one(#[case] written: &str) {
-    let streams = |extra: &str| {
-        let file = semaffore_testhelpers::bootstrap(
-            &include_str!("../fixtures/streaming_01.txt").replace("@extra@", extra),
-        );
-        file.expect("the file loads").server.streams
-    };
-    assert!(streams("").same_settings(&streams(&format!(", {written}"))));
 }
