@@ -8,9 +8,10 @@ on:
 
 permissions: {}
 
+# A new push cancels the run of the same pull request only; a run of `main` or of the merge queue has a group of its own.
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   # The toolkit release every toolkit action downloads, and the SHA-256 of its checksums.txt.
@@ -23,24 +24,10 @@ env:
   TEST_TIMEOUT: 5m
 
 jobs:
-  fmt:
-    name: fmt
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install the pinned toolchain
-        run: rustup toolchain install
-      - name: Check the format
-        run: cargo fmt --all --check
-
-  clippy:
-    name: clippy
+  # Every static check in one job: each runner is scarce. The checks do not depend on each other, so every step runs
+  # (`!cancelled()`) and one push shows every finding; any failed step fails the job.
+  checks:
+    name: checks
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -49,40 +36,151 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
+      # Secrets come first: the scan of the tree must not see what later steps put there (target/, docs/node_modules).
+      # .gitleaks.toml: full tree on every run, commit-range scan on pull_request, push and merge_group, go.sum shape
+      # check, rule self-test. Local equivalent: task secrets-check.
+      - name: Install gitleaks
+        if: ${{ !cancelled() }}
+        uses: BlackbirdWorks/toolkit/actions/tool-install@8c6349c636b1f73b2ceb50a779798b39d3964c02ec4e0f7b0622d7bd00c65eb4 # v0.2.4
+        with:
+          version: ${{ env.TOOLKIT_VERSION }}
+          checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
+          require-checksum: "true"
+          manifest: .github/tools.yaml
+          tools: gitleaks
+      - name: Install toolkit
+        if: ${{ !cancelled() }}
+        uses: BlackbirdWorks/toolkit/actions/setup@8c6349c636b1f73b2ceb50a779798b39d3964c02ec4e0f7b0622d7bd00c65eb4 # v0.2.4
+        with:
+          version: ${{ env.TOOLKIT_VERSION }}
+          checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
+          require-checksum: "true"
+      - name: secrets - scan the tree
+        if: ${{ !cancelled() }}
+        run: gitleaks dir . --config .gitleaks.toml --max-decode-depth 0 --no-banner --redact
+      - name: secrets - scan the pull request commits
+        env:
+          BASE: ${{ github.base_ref }}
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        run: gitleaks git . --config .gitleaks.toml --max-decode-depth 0 --no-banner --redact --log-opts="origin/${BASE}..HEAD"
+      - name: secrets - scan the pushed commits
+        if: ${{ !cancelled() && github.event_name == 'push' }}
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
+            gitleaks git . --config .gitleaks.toml --max-decode-depth 0 --no-banner --redact --log-opts="${BEFORE}..HEAD"
+          fi
+      - name: secrets - scan the merge group commits
+        if: ${{ !cancelled() && github.event_name == 'merge_group' }}
+        env:
+          BASE_SHA: ${{ github.event.merge_group.base_sha }}
+        run: |
+          if git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            gitleaks git . --config .gitleaks.toml --max-decode-depth 0 --no-banner --redact --log-opts="${BASE_SHA}..HEAD"
+          fi
+      - name: secrets - go.sum lines have the go.sum shape
+        if: ${{ !cancelled() }}
+        run: toolkit check gosum .
+      - name: secrets - self-test of the rules
+        if: ${{ !cancelled() }}
+        run: bash .github/ci-scripts/secrets-selftest.sh "$(command -v gitleaks)" .gitleaks.toml
+      - name: Install actionlint
+        if: ${{ !cancelled() }}
+        uses: BlackbirdWorks/toolkit/actions/tool-install@8c6349c636b1f73b2ceb50a779798b39d3964c02ec4e0f7b0622d7bd00c65eb4 # v0.2.4
+        with:
+          version: ${{ env.TOOLKIT_VERSION }}
+          checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
+          require-checksum: "true"
+          manifest: .github/tools.yaml
+          tools: actionlint
+      - name: actionlint - lint the workflows
+        if: ${{ !cancelled() }}
+        run: actionlint -color
+      # offline, so the audit needs no token
+      - name: Install zizmor
+        if: ${{ !cancelled() }}
+        uses: BlackbirdWorks/toolkit/actions/tool-install@8c6349c636b1f73b2ceb50a779798b39d3964c02ec4e0f7b0622d7bd00c65eb4 # v0.2.4
+        with:
+          version: ${{ env.TOOLKIT_VERSION }}
+          checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
+          require-checksum: "true"
+          manifest: .github/tools.yaml
+          tools: zizmor
+      - name: zizmor - audit the workflows
+        if: ${{ !cancelled() }}
+        run: zizmor --offline --no-progress .github
+      - name: zizmor - require 64-hex SHA-256 pins on toolkit actions
+        if: ${{ !cancelled() }}
+        run: toolkit check action-pins --repo BlackbirdWorks/toolkit --length 64 .github
       - name: Install the pinned toolchain
+        if: ${{ !cancelled() }}
         run: rustup toolchain install
+      - name: fmt - check the format
+        if: ${{ !cancelled() }}
+        run: cargo fmt --all --check
+      - name: Install cargo-deny
+        if: ${{ !cancelled() }}
+        uses: BlackbirdWorks/toolkit/actions/tool-install@8c6349c636b1f73b2ceb50a779798b39d3964c02ec4e0f7b0622d7bd00c65eb4 # v0.2.4
+        with:
+          version: ${{ env.TOOLKIT_VERSION }}
+          checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
+          require-checksum: "true"
+          manifest: .github/tools.yaml
+          tools: cargo-deny
+      - name: deny - advisories, bans, licenses and sources
+        if: ${{ !cancelled() }}
+        run: cargo-deny --locked check
+      # fuzz/ is a workspace of its own with its own lock file. No licence check there: libfuzzer-sys is partly NCSA,
+      # which the policy does not allow, and the fuzz binaries are not distributed.
+      - name: deny - the fuzz workspace
+        if: ${{ !cancelled() }}
+        run: cargo-deny --manifest-path fuzz/Cargo.toml --locked check advisories bans sources
+      # the documentation site: config, theme, Mermaid diagrams and internal links
+      - name: Set up Node.js
+        if: ${{ !cancelled() }}
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: docs/package-lock.json
+      - name: docs-build - build the documentation site
+        if: ${{ !cancelled() }}
+        run: |
+          npm --prefix docs ci
+          npm --prefix docs run build
+      # One cache for clippy, doc and unused-deps: they check the same dependencies. RUSTDOCFLAGS stays on the doc
+      # step, so it is not part of the cache key.
       - name: Cache cargo
+        if: ${{ !cancelled() }}
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: clippy
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Lint
+      - name: clippy - lint
+        if: ${{ !cancelled() }}
         run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
-
-  doc:
-    name: doc
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    permissions:
-      contents: read
-    env:
-      RUSTDOCFLAGS: -D warnings
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install the pinned toolchain
-        run: rustup toolchain install
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          # Its own cache: RUSTDOCFLAGS is part of the key, so no other job saves one this job could restore.
-          shared-key: doc
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Build the docs
+      - name: doc - build the docs
+        if: ${{ !cancelled() }}
+        env:
+          RUSTDOCFLAGS: -D warnings
         run: cargo doc --locked --no-deps --workspace
+      # Every dependency a manifest names is used, and in the table its use needs. Built from the crates.io source at a
+      # pinned version (no prebuilt binary). Local equivalent: task deps-check.
+      - name: Install cargo-shear
+        if: ${{ !cancelled() }}
+        env:
+          SHEAR_VERSION: "1.14.1"
+        run: cargo install --locked cargo-shear --version "$SHEAR_VERSION"
+      - name: unused-deps - check
+        if: ${{ !cancelled() }}
+        run: cargo shear --deny-warnings --locked
+      # fuzz/ is a workspace of its own
+      - name: unused-deps - check the fuzz workspace
+        if: ${{ !cancelled() }}
+        run: cargo shear --deny-warnings fuzz
 
   test:
     name: test
@@ -97,7 +195,7 @@ jobs:
           persist-credentials: false
       - name: Install the pinned toolchain
         run: rustup toolchain install
-      # The one job that saves the cache of the instrumented build; `emulator`, `differential` and `provider-tests`
+      # The one job that saves the cache of the instrumented build; `emulator` and `differential`
       # restore it. The only features of the workspace (`emulator`) enable no dependency.
       - name: Cache cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -121,7 +219,7 @@ jobs:
       # the instrumented run has no doc tests (they need nightly there), so they run here
       - name: Test the examples of the docs
         run: cargo test --locked --workspace --doc
-      - name: Keep the line coverage for the job `coverage`
+      - name: Keep the line coverage for the job `ci-ok`
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-test
@@ -130,55 +228,8 @@ jobs:
           retention-days: 14
           overwrite: true
 
-  provider-tests:
-    name: provider-tests
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install the pinned toolchain
-        run: rustup toolchain install
-      # the relay under test is built with the features of the tests, so what depends on them is compiled here
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: instrumented
-          save-if: false
-      - name: Add the llvm tools of the pinned toolchain
-        run: rustup component add llvm-tools-preview
-      # into the cargo bin folder: cargo looks there first, also before a copy the cache restored
-      - name: Install cargo-llvm-cov
-        uses: BlackbirdWorks/toolkit/actions/tool-install@8c6349c636b1f73b2ceb50a779798b39d3964c02ec4e0f7b0622d7bd00c65eb4 # v0.2.4
-        with:
-          version: ${{ env.TOOLKIT_VERSION }}
-          checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
-          require-checksum: "true"
-          manifest: .github/tools.yaml
-          tools: cargo-llvm-cov
-          dest: /home/runner/.cargo/bin
-      - name: Set up Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: tools/sdkwriter/go.mod
-          cache-dependency-path: tools/sdkwriter/go.sum
-      # the driver images are pulled by the digests of provider_tests/compose.yaml; Go builds tools/sdkwriter, which
-      # writes the segment members
-      - name: Run the provider suites
-        run: .github/ci-scripts/coverage.sh provider-tests "$RUNNER_TEMP/lcov.info"
-      - name: Keep the line coverage for the job `coverage`
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: coverage-provider-tests
-          path: ${{ runner.temp }}/lcov.info
-          if-no-files-found: error
-          retention-days: 14
-          overwrite: true
-
+  # The tests against the emulators, then the provider suites, over one restore of the instrumented cache; the first
+  # failure ends the job. The containers of both take free ports and are removed by the tests that start them.
   emulator:
     name: emulator
     runs-on: ubuntu-24.04
@@ -221,13 +272,34 @@ jobs:
           toolkit docker pull --fail-on-error \
             ghcr.io/blackbirdworks/gopherstack@sha256:2c7909f91f62c66a4440c3299067a81621ee6d42c85bb1c1b28591273664b302 \
             docker.io/valkey/valkey@sha256:92ba8a0e8a8830667bf251bf1784f154bbe9ac3087d80d2c65463ac079f4397e
-      - name: Test against the emulators
-        run: .github/ci-scripts/coverage.sh emulator "$RUNNER_TEMP/lcov.info"
-      - name: Keep the line coverage for the job `coverage`
+      - name: emulator - test against the emulators
+        run: |
+          mkdir -p "$RUNNER_TEMP/emulator"
+          .github/ci-scripts/coverage.sh emulator "$RUNNER_TEMP/emulator/lcov.info"
+      - name: emulator - keep the line coverage for the job `ci-ok`
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-emulator
-          path: ${{ runner.temp }}/lcov.info
+          path: ${{ runner.temp }}/emulator/lcov.info
+          if-no-files-found: error
+          retention-days: 14
+          overwrite: true
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: tools/sdkwriter/go.mod
+          cache-dependency-path: tools/sdkwriter/go.sum
+      # the driver images are pulled by the digests of provider_tests/compose.yaml; Go builds tools/sdkwriter, which
+      # writes the segment members
+      - name: provider-tests - run the provider suites
+        run: |
+          mkdir -p "$RUNNER_TEMP/provider-tests"
+          .github/ci-scripts/coverage.sh provider-tests "$RUNNER_TEMP/provider-tests/lcov.info"
+      - name: provider-tests - keep the line coverage for the job `ci-ok`
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-provider-tests
+          path: ${{ runner.temp }}/provider-tests/lcov.info
           if-no-files-found: error
           retention-days: 14
           overwrite: true
@@ -283,7 +355,7 @@ jobs:
             docker.io/valkey/valkey@sha256:92ba8a0e8a8830667bf251bf1784f154bbe9ac3087d80d2c65463ac079f4397e
       - name: Compare the two relays
         run: .github/ci-scripts/coverage.sh differential "$RUNNER_TEMP/lcov.info"
-      - name: Keep the line coverage for the job `coverage`
+      - name: Keep the line coverage for the job `ci-ok`
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-differential
@@ -292,114 +364,10 @@ jobs:
           retention-days: 14
           overwrite: true
 
-  deny:
-    name: deny
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install the pinned toolchain
-        run: rustup toolchain install
-      - name: Install cargo-deny
-        uses: BlackbirdWorks/toolkit/actions/tool-install@8c6349c636b1f73b2ceb50a779798b39d3964c02ec4e0f7b0622d7bd00c65eb4 # v0.2.4
-        with:
-          version: ${{ env.TOOLKIT_VERSION }}
-          checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
-          require-checksum: "true"
-          manifest: .github/tools.yaml
-          tools: cargo-deny
-      - name: Check advisories, bans, licenses and sources
-        run: cargo-deny --locked check
-      # fuzz/ is a workspace of its own with its own lock file. No licence check there: libfuzzer-sys is partly NCSA,
-      # which the policy does not allow, and the fuzz binaries are not distributed.
-      - name: Check advisories, bans and sources of the fuzz workspace
-        run: cargo-deny --manifest-path fuzz/Cargo.toml --locked check advisories bans sources
-
-  # Every dependency a manifest names is used, and in the table its use needs. Built from the crates.io source at a pinned
-  # version (no prebuilt binary). Local equivalent: task deps-check.
-  unused-deps:
-    name: unused-deps
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    permissions:
-      contents: read
-    env:
-      SHEAR_VERSION: "1.14.1"
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install the pinned toolchain
-        run: rustup toolchain install
-      - name: Install cargo-shear
-        run: cargo install --locked cargo-shear --version "$SHEAR_VERSION"
-      - name: Check for unused dependencies
-        run: cargo shear --deny-warnings --locked
-      # fuzz/ is a workspace of its own
-      - name: Check for unused dependencies of the fuzz workspace
-        run: cargo shear --deny-warnings fuzz
-
-  # Secret scan with .gitleaks.toml: full tree on every run, commit-range git scan on pull_request, push, and merge_group, go.sum shape check, and rule self-test. Pinned release binary with checksum. Local equivalent: task secrets-check.
-  secrets:
-    name: secrets
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    env:
-      BASE: ${{ github.base_ref }}
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Install gitleaks
-        uses: BlackbirdWorks/toolkit/actions/tool-install@8c6349c636b1f73b2ceb50a779798b39d3964c02ec4e0f7b0622d7bd00c65eb4 # v0.2.4
-        with:
-          version: ${{ env.TOOLKIT_VERSION }}
-          checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
-          require-checksum: "true"
-          manifest: .github/tools.yaml
-          tools: gitleaks
-      - name: Install toolkit
-        uses: BlackbirdWorks/toolkit/actions/setup@8c6349c636b1f73b2ceb50a779798b39d3964c02ec4e0f7b0622d7bd00c65eb4 # v0.2.4
-        with:
-          version: ${{ env.TOOLKIT_VERSION }}
-          checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
-          require-checksum: "true"
-      - name: Scan the tree
-        run: gitleaks dir . --config .gitleaks.toml --max-decode-depth 0 --no-banner --redact
-      - name: Scan the pull request commits
-        if: ${{ github.event_name == 'pull_request' }}
-        run: gitleaks git . --config .gitleaks.toml --max-decode-depth 0 --no-banner --redact --log-opts="origin/${BASE}..HEAD"
-      - name: Scan the pushed commits
-        if: ${{ github.event_name == 'push' }}
-        env:
-          BEFORE: ${{ github.event.before }}
-        run: |
-          if git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
-            gitleaks git . --config .gitleaks.toml --max-decode-depth 0 --no-banner --redact --log-opts="${BEFORE}..HEAD"
-          fi
-      - name: Scan the merge group commits
-        if: ${{ github.event_name == 'merge_group' }}
-        env:
-          BASE_SHA: ${{ github.event.merge_group.base_sha }}
-        run: |
-          if git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
-            gitleaks git . --config .gitleaks.toml --max-decode-depth 0 --no-banner --redact --log-opts="${BASE_SHA}..HEAD"
-          fi
-      - name: go.sum lines have the go.sum shape
-        run: toolkit check gosum .
-      - name: Self-test of the rules
-        run: bash .github/ci-scripts/secrets-selftest.sh "$(command -v gitleaks)" .gitleaks.toml
-
+  # The recorded vectors, then the release build; the first failure ends the job.
+  # Every vector recorded from semaphore is recorded again at the commit it came from (tools/golden/semaphore.pin): a
+  # vector edited by hand (but for the fields tools/golden/README.md names) or a recorder that no longer runs fails here. A change of semaphore does not: the nightly job
+  # `drift` records at semaphore `main`.
   build:
     name: build
     runs-on: ubuntu-24.04
@@ -411,6 +379,18 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: tools/golden/data_contract/go.mod
+          cache-dependency-path: tools/golden/*/go.sum
+      - name: vectors - test the recorder helpers
+        working-directory: tools/golden/live
+        env:
+          GOWORK: "off"
+        run: go vet ./... && go test -race ./...
+      - name: vectors - record at the pinned semaphore commit and compare
+        run: tools/golden/drift.sh "$(cat tools/golden/semaphore.pin)"
       - name: Install the pinned toolchain
         run: rustup toolchain install --target x86_64-unknown-linux-gnu
       - name: Cache cargo
@@ -418,61 +398,8 @@ jobs:
         with:
           shared-key: release
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Build the release binary
+      - name: build - build the release binary
         run: cargo build --locked --release -p semaffore --target x86_64-unknown-linux-gnu
-
-  actionlint:
-    name: actionlint
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install actionlint
-        uses: BlackbirdWorks/toolkit/actions/tool-install@8c6349c636b1f73b2ceb50a779798b39d3964c02ec4e0f7b0622d7bd00c65eb4 # v0.2.4
-        with:
-          version: ${{ env.TOOLKIT_VERSION }}
-          checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
-          require-checksum: "true"
-          manifest: .github/tools.yaml
-          tools: actionlint
-      - name: Lint the workflows
-        run: actionlint -color
-
-  # Workflow security audit; offline, so it needs no token.
-  zizmor:
-    name: zizmor
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install zizmor
-        uses: BlackbirdWorks/toolkit/actions/tool-install@8c6349c636b1f73b2ceb50a779798b39d3964c02ec4e0f7b0622d7bd00c65eb4 # v0.2.4
-        with:
-          version: ${{ env.TOOLKIT_VERSION }}
-          checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
-          require-checksum: "true"
-          manifest: .github/tools.yaml
-          tools: zizmor
-      - name: Audit the workflows
-        run: zizmor --offline --no-progress .github
-      - name: Install toolkit
-        uses: BlackbirdWorks/toolkit/actions/setup@8c6349c636b1f73b2ceb50a779798b39d3964c02ec4e0f7b0622d7bd00c65eb4 # v0.2.4
-        with:
-          version: ${{ env.TOOLKIT_VERSION }}
-          checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
-          require-checksum: "true"
-      - name: Require 64-hex SHA-256 pins on BlackbirdWorks/toolkit actions
-        run: toolkit check action-pins --repo BlackbirdWorks/toolkit --length 64 .github
 
   fuzz:
     name: fuzz
@@ -540,124 +467,22 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+  # The one required check: every required job succeeded (skipped or cancelled counts as failed). Then, in the same job
+  # so that it takes no runner of its own, the coverage floor:
   # Runs no test. `toolkit coverage` merges the lcov file of each job that runs tests and fails under the floor of line
   # coverage (90%); the job summary has a row for each crate, beside it the figure of the job `test`
   # alone, and the uncovered lines of every file under 90%. `lcov.info` is kept and sent to Codecov when the
   # CODECOV_TOKEN secret exists; the upload cannot fail the job (forks and Dependabot have no token).
-  coverage:
-    name: coverage
-    needs: [test, emulator, differential, provider-tests]
+  ci-ok:
+    name: ci-ok
+    if: always()
+    needs: [checks, test, emulator, differential, build, fuzz]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: read
     env:
       HAS_CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN != '' }}
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install toolkit
-        uses: BlackbirdWorks/toolkit/actions/setup@8c6349c636b1f73b2ceb50a779798b39d3964c02ec4e0f7b0622d7bd00c65eb4 # v0.2.4
-        with:
-          version: ${{ env.TOOLKIT_VERSION }}
-          checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
-          require-checksum: "true"
-      - name: Fetch the line coverage of the test jobs
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: coverage-*
-          path: ${{ runner.temp }}/parts
-      # every part by name, so that a missing one fails the step
-      - name: Merge
-        run: toolkit coverage merge --output lcov.info "$RUNNER_TEMP"/parts/coverage-{test,emulator,differential,provider-tests}/lcov.info
-      # One row for each crate and the total, the test helpers not in it, then the files under 90% with their uncovered
-      # lines. Fails under 90% of the lines, after it wrote the report: the numbers are readable in the summary and in
-      # the log whether or not Codecov processes the upload.
-      - name: Report the line coverage and require 90% of the lines
-        env:
-          COMPARE: Job `test` alone=${{ runner.temp }}/parts/coverage-test/lcov.info
-        run: |
-          toolkit coverage report lcov.info --include 'crates/**' --exclude 'crates/semaffore-testhelpers/**' \
-            --show-excluded --group-depth 2 --compare "$COMPARE" --files-under 90 --min-line 90 \
-            --title '### Line coverage' --write-step-summary
-      - name: Keep lcov.info
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: coverage-lcov
-          path: lcov.info
-          if-no-files-found: error
-          retention-days: 14
-          overwrite: true
-      - name: Upload coverage to Codecov
-        continue-on-error: true
-        if: ${{ !cancelled() && env.HAS_CODECOV_TOKEN == 'true' }}
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
-        with:
-          token: ${{ secrets.CODECOV_TOKEN }}
-          files: lcov.info
-          fail_ci_if_error: false
-
-  # Every vector recorded from semaphore is recorded again at the commit it came from (tools/golden/semaphore.pin): a
-  # vector edited by hand (but for the fields tools/golden/README.md names) or a recorder that no longer runs fails here. A change of semaphore does not: the nightly job
-  # `drift` records at semaphore `main`.
-  vectors:
-    name: vectors
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Set up Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: tools/golden/data_contract/go.mod
-          cache-dependency-path: tools/golden/*/go.sum
-      - name: Test the helpers of the recorders that ask a running relay
-        working-directory: tools/golden/live
-        env:
-          GOWORK: "off"
-        run: go vet ./... && go test -race ./...
-      - name: Record the vectors at the pinned semaphore commit and compare
-        run: tools/golden/drift.sh "$(cat tools/golden/semaphore.pin)"
-
-  # Build the VitePress documentation site to verify config, theme, Mermaid diagrams, and internal links.
-  docs-build:
-    name: docs-build
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Set up Node.js
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "22"
-          cache: npm
-          cache-dependency-path: docs/package-lock.json
-      - name: Build documentation site
-        run: |
-          npm --prefix docs ci
-          npm --prefix docs run build
-
-  # The one required check: every required job succeeded (skipped or cancelled counts as failed).
-  ci-ok:
-    name: ci-ok
-    if: always()
-    needs: [fmt, clippy, doc, test, provider-tests, emulator, differential, deny, unused-deps, secrets, build, actionlint, zizmor, fuzz, coverage, vectors, docs-build]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions: {}
     steps:
       - name: Require every job to have succeeded
         uses: BlackbirdWorks/toolkit/actions/ci-ok@8c6349c636b1f73b2ceb50a779798b39d3964c02ec4e0f7b0622d7bd00c65eb4 # v0.2.4
@@ -667,3 +492,54 @@ jobs:
           require-checksum: "true"
           needs: ${{ toJSON(needs) }}
           summary: "true"
+      - name: Checkout repository
+        if: ${{ !cancelled() && needs.test.result == 'success' && needs.emulator.result == 'success' && needs.differential.result == 'success' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install toolkit
+        if: ${{ !cancelled() && needs.test.result == 'success' && needs.emulator.result == 'success' && needs.differential.result == 'success' }}
+        uses: BlackbirdWorks/toolkit/actions/setup@8c6349c636b1f73b2ceb50a779798b39d3964c02ec4e0f7b0622d7bd00c65eb4 # v0.2.4
+        with:
+          version: ${{ env.TOOLKIT_VERSION }}
+          checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
+          require-checksum: "true"
+      - name: Fetch the line coverage of the test jobs
+        if: ${{ !cancelled() && needs.test.result == 'success' && needs.emulator.result == 'success' && needs.differential.result == 'success' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: coverage-*
+          path: ${{ runner.temp }}/parts
+      # every part by name, so that a missing one fails the step
+      - name: coverage - merge
+        id: merge
+        if: ${{ !cancelled() && needs.test.result == 'success' && needs.emulator.result == 'success' && needs.differential.result == 'success' }}
+        run: toolkit coverage merge --output lcov.info "$RUNNER_TEMP"/parts/coverage-{test,emulator,differential,provider-tests}/lcov.info
+      # One row for each crate and the total, the test helpers not in it, then the files under 90% with their uncovered
+      # lines. Fails under 90% of the lines, after it wrote the report: the numbers are readable in the summary and in
+      # the log whether or not Codecov processes the upload.
+      - name: coverage - report and require 90% of the lines
+        if: ${{ !cancelled() && steps.merge.outcome == 'success' }}
+        env:
+          COMPARE: Job `test` alone=${{ runner.temp }}/parts/coverage-test/lcov.info
+        run: |
+          toolkit coverage report lcov.info --include 'crates/**' --exclude 'crates/semaffore-testhelpers/**' \
+            --show-excluded --group-depth 2 --compare "$COMPARE" --files-under 90 --min-line 90 \
+            --title '### Line coverage' --write-step-summary
+      - name: Keep lcov.info
+        if: ${{ !cancelled() && steps.merge.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-lcov
+          path: lcov.info
+          if-no-files-found: error
+          retention-days: 14
+          overwrite: true
+      - name: Upload coverage to Codecov
+        continue-on-error: true
+        if: ${{ !cancelled() && steps.merge.outcome == 'success' && env.HAS_CODECOV_TOKEN == 'true' }}
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: lcov.info
+          fail_ci_if_error: false
