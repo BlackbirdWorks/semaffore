@@ -59,7 +59,7 @@ pub use reply::{
 pub use shards::{Node, Sent, Shard};
 pub use slots::{slot_groups, slot_of};
 use stall::{Remaker, Stall};
-pub use usage::{InvalidPrefix, Layout, Retention, ValkeyUsageSink};
+pub use usage::{InvalidPrefix, Layout, NoBuckets, Retention, ValkeyUsageSink};
 
 /// The scans one pass makes of a set whose server changes under them.
 const SCAN_ATTEMPTS: u32 = 3;

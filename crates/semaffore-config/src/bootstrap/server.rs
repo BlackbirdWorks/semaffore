@@ -202,6 +202,26 @@ pub struct Server {
     pub hide_banner: bool,
 }
 
+impl Server {
+    /// The listener of a role, with its position in the file: the api listener is the one without the role `ops`.
+    ///
+    /// ```
+    /// use semaffore_config::{Bootstrap, Role};
+    ///
+    /// let text = "version: 2\nserver: {listeners: [{address: ':1'}, {role: ops, address: ':2'}]}\n";
+    /// let bootstrap = Bootstrap::from_yaml_with(text, &Default::default())?;
+    /// assert_eq!(bootstrap.server.listener(Role::Ops).map(|(index, _)| index), Some(1));
+    /// # Ok::<(), semaffore_config::ConfigError>(())
+    /// ```
+    #[must_use]
+    pub fn listener(&self, role: Role) -> Option<(usize, &Listener)> {
+        self.listeners
+            .iter()
+            .enumerate()
+            .find(|(_, l)| l.role.unwrap_or(Role::Api) == role)
+    }
+}
+
 /// The most hosts of `tls.selfSigned.hosts` (`maxSelfSignedHosts`).
 const MAX_SELF_SIGNED_HOSTS: usize = 32;
 
@@ -244,6 +264,53 @@ impl Listener {
         self.max_connections
             .and_then(|max| usize::try_from(max).ok())
             .and_then(NonZeroUsize::new)
+    }
+
+    /// The TLS settings of the listener, none for one that serves no TLS: `h2` alone asks for TLS with a generated
+    /// certificate.
+    ///
+    /// ```
+    /// use semaffore_config::{Bootstrap, Role};
+    ///
+    /// let text = "version: 2\nserver: {listeners: [{address: ':1', protocols: [h2]}]}\n";
+    /// let bootstrap = Bootstrap::from_yaml_with(text, &Default::default())?;
+    /// let listener = bootstrap.server.listener(Role::Api).map(|(_, listener)| listener);
+    /// assert!(listener.and_then(|l| l.tls_block()).is_some());
+    /// # Ok::<(), semaffore_config::ConfigError>(())
+    /// ```
+    #[must_use]
+    pub fn tls_block(&self) -> Option<Tls> {
+        if self.tls.is_none() && !self.protocols.contains(&Protocol::H2) {
+            return None;
+        }
+        Some(self.tls.clone().unwrap_or(Tls {
+            self_signed: None,
+            cert_file: None,
+            key_file: None,
+            min_version: None,
+            cert: None,
+            key: None,
+        }))
+    }
+
+    /// Whether the certificate of the listener is generated: it names no pair of files and no pair of secrets.
+    ///
+    /// ```
+    /// use semaffore_config::{Bootstrap, Role};
+    ///
+    /// let text = "version: 2\nserver: {listeners: [{address: ':1', protocols: [h2]}]}\n";
+    /// let bootstrap = Bootstrap::from_yaml_with(text, &Default::default())?;
+    /// let listener = bootstrap.server.listener(Role::Api).map(|(_, listener)| listener);
+    /// assert!(listener.is_some_and(|l| l.generates_certificate()));
+    /// # Ok::<(), semaffore_config::ConfigError>(())
+    /// ```
+    #[must_use]
+    pub fn generates_certificate(&self) -> bool {
+        self.tls.as_ref().is_none_or(|tls| {
+            let file = |f: &Option<String>| f.as_deref().is_some_and(|f| !f.is_empty());
+            !(file(&tls.cert_file) && file(&tls.key_file))
+                && (tls.cert.is_none() || tls.key.is_none())
+        })
     }
 
     /// The protocols and the `tls` block (`validate_listener_tls.go`): `h2` is TLS (with a generated certificate when the

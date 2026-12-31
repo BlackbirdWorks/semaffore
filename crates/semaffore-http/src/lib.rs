@@ -64,15 +64,15 @@ pub use request::{
 };
 pub use server::{
     AccessClock, AppState, EVALUATE_BULK, FLAG_CHANGE, FLAG_CONFIGURATION, ListenerConnections,
-    MainRoute, MainService, Settings, StoreWait, VERSION, api_document, main_api, ops_api,
-    ops_router, ops_service, route_template, router,
+    MainRoute, MainService, Settings, SettingsError, StoreWait, VERSION, api_document, main_api,
+    ops_api, ops_router, ops_service, route_template, router,
 };
 pub use spanattr::SpanEntries;
 pub use sse::{Advertised, EventStream, SSE_PATH, SseSettings};
 pub use streams::{OpenStream, StreamGate, query_value};
 pub use tls::{
-    CertOrigin, CertRegistry, CertSource, Identity, ListenerInfo, PairFault, Redacted,
-    SelfSignedSpec, TlsError, TlsSettings,
+    CertOrigin, CertRegistry, CertSource, Identity, ListenerInfo, PairFault, PemSecretError,
+    Redacted, SelfSignedSpec, TlsError, TlsSettings,
 };
 pub use traced::Traced;
 pub use ws::{

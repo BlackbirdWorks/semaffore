@@ -12,9 +12,20 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use cap_std::ambient_authority;
 use cap_std::fs::{Dir, Metadata, OpenOptions, OpenOptionsExt as _};
 
+use semaffore_config::FileConnection;
 use semaffore_core::{
-    BoxFuture, FolderPage, MAX_OBJECT_BYTES, Object, ObjectInfo, Source, SourceError, Version,
+    BoxFuture, FolderPage, Limited, MAX_OBJECT_BYTES, Object, ObjectInfo, RequestLimit, Source,
+    SourceError, Version,
 };
+use std::sync::Arc;
+
+/// A `file` connection that cannot be built.
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum FileBuildError {
+    /// A connection without a path; holds its name.
+    #[error("connection {0:?}: a file connection needs a path")]
+    NoPath(String),
+}
 
 /// A directory as a source.
 ///
@@ -40,6 +51,41 @@ pub struct FileSource {
 }
 
 impl FileSource {
+    /// The source of a `file` connection, behind its request limit when it has one.
+    ///
+    /// # Errors
+    /// [`FileBuildError::NoPath`] for a connection without a path.
+    ///
+    /// ```
+    /// use semaffore_config::{Bootstrap, Connection};
+    /// use semaffore_file::FileSource;
+    ///
+    /// let text = "version: 2\nconnections:\n  one: {type: file, path: .}\n";
+    /// let bootstrap = Bootstrap::from_yaml_with(text, &Default::default())?;
+    /// let Some(Connection::File(file)) = bootstrap.connections.get("one") else {
+    ///     return Err("not a file connection".into());
+    /// };
+    /// let (_source, limit) = FileSource::from_connection("one", file)?;
+    /// assert!(limit.is_none());
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn from_connection(
+        name: &str,
+        file: &FileConnection,
+    ) -> Result<(Arc<dyn Source>, Option<RequestLimit>), FileBuildError> {
+        let path = file
+            .path
+            .clone()
+            .ok_or_else(|| FileBuildError::NoPath(name.to_owned()))?;
+        let source = Self::new(path);
+        let limit = RequestLimit::configured(name, file.max_requests_per_second);
+        let source: Arc<dyn Source> = match &limit {
+            Some(limit) => Arc::new(Limited::behind(source, Arc::clone(&limit.limit))),
+            None => Arc::new(source),
+        };
+        Ok((source, limit))
+    }
+
     /// A source of the files below `root`.
     #[must_use]
     pub fn new(root: impl Into<PathBuf>) -> Self {

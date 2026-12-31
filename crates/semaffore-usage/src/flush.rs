@@ -110,6 +110,89 @@ impl Default for FlushSettings {
     }
 }
 
+/// A number of an exporter entry that the flusher cannot hold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExporterSettingError {
+    /// `maxEventInMemory`.
+    MaxInMemory,
+    /// `retry.maxAttempts`.
+    MaxAttempts,
+}
+
+impl ExporterSettingError {
+    /// What is wrong, naming the key and never its value.
+    #[must_use]
+    pub const fn reason(self) -> &'static str {
+        match self {
+            Self::MaxInMemory => "maxEventInMemory is out of range",
+            Self::MaxAttempts => "retry.maxAttempts is out of range",
+        }
+    }
+}
+
+impl std::fmt::Display for ExporterSettingError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.reason())
+    }
+}
+
+impl std::error::Error for ExporterSettingError {}
+
+impl FlushSettings {
+    /// The flush settings of an exporter entry, defaults of semaphore `bootstrap/defaults.go` for what it leaves out.
+    ///
+    /// # Errors
+    /// [`ExporterSettingError`] for a number out of range.
+    ///
+    /// ```
+    /// use semaffore_usage::FlushSettings;
+    ///
+    /// let text = "version: 2\nconnections: {v: {type: valkey, addresses: ['localhost:6379']}}\n\
+    ///     exporters: {u: {kind: valkey, eventType: usage, connection: v}}\n";
+    /// let bootstrap = semaffore_config::Bootstrap::from_yaml_with(text, &Default::default())?;
+    /// let settings = FlushSettings::from_exporter(&bootstrap.exporters["u"])?;
+    /// assert_eq!(settings, FlushSettings::default());
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn from_exporter(
+        exporter: &semaffore_config::Exporter,
+    ) -> Result<Self, ExporterSettingError> {
+        let mut settings = Self::default();
+        if let Some(interval) = exporter.flush_interval {
+            settings.interval = interval.get();
+        }
+        if let Some(max) = exporter.max_event_in_memory {
+            settings.max_in_memory =
+                usize::try_from(max).map_err(|_| ExporterSettingError::MaxInMemory)?;
+        }
+        if let Some(drain) = exporter.drain_timeout {
+            settings.drain_timeout = drain.get();
+        }
+        if let Some(retry) = exporter.retry {
+            let base = RetrySettings::default();
+            settings.retry = RetrySettings {
+                max_attempts: retry.max_attempts.map_or(Ok(base.max_attempts), |n| {
+                    u32::try_from(n).map_err(|_| ExporterSettingError::MaxAttempts)
+                })?,
+                initial_backoff: retry
+                    .initial_backoff
+                    .map_or(base.initial_backoff, semaffore_config::Duration::get),
+                max_backoff: retry
+                    .max_backoff
+                    .map_or(base.max_backoff, semaffore_config::Duration::get),
+                max_elapsed: retry
+                    .max_elapsed
+                    .map_or(base.max_elapsed, semaffore_config::Duration::get),
+                on_exhausted: match retry.on_exhausted {
+                    Some(semaffore_config::OnExhausted::Drop) => OnExhausted::Drop,
+                    Some(semaffore_config::OnExhausted::Keep) | None => OnExhausted::Keep,
+                },
+            };
+        }
+        Ok(settings)
+    }
+}
+
 /// Counters of a flusher, for tests and the operator.
 #[derive(Debug, Default)]
 pub struct FlushStats {
