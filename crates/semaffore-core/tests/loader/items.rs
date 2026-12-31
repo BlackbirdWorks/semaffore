@@ -1,16 +1,22 @@
 //! The methods of the loader, each on one pass over files in memory.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use rstest::rstest;
 use semaffore_core::{
-    BoxFuture, DefaultSet, InProcess, LaneKey, Loader, LoaderConfig, Object, ObjectInfo, PlaceMap,
-    Registry, ReloadedPlaces, SetSource, Source, SourceError, Status, Version,
+    BoxFuture, Component, DefaultSet, Elapsed, InProcess, LaneKey, Loader, LoaderConfig, Object,
+    ObjectInfo, PlaceMap, PollSettings, Registry, ReloadedPlaces, Schedule, ServerStart, SetRecord,
+    SetSource, SnapshotCache, Source, SourceError, Span, Spread, Status, TimerWaiter, Tracer,
+    Version, Waiter,
 };
 use semaffore_eval::Clock;
-use semaffore_testhelpers::{Steps, capture_logs};
+use semaffore_testhelpers::{
+    NoSpan, Steps, capture_logs, segment_setup, wait_until, within_test_timeout,
+};
+use tokio::sync::watch;
 
 /// A clock that stands at the epoch.
 struct Epoch;
@@ -210,7 +216,7 @@ fn idle_place(#[case] default: Option<DefaultSet>, #[case] want: Option<usize>) 
 #[case::none_without_a_reload(false)]
 #[case::the_one_given(true)]
 fn with_reload(#[case] given: bool) {
-    let (_places, watched) = tokio::sync::watch::channel(ReloadedPlaces::default());
+    let (_places, watched) = watch::channel(ReloadedPlaces::default());
     let mut loader = rig(PLAIN).loader;
     if given {
         loader = loader.with_reload(watched);
@@ -220,7 +226,7 @@ fn with_reload(#[case] given: bool) {
 
 #[rstest]
 fn take_reload() {
-    let (_places, watched) = tokio::sync::watch::channel(ReloadedPlaces::default());
+    let (_places, watched) = watch::channel(ReloadedPlaces::default());
     let mut loader = rig(PLAIN).loader.with_reload(watched);
     assert!(loader.take_reload().is_some());
     assert!(loader.take_reload().is_none(), "the places are taken once");
@@ -322,4 +328,365 @@ async fn take_out(#[case] lane: bool, #[case] out: bool) {
     loader.marked_pass(&AtomicBool::new(false)).await;
     assert_eq!(loader.take_out().is_some(), out);
     assert!(loader.take_out().is_none(), "an answer is taken once");
+}
+
+/// Files by key whose reads hand the thread on before they answer, and count how many run at once.
+struct Slow {
+    files: Files,
+    running: AtomicUsize,
+    most: Arc<AtomicUsize>,
+}
+
+impl Source for Slow {
+    fn list<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
+        self.files.list(prefix)
+    }
+
+    fn read<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Object, SourceError>> {
+        Box::pin(async move {
+            let now = self
+                .running
+                .fetch_add(1, Ordering::SeqCst)
+                .saturating_add(1);
+            self.most.fetch_max(now, Ordering::SeqCst);
+            for _ in 0..16 {
+                tokio::task::yield_now().await;
+            }
+            self.running.fetch_sub(1, Ordering::SeqCst);
+            self.files.read(key).await
+        })
+    }
+}
+
+/// A source that cannot be listed.
+struct Down;
+
+impl Source for Down {
+    fn list<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
+        Box::pin(async { Err(SourceError::failed("unreachable")) })
+    }
+
+    fn read<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Object, SourceError>> {
+        Box::pin(async { Err(SourceError::failed("unreachable")) })
+    }
+}
+
+/// A loader of the place `sets/` of the connection `c`.
+fn loader_over(files: Arc<dyn Source>, registry: &Arc<Registry>) -> Loader {
+    let config = LoaderConfig {
+        unusable: BTreeMap::new(),
+        set_sources: vec![source("sets/")],
+        default_set: None,
+    };
+    Loader::new(
+        config,
+        BTreeMap::from([("c".to_owned(), files)]),
+        Arc::clone(registry),
+        Arc::new(Status::new()),
+    )
+}
+
+/// The waits a lane asked for; none of them ends.
+#[derive(Default)]
+struct Waits(Mutex<Vec<Duration>>);
+
+impl Waiter for Waits {
+    fn wait(&self, delay: Duration) -> BoxFuture<'_, ()> {
+        self.0.lock().unwrap().push(delay);
+        Box::pin(std::future::pending())
+    }
+}
+
+/// Runs the lanes of `loader` until `done`, then stops them.
+async fn run_until(
+    loader: Loader,
+    waits: Arc<Waits>,
+    done: impl Fn() -> bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let schedule = Schedule {
+        settings: PollSettings::default(),
+        waits: (waits, Arc::new(Waits::default())),
+        spread: Spread::new(1),
+    };
+    let (stop, stopped) = watch::channel(false);
+    let task = tokio::spawn(semaffore_core::run_lanes(
+        loader, schedule, stopped, None, None,
+    ));
+    assert!(wait_until(Duration::from_millis(1), async || done()).await);
+    stop.send(true)?;
+    within_test_timeout("the lanes", task).await??;
+    Ok(())
+}
+
+/// The time since the start, as given.
+struct Spent(Duration);
+
+impl Elapsed for Spent {
+    fn elapsed(&self) -> Duration {
+        self.0
+    }
+}
+
+#[rstest]
+#[case::a_start_with_time_left_tries_again_soon(Duration::ZERO, true)]
+#[case::a_start_that_used_its_time_waits_as_the_schedule_says(Duration::from_secs(60), false)]
+#[tokio::test]
+async fn with_start_clock(
+    #[case] spent: Duration,
+    #[case] soon: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let loader = loader_over(Arc::new(Down), &Arc::new(Registry::default()))
+        .with_start_timeout(Duration::from_secs(60))
+        .with_start_clock(Arc::new(Spent(spent)));
+    let waits = Arc::new(Waits::default());
+    let seen = Arc::clone(&waits);
+    run_until(loader, Arc::clone(&waits), move || {
+        !seen.0.lock().unwrap().is_empty()
+    })
+    .await?;
+    let first = waits.0.lock().unwrap().first().copied();
+    assert_eq!(first.map(|wait| wait <= Duration::from_secs(1)), Some(soon));
+    Ok(())
+}
+
+/// A cache directory in memory.
+struct Memory {
+    held: Vec<Arc<SetRecord>>,
+    saved: Arc<Mutex<Vec<Arc<SetRecord>>>>,
+}
+
+impl SnapshotCache for Memory {
+    fn restore(&mut self) -> BoxFuture<'_, Vec<Arc<SetRecord>>> {
+        let held = self.held.clone();
+        Box::pin(async move { held })
+    }
+
+    fn save<'a>(&'a mut self, sets: &'a [Arc<SetRecord>]) -> BoxFuture<'a, bool> {
+        *self.saved.lock().unwrap() = sets.to_vec();
+        Box::pin(async { true })
+    }
+}
+
+/// What the cache holds once the relay over `names` has saved what it serves.
+async fn saved_of(
+    names: &[&'static str],
+) -> Result<Vec<Arc<SetRecord>>, Box<dyn std::error::Error>> {
+    let saved = Arc::new(Mutex::new(Vec::new()));
+    let cache = Memory {
+        held: Vec::new(),
+        saved: Arc::clone(&saved),
+    };
+    let files = Arc::new(files(names, PLAIN));
+    let loader = loader_over(files, &Arc::new(Registry::default())).with_cache(Box::new(cache));
+    let seen = Arc::clone(&saved);
+    run_until(loader, Arc::default(), move || {
+        !seen.lock().unwrap().is_empty()
+    })
+    .await?;
+    let records = saved.lock().unwrap().clone();
+    Ok(records)
+}
+
+#[rstest]
+#[case::one_flag_set(&["sets/a.yaml"], &["a"])]
+#[case::not_a_flag_set_that_lost_its_claim(&["sets/a.yaml", "sets/b.yaml"], &["a"])]
+#[tokio::test]
+async fn with_cache_saves(
+    #[case] files: &[&'static str],
+    #[case] want: &[&str],
+) -> Result<(), Box<dyn std::error::Error>> {
+    let records = saved_of(files).await?;
+    let mut names: Vec<&str> = records.iter().map(|record| record.name.as_str()).collect();
+    names.sort_unstable();
+    assert_eq!(names, want);
+    Ok(())
+}
+
+#[rstest]
+#[case::a_saved_copy_is_served(true)]
+#[case::nothing_saved_serves_nothing(false)]
+#[tokio::test]
+async fn with_cache_restores(#[case] saved: bool) -> Result<(), Box<dyn std::error::Error>> {
+    let held = if saved {
+        saved_of(&["sets/a.yaml"]).await?
+    } else {
+        Vec::new()
+    };
+    let cache = Memory {
+        held,
+        saved: Arc::default(),
+    };
+    let registry = Arc::new(Registry::default());
+    let loader = loader_over(Arc::new(Down), &registry).with_cache(Box::new(cache));
+    let waits = Arc::new(Waits::default());
+    let seen = Arc::clone(&waits);
+    run_until(loader, Arc::clone(&waits), move || {
+        !seen.0.lock().unwrap().is_empty()
+    })
+    .await?;
+    assert_eq!(registry.load().told_set("a").is_some(), saved);
+    Ok(())
+}
+
+#[rstest]
+#[case::reads_run_ahead_of_the_pass(None, true)]
+#[case::no_room_reads_one_at_a_time(Some(0), false)]
+#[tokio::test]
+async fn with_read_ahead_bytes(#[case] max: Option<u64>, #[case] overlap: bool) {
+    let most = Arc::new(AtomicUsize::new(0));
+    let slow = Slow {
+        files: files(&["sets/a.yaml", "sets/b.yaml", "sets/c.yaml"], PLAIN),
+        running: AtomicUsize::new(0),
+        most: Arc::clone(&most),
+    };
+    let mut loader = loader_over(Arc::new(slow), &Arc::new(Registry::default()))
+        .with_read_bound(Arc::new(TimerWaiter), Duration::from_secs(3600));
+    if let Some(max) = max {
+        loader = loader.with_read_ahead_bytes(max);
+    }
+    assert_eq!(pass(loader).await.0, (3, 3));
+    assert_eq!(most.load(Ordering::SeqCst) > 1, overlap);
+}
+
+/// The flag set `a`, whose flag file is on the connection `written`.
+fn on_connection(written: &str) -> Files {
+    let set = format!("public: true\nflags:\n  - {{key: flags/f.yaml, connection: {written}}}\n");
+    Files(BTreeMap::from([
+        ("sets/a.yaml", set),
+        ("flags/f.yaml", PLAIN.to_owned()),
+    ]))
+}
+
+#[rstest]
+#[case::a_declared_connection_is_named(true)]
+#[case::another_is_told_by_its_place_only(false)]
+#[tokio::test]
+async fn with_declared_connections(#[case] declared: bool) {
+    let name = ["elsewhere", "kept"].join("-");
+    let logs = capture_logs();
+    let mut loader = loader_over(
+        Arc::new(on_connection(&name)),
+        &Arc::new(Registry::default()),
+    );
+    if declared {
+        loader = loader.with_declared_connections([name.clone()]);
+    }
+    let found = loader.check().await;
+    let told = format!("{found:?}{}", logs.text());
+    assert_eq!(told.contains(&name), declared);
+}
+
+#[rstest]
+#[case::the_told_form_names_the_connection(true, (1, 1))]
+#[case::the_written_form_alone_is_no_connection(false, (0, 0))]
+#[tokio::test]
+async fn with_told_connections(#[case] given: bool, #[case] want: (usize, usize)) {
+    // a name that fails the name rule, so it is not shown as written
+    let written = ["Not", "Shown"].join(" ");
+    let mut loader = loader_over(
+        Arc::new(on_connection(&written)),
+        &Arc::new(Registry::default()),
+    );
+    if given {
+        loader = loader.with_told_connections(BTreeMap::from([(written, "c".to_owned())]));
+    }
+    assert_eq!(pass(loader).await.0, want);
+}
+
+/// The operations of the background spans that were started.
+#[derive(Default)]
+struct Operations(Mutex<Vec<String>>);
+
+impl Tracer for Operations {
+    fn trusted_caller(&self) -> bool {
+        false
+    }
+
+    fn skips(&self, _: &str) -> bool {
+        false
+    }
+
+    fn server(&self, _: &ServerStart<'_>) -> Box<dyn Span> {
+        Box::new(NoSpan)
+    }
+
+    fn background(&self, _: Component, operation: &str) -> Box<dyn Span> {
+        self.0.lock().unwrap().push(operation.to_owned());
+        Box::new(NoSpan)
+    }
+}
+
+#[rstest]
+#[case::one_pass(1, &["poll"])]
+#[case::a_span_for_each_pass(2, &["poll", "poll"])]
+#[tokio::test]
+async fn with_tracer(#[case] passes: usize, #[case] want: &[&str]) {
+    let tracer = Arc::new(Operations::default());
+    let given: Arc<Operations> = Arc::clone(&tracer);
+    let mut steps = Steps::new(rig(PLAIN).loader.with_tracer(given));
+    for _ in 0..passes {
+        steps.pass().await;
+    }
+    assert_eq!(*tracer.0.lock().unwrap(), want);
+}
+
+#[rstest]
+#[case::the_segments_file_gets_a_provider(true, 1)]
+#[case::segments_are_not_served_without(false, 0)]
+#[tokio::test]
+async fn with_segments(#[case] served: bool, #[case] providers: usize) {
+    let set = "public: true\nflags:\n  - {key: flags/f.yaml}\nsegments:\n  - {key: seg/s.yaml}\n";
+    let held = Files(BTreeMap::from([
+        ("sets/a.yaml", set.to_owned()),
+        ("flags/f.yaml", PLAIN.to_owned()),
+        ("seg/s.yaml", "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: beta, members: [ann]}\n".to_owned()),
+    ]));
+    let mut loader = loader_over(Arc::new(held), &Arc::new(Registry::default()));
+    if served {
+        loader = loader.with_segments(segment_setup());
+    }
+    let mut steps = Steps::new(loader);
+    steps.pass().await;
+    assert_eq!(steps.stats().segment_providers_held, providers);
+}
+
+#[rstest]
+#[case::a_loader_that_is_no_lane_reads_nothing(false, (0, 0))]
+#[case::a_lane_reads_its_place(true, (2, 2))]
+#[tokio::test]
+async fn marked_pass(#[case] lane: bool, #[case] want: (usize, usize)) {
+    let mut loader = rig(PLAIN).loader;
+    if lane {
+        loader = loader.lane_of(LaneKey::Source(source("sets/")), 0);
+    }
+    let report = loader.marked_pass(&AtomicBool::new(false)).await;
+    assert_eq!((report.sets, report.flags), want);
+}
+
+#[rstest]
+#[case::a_published_build_is_held(false, 0)]
+#[case::what_the_merge_serves_is_kept(true, 1)]
+#[tokio::test]
+async fn keep(#[case] kept: bool, #[case] lists: usize) {
+    let set = "public: true\nflags:\n  - {prefix: flags/}\n";
+    let held = Files(BTreeMap::from([
+        ("sets/a.yaml", set.to_owned()),
+        ("flags/f.yaml", PLAIN.to_owned()),
+    ]));
+    let loader = loader_over(Arc::new(held), &Arc::new(Registry::default()));
+    let (gather, mut lanes) = loader.into_lanes();
+    let mut lane = lanes.remove(0);
+    lane.marked_pass(&AtomicBool::new(false)).await;
+    let published = lane
+        .lane_key()
+        .cloned()
+        .zip(lane.take_out())
+        .and_then(|(key, out)| gather.publish(&key, out));
+    if let Some(merged) = published {
+        lane.answered(&merged);
+    }
+    if kept {
+        lane.keep(&gather);
+    }
+    assert_eq!(lane.stats().entry_lists_held, lists);
 }
