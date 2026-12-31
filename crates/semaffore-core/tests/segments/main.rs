@@ -3,6 +3,7 @@
 #![cfg(test)]
 
 mod bindings;
+mod bootstrap_setup;
 mod breaker;
 mod breaker_override;
 mod call_bound;

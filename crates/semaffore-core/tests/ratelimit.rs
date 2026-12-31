@@ -5,7 +5,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use rstest::rstest;
-use semaffore_core::{Elapsed, Limit, Limited, Monotonic, ObjectInfo, Source, SourceError};
+use semaffore_core::{
+    Elapsed, Limit, Limited, Monotonic, ObjectInfo, RequestLimit, Source, SourceError,
+};
 use semaffore_testhelpers::ScriptedSource;
 
 /// A clock that the test moves, in milliseconds.
@@ -101,4 +103,32 @@ async fn limited_refused(#[case] reads: usize, #[case] want: u64) {
         let _ = source.read("a").await;
     }
     assert_eq!(limit.refused(), want);
+}
+
+#[rstest]
+#[case::unset(None, None)]
+#[case::zero(Some(0), None)]
+#[case::negative(Some(-3), None)]
+#[case::one(Some(1), Some(("main", 1)))]
+#[case::over_the_most(Some(i64::MAX), Some(("main", u32::MAX)))]
+fn configured(#[case] value: Option<i64>, #[case] want: Option<(&str, u32)>) {
+    let limit = RequestLimit::configured("main", value, Arc::new(Hand::default()));
+    let got = limit
+        .as_ref()
+        .map(|limit| (limit.connection.as_str(), limit.max_per_second));
+    assert_eq!(got, want);
+}
+
+#[rstest]
+#[case::at_once(0, Err(SourceError::Throttled))]
+#[case::just_before_a_second(999, Err(SourceError::Throttled))]
+#[case::after_a_second(1000, Ok(()))]
+fn configured_next_request(#[case] then: u64, #[case] want: Result<(), SourceError>) {
+    let clock = Arc::new(Hand::default());
+    let shared: Arc<dyn Elapsed> = Arc::<Hand>::clone(&clock);
+    let limit = RequestLimit::configured("main", Some(1), shared).map(|limit| limit.limit);
+    let limit = limit.expect("a limit of one");
+    assert_eq!(limit.take(), Ok(()));
+    clock.0.store(then, Ordering::SeqCst);
+    assert_eq!(limit.take(), want);
 }
