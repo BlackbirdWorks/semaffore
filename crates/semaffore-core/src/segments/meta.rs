@@ -1521,9 +1521,7 @@ impl Segments {
                 continue;
             };
             if self.record_refresh((connection, name, snap), class, share) {
-                if class.is_some() {
-                    failed = failed.saturating_add(1);
-                }
+                failed = failed.saturating_add(usize::from(class.is_some()));
                 outcomes.push((name.clone(), class));
             }
         }
