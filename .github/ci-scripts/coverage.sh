@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tests in an instrumented build, one lcov file for each CI job. `toolkit coverage` merges them and holds the floor.
+# Tests in an instrumented build, one lcov file for each mode. `toolkit coverage` merges them and holds the floor.
 #
 #   coverage.sh test|emulator|differential|provider-tests <lcov file to write>
 #
@@ -62,7 +62,7 @@ case $mode in
     cargo llvm-cov --no-report --locked --workspace
     report
     ;;
-  # the provider table has its own job
+  # the provider table is a mode of its own
   emulator) gated -v "$differential|^providers\$" ;;
   differential) gated "$differential" ;;
   provider-tests)

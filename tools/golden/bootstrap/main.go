@@ -1,11 +1,11 @@
-// Command bootstrap writes the rows of crates/semaffore-config/tests/golden/bootstrap_rows.jsonl.b64 (refresh.sh stores
+// Command bootstrap writes the rows of crates/semaffore-config/tests/golden/bootstrap_rows.jsonl.b64 (live/bootstrap_refresh stores
 // them as base64): for each document,
 // whether semaphore's own loader (bootstrap.Parse plus the flag source check of Load) accepts it and, when it refuses,
 // the dotted paths of its errors.
 //
 // A row is either a literal document ({"name","doc"}, from literals.json) or a one-key mutation of the base document
 // ({"name","op","path","value"}; op is set, delete or add). The package is internal to semaphore, so run it from a copy
-// inside the semaphore tree: see README.md in this directory and refresh.sh.
+// inside the semaphore tree: see README.md in this directory and live/bootstrap_refresh.
 package main
 
 import (

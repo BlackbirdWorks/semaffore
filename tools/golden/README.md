@@ -163,7 +163,9 @@ readiness waits for. It uses the test helpers of semaphore, so it runs from a sc
         ROWS=<semaffore>/crates/semaffore-http/tests/flag_routes_vectors/inprocess_segments.jsonl \
         GOWORK=off go test ./internal/relay/flagruntime -run TestRecordInProcessSegments -count=1
 
-semaphore v1.17.0 gives these rows, with the fix of BlackbirdWorks/semaphore#851. `cargo test -p semaffore-http --test
+semaphore v1.17.0 gives these rows, with the fix of BlackbirdWorks/semaphore#851. The second test of the recorder,
+`TestRecordFlagRoutes`, also writes `flag_routes_vectors/tags.txt` (the tags of the two flag configurations), which the
+`flag_routes` test expects of this relay. `cargo test -p semaffore-http --test
 inprocess_segments` compares the bytes.
 
 ## Data contract with the Go SDK
@@ -241,7 +243,7 @@ that directory with `GOWORK=off go run ./<name>`.
 `live/info_config` takes out of what it writes the members that this relay does not show (`live/notshown`).
 
 The last two compare without what changes by run, and keep the recorded bytes when nothing else differs. A hand-edited
-vector fails the `vectors` job, except in what the recorders keep as recorded:
+vector fails the `vectors` steps of the CI job `build`, except in what the recorders keep as recorded:
 
 - `info_config/*.json` and `info_otel_*.json`: the value (not its type) of `lastConfirmed`,
   `lastSuccessfulReload`, `at`, `lastErrorAt`, `ageSeconds`, `passes`, `passesSeen`, `contentChecksum` and `reason`,
@@ -263,3 +265,13 @@ what semaphore says of a connection with that `client` block (`bootstrap.Parse`,
 tool copied to `zz_golden/valkey_client`:
 
     GOWORK=off go run ./zz_golden/valkey_client <commit of the tree> > <semaffore>/crates/semaffore-config/tests/golden/valkey_client.jsonl
+
+## Shared scenario files
+
+`live/scenario_copy` copies semaphore's scenario files and the OFREP document into `provider_tests/`, with the public
+test API key replaced by a placeholder, and writes `SOURCE.json` (the commit and the SHA-256 of each file). Usage, from
+`tools/golden/live`, with a clean checkout of semaphore at the commit to copy from:
+
+    GOWORK=off go run ./scenario_copy <semaphore> ../../..
+
+`cargo test -p semaffore --test provider_scenarios` checks the hashes: never edit a copy by hand.

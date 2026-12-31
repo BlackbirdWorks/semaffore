@@ -80,10 +80,17 @@ jobs:
             --allowedTools "Bash(gh pr diff:*),Bash(gh pr view:*),Read(/${{ runner.temp }}/AGENTS.md)"
             --disallowedTools "Edit,Write,NotebookEdit,WebFetch,WebSearch,Task,Agent"
             --json-schema '{"type":"object","properties":{"comment":{"type":"string","minLength":1}},"required":["comment"]}'
+      - name: Say that the review returned nothing
+        if: steps.claude.outputs.structured_output == ''
+        run: echo '::warning::the review returned an empty result, no comment is posted'
 
+  # A job of its own on purpose: permissions are per job, and the job that reads the pull request must not get a token
+  # that can write.
   comment:
     name: comment
     needs: review
+    # A review without a result leaves nothing to post: skipped, not failed, and no runner is taken.
+    if: needs.review.outputs.result != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:

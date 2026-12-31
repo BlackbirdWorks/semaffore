@@ -1,0 +1,251 @@
+# toolkit golden manifest | drift | refresh (toolkit v0.3.0). Paths are relative to the repository root.
+# Not wired in yet: until then tools/golden/drift.sh is what CI runs.
+manifest: tools/golden/manifest.yaml
+recorders: tools/golden
+files:
+  - crates/*/tests/**
+exclude:
+  - "**.rs"
+refFile: tools/golden/semaphore.pin
+ignore: '^\{"semaphore":'
+env: [GOWORK=off]
+setup:
+  - {"run": ["git", "init", "-q", "{work}/semaphore"]}
+  - {"run": ["git", "-C", "{work}/semaphore", "fetch", "-q", "--depth", "1", "https://github.com/blackbirdworks/semaphore", "{ref}"]}
+  - {"run": ["git", "-C", "{work}/semaphore", "checkout", "-q", "FETCH_HEAD"]}
+  - {"run": ["git", "-C", "{work}/semaphore", "rev-parse", "HEAD"], "capture": "resolved"}
+  # the module version that names the commit: the recorders that write a version line write this one
+  - {"run": ["git", "-C", "{work}/semaphore", "log", "-1", "--date=format-local:%Y%m%d%H%M%S", "--abbrev=12", "--format=v0.0.0-%cd-%h"], "env": ["TZ=UTC"], "capture": "version"}
+  - {"run": ["base64", "-d"], "stdin": "tools/golden/bootstrap/literals.json.b64", "stdout": "{work}/literals.json"}
+commands:
+  - name: segment_ids
+    copy:
+      - {"from": "tools/golden/segment_ids", "to": "{work}/segment_ids"}
+    steps:
+      - {"run": ["go", "mod", "edit", "-require=github.com/blackbirdworks/semaphore@{version}", "-replace=github.com/blackbirdworks/semaphore={work}/semaphore"], "dir": "{work}/segment_ids"}
+      - {"run": ["go", "mod", "tidy"], "dir": "{work}/segment_ids"}
+      - {"run": ["go", "run", ".", "{out}"], "dir": "{work}/segment_ids"}
+    outputs:
+      - {"path": "crates/semaffore/tests/fixtures/segment_ids/ids.jsonl"}
+      - {"path": "crates/semaffore/tests/fixtures/segment_ids/code_points.jsonl"}
+  - name: urls
+    copy:
+      - {"from": "tools/golden/urls", "to": "{work}/urls"}
+    steps:
+      - {"run": ["go", "mod", "edit", "-require=github.com/blackbirdworks/semaphore@{version}", "-replace=github.com/blackbirdworks/semaphore={work}/semaphore"], "dir": "{work}/urls"}
+      - {"run": ["go", "mod", "tidy"], "dir": "{work}/urls"}
+      - {"run": ["go", "run", ".", "{out}"], "dir": "{work}/urls"}
+    outputs:
+      - {"path": "crates/semaffore-config/tests/golden/urls.jsonl"}
+  - name: data_contract
+    copy:
+      - {"from": "tools/golden/data_contract", "to": "{work}/data_contract"}
+    steps:
+      - {"run": ["go", "mod", "edit", "-require=github.com/blackbirdworks/semaphore@{version}", "-replace=github.com/blackbirdworks/semaphore={work}/semaphore"], "dir": "{work}/data_contract"}
+      - {"run": ["go", "mod", "tidy"], "dir": "{work}/data_contract"}
+      - {"run": ["go", "run", ".", "{out}"], "dir": "{work}/data_contract"}
+    outputs:
+      - {"path": "crates/semaffore-valkey/tests/golden/data_contract/segments.jsonl"}
+      - {"path": "crates/semaffore-valkey/tests/golden/data_contract/metadata.jsonl"}
+      - {"path": "crates/semaffore-valkey/tests/golden/data_contract/usage.jsonl"}
+  - name: contract_vectors
+    steps:
+      - {"run": ["go", "version"]}
+    outputs:
+      - {"path": "crates/semaffore-valkey/tests/golden/contract/v1/ids.jsonl", "from": "{work}/semaphore/sdk/v1/segments/testdata/contract/v1/ids.jsonl"}
+      - {"path": "crates/semaffore-valkey/tests/golden/contract/v1/keys.jsonl", "from": "{work}/semaphore/sdk/v1/segments/testdata/contract/v1/keys.jsonl"}
+      - {"path": "crates/semaffore-valkey/tests/golden/contract/v1/meta.jsonl", "from": "{work}/semaphore/sdk/v1/segments/testdata/contract/v1/meta.jsonl"}
+      - {"path": "crates/semaffore-valkey/tests/golden/contract/v1/usage.jsonl", "from": "{work}/semaphore/sdk/v1/segments/testdata/contract/v1/usage.jsonl"}
+  - name: numbers
+    copy:
+      - {"from": "tools/golden/numbers", "to": "{work}/numbers"}
+    steps:
+      - {"run": ["go", "mod", "edit", "-require=github.com/blackbirdworks/semaphore@{version}", "-replace=github.com/blackbirdworks/semaphore={work}/semaphore"], "dir": "{work}/numbers"}
+      - {"run": ["go", "mod", "tidy"], "dir": "{work}/numbers"}
+      - {"run": ["go", "run", "."], "dir": "{work}/numbers", "stdout": "{out}/go_number_rows.json"}
+    outputs:
+      - {"path": "crates/semaffore-rules/tests/go_number_rows.json"}
+  - name: jsonlogic
+    copy:
+      - {"from": "tools/golden/jsonlogic", "to": "{work}/jsonlogic"}
+    steps:
+      - {"run": ["go", "mod", "edit", "-require=github.com/blackbirdworks/semaphore@{version}", "-replace=github.com/blackbirdworks/semaphore={work}/semaphore"], "dir": "{work}/jsonlogic"}
+      - {"run": ["go", "mod", "tidy"], "dir": "{work}/jsonlogic"}
+      - {"run": ["go", "run", "."], "dir": "{work}/jsonlogic", "stdin": "crates/semaffore-rules/tests/jsonlogic_generated_rows.jsonl", "stdout": "{out}/jsonlogic_generated_rows.jsonl"}
+      - {"run": ["go", "run", "."], "dir": "{work}/jsonlogic", "stdin": "crates/semaffore-rules/tests/jsonlogic_corpus.jsonl", "stdout": "{out}/jsonlogic_corpus.jsonl"}
+      - {"run": ["go", "run", "."], "dir": "{work}/jsonlogic", "stdin": "crates/semaffore-rules/tests/jsonlogic_fuzz_rows.jsonl", "stdout": "{out}/jsonlogic_fuzz_rows.jsonl"}
+      - {"run": ["go", "run", "."], "dir": "{work}/jsonlogic", "stdin": "crates/semaffore-rules/tests/jsonlogic_known_rows.jsonl", "stdout": "{out}/jsonlogic_known_rows.jsonl"}
+    outputs:
+      - {"path": "crates/semaffore-rules/tests/jsonlogic_generated_rows.jsonl"}
+      - {"path": "crates/semaffore-rules/tests/jsonlogic_corpus.jsonl"}
+      - {"path": "crates/semaffore-rules/tests/jsonlogic_fuzz_rows.jsonl"}
+      - {"path": "crates/semaffore-rules/tests/jsonlogic_known_rows.jsonl"}
+  - name: flag_json
+    copy:
+      - {"from": "tools/golden/flag_json", "to": "{work}/flag_json"}
+    steps:
+      - {"run": ["go", "mod", "edit", "-require=github.com/blackbirdworks/semaphore@{version}", "-replace=github.com/blackbirdworks/semaphore={work}/semaphore"], "dir": "{work}/flag_json"}
+      - {"run": ["go", "mod", "tidy"], "dir": "{work}/flag_json"}
+      - {"run": ["go", "run", ".", "{root}/crates/semaffore-config/tests/golden/flag_json.yaml"], "dir": "{work}/flag_json", "stdout": "{out}/flag_json.jsonl"}
+    outputs:
+      - {"path": "crates/semaffore-config/tests/golden/flag_json.jsonl"}
+  - name: inprocess_segments
+    copy:
+      - {"from": "tools/golden/inprocess_segments/record_test.go", "to": "{work}/semaphore/internal/relay/flagruntime/zz_record_test.go"}
+    steps:
+      - {"run": ["go", "test", "-count=1", "-run", "TestRecordInProcessSegments|TestRecordFlagRoutes", "./internal/relay/flagruntime"], "dir": "{work}/semaphore", "env": ["CASES={root}/tools/golden/inprocess_segments/cases.jsonl", "ROWS={out}/inprocess_segments.jsonl", "FLAGS={root}/crates/semaffore-http/tests/flag_routes_vectors/flags.yaml", "OUT={out}", "SOME={\"flags\":[\"bool-flag\",\"nope\",\"obj-flag\"]}"]}
+    outputs:
+      - {"path": "crates/semaffore-http/tests/flag_routes_vectors/inprocess_segments.jsonl"}
+      - {"path": "crates/semaffore-http/tests/flag_routes_vectors/flag_change.json"}
+      - {"path": "crates/semaffore-http/tests/flag_routes_vectors/flag_configuration_all.json"}
+      - {"path": "crates/semaffore-http/tests/flag_routes_vectors/flag_configuration_some.json"}
+      - {"path": "crates/semaffore-http/tests/flag_routes_vectors/tags.txt"}
+  - name: change_feed
+    copy:
+      - {"from": "tools/golden/change_feed/record_test.go", "to": "{work}/semaphore/internal/relay/flagruntime/zz_record_test.go"}
+    steps:
+      - {"run": ["go", "test", "-count=1", "-run", "TestRecordChangeFeed", "./internal/relay/flagruntime"], "dir": "{work}/semaphore", "env": ["STEPS={root}/crates/semaffore/tests/fixtures/change_feed/steps.json", "ROWS={out}/rows.json"]}
+    outputs:
+      - {"path": "crates/semaffore/tests/fixtures/change_feed/rows.json"}
+  - name: body
+    copy:
+      - {"from": "tools/golden/body", "to": "{work}/semaphore/zz_golden/body"}
+    steps:
+      - {"run": ["go", "run", "./zz_golden/body"], "dir": "{work}/semaphore", "stdout": "{out}/request_body_rows.json"}
+    outputs:
+      - {"path": "crates/semaffore-http/tests/request_body_rows.json"}
+  - name: text
+    copy:
+      - {"from": "tools/golden/text", "to": "{work}/semaphore/zz_golden/text"}
+    steps:
+      - {"run": ["go", "run", "./zz_golden/text"], "dir": "{work}/semaphore", "stdout": "{out}/rule_text_rows.json"}
+    outputs:
+      - {"path": "crates/semaffore-rules/tests/rule_text_rows.json"}
+  - name: rows
+    copy:
+      - {"from": "tools/golden/rows", "to": "{work}/semaphore/zz_golden/rows"}
+    steps:
+      - {"run": ["go", "run", "./zz_golden/rows", "{work}/semaphore/rules"], "dir": "{work}/semaphore", "stdout": "{out}/go_corpus_rows.json"}
+    outputs:
+      - {"path": "crates/semaffore-rules/tests/go_corpus_rows.json"}
+  - name: validate
+    copy:
+      - {"from": "tools/golden/validate", "to": "{work}/semaphore/zz_golden/validate"}
+    steps:
+      - {"run": ["go", "run", "./zz_golden/validate", "{root}/crates/semaffore-eval/tests/golden/validation_rows.json"], "dir": "{work}/semaphore", "stdout": "{out}/validation_rows.json"}
+    outputs:
+      - {"path": "crates/semaffore-eval/tests/golden/validation_rows.json"}
+  - name: segments_reader
+    copy:
+      - {"from": "tools/golden/segments_reader", "to": "{work}/semaphore/zz_golden/segments_reader"}
+    steps:
+      - {"run": ["go", "run", "./zz_golden/segments_reader"], "dir": "{work}/semaphore", "stdout": "{out}/segments_reader.jsonl"}
+    outputs:
+      - {"path": "crates/semaffore-config/tests/golden/segments_reader.jsonl"}
+  - name: valkey_client
+    copy:
+      - {"from": "tools/golden/valkey_client", "to": "{work}/semaphore/zz_golden/valkey_client"}
+    steps:
+      - {"run": ["go", "run", "./zz_golden/valkey_client", "{resolved}"], "dir": "{work}/semaphore", "stdout": "{out}/valkey_client.jsonl"}
+    outputs:
+      - {"path": "crates/semaffore-config/tests/golden/valkey_client.jsonl"}
+  - name: segments
+    copy:
+      - {"from": "tools/golden/segments", "to": "{work}/semaphore/zz_golden/segments"}
+    steps:
+      - {"run": ["go", "run", "./zz_golden/segments", "{root}/crates/semaffore-core/tests/golden_segments/flags.yaml", "{root}/crates/semaffore-core/tests/golden_segments/members.json", "{out}/contexts.jsonl"], "dir": "{work}/semaphore", "stdout": "{out}/eval.jsonl"}
+    outputs:
+      - {"path": "crates/semaffore-core/tests/golden_segments/contexts.jsonl"}
+      - {"path": "crates/semaffore-core/tests/golden_segments/eval.jsonl"}
+  - name: eval
+    copy:
+      - {"from": "tools/golden/main.go", "to": "{work}/semaphore/zz_golden/eval/main.go"}
+    steps:
+      - {"run": ["go", "run", "./zz_golden/eval", "{root}/crates/semaffore-eval/tests/golden/flags.yaml", "{out}/contexts.jsonl"], "dir": "{work}/semaphore", "stdout": "{out}/eval.jsonl"}
+    outputs:
+      - {"path": "crates/semaffore-eval/tests/golden/contexts.jsonl"}
+      - {"path": "crates/semaffore-eval/tests/golden/eval.jsonl"}
+  - name: bootstrap
+    copy:
+      - {"from": "tools/golden/bootstrap/main.go", "to": "{work}/semaphore/internal/relay/bootstrap/zz_golden/main.go"}
+    steps:
+      - {"run": ["go", "run", "./internal/relay/bootstrap/zz_golden", "{root}/crates/semaffore-config/tests/golden/bootstrap_base.json", "{work}/literals.json", "{root}/tools/golden/bootstrap/extra_rows.json"], "dir": "{work}/semaphore", "stdout": "{out}/bootstrap_rows.jsonl"}
+      - {"run": ["base64", "-w", "76", "{out}/bootstrap_rows.jsonl"], "stdout": "{out}/bootstrap_rows.jsonl.b64"}
+    outputs:
+      - {"path": "crates/semaffore-config/tests/golden/bootstrap_rows.jsonl.b64"}
+  - name: relay
+    steps:
+      - {"run": ["go", "build", "-o", "{work}/relay", "./cmd/relayproxy"], "dir": "{work}/semaphore"}
+  - name: set_file
+    steps:
+      - {"run": ["go", "run", "./set_file", "{work}/relay", "{work}/set_file_d", "{out}/set_file_rows.jsonl.b64"], "dir": "tools/golden/live"}
+    outputs:
+      - {"path": "crates/semaffore-config/tests/golden/set_file_rows.jsonl.b64"}
+  - name: flag_matrix
+    steps:
+      - {"run": ["go", "run", "./flag_matrix", "{work}/relay", "{work}/flag_matrix_d", "{out}/flag_matrix_rows.jsonl"], "dir": "tools/golden/live"}
+    outputs:
+      - {"path": "crates/semaffore-eval/tests/golden/flag_matrix_rows.jsonl"}
+  - name: http
+    steps:
+      - {"run": ["go", "run", "./http", "{work}/relay", "{work}/http_d", "{root}/crates/semaffore/tests/fixtures/auth_states.jsonl", "{out}"], "dir": "tools/golden/live"}
+    outputs:
+      - {"path": "crates/semaffore/tests/fixtures/if_none_match.jsonl"}
+      - {"path": "crates/semaffore/tests/fixtures/unauthorized.jsonl"}
+      - {"path": "crates/semaffore/tests/fixtures/auth_states.jsonl"}
+  - name: rule_rows
+    copy:
+      - {"from": "tools/golden/jsonlogic", "to": "{work}/jsonlogic"}
+    steps:
+      - {"run": ["go", "mod", "edit", "-require=github.com/blackbirdworks/semaphore@{version}", "-replace=github.com/blackbirdworks/semaphore={work}/semaphore"], "dir": "{work}/jsonlogic"}
+      - {"run": ["go", "mod", "tidy"], "dir": "{work}/jsonlogic"}
+      - {"run": ["go", "run", ".", "{root}/crates/semaffore-rules/tests/go_evaluate_rows.json", ""], "dir": "{work}/jsonlogic", "stdout": "{out}/go_evaluate_rows.json"}
+      - {"run": ["go", "run", ".", "{root}/crates/semaffore-rules/tests/jsonlogic_rows.json", " "], "dir": "{work}/jsonlogic", "stdout": "{out}/jsonlogic_rows.json"}
+    outputs:
+      - {"path": "crates/semaffore-rules/tests/go_evaluate_rows.json"}
+      - {"path": "crates/semaffore-rules/tests/jsonlogic_rows.json"}
+  - name: info_model
+    copy:
+      - {"from": "tools/golden/info_model", "to": "{work}/semaphore/zz_golden/info_model"}
+    steps:
+      - {"run": ["go", "run", "./zz_golden/info_model", "{work}/semaphore/internal/relay/api/testdata/fixtures/openapi.json"], "dir": "{work}/semaphore", "stdout": "{out}/info_model.json"}
+    outputs:
+      - {"path": "crates/semaffore-http/tests/golden/info_model.json"}
+  - name: collector
+    copy:
+      - {"from": "tools/golden/collector/record_test.go", "to": "{work}/semaphore/internal/relay/handler/semaphore/zz_record_test.go"}
+    steps:
+      - {"run": ["go", "test", "-count=1", "-run", "TestRecordCollector", "./internal/relay/handler/semaphore"], "dir": "{work}/semaphore", "env": ["ROWS={out}/collector_rows.jsonl"]}
+    outputs:
+      - {"path": "crates/semaffore-http/tests/golden/collector_rows.jsonl"}
+  - name: answers
+    steps:
+      - {"run": ["go", "version"]}
+    outputs:
+      - {"path": "crates/semaffore/tests/fixtures/answers/*.txt", "from": "{work}/semaphore/internal/relay/corehttp/testdata/fixtures/answers", "ignoreExtra": true}
+  - name: flag_rows
+    steps:
+      - {"run": ["go", "run", "./flag_rows", "{work}/relay", "{work}/flag_rows_d", "{root}/crates/semaffore-config/tests/fixtures", "{out}"], "dir": "tools/golden/live"}
+    outputs:
+      - {"path": "crates/semaffore-config/tests/fixtures/flag_file_rows.jsonl"}
+      - {"path": "crates/semaffore-config/tests/fixtures/variation_rows.jsonl"}
+      - {"path": "crates/semaffore-config/tests/fixtures/flag_file_faults.jsonl"}
+  - name: info_config
+    steps:
+      - {"run": ["go", "run", "./info_config", "{work}/relay", "{work}/info_d", "{root}/crates/semaffore/tests/fixtures/info_config", "{out}"], "dir": "tools/golden/live"}
+    outputs:
+      - {"path": "crates/semaffore/tests/fixtures/info_config/*.json", "from": "{out}", "exclude": ["info_otel_*"]}
+      - {"path": "crates/semaffore/tests/fixtures/info_otel_*.json", "from": "{out}"}
+  - name: cache
+    steps:
+      - {"run": ["go", "run", "./cache", "{work}/relay", "{work}/cache_d", "{root}/crates/semaffore/tests/fixtures", "{out}"], "dir": "tools/golden/live"}
+    outputs:
+      - {"path": "crates/semaffore/tests/fixtures/cache-go/", "exclude": ["**README.md"]}
+      - {"path": "crates/semaffore/tests/fixtures/cache-go-sets/", "exclude": ["**README.md"]}
+  - name: after_document
+    copy:
+      - {"from": "tools/golden/after_document", "to": "{work}/semaphore/zz_golden/after_document"}
+    steps:
+      - {"run": ["go", "run", "./zz_golden/after_document", "{root}/crates/semaffore-config/tests/golden/after_document_rows.jsonl"], "dir": "{work}/semaphore", "stdout": "{out}/after_document_rows.jsonl"}
+    outputs:
+      - {"path": "crates/semaffore-config/tests/golden/after_document_rows.jsonl"}
