@@ -153,7 +153,7 @@ fn evaluate_answers(#[case] flag: (&str, &str), #[case] ctx: Context, #[case] wa
     );
 }
 
-#[test]
+#[rstest]
 fn rule_name_and_metadata() {
     let ruled = loaded(RULED).unwrap();
     let got = evaluate(&ruled, "ruled", &with(&json!({"role": "admin"})), inputs());
@@ -164,7 +164,7 @@ fn rule_name_and_metadata() {
 
 /// A ramp of one microsecond, read at 10 % of it: the elapsed time and the total are cut after the subtraction, not
 /// each instant on its own (that read the same ramp as 100 % done and served the end variation to every key).
-#[test]
+#[rstest]
 fn progressive_rollout_keeps_the_nanoseconds() {
     let flags = semaffore_testhelpers::flags(
         r"
@@ -220,19 +220,7 @@ f:
 }
 
 /// Rule 0 fails; rule 1 matches but its progressive rollout ends before it starts (no variation can be chosen).
-const BROKEN_RAMP: &str = r#"
-f:
-  variations: {on: true, off: false}
-  targeting:
-    - name: broken
-      query: '{"%":[1]}'
-      variation: off
-    - name: ramp
-      progressiveRollout:
-        initial: {variation: off, percentage: 0, date: 2025-02-01T00:00:00Z}
-        end: {variation: on, percentage: 100, date: 2025-01-01T00:00:00Z}
-  defaultRule: {variation: off}
-"#;
+const BROKEN_RAMP: &str = include_str!("fixtures/engine/broken_ramp.yaml");
 
 // `failures`: the index of each failed rule and whether a limit stopped it
 #[rstest]
@@ -267,17 +255,9 @@ fn evaluate_names_the_rules_that_failed(
 }
 
 /// One copy of the flag's metadata serves every rule: a copy for each named rule grew as rules times metadata.
-#[test]
+#[rstest]
 fn every_rule_answers_with_the_one_copy_of_the_metadata() {
-    let yaml = r#"
-f:
-  variations: {on: true, off: false}
-  targeting:
-    - {name: admins, query: 'role eq "admin"', variation: on}
-    - {name: staff, query: 'role eq "staff"', variation: on}
-  defaultRule: {variation: off}
-  metadata: {owner: team}
-"#;
+    let yaml = include_str!("fixtures/engine/shared_metadata.yaml");
     let flags = semaffore_testhelpers::flags(yaml).unwrap().0;
     let flag = prepared(&flags["f"]);
     let as_role = |role: &str| Context {
@@ -328,7 +308,7 @@ fn evaluate_reads_the_clock_only_for_a_flag_that_depends_on_the_date(
 }
 
 /// The cost of the rules that ran is told also when the flag then ends in a configuration error.
-#[test]
+#[rstest]
 fn a_configuration_error_keeps_the_cost_of_the_rules_that_ran() {
     let terms = vec!["false"; COSTLY_NODES].join(",");
     let text = format!(
@@ -348,25 +328,11 @@ fn a_configuration_error_keeps_the_cost_of_the_rules_that_ran() {
     assert!(cost.nodes >= COSTLY_NODES, "{}", cost.nodes);
 }
 
-#[test]
+#[rstest]
 fn flags_that_share_their_folds_answer_as_each_alone() {
-    let flags = semaffore_testhelpers::flags(
-        r#"
-one:
-  variations: {on: true, off: false}
-  targeting:
-    - {query: 'team eq "blue"', variation: on}
-    - {query: 'team sw "re"', variation: on}
-  defaultRule: {variation: off}
-two:
-  variations: {on: true, off: false}
-  targeting:
-    - {query: 'team co "ed"', variation: on}
-  defaultRule: {variation: off}
-"#,
-    )
-    .unwrap()
-    .0;
+    let flags = semaffore_testhelpers::flags(include_str!("fixtures/engine/shared_folds.yaml"))
+        .unwrap()
+        .0;
     let context = Context {
         key: "u1".into(),
         attributes: serde_json::from_str(r#"{"team":"RED"}"#).unwrap(),

@@ -395,6 +395,7 @@ async fn a_first_read_that_fails_is_tried_again_before_the_start_ends(
     );
 }
 
+#[rstest]
 #[tokio::test(start_paused = true)]
 async fn a_failed_first_read_of_the_flags_block_is_tried_again_too() {
     let store = Store::with_sets(1);
@@ -416,6 +417,7 @@ async fn a_failed_first_read_of_the_flags_block_is_tried_again_too() {
     assert_eq!((relay.served(), relay.ready()), (1, true));
 }
 
+#[rstest]
 #[tokio::test(start_paused = true)]
 async fn a_flags_block_restored_from_the_cache_is_not_tried_again_soon() {
     let store = Store::with_sets(1);
@@ -444,6 +446,7 @@ async fn a_flags_block_restored_from_the_cache_is_not_tried_again_soon() {
     assert_eq!((relay.served(), locked(&store.named).len()), (1, 1));
 }
 
+#[rstest]
 #[tokio::test(start_paused = true)]
 async fn a_source_that_never_returns_ends_the_start_at_its_deadline() {
     let store = Store::with_sets(1);
@@ -458,6 +461,7 @@ async fn a_source_that_never_returns_ends_the_start_at_its_deadline() {
     assert_eq!(began.elapsed(), START);
 }
 
+#[rstest]
 #[tokio::test(start_paused = true)]
 async fn after_the_first_read_a_failed_pass_waits_as_before() {
     let store = Store::with_sets(1);
@@ -480,6 +484,7 @@ async fn after_the_first_read_a_failed_pass_waits_as_before() {
 }
 
 /// The retries of the start do not count towards the backoff: the first wait after it is the one of one failed pass.
+#[rstest]
 #[tokio::test(start_paused = true)]
 async fn after_a_start_with_a_store_down_the_next_pass_waits_as_after_one_failure() {
     let store = Store::with_sets(1);
@@ -603,6 +608,7 @@ impl Elapsed for Used {
     }
 }
 
+#[rstest]
 #[tokio::test(start_paused = true)]
 async fn the_request_limit_holds_while_the_start_tries_again() {
     let store = Store::with_sets(1);
@@ -824,6 +830,7 @@ async fn a_flag_set_is_served_whole_or_not_at_all(#[case] case: Whole) {
 
 /// A read that the request limit of the relay refuses never asked the store, so it is no end of a read: the flag set
 /// still waits for the file.
+#[rstest]
 #[tokio::test(start_paused = true)]
 async fn a_refusal_by_the_request_limit_does_not_end_the_wait_for_a_file() {
     let second = "two:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n";
@@ -916,6 +923,7 @@ async fn a_flag_file_left_by_any_pass_keeps_its_flag_set_back(
 
 /// A flag file whose read cannot start, as every reader is held by reads that hang, was never read either: its flag
 /// set is not served without it.
+#[rstest]
 #[tokio::test(start_paused = true)]
 async fn a_flag_file_with_no_free_reader_keeps_its_flag_set_back() {
     let second = "two:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n";
@@ -1000,6 +1008,7 @@ async fn a_served_flag_set_keeps_moving_while_a_new_file_is_slow(
 
 /// What was served under API keys is dropped when its set turns public, so the public set has never been served: it
 /// waits for every file to be read again, and the old content is not served without a key.
+#[rstest]
 #[tokio::test(start_paused = true)]
 async fn a_set_that_turns_public_does_not_serve_what_was_read_under_keys() {
     let second = "two:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n";
@@ -1023,6 +1032,7 @@ async fn a_set_that_turns_public_does_not_serve_what_was_read_under_keys() {
 }
 
 /// A flag file that was read before and is slow now keeps serving what it held, and the rest of its flag set changes.
+#[rstest]
 #[tokio::test(start_paused = true)]
 async fn a_flag_file_read_before_serves_its_last_content_while_slow() {
     let store = Store::with_sets(1);
@@ -1042,6 +1052,7 @@ async fn a_flag_file_read_before_serves_its_last_content_while_slow() {
 
 /// A file under a prefix that was never read and is gone from a complete listing is forgotten: when a file of that
 /// name comes again and cannot be read, it is only left out, as any other.
+#[rstest]
 #[tokio::test(start_paused = true)]
 async fn a_never_read_file_that_left_its_prefix_is_forgotten() {
     let second = "two:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n";
@@ -1070,6 +1081,7 @@ async fn a_never_read_file_that_left_its_prefix_is_forgotten() {
 
 /// A `flags` block waits for the `HeadObject` of a named key to the start deadline. A key that the deadline cut was
 /// never read: the block is not served without it, also when the next pass cannot list it.
+#[rstest]
 #[tokio::test(start_paused = true)]
 async fn a_head_object_cut_at_the_deadline_keeps_the_flags_block_back() {
     let second = "two:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n";
@@ -1137,6 +1149,7 @@ async fn a_left_flag_file_that_cannot_be_listed_is_unread_until_its_read_ends(
 
 /// A new file whose first read passes its bound and whose reads then are denied holds its flag set back only until
 /// that first read ends: it is then left out as one whose first read failed, and is told as a problem.
+#[rstest]
 #[tokio::test(start_paused = true)]
 async fn a_slow_new_file_that_is_then_denied_does_not_keep_its_flag_set_back() {
     let second = "two:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n";
@@ -1166,6 +1179,7 @@ async fn a_slow_new_file_that_is_then_denied_does_not_keep_its_flag_set_back() {
 }
 
 /// A read that the start leaves behind is told as any read past its bound, once.
+#[rstest]
 #[tokio::test(start_paused = true)]
 async fn a_read_left_during_the_start_is_told() {
     let logs = capture_logs();
@@ -1195,6 +1209,7 @@ async fn look(relay: &Relay, looks: &[(u64, &[usize], bool)], name: &str) {
 
 /// A read that the relay drops at its time limit (five minutes here) has ended: a never served flag set waits for it
 /// once, and is then served without the file, which joins when a later read of it answers.
+#[rstest]
 #[tokio::test(start_paused = true)]
 async fn a_new_flag_set_waits_for_a_hung_file_one_time_limit_only() {
     let second = "two:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n";
@@ -1222,6 +1237,7 @@ async fn a_new_flag_set_waits_for_a_hung_file_one_time_limit_only() {
 
 /// The same for the `flags` block, whose first read the start deadline cut: that cut is no end of the read, the time
 /// limit of the next one is.
+#[rstest]
 #[tokio::test(start_paused = true)]
 async fn the_flags_block_waits_for_a_hung_file_one_time_limit_only() {
     let second = "two:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n";
@@ -1243,6 +1259,7 @@ async fn the_flags_block_waits_for_a_hung_file_one_time_limit_only() {
 
 /// A `flags` block with a file that is refused is read: it is served without the file and the next pass comes after
 /// the polling interval, not after the short retry of a block that was never read.
+#[rstest]
 #[tokio::test(start_paused = true)]
 async fn a_flags_block_with_a_denied_file_is_not_tried_again_soon() {
     let second = "two:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n";
@@ -1262,6 +1279,7 @@ async fn a_flags_block_with_a_denied_file_is_not_tried_again_soon() {
 
 /// A first read that failed outright ended too: a later read of that file that has not finished does not keep the
 /// never served flag set back.
+#[rstest]
 #[tokio::test(start_paused = true)]
 async fn a_file_whose_first_read_failed_does_not_keep_its_flag_set_back_later() {
     let second = "two:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n";
@@ -1295,6 +1313,7 @@ async fn a_file_whose_first_read_failed_does_not_keep_its_flag_set_back_later() 
 
 /// A `startup: wait` connection that has not answered holds the start deadline back, not the end of the short retry:
 /// after `startTimeout` a source that cannot be listed is tried as after the start.
+#[rstest]
 #[tokio::test(start_paused = true)]
 async fn the_short_retry_ends_at_the_start_timeout_while_a_connection_is_waited_for() {
     let store = Store::with_sets(1);

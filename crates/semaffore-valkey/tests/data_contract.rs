@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use rstest::rstest;
 use semaffore_config::{Connection, Layout as SegmentLayout};
 use semaffore_core::{
     CallBound, ConnStates, MetaFault, MetaRead, Normalize, SdkMeta, SegmentSetup, Segments, Store,
@@ -266,9 +267,11 @@ fn segment(row: &SegmentRow, mode: &str, store: &Arc<ValkeyStore>) -> Segments {
 
 /// Go `redisproto.DefaultKey` and `MetaKey`, and the commands of `valkeysegment` for a lookup, a snapshot and the
 /// metadata.
+#[rstest]
+#[case::segments(include_str!("golden/data_contract/segments.jsonl"))]
 #[tokio::test]
-async fn a_segment_is_read_with_the_keys_and_commands_of_semaphore() {
-    let rows: Vec<SegmentRow> = rows(include_str!("golden/data_contract/segments.jsonl"));
+async fn a_segment_is_read_with_the_keys_and_commands_of_semaphore(#[case] text: &str) {
+    let rows: Vec<SegmentRow> = rows(text);
     assert!(rows.len() >= 14, "rows: {}", rows.len());
     let server = Recorder::start().await;
     let store = server.store().await;
@@ -315,8 +318,10 @@ async fn a_segment_is_read_with_the_keys_and_commands_of_semaphore() {
 }
 
 /// Go `redisproto.DecodeMetaReply`: what the reader makes of a metadata hash.
+#[rstest]
+#[case::metadata(include_str!("golden/data_contract/metadata.jsonl"))]
 #[tokio::test]
-async fn a_metadata_hash_is_read_as_semaphore_reads_it() {
+async fn a_metadata_hash_is_read_as_semaphore_reads_it(#[case] text: &str) {
     #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields, rename_all = "camelCase")]
     struct Meta {
@@ -334,7 +339,7 @@ async fn a_metadata_hash_is_read_as_semaphore_reads_it() {
         meta: Option<Meta>,
         format: Option<u64>,
     }
-    let rows: Vec<Row> = rows(include_str!("golden/data_contract/metadata.jsonl"));
+    let rows: Vec<Row> = rows(text);
     assert!(rows.len() >= 40, "rows: {}", rows.len());
     let server = Recorder::start().await;
     let store = server.store().await;
@@ -388,9 +393,11 @@ struct UsageRow {
 }
 
 /// Go `valkeyexporter`: the retentions note and the transaction of the first flush of a connection.
+#[rstest]
+#[case::usage(include_str!("golden/data_contract/usage.jsonl"))]
 #[tokio::test]
-async fn usage_is_written_with_the_keys_and_commands_of_semaphore() {
-    let rows: Vec<UsageRow> = rows(include_str!("golden/data_contract/usage.jsonl"));
+async fn usage_is_written_with_the_keys_and_commands_of_semaphore(#[case] text: &str) {
+    let rows: Vec<UsageRow> = rows(text);
     assert!(rows.len() >= 17, "rows: {}", rows.len());
     let server = Recorder::start().await;
     for row in rows {
@@ -439,8 +446,9 @@ async fn usage_is_written_with_the_keys_and_commands_of_semaphore() {
 
 /// semaphore's own contract vectors (`sdk/v1/segments/testdata/contract/v1/meta.jsonl`, copied from `960b05e8e`): the
 /// Valkey rows of the metadata hash.
-#[test]
-fn semaphores_metadata_vectors_are_read_as_they_say() {
+#[rstest]
+#[case::meta(include_str!("golden/contract/v1/meta.jsonl"))]
+fn semaphores_metadata_vectors_are_read_as_they_say(#[case] text: &str) {
     #[derive(serde::Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Vector {
@@ -457,7 +465,7 @@ fn semaphores_metadata_vectors_are_read_as_they_say() {
         want_pending: bool,
         want_max_id_bytes: Option<i64>,
     }
-    let vectors: Vec<Vector> = include_str!("golden/contract/v1/meta.jsonl")
+    let vectors: Vec<Vector> = text
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
@@ -505,7 +513,7 @@ fn semaphores_metadata_vectors_are_read_as_they_say() {
             );
         }
         assert_eq!(without_hints(read), want, "{}", vector.name);
-        replayed += 1;
+        replayed = replayed.saturating_add(1);
     }
     assert_eq!(replayed, 12);
 }
@@ -529,8 +537,9 @@ fn vectors<T: serde::de::DeserializeOwned>(text: &str) -> Vec<T> {
 }
 
 /// `keys.jsonl` of the same vectors: the member key of a definition with no key of its own, and its metadata key.
-#[test]
-fn semaphores_key_vectors_are_built_as_they_say() {
+#[rstest]
+#[case::keys(include_str!("golden/contract/v1/keys.jsonl"))]
+fn semaphores_key_vectors_are_built_as_they_say(#[case] text: &str) {
     #[derive(serde::Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Vector {
@@ -542,7 +551,7 @@ fn semaphores_key_vectors_are_built_as_they_say() {
         want_member_key: String,
         want_meta_key: String,
     }
-    let rows: Vec<Vector> = vectors(include_str!("golden/contract/v1/keys.jsonl"));
+    let rows: Vec<Vector> = vectors(text);
     assert_eq!(rows.len(), 5);
     for row in rows {
         let layout = match row.layout.as_str() {
@@ -564,8 +573,9 @@ fn semaphores_key_vectors_are_built_as_they_say() {
 }
 
 /// `usage.jsonl` of the same vectors: the keys of the usage store.
-#[test]
-fn semaphores_usage_key_vectors_are_built_as_they_say() {
+#[rstest]
+#[case::usage(include_str!("golden/contract/v1/usage.jsonl"))]
+fn semaphores_usage_key_vectors_are_built_as_they_say(#[case] text: &str) {
     #[derive(serde::Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Vector {
@@ -581,7 +591,7 @@ fn semaphores_usage_key_vectors_are_built_as_they_say() {
         #[serde(flatten)]
         want: BTreeMap<String, Value>,
     }
-    let rows: Vec<Vector> = vectors(include_str!("golden/contract/v1/usage.jsonl"));
+    let rows: Vec<Vector> = vectors(text);
     assert_eq!(rows.len(), 4);
     for row in rows {
         let layout = Layout::new(&row.prefix);
@@ -608,8 +618,9 @@ fn semaphores_usage_key_vectors_are_built_as_they_say() {
 /// `ids.jsonl` of the same vectors: the id as it is looked up. A request is JSON, so an id of semaffore is always UTF-8:
 /// the rows of raw bytes that are not cannot be asked (semaphore keeps them under `none` and refuses them under
 /// `trimLower`).
-#[test]
-fn semaphores_id_vectors_are_normalised_as_they_say() {
+#[rstest]
+#[case::ids(include_str!("golden/contract/v1/ids.jsonl"))]
+fn semaphores_id_vectors_are_normalised_as_they_say(#[case] text: &str) {
     #[derive(serde::Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Vector {
@@ -621,7 +632,7 @@ fn semaphores_id_vectors_are_normalised_as_they_say() {
         want: String,
         want_key: Option<String>,
     }
-    let rows: Vec<Vector> = vectors(include_str!("golden/contract/v1/ids.jsonl"));
+    let rows: Vec<Vector> = vectors(text);
     assert_eq!(rows.len(), 19);
     let mut unaskable = 0_usize;
     for row in rows {
@@ -633,7 +644,7 @@ fn semaphores_id_vectors_are_normalised_as_they_say() {
                 .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
                 .collect();
             assert!(String::from_utf8(bytes).is_err(), "{}", row.name);
-            unaskable += 1;
+            unaskable = unaskable.saturating_add(1);
             continue;
         };
         let norm = match row.normalize.as_str() {

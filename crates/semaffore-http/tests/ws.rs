@@ -29,7 +29,7 @@ mod rows {
     use semaffore_http::{DEFAULT_DRAIN, ListenLimits, serve_any};
     use semaffore_http::{Settings, router};
     use semaffore_stream::limiter::{Caps, Limiter};
-    use semaffore_testhelpers::within_test_timeout;
+    use semaffore_testhelpers::{test_timeout, within_test_timeout};
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     use tokio::net::{TcpSocket, TcpStream};
     use tokio_tungstenite::WebSocketStream;
@@ -59,7 +59,7 @@ mod rows {
                 tokio::task::yield_now().await;
             }
         };
-        let waited = tokio::time::timeout(Duration::from_secs(60), wait).await;
+        let waited = tokio::time::timeout(test_timeout(), wait).await;
         assert!(waited.is_ok(), "{what}");
     }
 
@@ -257,7 +257,7 @@ mod rows {
                 }
             }
         };
-        let read = tokio::time::timeout(Duration::from_secs(60), read).await;
+        let read = tokio::time::timeout(test_timeout(), read).await;
         read.expect("no message and no close")
     }
 
@@ -265,6 +265,7 @@ mod rows {
         format!("{{\"deleted\":{{}},\"added\":{{\"{flag}\":{{}}}},\"updated\":{{}}}}\n")
     }
 
+    #[rstest]
     #[tokio::test]
     async fn with_in_process_evaluation_a_message_holds_the_definitions() {
         let rig = Rig::with(Some(Arc::default()));
@@ -288,6 +289,7 @@ mod rows {
         assert_eq!(next(&mut a).await, want);
     }
 
+    #[rstest]
     #[tokio::test]
     async fn a_stream_sends_the_names_of_the_changed_flags_of_its_own_flag_set() {
         let rig = Rig::new();
@@ -328,6 +330,7 @@ mod rows {
         assert_eq!(got.err().map(|refused| refused.0), want);
     }
 
+    #[rstest]
     #[tokio::test]
     async fn a_request_that_is_no_handshake_is_a_bad_request() {
         let request = format!(
@@ -360,7 +363,7 @@ mod rows {
             let mut plain = sent(&rig, &request).await;
             let mut answer = String::new();
             let read = plain.read_to_string(&mut answer);
-            let read = tokio::time::timeout(Duration::from_secs(60), read).await;
+            let read = tokio::time::timeout(test_timeout(), read).await;
             read.expect("an answer that ends").expect("read");
             // the date is the only part that differs from one answer to the next
             let lines = answer.split("\r\n");
@@ -378,6 +381,7 @@ mod rows {
     /// What waits for a connection goes out ahead of what its client sent, so a client that never stops sending does
     /// not hold back a change. The first change stalls the write, so the frames of the client and the second change
     /// both wait when the write ends.
+    #[rstest]
     #[tokio::test]
     async fn a_change_that_waits_is_sent_ahead_of_what_the_client_sent() {
         let rig = Rig::new();
@@ -386,7 +390,7 @@ mod rows {
         rig.notice(None, &names.iter().map(String::as_str).collect::<Vec<_>>());
         let mut first = [0_u8; 1];
         let arrived = client.get_ref().peek(&mut first);
-        let arrived = tokio::time::timeout(Duration::from_secs(60), arrived).await;
+        let arrived = tokio::time::timeout(test_timeout(), arrived).await;
         assert_eq!(arrived.expect("no write").expect("peek"), 1);
         // masked frames with a zero mask: 100 text frames of one byte, then a close
         let mut frames = [0x81, 0x81, 0, 0, 0, 0, b'x'].repeat(100);
@@ -402,6 +406,7 @@ mod rows {
         assert_eq!(next(&mut client).await, Ok(added("second")));
     }
 
+    #[rstest]
     #[tokio::test]
     async fn a_client_gets_no_change_older_than_the_state_it_joined_at() {
         let rig = Rig::new();
@@ -412,6 +417,7 @@ mod rows {
         assert_eq!(next(&mut client).await, Ok(added("current")));
     }
 
+    #[rstest]
     #[tokio::test]
     async fn a_client_is_closed_when_its_access_ends_or_the_relay_drains() {
         let rig = Rig::new();
@@ -434,6 +440,7 @@ mod rows {
     }
 
     /// The stop of the listener holds for an upgraded connection; `end_all`, as the signal task calls it, closes it.
+    #[rstest]
     #[tokio::test]
     async fn the_stop_waits_for_the_connections_and_closes_them_with_1001() {
         let rig = Rig::new();
@@ -444,12 +451,12 @@ mod rows {
                 tokio::task::yield_now().await;
             }
         };
-        let closed = tokio::time::timeout(Duration::from_secs(60), wait).await;
+        let closed = tokio::time::timeout(test_timeout(), wait).await;
         assert!(closed.is_ok(), "the listener still accepts");
         // a round trip through the connection: the listener has had its turn to return
         client.send(Message::Ping("p".into())).await.expect("ping");
         let pong = async { while !matches!(client.next().await, Some(Ok(Message::Pong(_)))) {} };
-        let pong = tokio::time::timeout(Duration::from_secs(60), pong).await;
+        let pong = tokio::time::timeout(test_timeout(), pong).await;
         assert!(pong.is_ok(), "no pong");
         assert!(!rig.served.is_finished(), "a connection is open");
         rig.limiter.end_all();
@@ -458,7 +465,7 @@ mod rows {
             Err(Ended::Close(Some(CloseCode::Away)))
         );
         drop(client);
-        let served = tokio::time::timeout(Duration::from_secs(60), rig.served).await;
+        let served = tokio::time::timeout(test_timeout(), rig.served).await;
         assert!(matches!(served, Ok(Ok(Ok(())))), "{served:?}");
         until("released", || rig.limiter.open() == 0).await;
     }
@@ -466,6 +473,7 @@ mod rows {
     /// A socket dropped as soon as the close frame is sent answers a later write of the client with a reset, and the
     /// write after that fails. The client here reads nothing until both of its writes are taken. The clock is paused
     /// and the runtime is never idle from the close frame to the writes, so the bound of the hold cannot pass.
+    #[rstest]
     #[tokio::test]
     async fn a_client_that_answers_late_in_the_hold_has_its_writes_taken() {
         let rig = Rig::new();
@@ -515,6 +523,7 @@ mod rows {
     }
 
     /// The read of the relay fails: the client is let go, and no close of the relay is counted.
+    #[rstest]
     #[tokio::test]
     async fn a_client_that_leaves_without_a_close_is_let_go() {
         let rig = Rig::new();
@@ -523,6 +532,7 @@ mod rows {
         assert_eq!(rig.broadcaster.closed(), Closed::default());
     }
 
+    #[rstest]
     #[tokio::test]
     async fn a_message_above_the_limit_closes_with_1009() {
         let rig = Rig::new();
@@ -538,6 +548,7 @@ mod rows {
     }
 
     /// The publications run ahead of the task of the connection: nothing here yields between them.
+    #[rstest]
     #[tokio::test]
     async fn a_client_with_a_full_queue_is_closed_and_counted() {
         let rig = Rig::new();
@@ -572,6 +583,7 @@ mod rows {
         }
     }
 
+    #[rstest]
     #[tokio::test]
     async fn one_stalled_client_is_closed_and_the_others_get_every_change() {
         let rig = Rig::new();
@@ -615,7 +627,7 @@ mod rows {
                 tokio::task::yield_now().await;
             }
         };
-        let writing = tokio::time::timeout(Duration::from_secs(60), writing).await;
+        let writing = tokio::time::timeout(test_timeout(), writing).await;
         assert!(writing.is_ok(), "no write");
         for name in names {
             rig.notice(None, &[name]);
@@ -625,6 +637,7 @@ mod rows {
 
     /// As with the ping task of semaphore, which shares the write turn with the writers: changes that wait hold back
     /// no ping, so that a client that answers is not taken for a silent one.
+    #[rstest]
     #[tokio::test]
     async fn a_ping_that_is_due_goes_ahead_of_the_changes_that_wait() {
         let rig = Rig::new();
@@ -643,6 +656,7 @@ mod rows {
 
     /// As with the read loop of semaphore, which runs beside the writers: a close is read while changes wait, and
     /// none of them follows it.
+    #[rstest]
     #[tokio::test]
     async fn a_close_of_the_client_is_read_ahead_of_the_changes_that_wait() {
         let rig = Rig::new();
@@ -655,6 +669,7 @@ mod rows {
         assert_eq!(rig.broadcaster.closed(), Closed::default());
     }
 
+    #[rstest]
     #[tokio::test]
     async fn a_write_that_waits_is_cut_when_the_access_ends() {
         let rig = Rig::new();
@@ -674,6 +689,7 @@ mod rows {
     }
 
     /// A client that answers no ping: it reads nothing, so its library sends no pong.
+    #[rstest]
     #[tokio::test]
     async fn a_client_that_answers_no_ping_is_closed() {
         let rig = Rig::new();
@@ -746,6 +762,7 @@ mod rows {
     }
 
     /// With the stream off the paths are not there, whatever the request carries.
+    #[rstest]
     #[tokio::test]
     async fn with_the_stream_off_its_path_is_not_found() {
         let state = app_state(Arc::new(Registry::new()), Settings::default());
@@ -822,6 +839,7 @@ mod rows {
         }
     }
 
+    #[rstest]
     #[tokio::test]
     async fn a_caller_without_a_key_is_sent_the_public_changes_alone() {
         let rig = Rig::new();

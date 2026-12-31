@@ -12,6 +12,7 @@ use std::time::Duration;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use futures_util::StreamExt as _;
+use rstest::rstest;
 use semaffore_testhelpers::free_port;
 use semaffore_testhelpers::{wait_until, within_test_timeout};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
@@ -213,6 +214,7 @@ async fn closed_with(mut socket: WebSocket) -> Option<u16> {
     }
 }
 
+#[rstest]
 #[tokio::test]
 async fn the_clients_of_a_drained_relay_end_on_the_newest_state_of_another() {
     let dir = tempfile::tempdir().expect("a folder");

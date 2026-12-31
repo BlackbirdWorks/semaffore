@@ -4,6 +4,7 @@
 #[path = "common/run_relay.rs"]
 pub mod run_relay;
 
+use rstest::rstest;
 use run_relay::run_relay;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -51,6 +52,7 @@ fn server(body: &'static str, seen: mpsc::Sender<Vec<u8>>) -> String {
     address
 }
 
+#[rstest]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_first_pass_exports_a_listing_span_and_the_pass_attributes() {
     let (exports, exported) = mpsc::channel();

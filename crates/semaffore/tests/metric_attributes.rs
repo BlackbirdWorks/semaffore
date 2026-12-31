@@ -16,6 +16,7 @@ use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::Uri;
 use base64::Engine as _;
+use rstest::rstest;
 use semaffore_testhelpers::{free_port, signal_target, test_timeout, wait_until};
 use tokio::process::{Child, Command};
 
@@ -107,6 +108,7 @@ fn relay(site: &Path, log: &Path) -> Child {
         .unwrap()
 }
 
+#[rstest]
 #[tokio::test(flavor = "multi_thread")]
 async fn no_metric_carries_a_flag_key_a_member_or_an_api_key() {
     let exports = Exports::default();

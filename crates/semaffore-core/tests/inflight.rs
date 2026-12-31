@@ -117,6 +117,7 @@ async fn ask(segments: &Segments, id: &str) -> SegmentState {
     )
 }
 
+#[rstest]
 #[tokio::test]
 async fn an_answer_in_flight_across_a_version_change_is_never_cached() {
     let (segments, store, gated) = rig(LOOKUP);
@@ -138,6 +139,7 @@ async fn an_answer_in_flight_across_a_version_change_is_never_cached() {
     assert_eq!(ask(&segments, "bob").await, Member);
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_held_set_read_across_a_version_change_is_not_kept() {
     let (segments, store, gated) = rig(HELD);
@@ -226,6 +228,7 @@ async fn pass(segments: &Segments) -> usize {
 
 /// Go (`segmentruntime.CheckDynamic`) does not serve a definition whose connection is not there: not a member, whatever
 /// its `onError` says.
+#[rstest]
 #[tokio::test]
 async fn a_definition_of_an_undefined_connection_is_not_served() {
     let yaml = "segments: [{name: s, connection: nope, mode: lookup, onError: member}]";
@@ -235,6 +238,7 @@ async fn a_definition_of_an_undefined_connection_is_not_served() {
 
 /// The entries of a cache are told as they are now: one for each distinct id, never more than `maxEntries`, none after
 /// a new generation.
+#[rstest]
 #[tokio::test]
 async fn the_entries_of_a_cache_are_counted() {
     let (segments, store, _gated) = rig(

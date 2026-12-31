@@ -1,0 +1,9 @@
+one:
+  variations: {a: 1}
+  defaultRule: {name: d, variation: a}
+two:
+  variations: {a: 1}
+  defaultRule: {name: d, variation: a}
+three:
+  variations: {a: 1}
+  defaultRule: {name: d, variation: a}

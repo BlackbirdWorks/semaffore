@@ -132,6 +132,7 @@ impl Store for HalfAnswering {
 
 /// The part of an answer that the store gave reaches the caller and the waiters, and the segment that was answered is
 /// not counted as failed by its breaker.
+#[rstest]
 #[tokio::test]
 async fn a_partial_answer_reaches_every_waiter_and_fails_only_its_unanswered_segment() {
     let gate = Arc::new(HalfAnswering(Semaphore::new(0)));
@@ -175,6 +176,7 @@ async fn a_partial_answer_reaches_every_waiter_and_fails_only_its_unanswered_seg
 
 /// One evaluation asks its connections at the same time (semaphore `Resolver.Begin` on each, then `Wait`): another
 /// that joins the call to a healthy store does not wait for a store that hangs.
+#[rstest]
 #[tokio::test]
 async fn a_hung_store_does_not_delay_a_waiter_on_a_healthy_one() {
     let (hung, healthy) = (store(), store());

@@ -66,7 +66,7 @@ fn an_unusable_endpoint_is_not_quoted(#[case] endpoint: String) {
 
 /// semaphore accepts `host:port` at load and its HTTP exporter falls back to the default endpoint; the build here does
 /// not fail (the value is not a URL the exporter could parse).
-#[test]
+#[rstest]
 fn a_host_port_endpoint_builds_with_the_default_endpoint() {
     let handle = tokio::runtime::Builder::new_current_thread()
         .build()
@@ -80,7 +80,7 @@ fn a_host_port_endpoint_builds_with_the_default_endpoint() {
 }
 
 /// The endpoint can carry user information, so `Debug` of the settings does not print it.
-#[test]
+#[rstest]
 fn debug_of_the_settings_does_not_print_the_endpoint() {
     let shown = format!("{:?}", settings("http://collector.invalid:4318/marker"));
     assert!(!shown.contains("marker"), "{shown}");

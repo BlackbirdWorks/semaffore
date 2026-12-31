@@ -1,0 +1,9 @@
+
+f:
+  variations: {on: true, off: false}
+  targeting:
+    - query: '{"%":[1]}'
+      variation: off
+    - query: '{"==":[1,1]}'
+      variation: on
+  defaultRule: {variation: off}

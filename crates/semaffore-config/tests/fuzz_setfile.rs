@@ -235,7 +235,7 @@ fn a_nesting_of_the_longest_length_is_bounded(#[case] open: &str) {
     read(format!("flags: {}", nested(open, NESTING_BYTES)));
 }
 
-#[test]
+#[rstest]
 fn the_seeds_and_the_regressions_never_panic() {
     for text in SEEDS.iter().chain(REGRESSIONS.iter().map(|(_, text)| text)) {
         read((*text).to_owned());

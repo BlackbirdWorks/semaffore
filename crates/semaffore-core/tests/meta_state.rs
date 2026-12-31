@@ -4,6 +4,7 @@
 
 #![cfg(test)]
 
+use rstest::rstest;
 use semaffore_testhelpers::announced;
 use semaffore_testhelpers::watch_pass;
 use std::collections::BTreeMap;
@@ -65,6 +66,7 @@ fn store_with(name: &str, read: MetaRead) -> Arc<MemoryStore> {
     store
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_denied_read_on_one_connection_leaves_the_other_followed() {
     let log = capture_logs();
@@ -85,10 +87,11 @@ async fn a_denied_read_on_one_connection_leaves_the_other_followed() {
     let loads = segments.stats().snapshot_loads;
     b.put_meta(&key_of("sb"), announced(2));
     pass(&segments).await;
-    assert_eq!(segments.stats().snapshot_loads, loads + 2);
+    assert_eq!(segments.stats().snapshot_loads, loads.saturating_add(2));
     assert_eq!(segments.meta_of("sb").unwrap().meta.version, Some(2));
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_failed_read_never_ends_a_denial_and_the_wait_keeps_doubling() {
     let log = capture_logs();
@@ -129,6 +132,7 @@ async fn a_failed_read_never_ends_a_denial_and_the_wait_keeps_doubling() {
     );
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_malformed_hash_is_told_once_across_a_failed_read() {
     let log = capture_logs();
@@ -189,6 +193,7 @@ impl Store for SlowMeta {
     }
 }
 
+#[rstest]
 #[tokio::test]
 async fn the_last_good_read_stays_readable_while_a_read_is_in_flight() {
     let inner = store_with("sa", announced(1));
@@ -256,6 +261,7 @@ async fn stale_of(segments: &Segments) -> bool {
         == SegmentStatus::Stale
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_slow_read_that_worked_is_fresh_from_the_time_it_ended() {
     let inner = Arc::new(MemoryStore::new());
@@ -289,12 +295,16 @@ async fn a_slow_read_that_worked_is_fresh_from_the_time_it_ended() {
     // the version moved: the watcher pulls the set, and the read takes four intervals
     inner.put_version("ver", "2");
     assert_eq!(watch_pass(&segments, "a", Due::ALL, None).await, 0);
-    assert_eq!(clock.elapsed(), start + Duration::from_secs(4));
+    assert_eq!(
+        clock.elapsed(),
+        start.checked_add(Duration::from_secs(4)).unwrap()
+    );
     // one second after the read ended is fresh; counted from its start it would be five intervals old
-    segments.watch_overdue("a", start + Duration::from_secs(5));
+    segments.watch_overdue("a", start.checked_add(Duration::from_secs(5)).unwrap());
     assert!(!stale_of(&segments).await);
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_load_that_works_after_a_failed_watcher_pass_ends_the_failure() {
     let store = store_with("sa", MetaRead::Absent);
@@ -312,6 +322,7 @@ async fn a_load_that_works_after_a_failed_watcher_pass_ends_the_failure() {
     assert!(!stale_of(&segments).await);
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_sibling_flag_set_reads_in_full_while_the_connection_denies_the_metadata() {
     let store = store_with("sa", announced(1));
@@ -337,5 +348,9 @@ async fn a_sibling_flag_set_reads_in_full_while_the_connection_denies_the_metada
     assert_eq!(pass(&first).await, 0);
     let loads = second.stats().snapshot_loads;
     assert_eq!(pass(&second).await, 0);
-    assert_eq!(second.stats().snapshot_loads, loads + 1, "read in full");
+    assert_eq!(
+        second.stats().snapshot_loads,
+        loads.saturating_add(1),
+        "read in full"
+    );
 }

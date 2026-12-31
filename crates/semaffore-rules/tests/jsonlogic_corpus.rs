@@ -9,6 +9,7 @@
 //! so they pin the value, not only its truthiness; a row with no note has such a rule beside it, as `pin`. The context
 //! carries `anonymous`, `key` and `targetingKey` as semaphore sets them.
 
+use rstest::rstest;
 use semaffore_rules::{EvalContext, Query};
 use serde_json::{Map, Value};
 
@@ -31,9 +32,10 @@ fn outcome(rule: &Value, context: &Value) -> Outcome {
         .map_or(Outcome::Error, Outcome::Value)
 }
 
-#[test]
-fn corpus_recorded_from_the_library() {
-    let mut lines = include_str!("jsonlogic_corpus.jsonl").lines();
+#[rstest]
+#[case::jsonlogic_corpus(include_str!("jsonlogic_corpus.jsonl"))]
+fn corpus_recorded_from_the_library(#[case] text: &str) {
+    let mut lines = text.lines();
     let source: Value = serde_json::from_str(lines.next().unwrap()).unwrap();
     assert!(
         source["semaphore"].is_string(),

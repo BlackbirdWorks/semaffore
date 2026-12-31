@@ -164,11 +164,14 @@ fn a_text_read_for_each_element_is_charged_for_each(#[case] rule: fn(String) -> 
 }
 
 /// A name of many parts is kept as a list of parts: each part is charged as a slot, not only as text.
-#[test]
+#[rstest]
 fn the_parts_of_a_computed_name_are_charged() {
     let rule = json!({"var": {"var": "name"}});
     let used = |name: String| counted(&rule, &json!({ "name": name })).1.bytes;
-    assert_eq!(used("a.".repeat(1000)), used("ab".repeat(1000)) + 1000 * 32);
+    assert_eq!(
+        used("a.".repeat(1000)),
+        used("ab".repeat(1000)).saturating_add(1000_usize.saturating_mul(32))
+    );
 }
 
 /// Every operator over a context as large and as deep as a request can bring, on the stack of a worker thread.

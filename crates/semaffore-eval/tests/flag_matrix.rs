@@ -12,15 +12,13 @@ use semaffore_testhelpers::same_json;
 use std::collections::BTreeMap;
 
 use jiff::Timestamp;
+use rstest::rstest;
 use semaffore_config::Flags;
 use semaffore_eval::{Context, EvalInputs, Queries, Reason, evaluate, validate_flag_file};
 use semaffore_rules::NoSegments;
 use serde_json::{Map, Value, json};
 
 const CONTEXTS: [&str; 2] = [r#"{"targetingKey":"u"}"#, r#"{"targetingKey":"u","k":"x"}"#];
-
-const ROWS: &str = include_str!("golden/flag_matrix_rows.jsonl");
-const GAPS: &str = include_str!("golden/flag_matrix_gaps.jsonl");
 
 /// Every `step`th row, so that the sample spreads over the whole corpus.
 fn step(total: usize) -> usize {
@@ -114,9 +112,16 @@ fn difference(row: &Value, index: usize) -> Option<String> {
     None
 }
 
-#[test]
-fn the_field_by_form_matrix_agrees_with_the_go_relay() {
-    let gaps: BTreeMap<String, String> = GAPS
+#[rstest]
+#[case::flag_matrix(
+    include_str!("golden/flag_matrix_rows.jsonl"),
+    include_str!("golden/flag_matrix_gaps.jsonl")
+)]
+fn the_field_by_form_matrix_agrees_with_the_go_relay(
+    #[case] rows_text: &str,
+    #[case] gaps_text: &str,
+) {
+    let gaps: BTreeMap<String, String> = gaps_text
         .lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
         .map(|row| {
@@ -129,10 +134,10 @@ fn the_field_by_form_matrix_agrees_with_the_go_relay() {
     let mut unexpected = Vec::new();
     let mut closed = Vec::new();
     let mut count = 0usize;
-    let rows: Vec<&str> = ROWS.lines().collect();
+    let rows: Vec<&str> = rows_text.lines().collect();
     for (at, line) in rows.iter().enumerate().step_by(step(rows.len())) {
         let row: Value = serde_json::from_str(line).expect("row");
-        count += 1;
+        count = count.saturating_add(1);
         let text = row["y"].as_str().unwrap_or_default();
         let found = difference(&row, at);
         match (found, gaps.contains_key(text)) {

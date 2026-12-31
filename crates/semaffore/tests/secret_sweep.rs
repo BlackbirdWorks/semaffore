@@ -12,6 +12,7 @@ use std::sync::mpsc;
 use std::time::Instant;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
+use rstest::rstest;
 use semaffore_testhelpers::{free_port, test_timeout};
 
 // Secret-looking names are kept encoded: a user and a password at a host, base64 marks, and one with quotes.
@@ -683,7 +684,7 @@ fn wrong(place: &Place, name: &str, start: bool) -> Option<String> {
     None
 }
 
-#[test]
+#[rstest]
 fn no_place_tells_an_unknown_or_refused_name() {
     let places = places();
     let names: Vec<String> = NAMES

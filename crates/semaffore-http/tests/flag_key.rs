@@ -85,6 +85,7 @@ mod rows {
         );
     }
 
+    #[rstest]
     #[tokio::test]
     async fn a_slash_that_is_not_encoded_is_another_path() {
         let (status, answer) = ask("a/b").await;

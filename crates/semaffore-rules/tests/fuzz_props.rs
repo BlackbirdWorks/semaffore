@@ -7,6 +7,7 @@
 use std::time::Duration;
 
 use proptest::prelude::{Just, Strategy, any, prop, prop_oneof, proptest};
+use rstest::rstest;
 use semaffore_rules::{EvalContext, Query};
 use semaffore_testhelpers::gofuzz;
 use serde_json::{Map, Value};
@@ -209,7 +210,7 @@ proptest! {
     }
 }
 
-#[test]
+#[rstest]
 fn the_go_corpus_and_the_go_rows_never_panic() {
     let seed = include_str!("fuzz_seeds/FuzzNewEvaluator-4ec6141365b8462e");
     let mut texts: Vec<String> = gofuzz::bytes(seed)
@@ -238,7 +239,7 @@ fn the_go_corpus_and_the_go_rows_never_panic() {
 
 /// Every seed of the `rule_expression` fuzz target, read as the target reads it (the text before the first NUL), is a
 /// rule that the parser accepts, so a run starts past it. The one that is refused is named with its reason.
-#[test]
+#[rstest]
 #[cfg_attr(miri, ignore = "reads a directory, which Miri isolation refuses")]
 fn the_text_seeds_of_the_fuzz_target_parse() {
     // the Go corpus entry of `FuzzNewEvaluator` as written: a text that the parser must refuse without a panic
@@ -248,7 +249,7 @@ fn the_text_seeds_of_the_fuzz_target_parse() {
         "/../../fuzz/corpus/rule_expression"
     );
     let go = gofuzz::bytes(include_str!("fuzz_seeds/FuzzNewEvaluator-4ec6141365b8462e"));
-    let mut seen = 0;
+    let mut seen = 0_usize;
     for entry in std::fs::read_dir(dir).unwrap() {
         let entry = entry.unwrap();
         let name = entry.file_name().into_string().unwrap();
@@ -265,7 +266,7 @@ fn the_text_seeds_of_the_fuzz_target_parse() {
         } else {
             assert_eq!(parsed, Ok(()), "{name}");
         }
-        seen += 1;
+        seen = seen.saturating_add(1);
     }
     assert_eq!(seen, 10, "a new seed is read by this row: update the count");
 }

@@ -36,9 +36,10 @@ fn an_unconverted_number_compares_as_in_semaphore(
     assert_eq!(got.ok(), Some(want));
 }
 
-#[test]
-fn numbers_compare_as_in_semaphore() {
-    let rows: Vec<Value> = include_str!("go_number_rows.json")
+#[rstest]
+#[case::go_number_rows(include_str!("go_number_rows.json"))]
+fn numbers_compare_as_in_semaphore(#[case] text: &str) {
+    let rows: Vec<Value> = text
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();

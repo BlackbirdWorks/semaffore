@@ -164,6 +164,7 @@ async fn a_copy_refused_for_its_definition_stays_until_a_pass_serves_default(
 
 /// New content that is too large for the cache directory cannot replace the copy: a copy that holds a removed key
 /// goes rather than stays.
+#[rstest]
 #[tokio::test]
 async fn a_removed_key_does_not_stay_in_a_copy_that_cannot_be_replaced() {
     let (files, cache) = source(false);
@@ -215,6 +216,7 @@ async fn a_rotated_key_does_not_come_back_from_the_copy(
     assert_eq!([live, saved, restored], want.map(strings));
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_rotated_key_of_the_bootstrap_file_does_not_come_back_before_the_first_pass() {
     let new = key_of(KEY_BBB);
@@ -235,6 +237,7 @@ async fn a_rotated_key_of_the_bootstrap_file_does_not_come_back_before_the_first
     }
 }
 
+#[rstest]
 #[tokio::test]
 async fn the_content_checksum_takes_nothing_from_the_api_keys() {
     let checksum = async |keys: &[&str]| {

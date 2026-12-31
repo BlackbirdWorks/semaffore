@@ -1,12 +1,14 @@
 //! Rule texts with line breaks (`tools/golden/text`), run by semaphore's one-line form (`evalcore.StrTrim`) and its
 //! parser: the one-line form, whether the text parses as written, whether its one-line form parses, and the answers.
 
+use rstest::rstest;
 use semaffore_rules::{EvalContext, Query, str_trim};
 use serde_json::{Map, Value};
 
-#[test]
-fn str_trim_joins_the_lines_as_semaphore_does() {
-    let rows: Vec<Value> = serde_json::from_str(include_str!("rule_text_rows.json")).unwrap();
+#[rstest]
+#[case::rule_text_rows(include_str!("rule_text_rows.json"))]
+fn str_trim_joins_the_lines_as_semaphore_does(#[case] text: &str) {
+    let rows: Vec<Value> = serde_json::from_str(text).unwrap();
     let mut failures = Vec::new();
     for row in rows {
         let rule = row["rule"].as_str().unwrap();
@@ -19,9 +21,10 @@ fn str_trim_joins_the_lines_as_semaphore_does() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-#[test]
-fn the_parser_refuses_a_line_break_that_does_not_follow_a_space() {
-    let rows: Vec<Value> = serde_json::from_str(include_str!("rule_text_rows.json")).unwrap();
+#[rstest]
+#[case::rule_text_rows(include_str!("rule_text_rows.json"))]
+fn the_parser_refuses_a_line_break_that_does_not_follow_a_space(#[case] text: &str) {
+    let rows: Vec<Value> = serde_json::from_str(text).unwrap();
     let mut failures = Vec::new();
     for row in rows {
         let rule = row["rule"].as_str().unwrap();
@@ -34,9 +37,10 @@ fn the_parser_refuses_a_line_break_that_does_not_follow_a_space() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-#[test]
-fn a_flag_rule_is_joined_before_it_is_parsed_and_answers_as_semaphore_does() {
-    let rows: Vec<Value> = serde_json::from_str(include_str!("rule_text_rows.json")).unwrap();
+#[rstest]
+#[case::rule_text_rows(include_str!("rule_text_rows.json"))]
+fn a_flag_rule_is_joined_before_it_is_parsed_and_answers_as_semaphore_does(#[case] text: &str) {
+    let rows: Vec<Value> = serde_json::from_str(text).unwrap();
     let mut failures = Vec::new();
     for row in rows {
         let rule = row["rule"].as_str().unwrap();

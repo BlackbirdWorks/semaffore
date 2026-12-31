@@ -232,9 +232,10 @@ fn flag_set(case: &Case, segments: &Arc<Segments>) -> FlagSetState {
     .with_segments(terms, Some(SegmentsHandle(Arc::clone(segments))))
 }
 
+#[rstest]
 #[tokio::test]
 async fn the_answers_are_the_ones_of_semaphore() {
-    let mut rows = 0;
+    let mut rows = 0_usize;
     for line in VECTORS.lines() {
         let case: Case = serde_json::from_str(line).expect("a row");
         let name = &case.name;
@@ -256,11 +257,12 @@ async fn the_answers_are_the_ones_of_semaphore() {
         let waits_alone = name == "no room for a flag that waits";
         let want = (case.awaited > 0 || waits_alone).then(|| WAITING.to_owned());
         assert_eq!(waits, want, "{name}: readiness");
-        rows += 1;
+        rows = rows.saturating_add(1);
     }
     assert!(rows > 70, "{rows} rows");
 }
 
+#[rstest]
 #[tokio::test]
 async fn both_answers_follow_the_members_of_a_snapshot() {
     let relay = Relay::new(&Case::of(VERSIONED), Some(InProcess::default()));
@@ -299,6 +301,7 @@ async fn both_answers_follow_the_members_of_a_snapshot() {
     assert_eq!(relay.answers(false).await, second, "a store that is down");
 }
 
+#[rstest]
 #[tokio::test]
 async fn requests_at_once_share_one_build_of_the_newest_members() {
     let relay = Relay::new(&Case::of(VERSIONED), Some(InProcess::default()));
@@ -521,6 +524,7 @@ async fn unlike_the_relay(case: &Case, names: &[&str], contexts: &[Value]) -> Ve
 }
 
 /// semaphore `TestEvaluator_ConfigBody_EqualsTheRelayAnswer`: whatever the lines of the query.
+#[rstest]
 #[tokio::test]
 async fn a_rule_over_lines_is_served_as_the_relay_answers_it() {
     const MEMBER: &str = r#"targetingKey in segment("small")"#;
@@ -669,6 +673,7 @@ fn every_subject() -> Vec<Value> {
 }
 
 /// semaphore `TestInternalFlag_InlineSegments_EqualsTheRelayAnswer`, through the served configuration.
+#[rstest]
 #[tokio::test]
 async fn a_written_flag_answers_as_the_relay_does_for_every_subject() {
     let queries = [
@@ -770,14 +775,15 @@ async fn a_replaced_set_of_members_is_not_kept(#[case] asked: bool) {
 
 /// Changing snapshot segments with clients reading the lists: each answer holds the members of now, none of the set
 /// before, and one set is alive however many came before it.
+#[rstest]
 #[tokio::test]
 async fn many_changes_of_a_snapshot_leave_one_set_of_members_alive() {
     let relay = Relay::new(&Case::of(VERSIONED), Some(InProcess::default()));
     relay.put("s", &["m-0"]);
     relay.store.put_version("ver", "0");
     relay.load().await;
-    for n in 1..=200 {
-        let (now, before) = (format!("m-{n}"), format!("m-{}", n - 1));
+    for n in 1_usize..=200 {
+        let (now, before) = (format!("m-{n}"), format!("m-{}", n.saturating_sub(1)));
         relay.put("s", &[&now]);
         relay.store.put_version("ver", &n.to_string());
         assert_eq!(relay.poll().await, 0, "change {n}");
@@ -819,6 +825,7 @@ async fn nothing_is_written_while_in_process_evaluation_is_off(
     assert_eq!(relay.segments.member_lists(), lists);
 }
 
+#[rstest]
 #[tokio::test]
 async fn the_readiness_waits_for_the_snapshots_and_never_goes_back() {
     let relay = Relay::new(&Case::of(SNAPSHOT), Some(InProcess::default()));
@@ -833,6 +840,7 @@ async fn the_readiness_waits_for_the_snapshots_and_never_goes_back() {
     assert_eq!(relay.unready().await, None, "ready once is ready");
 }
 
+#[rstest]
 #[tokio::test]
 async fn the_readiness_waits_no_longer_than_the_start_bound() {
     let relay = Relay::new(&Case::of(SNAPSHOT), Some(InProcess::default()));
@@ -845,6 +853,7 @@ async fn the_readiness_waits_no_longer_than_the_start_bound() {
 }
 
 /// The members are user data: they are in the answer for the key alone.
+#[rstest]
 #[tokio::test]
 async fn no_debug_output_shows_a_member() {
     let relay = Relay::new(&Case::of(STATIC), Some(InProcess::default()));
@@ -867,6 +876,7 @@ async fn no_debug_output_shows_a_member() {
 
 /// semaphore `SnapshotChanged`: new members of a snapshot segment are told as an update of the flags that use it, each
 /// side with the members it had, under a new tag; a flag set whose members did not move is told nothing.
+#[rstest]
 #[tokio::test]
 async fn new_members_of_a_snapshot_are_told_to_the_streams() {
     let relay = Relay::new(&Case::of(VERSIONED), Some(InProcess::default()));
@@ -936,6 +946,7 @@ async fn new_members_of_a_snapshot_are_told_to_the_streams() {
 /// A set in a metadata format that is not read is not written for the in-process clients: the streams are told nothing
 /// of it and the definitions keep the members of the last read in a supported format, as semaphore's holder keeps them.
 /// A segment that was never read in such a format has no members to write.
+#[rstest]
 #[tokio::test]
 async fn a_set_in_an_unsupported_format_is_not_written_for_the_in_process_clients() {
     const META: &str = "semaphore:segment:{s}:meta";
@@ -997,6 +1008,7 @@ async fn published(relay: &Relay) -> u64 {
 
 /// semaphore `Holder.Refresh` keeps the held set when a pull brings the same members, so a store with no version, which
 /// is read in full at every refresh, publishes nothing until the members differ.
+#[rstest]
 #[tokio::test]
 async fn an_unchanged_re_read_of_a_snapshot_with_no_version_publishes_nothing() {
     let relay = Relay::new(&Case::of(SNAPSHOT), Some(InProcess::default()));
@@ -1020,13 +1032,18 @@ async fn an_unchanged_re_read_of_a_snapshot_with_no_version_publishes_nothing() 
         if installed.await.is_ok() {
             registry.retell_members();
         }
-        assert_eq!(published(&relay).await - start, publications, "{step}");
+        assert_eq!(
+            published(&relay).await.saturating_sub(start),
+            publications,
+            "{step}"
+        );
         assert_eq!(relay.segments.member_generations(), 1, "{step}");
     }
 }
 
 /// A public flag set with a segment flag over the streams: a change of the members is told under the name of the flag
 /// set and the public name, and no message holds a member.
+#[rstest]
 #[tokio::test]
 async fn a_public_flag_with_a_segment_is_told_refused_and_without_members() {
     let case = Case {

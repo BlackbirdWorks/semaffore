@@ -10,6 +10,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use rstest::rstest;
 use semaffore_core::{CallBound, SegmentSetup, Segments, Store, TimerWaiter, Trace};
 use semaffore_testhelpers::{ManualTicker, SwitchStore};
 
@@ -26,7 +27,7 @@ fn segments(store: &Arc<SwitchStore>, clock: &Arc<ManualTicker>) -> Segments {
         ..semaffore_testhelpers::segment_setup()
     };
     let body = semaffore_testhelpers::segments_file(
-        "segments:\n  - {name: s, connection: c, mode: lookup, lru: {hold: false}}\n",
+        semaffore_testhelpers::fixtures::SEGMENTS_LOOKUP_NO_HOLD,
     );
     let document = semaffore_testhelpers::segments_document(&body).unwrap();
     setup.build(&document.segments)
@@ -68,6 +69,7 @@ impl Written {
     }
 }
 
+#[rstest]
 #[tokio::test(start_paused = true)]
 async fn refusals_are_told_once_when_they_begin_and_once_when_they_end() {
     let written = Written::default();

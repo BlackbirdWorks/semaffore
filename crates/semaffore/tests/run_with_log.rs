@@ -6,12 +6,14 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
+use rstest::rstest;
 use semaffore::app::run_with;
 use semaffore_config::Overrides;
 use semaffore_otel::Variables;
 
 const CHILD: &str = "SEMAFFORE_TEST_RUN_WITH_CHILD";
 
+#[rstest]
 #[tokio::test]
 async fn a_line_logged_after_run_with_returned_is_written() {
     if let Ok(file) = std::env::var(CHILD) {
@@ -54,6 +56,7 @@ async fn a_line_logged_after_run_with_returned_is_written() {
 }
 
 /// Standard error is a pipe that nobody reads until the child has logged far more than a pipe holds.
+#[rstest]
 #[tokio::test]
 async fn a_line_logged_while_the_relay_runs_waits_for_no_reader() {
     if let Ok(file) = std::env::var(CHILD) {

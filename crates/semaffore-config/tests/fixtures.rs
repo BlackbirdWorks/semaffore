@@ -1,5 +1,7 @@
 //! Parity tests: real semaphore documents load into typed values.
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use rstest::rstest;
 use semaffore_testhelpers::set_file_from_yaml;
 use std::time::Duration as Std;
@@ -12,7 +14,7 @@ macro_rules! fixture {
     };
 }
 
-#[test]
+#[rstest]
 fn bootstrap_s3_valkey_is_typed() {
     let boot = semaffore_testhelpers::bootstrap(fixture!("bootstrap-s3-valkey.yaml")).unwrap();
     assert_eq!(boot.version, 2);
@@ -45,7 +47,7 @@ fn bootstrap_s3_valkey_is_typed() {
     );
 }
 
-#[test]
+#[rstest]
 fn a_full_semaphore_bootstrap_loads_and_names_what_is_ignored() {
     let boot = semaffore_testhelpers::bootstrap(fixture!("bootstrap-full-ignored.yaml")).unwrap();
     let ignored: Vec<String> = boot.ignored.iter().map(ToString::to_string).collect();
@@ -76,18 +78,20 @@ fn bootstrap_table(#[case] text: &str, #[case] want: &str) {
     assert!(err.contains(want), "got {err:?}, want {want:?}");
 }
 
-#[test]
+#[rstest]
 fn plain_api_keys_and_admin_keys_work() {
-    let text = "version: 2\nconnections:\n  c: {type: s3, region: r}\nflags:\n  sources:\n    - {connection: c, key: f.yaml}\n  apiKeys: [plain-one]\nauth:\n  adminKeys: [plain-admin]\n";
-    let boot = semaffore_testhelpers::bootstrap(text).unwrap();
-    assert_eq!(
-        boot.flags.unwrap().api_keys,
-        vec![ApiKey::from("plain-one".to_owned())]
+    let decode = |encoded: &str| String::from_utf8(STANDARD.decode(encoded).unwrap()).unwrap();
+    let first = decode("cGxhaW4tb25l");
+    let second = decode("cGxhaW4tYWRtaW4=");
+    let text = format!(
+        "version: 2\nconnections:\n  c: {{type: s3, region: r}}\nflags:\n  sources:\n    - {{connection: c, key: f.yaml}}\n  apiKeys: [{first}]\nauth:\n  adminKeys: [{second}]\n"
     );
+    let boot = semaffore_testhelpers::bootstrap(&text).unwrap();
+    assert_eq!(boot.flags.unwrap().api_keys, vec![ApiKey::from(first)]);
     assert_eq!(boot.auth.admin_keys.len(), 1);
 }
 
-#[test]
+#[rstest]
 fn flags_keep_source_text_keys_and_utc_dates() {
     let flags = semaffore_testhelpers::flags(
         "on:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n123:\n  defaultRule: {variation: a}\n2024-01-01:\n  defaultRule: {variation: a}\n",
@@ -121,7 +125,7 @@ fn flags_keep_source_text_keys_and_utc_dates() {
     );
 }
 
-#[test]
+#[rstest]
 fn quoted_strings_stay_strings() {
     let flags = semaffore_testhelpers::flags(fixture!("flags-quoted-strings.yaml")).unwrap();
     let variations = flags.0.get("quoted").unwrap().variations().unwrap();
@@ -175,7 +179,7 @@ fn zone_less_times_are_utc(#[case] text: &str, #[case] want: &str) {
     );
 }
 
-#[test]
+#[rstest]
 fn segments_files() {
     let doc =
         semaffore_testhelpers::segments_document(fixture!("segments-valkey-lookup.yaml")).unwrap();
@@ -224,7 +228,7 @@ fn segments_files() {
     );
 }
 
-#[test]
+#[rstest]
 fn flag_set_files() {
     let set = set_file_from_yaml(fixture!("setfile-s3-valkey.yaml")).unwrap();
     assert_eq!(
@@ -245,7 +249,7 @@ fn flag_set_files() {
     assert_eq!(doc.flag_sets.first().unwrap().name, "checkout");
 }
 
-#[test]
+#[rstest]
 fn only_yaml_is_read() {
     assert!(require_yaml("flags/a.yaml").is_ok());
     assert!(require_yaml("flags/a.YML").is_ok());
@@ -257,14 +261,12 @@ fn only_yaml_is_read() {
     ));
 }
 
-#[test]
+#[rstest]
 fn secret_looking_values_stay_encoded() {
     use base64::Engine as _;
     // the value is kept base64-encoded and decoded at use, as AGENTS.md demands
     let encoded = "cGxhaW4ta2V5LW9uZQ==";
-    let decoded = base64::engine::general_purpose::STANDARD
-        .decode(encoded)
-        .unwrap();
+    let decoded = STANDARD.decode(encoded).unwrap();
     let text = format!(
         "version: 2\nconnections:\n  c: {{type: s3, region: r}}\nflags:\n  sources:\n    - {{connection: c, key: f.yaml}}\n  apiKeys: [{}]\n",
         String::from_utf8(decoded).unwrap()

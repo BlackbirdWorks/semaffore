@@ -319,6 +319,7 @@ async fn broken() -> &'static str {
     std::panic::resume_unwind(Box::new("no text of this is logged"))
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_server_error_in_a_traced_request() {
     let sink = LogBuffer::default();
@@ -429,6 +430,7 @@ async fn gated(State(gates): State<Gates>, Path(request): Path<usize>) -> Status
 
 /// Every request is inside its handler at once, and they are released in the opposite order, on a runtime with
 /// several threads: each line has the trace ID of its own request and one span ID of its own.
+#[rstest]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn every_line_of_interleaved_requests_has_the_ids_of_its_request() {
     let sink = LogBuffer::default();
@@ -442,7 +444,7 @@ async fn every_line_of_interleaved_requests_has_the_ids_of_its_request() {
         .route("/gate/{index}", get(gated))
         .with_state(gates.clone());
     let service = traced(routes);
-    let trace_of = |request: usize| format!("{:032x}", request + 1);
+    let trace_of = |request: usize| format!("{:032x}", request.saturating_add(1));
     let mut answers = Vec::new();
     for request in 0..REQUESTS {
         let parent = format!("00-{}-{:016x}-01", trace_of(request), 1);
@@ -492,6 +494,7 @@ async fn every_line_of_interleaved_requests_has_the_ids_of_its_request() {
 
 /// The line of a request whose client went away is written when the request is dropped, inside its span (Go logs it
 /// with the context of the request).
+#[rstest]
 #[tokio::test]
 async fn the_line_of_an_abandoned_request_has_its_ids() {
     let sink = LogBuffer::default();
@@ -822,7 +825,7 @@ async fn the_ops_port_tells_a_panic_and_an_abandoned_request(
 }
 
 /// A monitoring path that its listener has no route for is a path with no route: its 404 is `debug`.
-#[test]
+#[rstest]
 fn a_404_of_a_monitoring_path_is_a_debug_line() {
     let sink = LogBuffer::default();
     let _default = tracing::subscriber::set_default(lines_of(&sink, tracing::Level::DEBUG));
@@ -840,12 +843,13 @@ fn a_404_of_a_monitoring_path_is_a_debug_line() {
 
 /// A reader of standard error that stops reading fills the pipe. Requests that write a line are still answered, and so
 /// are the probes and `/info`.
+#[rstest]
 #[tokio::test]
 async fn a_stalled_reader_of_stderr_stops_no_request() {
     let ops = free_port();
     let relay = Relay::start_to("{level: info}", &[], Some(ops)).await;
     let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(20))
+        .timeout(semaffore_testhelpers::test_timeout())
         .build()
         .unwrap();
     let url = format!("{}/ofrep/v1/evaluate/flags/f", relay.base);
@@ -942,6 +946,7 @@ impl std::io::Write for Stalled {
 }
 
 /// With a full queue a line is dropped and counted; the request that writes it is answered.
+#[rstest]
 #[tokio::test]
 async fn a_writer_that_takes_nothing_stops_no_request_and_counts_the_dropped_lines() {
     let (release, held) = std::sync::mpsc::channel();

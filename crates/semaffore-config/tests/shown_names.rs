@@ -42,7 +42,7 @@ fn a_printed_line_escapes_control_and_format_characters_only(
     assert_eq!(printable(input), want);
 }
 
-#[test]
+#[rstest]
 fn a_refusal_of_the_start_tells_a_connection_name_that_does_not_print_by_its_place() {
     let text = "version: 2\nconnections:\n  \"a\u{202e}b\": {type: file, path: .}\nflagSets:\n  sources:\n    - {connection: none, prefix: src/}\n";
     let error = Bootstrap::from_yaml_with(text, &Overrides::default())
@@ -59,7 +59,7 @@ fn a_refusal_of_the_start_tells_a_connection_name_that_does_not_print_by_its_pla
 }
 
 /// semaphore `validate` walks the names of a block sorted, so that is the order they are told in.
-#[test]
+#[rstest]
 fn refused_names_are_told_in_the_order_of_the_names() {
     let text = "version: 2\nconnections:\n  Zed: {type: file, path: .}\n  Abc: {type: file, path: .}\nflagSets:\n  sources:\n    - {connection: Zed, prefix: flagsets/}\n";
     let told = Bootstrap::from_yaml_with(text, &Overrides::default())

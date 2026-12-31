@@ -1,7 +1,5 @@
 //! The language neutral scenarios of `provider_tests/ofrep-scenarios`, and what an SDK surfaces for each.
 
-use std::sync::LazyLock;
-
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 use serde_json::{Map, Value, json};
@@ -81,13 +79,13 @@ struct File {
     scenarios: Vec<Scenario>,
 }
 
-/// Every scenario of the file.
-pub(crate) static ALL: LazyLock<Vec<Scenario>> = LazyLock::new(|| {
+/// Every scenario of the files.
+fn all() -> Vec<Scenario> {
     [SCENARIOS, GOFF_SCENARIOS]
         .into_iter()
         .flat_map(|text| serde_json::from_str::<File>(text).unwrap().scenarios)
         .collect()
-});
+}
 
 /// The feature that a group of scenarios is about, told by the start of their names.
 #[derive(Clone, Copy, Debug)]
@@ -157,12 +155,15 @@ impl Feature {
     }
 
     /// The scenarios of the feature.
-    pub(crate) fn scenarios(self) -> impl Iterator<Item = &'static Scenario> {
-        ALL.iter().filter(move |scenario| {
-            self.prefixes()
-                .iter()
-                .any(|prefix| scenario.name.starts_with(prefix))
-        })
+    pub(crate) fn scenarios(self) -> Vec<Scenario> {
+        all()
+            .into_iter()
+            .filter(|scenario| {
+                self.prefixes()
+                    .iter()
+                    .any(|prefix| scenario.name.starts_with(prefix))
+            })
+            .collect()
     }
 }
 
@@ -183,15 +184,19 @@ const FEATURES: [Feature; 12] = [
 ];
 
 /// The scenarios that no feature or more than one takes.
-pub(crate) fn unsorted() -> Vec<&'static str> {
-    ALL.iter()
+pub(crate) fn unsorted() -> Vec<String> {
+    all()
+        .into_iter()
         .filter(|scenario| {
-            let takers = FEATURES
-                .iter()
-                .filter(|feature| feature.scenarios().any(|other| other.name == scenario.name));
+            let takers = FEATURES.iter().filter(|feature| {
+                feature
+                    .prefixes()
+                    .iter()
+                    .any(|prefix| scenario.name.starts_with(prefix))
+            });
             takers.count() != 1
         })
-        .map(|scenario| scenario.name.as_str())
+        .map(|scenario| scenario.name)
         .collect()
 }
 

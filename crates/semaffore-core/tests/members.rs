@@ -91,7 +91,7 @@ fn members_of_generated_ids(#[case] ids: Vec<String>) {
 }
 
 /// The ids are user data and stay out of a log line.
-#[test]
+#[rstest]
 fn debug_shows_no_id() {
     let held: Members = std::iter::once("alice").collect();
 

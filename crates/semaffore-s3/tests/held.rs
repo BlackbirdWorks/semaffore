@@ -14,6 +14,7 @@ use semaffore_core::{Elapsed, Limit, Source, SourceError};
 
 /// A source keeps no body, so no later read can name the version of an earlier one (Go's store gets the known `ETag`
 /// from its caller): a read of a key read before, or of one that replaced it, asks for the whole object.
+#[rstest]
 #[tokio::test]
 async fn a_read_keeps_nothing_of_the_object() {
     let steps = ["v1", "v1", "v2"].map(|body| answer(200, &format!("ETag: \"{body}\"\r\n"), body));

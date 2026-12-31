@@ -140,7 +140,7 @@ fn told(document: &str, root: &Node) -> String {
 }
 
 /// No key written below a setting that takes no mapping of settings is named, however it stands there.
-#[test]
+#[rstest]
 fn keys_below_a_value_are_never_told() {
     let shapes = [
         format!("{{{MARK}: 1}}"),
@@ -182,7 +182,7 @@ fn keys_below_a_value_are_never_told() {
 
 /// The same below a key that no setting has: its own name is told, and nothing under it. So for a connection or an
 /// exporter named like a word of the schema.
-#[test]
+#[rstest]
 fn keys_below_a_mistyped_setting_and_under_schema_words_are_never_told() {
     let twice = format!("{{{MARK}: 1, {MARK}: 2}}");
     let mut documents = Vec::new();
@@ -273,81 +273,82 @@ fn way(place: &Place) -> String {
 }
 
 /// Each mapping of settings of the table has the fields that the reader of its type lists.
-#[test]
-fn the_table_has_the_fields_of_the_readers() {
-    for root in [BOOTSTRAP, SET_FILE] {
-        // by place, what the readers of every type list there, and the fields of the table
-        let mut read = BTreeMap::<String, (BTreeSet<String>, BTreeSet<String>)>::new();
-        let mut all = BTreeSet::new();
-        let places = places(root);
-        // under Miri some of the places of the table, each with the places of every type that reads it
-        let ways: BTreeSet<String> = places.iter().map(way).collect();
-        let ways = semaffore_testhelpers::sample(ways.into_iter().collect(), 6);
-        for place in places.into_iter().filter(|it| ways.contains(&way(it))) {
-            let Node::Struct { fields, tag, .. } = place.node else {
-                continue;
-            };
-            // an admin key is a text or a reference: the reader of that choice lists no fields, and its reference is
-            // the one of every other secret
-            if way(&place) == "auth.adminKeys.[]" {
-                continue;
-            }
-            all.insert(way(&place));
-            let document = place.document(&format!("{{{UNKNOWN}: 1}}"), root);
-            let told = told(&document, root);
-            // the key that stands in for the unknown one, told by where it stands
-            let before = document
-                .split_once(UNKNOWN)
-                .map_or_default(|(before, _)| before);
-            let line = before.matches('\n').count().saturating_add(1);
-            let column = before
-                .rsplit('\n')
-                .next()
-                .unwrap_or_default()
-                .chars()
-                .count();
-            // a quoted key stands at its quote
-            let column = column.saturating_add(usize::from(!before.ends_with(['"', '\''])));
-            let unknown = format!("unknown field `<name on line {line} column {column}>`");
-            let listed: BTreeSet<&str> = told
-                .lines()
-                .next()
-                .into_iter()
-                .chain(told.lines())
-                .filter(|line| line.contains(&unknown) || line.contains("unknown field,"))
-                .flat_map(|line| line.split("unknown field").skip(1))
-                .filter_map(|rest| rest.split_once("expected "))
-                .flat_map(|(_, list)| {
-                    let list = list.split(" at line ").next().unwrap_or_default();
-                    list.split('`').skip(1).step_by(2)
-                })
-                .collect();
-            // the type of this connection does not have the settings on the way: another one reads them
-            let under_type = place.kinds.iter().any(|(_, tag, _)| *tag == "type");
-            if listed.is_empty() && under_type && place.steps.len() > 2 {
-                continue;
-            }
-            assert!(!listed.is_empty(), "no field list: {document}\n{told}");
-            let (listed_there, table) = read.entry(way(&place)).or_default();
-            listed_there.extend(listed.iter().map(|name| (*name).to_owned()));
-            let fields = fields.iter().map(|(name, _)| (*name).to_owned());
-            table.extend(fields.filter(|name| !(*tag == Some("type") && name == "type")));
+#[rstest]
+#[case::bootstrap(true)]
+#[case::set_file(false)]
+fn the_table_has_the_fields_of_the_readers(#[case] is_bootstrap: bool) {
+    let root = if is_bootstrap { BOOTSTRAP } else { SET_FILE };
+    // by place, what the readers of every type list there, and the fields of the table
+    let mut read = BTreeMap::<String, (BTreeSet<String>, BTreeSet<String>)>::new();
+    let mut all = BTreeSet::new();
+    let places = places(root);
+    // under Miri some of the places of the table, each with the places of every type that reads it
+    let ways: BTreeSet<String> = places.iter().map(way).collect();
+    let ways = semaffore_testhelpers::sample(ways.into_iter().collect(), 6);
+    for place in places.into_iter().filter(|it| ways.contains(&way(it))) {
+        let Node::Struct { fields, tag, .. } = place.node else {
+            continue;
+        };
+        // an admin key is a text or a reference: the reader of that choice lists no fields, and its reference is
+        // the one of every other secret
+        if way(&place) == "auth.adminKeys.[]" {
+            continue;
         }
-        assert_eq!(read.keys().cloned().collect::<BTreeSet<_>>(), all);
-        for (place, (listed, table)) in read {
-            assert_eq!(listed, table, "{place}");
+        all.insert(way(&place));
+        let document = place.document(&format!("{{{UNKNOWN}: 1}}"), root);
+        let told = told(&document, root);
+        // the key that stands in for the unknown one, told by where it stands
+        let before = document
+            .split_once(UNKNOWN)
+            .map_or_default(|(before, _)| before);
+        let line = before.matches('\n').count().saturating_add(1);
+        let column = before
+            .rsplit('\n')
+            .next()
+            .unwrap_or_default()
+            .chars()
+            .count();
+        // a quoted key stands at its quote
+        let column = column.saturating_add(usize::from(!before.ends_with(['"', '\''])));
+        let unknown = format!("unknown field `<name on line {line} column {column}>`");
+        let listed: BTreeSet<&str> = told
+            .lines()
+            .next()
+            .into_iter()
+            .chain(told.lines())
+            .filter(|line| line.contains(&unknown) || line.contains("unknown field,"))
+            .flat_map(|line| line.split("unknown field").skip(1))
+            .filter_map(|rest| rest.split_once("expected "))
+            .flat_map(|(_, list)| {
+                let list = list.split(" at line ").next().unwrap_or_default();
+                list.split('`').skip(1).step_by(2)
+            })
+            .collect();
+        // the type of this connection does not have the settings on the way: another one reads them
+        let under_type = place.kinds.iter().any(|(_, tag, _)| *tag == "type");
+        if listed.is_empty() && under_type && place.steps.len() > 2 {
+            continue;
         }
+        assert!(!listed.is_empty(), "no field list: {document}\n{told}");
+        let (listed_there, table) = read.entry(way(&place)).or_default();
+        listed_there.extend(listed.iter().map(|name| (*name).to_owned()));
+        let fields = fields.iter().map(|(name, _)| (*name).to_owned());
+        table.extend(fields.filter(|name| !(*tag == Some("type") && name == "type")));
+    }
+    assert_eq!(read.keys().cloned().collect::<BTreeSet<_>>(), all);
+    for (place, (listed, table)) in read {
+        assert_eq!(listed, table, "{place}");
     }
 }
 
 /// Aliases that double at each step are not all built again field by field: the reading stops and says so.
-#[test]
+#[rstest]
 // the file has to pass the reader's probe limit, thousands of readings, so no smaller one reaches the cut
 #[cfg_attr(miri, ignore = "slow under Miri; this crate forbids unsafe code")]
 fn a_reading_of_multiplying_aliases_ends() {
     let mut text = "version: 2\nevaluation:\n  contextEnrichment:\n    a0: &a0 []\n".to_owned();
-    for at in 1..31 {
-        let below = at - 1;
+    for at in 1_u32..31 {
+        let below = at.saturating_sub(1);
         let _ = writeln!(text, "    a{at}: &a{at} [*a{below}, *a{below}]");
     }
     let checked = Bootstrap::check_rules(&text, &Overrides::default());

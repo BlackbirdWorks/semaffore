@@ -5,11 +5,10 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use rstest::rstest;
 use semaffore_config::valid_name;
 use semaffore_testhelpers::set_file_from_yaml;
 use serde::Deserialize;
-
-const ROWS: &str = include_str!("golden/set_file_rows.jsonl.b64");
 
 /// Rows on which this reader differs, with the reason. A row that stops differing fails the test.
 const SLASH: &str = "libyaml reads the escape \\/ and yaml.v3 does not (#96)";
@@ -50,20 +49,22 @@ fn served(text: &str) -> Option<Vec<String>> {
 }
 
 #[cfg(not(miri))]
-#[test]
-fn the_encoded_corpus_holds_the_recorded_bytes() {
+#[rstest]
+#[case::set_file_rows(include_str!("golden/set_file_rows.jsonl.b64"))]
+fn the_encoded_corpus_holds_the_recorded_bytes(#[case] rows_text: &str) {
     // the SHA-256 of the plain file; a refresh that changes the corpus changes it here
-    let plain = semaffore_testhelpers::decoded_corpus(ROWS).unwrap();
+    let plain = semaffore_testhelpers::decoded_corpus(rows_text).unwrap();
     assert_eq!(
         semaffore_testhelpers::sha256_hex(&plain),
         "663263141bbe62ff441c41b045bde0ab6f529174443e6e2b811c8ce9834342c1"
     );
 }
 
-#[test]
-fn the_same_keys_open_a_set_file_as_in_semaphore() {
+#[rstest]
+#[case::set_file_rows(include_str!("golden/set_file_rows.jsonl.b64"))]
+fn the_same_keys_open_a_set_file_as_in_semaphore(#[case] rows_text: &str) {
     let mut differing = Vec::new();
-    let rows = semaffore_testhelpers::decoded_corpus(ROWS).unwrap();
+    let rows = semaffore_testhelpers::decoded_corpus(rows_text).unwrap();
     let lines = semaffore_testhelpers::sample(rows.lines().collect(), 20);
     for line in &lines {
         let row: Result<Row, _> = serde_json::from_str(line);

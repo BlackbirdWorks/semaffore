@@ -8,7 +8,6 @@ use semaffore_testhelpers::snapshot_of;
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::sync::Arc;
-use std::time::Duration;
 
 use axum::extract::Request;
 use axum::response::Response;
@@ -302,6 +301,7 @@ where
 
 /// With in-process evaluation on, the content of a flag set holds the members of its snapshot segments, streams or
 /// none: the bulk call compares that tag with the one a client names (semaphore `FlagSet.ConfigETag`).
+#[rstest]
 #[tokio::test]
 async fn with_both_off_new_snapshot_members_still_move_the_tag() {
     let store = Arc::new(MemoryStore::new());
@@ -367,10 +367,13 @@ async fn with_both_off_new_snapshot_members_still_move_the_tag() {
             assert_eq!(watch_pass(&segments, "m", Due::ALL, None).await, 0);
         }
         // the bound only fails a relay that never publishes
-        tokio::time::timeout(Duration::from_secs(30), publications.changed())
-            .await
-            .expect("a publication for the new members")
-            .expect("the registry lives");
+        tokio::time::timeout(
+            semaffore_testhelpers::test_timeout(),
+            publications.changed(),
+        )
+        .await
+        .expect("a publication for the new members")
+        .expect("the registry lives");
         tags.push(tag());
     }
     assert_ne!(tags[1], tags[0], "the first members");

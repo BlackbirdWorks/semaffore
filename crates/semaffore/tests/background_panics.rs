@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
+use rstest::rstest;
 use semaffore_core::{
     BoxFuture, CallBound, ConnStates, Elapsed, JOIN_BOUND, Loader, LoaderConfig, MetaWatch,
     Monotonic, Object, ObjectInfo, Places, PollSettings, RefreshError, Registry, ReloadedPlaces,
@@ -106,6 +107,7 @@ fn loader(sources: &[(&str, &Arc<Counted>)]) -> Loader {
     )
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_lane_reads_again_after_a_panic_outside_a_pass() {
     let source = Arc::new(Counted::default());
@@ -140,6 +142,7 @@ async fn a_lane_reads_again_after_a_panic_outside_a_pass() {
     ));
 }
 
+#[rstest]
 #[tokio::test]
 async fn the_supervisor_follows_again_after_a_panic() {
     let (a, b) = (Arc::new(Counted::default()), Arc::new(Counted::default()));
@@ -233,6 +236,7 @@ fn segmented_set(name: &str, clock: Arc<dyn Ticker>) -> semaffore_core::FlagSetS
     .with_segments(BTreeMap::new(), Some(handle))
 }
 
+#[rstest]
 #[tokio::test]
 async fn the_holder_looks_again_after_a_panic() {
     let clock = Arc::new(PanicTicker::default());
@@ -252,6 +256,7 @@ async fn the_holder_looks_again_after_a_panic() {
     assert!(task.await.is_ok());
 }
 
+#[rstest]
 #[tokio::test]
 async fn the_watcher_starts_a_pass_again_after_a_panic() {
     let registry = segmented(Arc::new(PanicTicker::default()));
@@ -386,6 +391,7 @@ impl Checked {
     }
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_check_after_a_restart_is_answered_by_one_pass() {
     let bound = Arc::new(PanicsAtBound(AtomicBool::new(true)));
@@ -401,6 +407,7 @@ async fn a_check_after_a_restart_is_answered_by_one_pass() {
     lane.end().await;
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_check_whose_publication_panics_fails() {
     let log = capture_logs();
@@ -438,6 +445,7 @@ impl Ticker for LookTicker {
     }
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_set_that_panics_every_round_does_not_stop_the_sets_after_it() {
     let log = capture_logs();
@@ -467,8 +475,10 @@ async fn a_set_that_panics_every_round_does_not_stop_the_sets_after_it() {
     until("the holder waits", || waiter.waits() >= 4).await;
     assert_eq!(
         (
-            good.looks.load(Ordering::SeqCst) - good_before,
-            bad.looks.load(Ordering::SeqCst) - bad_before,
+            good.looks
+                .load(Ordering::SeqCst)
+                .saturating_sub(good_before),
+            bad.looks.load(Ordering::SeqCst).saturating_sub(bad_before),
             log.lines_with("background task panicked"),
         ),
         (4, 1, 1),
@@ -479,6 +489,7 @@ async fn a_set_that_panics_every_round_does_not_stop_the_sets_after_it() {
 }
 
 /// A panic of the join at the stop is told and the loop still ends as one that was stopped.
+#[rstest]
 #[tokio::test]
 async fn a_panic_of_the_join_at_the_stop_does_not_unwind_the_poll_loop() {
     let log = capture_logs();

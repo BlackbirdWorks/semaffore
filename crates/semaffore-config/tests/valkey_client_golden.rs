@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use rstest::rstest;
 use semaffore_config::{Bootstrap, Overrides};
 use serde_json::Value;
 
@@ -15,8 +16,6 @@ use serde as _;
 use thiserror as _;
 use url as _;
 use yaml_serde as _;
-
-const ROWS: &str = include_str!("golden/valkey_client.jsonl");
 
 /// `told` with each key that is told by where it stands put back from `document`, so that the keys are compared too:
 /// semaphore names them.
@@ -120,14 +119,15 @@ fn shape(go: &str) -> Vec<String> {
         .collect()
 }
 
-#[test]
-fn the_client_block_is_read_as_semaphore_reads_it() {
-    let rows: Vec<Value> = ROWS
+#[rstest]
+#[case::valkey_client(include_str!("golden/valkey_client.jsonl"))]
+fn the_client_block_is_read_as_semaphore_reads_it(#[case] rows_text: &str) {
+    let rows: Vec<Value> = rows_text
         .lines()
         .skip(1)
         .filter_map(|line| serde_json::from_str(line).ok())
         .collect();
-    assert_eq!(rows.len(), ROWS.lines().count().saturating_sub(1));
+    assert_eq!(rows.len(), rows_text.lines().count().saturating_sub(1));
     assert!(rows.len() > 1000, "{}", rows.len());
     // one reading takes seconds under Miri and this crate has no `unsafe` code: there one row of each shape of
     // verdict, and a spread sample of the others

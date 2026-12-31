@@ -2,6 +2,7 @@
 
 #![cfg(test)]
 
+use rstest::rstest;
 use semaffore_testhelpers::limited;
 use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt as _;
@@ -70,6 +71,7 @@ async fn passes(
     flags()
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_folder_that_can_not_be_listed_does_not_hold_the_round() {
     let dir = tempfile::tempdir().unwrap();

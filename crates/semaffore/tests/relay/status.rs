@@ -341,6 +341,7 @@ async fn a_chunked_body_is_held_to_the_limit_without_a_length(
     rig.stop().await;
 }
 
+#[rstest]
 #[tokio::test]
 async fn probes_follow_the_load() {
     let mut prepared = Rig::prepare(&standard_files(), "").await;

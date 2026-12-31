@@ -6,6 +6,7 @@
 use std::time::Duration;
 
 use proptest::prelude::{Just, Strategy, any, prop, prop_oneof, proptest};
+use rstest::rstest;
 use semaffore_testhelpers::gofuzz;
 
 const LIMIT: Duration = Duration::from_secs(20);
@@ -114,7 +115,7 @@ proptest! {
     }
 }
 
-#[test]
+#[rstest]
 fn the_seeds_and_the_regressions_never_panic() {
     let mut texts = seeds();
     texts.extend(REGRESSIONS.iter().map(|(_, text)| (*text).to_owned()));

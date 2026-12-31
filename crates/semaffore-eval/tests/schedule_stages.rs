@@ -123,7 +123,7 @@ fn stages_are_bounded_and_each_step_is_applied_once(
     assert_eq!((flag.prepared_stages(), flag.steps_applied()), want);
 }
 
-#[test]
+#[rstest]
 fn every_date_answers_as_its_steps_applied_alone() {
     let flag = scheduled();
     let queries = Queries::for_flags([&flag]);

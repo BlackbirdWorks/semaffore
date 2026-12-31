@@ -66,7 +66,9 @@ fn otlp_headers_reach_collector_and_signal_headers_win(
     let tracer = OtelTracer::otlp(&settings(Some(endpoint), vars(&pairs))).unwrap();
     drop(tracer.background(Component::FlagSource, "poll"));
     tracer.shutdown(Duration::from_secs(5)).unwrap();
-    let head = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    let head = rx
+        .recv_timeout(semaffore_testhelpers::test_timeout())
+        .unwrap();
     handle.join().unwrap();
     let lower = head.to_ascii_lowercase();
     for header in sent {
@@ -97,7 +99,9 @@ fn the_collector_gets_the_headers_that_are_counted(#[case] value: &str, #[case] 
     let tracer = OtelTracer::otlp(&settings(Some(endpoint), vars(&pairs))).unwrap();
     drop(tracer.background(Component::FlagSource, "poll"));
     tracer.shutdown(Duration::from_secs(5)).unwrap();
-    let head = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    let head = rx
+        .recv_timeout(semaffore_testhelpers::test_timeout())
+        .unwrap();
     handle.join().unwrap();
     let got = head.to_ascii_lowercase().contains("\r\nx-asked:");
     assert_eq!(

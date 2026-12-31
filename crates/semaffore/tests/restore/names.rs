@@ -120,6 +120,7 @@ async fn a_file_that_lost_its_name_keeps_its_own_last_good_content(
 
 /// The cache directory saves what is served: after a restart two files of one name give the winner of a cold start,
 /// also while the flag files cannot be read.
+#[rstest]
 #[tokio::test]
 async fn a_restart_with_two_files_of_one_name_keeps_the_winner() {
     let (winner_key, key) = (set_key(), loser_key());
@@ -188,6 +189,7 @@ async fn a_restored_flag_set_stays_with_its_own_file_beside_another_of_its_name(
 
 /// Invalid key settings of a file that lost its name revoke only what is its own: the public file that has the name
 /// keeps serving while its flag file cannot be read.
+#[rstest]
 #[tokio::test]
 async fn revoking_a_file_that_lost_its_name_leaves_the_winner() {
     let key = loser_key();
@@ -220,6 +222,7 @@ async fn revoking_a_file_that_lost_its_name_leaves_the_winner() {
 
 /// A file that has lost its name, has its key settings revoked and is made public forgets the segments that were kept
 /// of it: with its key back and its segments not listed, they do not serve.
+#[rstest]
 #[tokio::test]
 async fn a_losing_file_made_public_forgets_the_segments_kept_at_its_revocation() {
     let (winner_key, key) = (set_key(), loser_key());
@@ -431,6 +434,7 @@ enum AtRestart {
 
 /// Every state of two files of one name, and of their flag files, across a restart: what a key, or no key, gets is only
 /// of a file that has that key, or of a file that is public and was read as public.
+#[rstest]
 #[tokio::test]
 async fn no_state_of_two_files_of_one_name_gives_restored_content_to_another_key() {
     use AtRestart::{KeyedGone, KeyedRead, KeyedUnread, PublicRead, PublicUnread};
@@ -537,6 +541,7 @@ async fn leaks_of(first: [bool; 2], then: [(AtRestart, bool); 2]) -> Vec<String>
 
 /// semaphore `consumer.go`: a flag set file that is removed takes its last good content with it, also while another
 /// file still names its flag set. Back with a flag file that cannot be read, it serves nothing of before.
+#[rstest]
 #[tokio::test]
 async fn a_removed_file_that_held_its_name_keeps_no_content() {
     let key = loser_key();
@@ -566,6 +571,7 @@ async fn a_removed_file_that_held_its_name_keeps_no_content() {
 
 /// A flag file that the set of another file reads too stays cached when a flag set file is removed: it is not read
 /// again. The listing marker does not follow the new content, so only a second read could show it.
+#[rstest]
 #[tokio::test]
 async fn a_removed_file_keeps_cached_what_another_flag_set_reads() {
     let key = loser_key();

@@ -3,7 +3,6 @@
 //! ofrep-providers, or the SDK it was observed from, whose version `provider_tests/versions.json` pins.
 
 use std::collections::BTreeMap;
-use std::sync::LazyLock;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -33,7 +32,9 @@ struct Answer {
     reason: String,
 }
 
-static ANSWERS: LazyLock<File> = LazyLock::new(|| serde_json::from_str(PROVIDER_ANSWERS).unwrap());
+fn answers() -> File {
+    serde_json::from_str(PROVIDER_ANSWERS).unwrap()
+}
 
 /// The Java OFREP provider, which the remote GO Feature Flag provider for Java resolves with.
 ///
@@ -45,7 +46,8 @@ fn java(scenario: &Scenario, want: &mut Details) {
     } else {
         scenario.name.as_str()
     };
-    if let Some(answer) = ANSWERS.providers["java"].answers.get(name) {
+    let answers = answers();
+    if let Some(answer) = answers.providers["java"].answers.get(name) {
         want.error_code.clone_from(&answer.error_code);
         want.reason.clone_from(&answer.reason);
         "".clone_into(&mut want.variant);
@@ -153,7 +155,8 @@ pub(crate) fn want(kind: Kind, scenario: &Scenario) -> Details {
 pub(crate) fn disabled(kind: Kind) -> (String, String) {
     match kind {
         Kind::JavaOfrep | Kind::JavaGoff => {
-            let answer = &ANSWERS.providers["java"].answers["disabled flag"];
+            let answers = answers();
+            let answer = &answers.providers["java"].answers["disabled flag"];
             (answer.reason.clone(), answer.error_code.clone())
         }
         _ => ("DISABLED".to_owned(), String::new()),

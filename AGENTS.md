@@ -215,15 +215,17 @@ meet the rule yet and new and changed code must.
   condition is fine; a virtual-clock advance is not a sleep. If the code gives a test nothing to wait on, add the signal
   to the code. A review finding a sleep replaces it; it is never made longer. A delay that
   is the input of the test (a slow server) is not a wait; assert only a lower bound on the time.
-- **Table tests.** From now on (other crates are converted in following pull requests). One table for each public
+- **Table tests.** One table for each public
   function, method or route, named after it: `#[rstest]` with one `#[case::name(...)]` for each row, so every row is its
   own test and runs in parallel. No loop over rows inside one test. A small literal cross
   product may be `#[values]` cases; only a large or generated sweep, a replay of a recorded golden file, a corpus run and
   a property test stay one test that walks its input. Tests that drive
   the same path with different data are cases of one table; a test stays alone only when its steps differ. Async rows use
-  `#[rstest]` with `#[tokio::test]` and build their own rig; no `#[once]` fixture. Long
-  inputs and expected outputs live in fixture files embedded at compile time (`include_str!`, `#[files(...)]`), short
-  literals stay inline. Cases are independent and order-free. The expected value is written out as a `want` value
+  `#[rstest]` with `#[tokio::test]` and build their own rig; no `#[once]` fixture or static parsed cache. Long
+  inputs and expected outputs live in fixture files embedded at compile time (`include_str!`, `include_bytes!`,
+  `#[files(...)]`), short literals stay inline; shared fixtures live in `crates/semaffore-testhelpers/fixtures/` and
+  fixtures of one test file in a `fixtures/` directory beside it. New and reorganized test files follow the 1:1
+  public-surface layout. Cases are independent and order-free. The expected value is written out as a `want` value
   (struct or string) and compared whole. Errors are asserted by variant (`matches!` or `assert_eq!` on the error
   type), not by `is_err()`. The `is_err()` left in the tests is where there is one way to fail (a time bound that
   passed, a closed socket, a refused stream).

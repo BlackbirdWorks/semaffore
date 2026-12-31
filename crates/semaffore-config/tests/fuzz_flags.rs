@@ -223,7 +223,7 @@ fn a_nesting_of_the_longest_length_is_bounded(#[case] open: &str) {
     read(format!("f: {}", nested(open, NESTING_BYTES)));
 }
 
-#[test]
+#[rstest]
 fn the_seeds_and_the_regressions_never_panic() {
     let mut texts = seeds();
     texts.extend(REGRESSIONS.iter().map(|(_, text)| (*text).to_owned()));

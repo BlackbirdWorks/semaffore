@@ -137,13 +137,14 @@ async fn evaluation(
 /// Every scenario of the feature, asked of one instance.
 async fn scenario_row(kind: Kind, feature: Feature) {
     let row = Row::start(kind, &format!("{feature:?}"), feature.flags()).await;
-    let first = feature.scenarios().next().unwrap();
+    let scenarios = feature.scenarios();
+    let first = &scenarios[0];
     row.client
         .create(&row.instance(&first.context))
         .await
         .unwrap();
     let mut wrong = Vec::new();
-    for scenario in feature.scenarios() {
+    for scenario in &scenarios {
         let got = row.answer(scenario).await;
         wrong.extend(difference(kind, scenario, &got));
     }
@@ -152,11 +153,7 @@ async fn scenario_row(kind: Kind, feature: Feature) {
 }
 
 /// The flags of every type, and the types each is asked as though it were.
-const TYPED_FLAGS: &str = "boolean:\n  variations: {a: true}\n  defaultRule: {variation: a}\n\
-    string:\n  variations: {a: word}\n  defaultRule: {variation: a}\n\
-    integer:\n  variations: {a: 100}\n  defaultRule: {variation: a}\n\
-    float:\n  variations: {a: 100.25}\n  defaultRule: {variation: a}\n\
-    object:\n  variations: {a: {k: v}}\n  defaultRule: {variation: a}\n";
+const TYPED_FLAGS: &str = include_str!("fixtures/typed_flags.yaml");
 
 /// The flags of [`TYPED_FLAGS`] disabled, each named `off-` and its type.
 fn disabled_typed_flags() -> String {
@@ -582,15 +579,16 @@ async fn segment_members_looked_up(
 }
 
 /// One sequence through one SDK: the flag sets, and an instance for each key and context a step asks with.
-struct Run {
+struct Run<'a> {
     row: Row,
-    sequence: &'static Sequence,
+    sequence: &'a Sequence,
+    assets: &'a sequences::Assets,
     /// The flag sets of the current generation.
-    sets: &'static [sequences::FlagSet],
+    sets: &'a [sequences::FlagSet],
     instances: BTreeMap<(String, String), Row>,
 }
 
-impl Run {
+impl<'a> Run<'a> {
     /// The name and the keys of a set: of the row's own when it shares the relay.
     fn named(&self, text: &str) -> String {
         if self.row.own.is_some() {
@@ -600,7 +598,7 @@ impl Run {
         }
     }
 
-    async fn publish(&mut self, sets: &'static [sequences::FlagSet]) {
+    async fn publish(&mut self, sets: &'a [sequences::FlagSet]) {
         self.sets = sets;
         let prefix = if self.row.own.is_some() {
             format!("{}/", self.row.id)
@@ -614,7 +612,7 @@ impl Run {
                 prefix: &prefix,
                 name: &self.named(&set.name),
                 keys: &keys,
-                flags: set.flags(),
+                flags: set.flags(self.assets),
                 segments: None,
             };
             self.row.stack.publish_set(self.row.relay(), &files).await;
@@ -622,7 +620,7 @@ impl Run {
     }
 
     /// The set that a request with `key` reads.
-    fn set_of(&self, key: &str) -> Option<&'static sequences::FlagSet> {
+    fn set_of(&self, key: &str) -> Option<&'a sequences::FlagSet> {
         self.sets.iter().find(|set| {
             if key.is_empty() {
                 set.keys.is_empty()
@@ -649,7 +647,8 @@ impl Run {
     /// A key the relay refuses: the start fails, or the first evaluation does.
     async fn refused(&self, request: &Request, number: usize) {
         let instance = self.unmade(number, &request.key);
-        let mut create = instance.instance(request.context());
+        let context = request.context(self.assets);
+        let mut create = instance.instance(context);
         create.relay_url = stack::url_of(self.row.relay());
         let before = self.row.answered(request.expect.status);
         let got = if let Err(error) = instance.client.create(&create).await {
@@ -657,12 +656,7 @@ impl Run {
             format!("start {}", error.code)
         } else {
             let details = instance
-                .details(
-                    "shared",
-                    Type::String,
-                    json!("the-default"),
-                    request.context(),
-                )
+                .details("shared", Type::String, json!("the-default"), context)
                 .await;
             assert_eq!(details.value, "the-default");
             assert!(worded(&details), "{details:?}");
@@ -673,12 +667,12 @@ impl Run {
         self.row.until_answered(request.expect.status, before).await;
     }
 
-    async fn request(&mut self, request: &'static Request, number: usize) {
+    async fn request(&mut self, request: &'a Request, number: usize) {
         if request.expect.status == 401 || request.expect.status == 403 {
             self.refused(request, number).await;
             return;
         }
-        let context = request.context();
+        let context = request.context(self.assets);
         let held = (request.key.clone(), context.to_string());
         if !self.instances.contains_key(&held) {
             let instance = self.unmade(number, &request.key);
@@ -698,6 +692,7 @@ impl Run {
         }
         let asked = Asked {
             instance: &self.instances[&held],
+            assets: self.assets,
             set: self.set_of(&request.key),
             request,
         };
@@ -716,13 +711,14 @@ impl Run {
 /// One instance asked what a step expects.
 struct Asked<'a> {
     instance: &'a Row,
+    assets: &'a sequences::Assets,
     set: Option<&'a sequences::FlagSet>,
     request: &'a Request,
 }
 
 impl Asked<'_> {
     async fn ask(&self, flag: &str, kind: Type) -> Details {
-        let context = self.request.context();
+        let context = self.request.context(self.assets);
         self.instance
             .details(flag, kind, default_of(kind), context)
             .await
@@ -730,7 +726,8 @@ impl Asked<'_> {
 
     /// The type the flag has in the set.
     fn kind_of(&self, flag: &str) -> Type {
-        self.set.map_or(Type::String, |set| set.kind(flag))
+        self.set
+            .map_or(Type::String, |set| set.kind(self.assets, flag))
     }
 
     async fn values(&self, unmet: &mut Vec<String>) {
@@ -769,7 +766,7 @@ impl Asked<'_> {
     fn gone(&self) -> Vec<&String> {
         let expect = &self.request.expect;
         // only the bulk request leaves out what `flagList` does not name
-        let listed = self.request.context()["semaphore"]["flagList"].is_array()
+        let listed = self.request.context(self.assets)["semaphore"]["flagList"].is_array()
             && self.instance.kind != Kind::JsWeb;
         let absent = expect.absent.iter().filter(|_| !listed);
         let missing = expect.error_code.as_ref().and(self.request.single.as_ref());
@@ -845,7 +842,7 @@ async fn sequence(
     )]
     kind: Kind,
 ) {
-    let sequence = name.sequence();
+    let (sequence, assets) = name.load();
     let feature = format!("{name:?}");
     let (image, driver_kind) = kind.driver();
     // a sequence with a refused key has a relay of its own, which logs the refusal
@@ -858,7 +855,8 @@ async fn sequence(
     });
     let mut run = Run {
         row: Row::empty(kind, &feature, own).await,
-        sequence,
+        sequence: &sequence,
+        assets: &assets,
         sets: &[],
         instances: BTreeMap::new(),
     };
@@ -952,12 +950,12 @@ async fn sdk_versions(#[case] image: &str) {
     versions::check(image, &response.text().await.unwrap());
 }
 
-#[test]
+#[rstest]
 fn every_scenario_is_in_one_feature() {
-    assert_eq!(scenarios::unsorted(), Vec::<&str>::new());
+    assert_eq!(scenarios::unsorted(), Vec::<String>::new());
 }
 
-#[test]
+#[rstest]
 fn every_sequence_runs_or_is_listed() {
-    assert_eq!(sequences::unsorted(), Vec::<&str>::new());
+    assert_eq!(sequences::unsorted(), Vec::<String>::new());
 }

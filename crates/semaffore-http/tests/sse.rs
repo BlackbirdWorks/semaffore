@@ -155,6 +155,7 @@ async fn frame(body: &mut BodyDataStream) -> Option<String> {
     Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_stream_has_the_headers_and_frames_of_semaphore() {
     let rig = Rig::new();
@@ -215,6 +216,7 @@ async fn a_client_that_resumes_behind_is_caught_up_once(
     assert_eq!(frame(&mut body).await.as_deref(), Some(": heartbeat\n\n"));
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_slow_client_gets_the_newest_event_and_the_others_are_counted() {
     let rig = Rig::new();
@@ -256,6 +258,7 @@ async fn a_stream_ends_when_its_access_does_and_gets_nothing_published_since(
 }
 
 /// What cuts a write that the client holds back resolves with the access of the caller, not with another change.
+#[rstest]
 #[tokio::test]
 async fn a_stream_hands_the_listener_a_cut_that_resolves_when_its_key_is_revoked() {
     let rig = Rig::new();
@@ -282,6 +285,7 @@ async fn a_stream_hands_the_listener_a_cut_that_resolves_when_its_key_is_revoked
 
 /// semaphore `resume_test`, a configuration that goes back: it is a change like any other, for an open stream and for a
 /// client that resumes with the id of the one in between.
+#[rstest]
 #[tokio::test]
 async fn a_configuration_that_goes_back_is_told_again() {
     let rig = Rig::new();
@@ -327,6 +331,7 @@ async fn a_configuration_that_goes_back_is_told_again() {
 
 /// A client that takes nothing is closed at the write limit and gives its place back. Its window is empty from the
 /// start, so the first frame waits; the clock is the mock clock of the runtime.
+#[rstest]
 #[tokio::test(start_paused = true)]
 async fn a_client_that_reads_nothing_is_closed_at_the_write_limit() {
     let rig = Rig::new();
@@ -367,6 +372,7 @@ async fn a_client_that_reads_nothing_is_closed_at_the_write_limit() {
     served.abort();
 }
 
+#[rstest]
 #[tokio::test]
 async fn the_drain_ends_a_stream_and_refuses_a_new_one() {
     let rig = Rig::new();
@@ -381,6 +387,7 @@ async fn the_drain_ends_a_stream_and_refuses_a_new_one() {
 /// The idle stream ends at once; the held one keeps its place until its write ends, and ends then. The window of the
 /// held client takes the preamble and one byte of the event, and it gives nothing back: once that byte is in, the write
 /// of the event is pending.
+#[rstest]
 #[tokio::test]
 async fn a_stop_does_not_wait_for_a_stream_that_is_not_read() {
     let rig = Rig::new();
@@ -390,7 +397,7 @@ async fn a_stop_does_not_wait_for_a_stream_that_is_not_read() {
     let address = listener.local_addr().expect("address");
     let mut limits = ListenLimits::api(true, DEFAULT_DRAIN).with_streams();
     // the write is not to be ended by its limit
-    limits.stream_write = Some(DUE * 60);
+    limits.stream_write = Some(DUE.saturating_mul(60));
     let served = tokio::spawn(serve_any(
         listener,
         router(rig.state.clone()),
@@ -399,7 +406,7 @@ async fn a_stop_does_not_wait_for_a_stream_that_is_not_read() {
         std::future::pending(),
     ));
     let preamble = ": connected\n\nretry: 2000\n\n";
-    let window = preamble.len() + 1;
+    let window = preamble.len().saturating_add(1);
     let socket = tokio::net::TcpStream::connect(address)
         .await
         .expect("connect");
@@ -452,6 +459,7 @@ async fn a_stop_does_not_wait_for_a_stream_that_is_not_read() {
     served.abort();
 }
 
+#[rstest]
 #[tokio::test]
 async fn no_key_of_a_flag_set_and_no_setting_give_no_stream() {
     let rig = Rig::new();
@@ -471,6 +479,7 @@ async fn no_key_of_a_flag_set_and_no_setting_give_no_stream() {
     assert_eq!(answer.status(), StatusCode::NOT_FOUND);
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_caller_without_a_key_is_told_of_the_public_flags_alone() {
     let rig = Rig::new();
@@ -481,6 +490,7 @@ async fn a_caller_without_a_key_is_told_of_the_public_flags_alone() {
 }
 
 /// semaphore `sse_window_test.go`: a change that lands after the answer began and before anything was read.
+#[rstest]
 #[tokio::test]
 async fn a_change_between_the_connect_and_the_first_write_is_sent_once() {
     let rig = Rig::new();
@@ -495,6 +505,7 @@ async fn a_change_between_the_connect_and_the_first_write_is_sent_once() {
 }
 
 /// semaphore `keys_test.go`: a rotation with an overlap disconnects only the holders of the key that left.
+#[rstest]
 #[tokio::test]
 async fn a_rotation_ends_the_streams_of_the_removed_key_alone() {
     let rig = Rig::new();
@@ -540,6 +551,7 @@ async fn a_stream_gets_no_first_frame_once_its_access_or_the_relay_ended(#[case]
     assert_eq!(frame(&mut body).await, None);
 }
 
+#[rstest]
 #[tokio::test]
 async fn an_open_stream_keeps_no_flag_set_state_and_so_no_key() {
     let rig = Rig::new();
@@ -558,6 +570,7 @@ async fn an_open_stream_keeps_no_flag_set_state_and_so_no_key() {
     assert_eq!(frame(&mut body).await, Some(rig.event("a")));
 }
 
+#[rstest]
 #[tokio::test]
 async fn nothing_of_one_flag_set_reaches_the_stream_of_another() {
     let rig = Rig::new();
@@ -627,6 +640,7 @@ async fn a_stream_that_ends_before_its_first_frames_is_counted(
 /// when the client makes room, as with the write deadline in the past of semaphore. The signal of the cut wakes nobody,
 /// so only the writable socket brings the connection back, as when both happen at once. The buffers are small, and
 /// each frame ends in the one `!` of it.
+#[rstest]
 #[tokio::test]
 async fn a_waiting_frame_does_not_leave_when_the_socket_frees_after_access_ended() {
     let pulled = Arc::new(AtomicUsize::new(0));
@@ -672,7 +686,7 @@ async fn a_waiting_frame_does_not_leave_when_the_socket_frees_after_access_ended
     let address = listener.local_addr().expect("address");
     let mut limits = ListenLimits::api(true, DEFAULT_DRAIN).with_streams();
     // the write is not to be ended by its limit
-    limits.stream_write = Some(DUE * 60);
+    limits.stream_write = Some(DUE.saturating_mul(60));
     let served = tokio::spawn(serve_any(
         listener,
         Router::new().route("/", route),

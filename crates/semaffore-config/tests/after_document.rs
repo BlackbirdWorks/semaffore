@@ -8,8 +8,6 @@ use rstest::rstest;
 use semaffore_testhelpers::set_file_from_yaml;
 use serde::Deserialize;
 
-const ROWS: &str = include_str!("golden/after_document_rows.jsonl");
-
 #[derive(Deserialize)]
 struct Row {
     reader: String,
@@ -18,11 +16,12 @@ struct Row {
     accept: bool,
 }
 
-#[test]
-fn what_stands_behind_the_first_document_is_taken_as_in_semaphore() {
-    let mut read = 0;
+#[rstest]
+#[case::after_document_rows(include_str!("golden/after_document_rows.jsonl"))]
+fn what_stands_behind_the_first_document_is_taken_as_in_semaphore(#[case] rows_text: &str) {
+    let mut read = 0_usize;
     let mut differing = Vec::new();
-    let lines = semaffore_testhelpers::sample(ROWS.lines().collect(), 20);
+    let lines = semaffore_testhelpers::sample(rows_text.lines().collect(), 20);
     for line in &lines {
         let row: Result<Row, _> = serde_json::from_str(line);
         assert!(row.is_ok(), "a row does not read");
@@ -34,7 +33,7 @@ fn what_stands_behind_the_first_document_is_taken_as_in_semaphore() {
             "boot" => semaffore_testhelpers::bootstrap(&row.text).is_ok(),
             other => panic!("unknown reader {other}"),
         };
-        read += 1;
+        read = read.saturating_add(1);
         if accept != row.accept {
             differing.push((row.reader, row.name, row.accept));
         }

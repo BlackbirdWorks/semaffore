@@ -92,7 +92,7 @@ fn next_event_reads(#[case] text: &str, #[case] want: &str) {
     assert_eq!(events(text.as_bytes()), (want.to_owned(), None));
 }
 
-#[test]
+#[rstest]
 fn marks() {
     let mut parser = Parser::new(b"a:\n  - bb").ok();
     let mut found = None;
@@ -127,7 +127,7 @@ fn next_event_fails(#[case] text: &[u8], #[case] problem: &str, #[case] marked: 
     assert_eq!(got, Some((problem, marked)), "{error:?}");
 }
 
-#[test]
+#[rstest]
 fn tag_that_is_not_utf8() {
     let (_, error) = events(b"!%C0%AF x");
     assert!(
@@ -136,7 +136,7 @@ fn tag_that_is_not_utf8() {
     );
 }
 
-#[test]
+#[rstest]
 fn dropped_in_the_middle() {
     let text = "%TAG !e! tag:e,1:\n--- &m\nk: [&a !e!x v, *a, {b: 'c'}]\n";
     let (all, error) = events(text.as_bytes());

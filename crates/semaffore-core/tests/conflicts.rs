@@ -16,7 +16,7 @@ use semaffore_testhelpers::MemoryStore;
 
 const ALICE: &str = "segments:\n  - {name: beta, members: [alice]}\n";
 const BOB: &str = "segments:\n  - {name: beta, members: [bob]}\n";
-const DYNAMIC_BOB: &str = "segments:\n  - {name: beta, connection: v, mode: lookup}\n";
+const DYNAMIC_BOB: &str = semaffore_testhelpers::fixtures::SEGMENTS_BETA_LOOKUP;
 const BOTH: &str =
     "segments:\n  - {name: beta, members: [alice]}\n  - {name: beta, members: [bob]}\n";
 
@@ -116,6 +116,7 @@ async fn the_first_definition_of_a_name_stands(#[case] case: TheFirstDefinitionO
     assert_eq!(segments.conflicts(), want);
 }
 
+#[rstest]
 #[tokio::test]
 async fn each_flag_set_has_its_own_names() {
     let setup = setup();

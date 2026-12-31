@@ -45,6 +45,7 @@ impl Server {
     }
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_refused_transaction_and_the_plain_call_after_it_each_have_a_client_span() {
     let server = Server::start().await;
@@ -81,6 +82,7 @@ async fn a_refused_transaction_and_the_plain_call_after_it_each_have_a_client_sp
 }
 
 /// A call that its caller gives up (the lookup bound of the core) is an error with an exception event.
+#[rstest]
 #[tokio::test]
 async fn a_cut_call_fails_the_client_span() {
     let server = Server::start_as(false).await;
@@ -121,6 +123,7 @@ async fn a_cut_call_fails_the_client_span() {
 }
 
 /// An error reply of a command arrives inside the answer: the client span is an error, with a fixed text.
+#[rstest]
 #[tokio::test]
 async fn an_error_reply_in_the_answer_fails_the_client_span() {
     let server = Server::start_as(false).await;
@@ -150,6 +153,7 @@ async fn an_error_reply_in_the_answer_fails_the_client_span() {
 
 // semaphore `traceUnreached`: a lookup that finds no connection has the client span of a call, named after the kind,
 // with the class of the failure, and the evaluation is told the same class
+#[rstest]
 #[tokio::test]
 async fn a_lookup_on_a_store_that_never_connected_has_a_span_with_its_class() {
     let (store, exporter, tracer) = connect_port(free_port()).await;
@@ -279,6 +283,7 @@ async fn each_try_of_the_background_dial_has_a_root_span_of_its_own(
 
 /// Semaphore `startRetryTx`: the try of a refused transaction is background work, a root span of its own and never a
 /// child of the request whose lookup started it.
+#[rstest]
 #[tokio::test]
 async fn the_recheck_of_a_refused_transaction_has_a_root_span_of_its_own() {
     let server = Server::start().await;
@@ -317,6 +322,7 @@ async fn the_recheck_of_a_refused_transaction_has_a_root_span_of_its_own() {
 }
 
 // the names and sizes are those of the client spans of semaphore for the same keys
+#[rstest]
 #[tokio::test]
 async fn each_read_of_the_background_work_has_a_client_span_under_its_pass() {
     let server = Server::start_as(false).await;

@@ -45,7 +45,7 @@ async fn request_integers_are_rounded_as_in_semaphore(
     let path = ".a".repeat(DEEP);
     let flags = semaffore_testhelpers::flags(&format!(
         "deep:\n  variations: {{on: true, off: false}}\n  targeting:\n    - query: 'x{path} eq 9007199254740992'\n      variation: on\n  defaultRule: {{variation: off}}\n{}",
-        "below:\n  variations: {on: true, off: false}\n  targeting:\n    - query: 'x eq 9007199254740992'\n      variation: on\n  defaultRule: {variation: off}\nabove:\n  variations: {on: true, off: false}\n  targeting:\n    - query: 'x eq 9007199254740993'\n      variation: on\n  defaultRule: {variation: off}\nover:\n  variations: {on: true, off: false}\n  targeting:\n    - query: 'x gt 9007199254740992'\n      variation: on\n  defaultRule: {variation: off}\n"
+        include_str!("fixtures/request_numbers_flags.yaml")
     ))
     .expect("flags")
     .0;

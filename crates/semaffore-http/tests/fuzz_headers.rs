@@ -19,6 +19,7 @@ mod rows {
         Just, ProptestConfig, Strategy, any, prop, prop_assert, prop_assert_eq, prop_oneof,
         proptest,
     };
+    use rstest::rstest;
     use semaffore_core::{Registry, Status};
     use semaffore_eval::Queries;
     use semaffore_http::Target;
@@ -139,7 +140,7 @@ mod rows {
         ]
     }
 
-    #[test]
+    #[rstest]
     fn regression_header_lines_are_answered() {
         for (name, header, value) in REGRESSIONS {
             let header = HeaderName::from_bytes(header.as_bytes()).expect("header name");

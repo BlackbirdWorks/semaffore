@@ -216,6 +216,7 @@ mod rows {
         driven.abort();
     }
 
+    #[rstest]
     #[tokio::test]
     async fn a_stop_says_goaway_at_once_to_a_cleartext_h2_connection_with_no_request() {
         let relay = start(false).await;
@@ -237,6 +238,7 @@ mod rows {
     }
 
     /// The bound of `net/http` `Shutdown` for a connection that has not asked: 5 seconds from its accept.
+    #[rstest]
     #[tokio::test]
     async fn a_stop_closes_a_silent_cleartext_connection_at_five_seconds() {
         let relay = start(false).await;
@@ -252,7 +254,10 @@ mod rows {
         closed(&mut client).await;
         let held = begun.elapsed();
         let bound = Duration::from_secs(5);
-        assert!(held >= bound && held < bound + SECOND, "held {held:?}");
+        assert!(
+            held >= bound && held < bound.saturating_add(SECOND),
+            "held {held:?}"
+        );
         relay.task.await.expect("task").expect("served");
         tokio::time::resume();
     }

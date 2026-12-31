@@ -19,7 +19,7 @@ fn bad_steps() -> String {
     )
 }
 
-#[test]
+#[rstest]
 fn the_repeated_keys_of_a_file_are_cut_at_twenty() {
     let text = "version: 2\n".repeat(31);
     let faults = Bootstrap::read_faults(&text);
@@ -59,7 +59,7 @@ fn the_repeated_keys_past_the_kept_ones_are_only_counted(
 }
 
 /// A flag whose name has a dot is not taken for the ignored key that would be written the same.
-#[test]
+#[rstest]
 fn a_dotted_flag_name_is_not_an_ignored_key() {
     let text = format!(
         "a:\n  extra:\n{}a.extra:\n  disable: true\n  disable: true\n",
@@ -140,7 +140,7 @@ fn a_repeated_key_inside_an_ignored_value_is_not_told(#[case] faults: Vec<String
 }
 
 /// Missing fields beyond the told ones are counted, and hide no rule.
-#[test]
+#[rstest]
 fn many_missing_fields_are_counted_and_the_rules_still_judged() {
     let text = format!(
         "version: 2\nconnections: {{one: {{type: file, path: .}}}}\nflagSets: {{jitter: 7}}\nflags:\n  sources:\n{}",
@@ -170,7 +170,7 @@ fn many_missing_fields_are_counted_and_the_rules_still_judged() {
 }
 
 /// A file that lacks more fields than one reading supplies is told as read in part.
-#[test]
+#[rstest]
 #[cfg_attr(
     miri,
     ignore = "300 incomplete sources, several minutes under Miri; the crate forbids unsafe code; natively checked"
@@ -190,7 +190,7 @@ fn a_reading_that_lacks_too_much_is_cut_and_says_so() {
 
 /// What is read holds every refused name as it is told, by its own place, so two that are alike for 64 characters stay
 /// two definitions; neither a line nor the part holds one as written.
-#[test]
+#[rstest]
 fn refused_names_keep_their_definitions_and_are_not_shown() {
     let long = "n".repeat(64);
     let text = format!(
@@ -220,7 +220,7 @@ fn refused_names_keep_their_definitions_and_are_not_shown() {
 }
 
 /// A conflict of two TLS sources stands when the values of one of them do not read.
-#[test]
+#[rstest]
 fn a_tls_source_conflict_stands_beside_refused_files() {
     let text = "version: 2\nserver:\n  listeners:\n    - {name: api, address: \":1\", role: api, tls: {certFile: [], keyFile: [], cert: {fromEnv: C}, key: {fromEnv: K}}}\n";
     let checked = Bootstrap::check_rules(text, &Overrides::default());
@@ -234,7 +234,7 @@ fn a_tls_source_conflict_stands_beside_refused_files() {
 }
 
 /// A value refused below a merge key, or below a list of them, is named as the field of the mapping it is merged into.
-#[test]
+#[rstest]
 fn a_value_refused_below_a_merge_key_is_named_without_it() {
     let flags = "f: &f\n  variations: {a: 1}\n  defaultRule: [a]\ng:\n  <<: *f\nh:\n  <<: [*f]\n";
     let (_, _, lost) = Flags::read_each(flags);

@@ -1,0 +1,8 @@
+plain:
+  variations: {on: in, off: out}
+  targeting: [{query: 'targetingKey in segment("vip")', variation: on}]
+  defaultRule: {variation: off}
+deny:
+  variations: {on: in, off: out}
+  targeting: [{query: 'not (targetingKey in segment("vip"))', variation: on}]
+  defaultRule: {variation: off}

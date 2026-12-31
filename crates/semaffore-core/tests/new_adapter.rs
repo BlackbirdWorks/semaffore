@@ -101,6 +101,7 @@ fn set_of(members: &[&str]) -> Members {
     members.iter().collect()
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_new_source_and_store_pass_the_port_rows() {
     conformance::source(&MapSource(

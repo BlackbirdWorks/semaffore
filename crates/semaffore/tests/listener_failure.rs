@@ -50,6 +50,7 @@ async fn a_failing_listener_drains_the_other_and_names_itself(#[case] failing: &
     assert_eq!(drained.lock().map(|d| *d).ok(), Some(true));
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_second_failure_is_logged_and_the_first_is_returned() {
     // not a subscriber of this thread only: another test can then leave the line of the failure disabled
@@ -71,6 +72,7 @@ async fn a_second_failure_is_logged_and_the_first_is_returned() {
     assert!(log.contains("ops listener 127.0.0.1:1"), "{log}");
 }
 
+#[rstest]
 #[tokio::test]
 async fn clean_ends_stay_clean() {
     let (halt, _halted) = watch::channel(false);

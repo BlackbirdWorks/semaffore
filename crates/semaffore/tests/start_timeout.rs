@@ -75,6 +75,7 @@ impl Silent {
 const SET_SOURCE: &str = "flagSets: {sources: [{connection: s, prefix: sets/}]}";
 
 /// The process: exit code, the one line and the value on it.
+#[rstest]
 #[tokio::test]
 async fn a_flag_source_that_never_answers_fails_the_start_at_the_timeout() {
     let silent = Silent::naming(
@@ -251,6 +252,7 @@ impl Drop for Relay {
 }
 
 /// `/startupz` is 200 while the first look of a source still runs; `/readyz` waits for it.
+#[rstest]
 #[tokio::test]
 async fn startupz_answers_200_while_a_source_has_not_ended_its_first_look() {
     let api = format!("127.0.0.1:{}", semaffore_testhelpers::free_port());
@@ -401,6 +403,7 @@ async fn the_start_bound_fires_at_the_configured_value_and_not_before(
 /// semaphore `Consumer.expire`: the `flags` block is in no never-read list, so a block whose read never answers does not
 /// fail the start. The relay is ready, `degraded`, at the bound; `/info` says that the bound passed and names the block.
 /// Run against semaphore `main`.
+#[rstest]
 #[tokio::test]
 async fn a_block_that_never_answers_leaves_the_relay_ready_and_degraded_at_the_timeout() {
     let api = format!("127.0.0.1:{}", semaffore_testhelpers::free_port());

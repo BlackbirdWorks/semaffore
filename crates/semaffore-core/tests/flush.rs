@@ -36,6 +36,7 @@ fn total(sink: &MemoryUsageSink, set: &str, flag: &str) -> i64 {
         .unwrap_or(0)
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_tick_flushes_and_the_stop_flushes_once_more() {
     let ledger = Arc::new(UsageLedger::new());
@@ -62,6 +63,7 @@ async fn a_tick_flushes_and_the_stop_flushes_once_more() {
     assert_eq!(flusher.stats().flushes(), 2);
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_flag_set_is_cut_into_chunks_of_500_flags() {
     let ledger = Arc::new(UsageLedger::new());
@@ -100,6 +102,7 @@ async fn a_flag_set_is_cut_into_chunks_of_500_flags() {
     );
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_read_only_refusal_stops_the_flush_and_keeps_the_counts_owed() {
     let ledger = Arc::new(UsageLedger::new());
@@ -165,6 +168,7 @@ async fn an_unavailable_store_is_retried_then_kept_or_dropped_as_configured(
     assert_eq!(total(&sink, "s", "a"), kept);
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_batch_the_store_refuses_for_good_is_dropped_once() {
     let ledger = Arc::new(UsageLedger::new());
@@ -182,6 +186,7 @@ async fn a_batch_the_store_refuses_for_good_is_dropped_once() {
 
 /// Go `judgeCommitted`: an applied transaction with refused commands is never sent again; only the refused uses are
 /// counted as dropped.
+#[rstest]
 #[tokio::test]
 async fn an_applied_batch_with_refused_counts_is_not_sent_again_and_drops_only_those() {
     let ledger = Arc::new(UsageLedger::new());
@@ -261,6 +266,7 @@ async fn a_lost_answer_is_settled_by_the_marker_before_any_resend(
 }
 
 /// The store cannot be asked: the chunk is parked, never resent, and settled first in the next flush.
+#[rstest]
 #[tokio::test]
 async fn a_chunk_that_cannot_be_settled_waits_for_the_next_flush() {
     let ledger = Arc::new(UsageLedger::new());
@@ -335,6 +341,7 @@ async fn a_parked_chunk_is_resent_or_given_up_as_the_store_answers_at_the_next_f
 
 /// Go keeps one record for each drain, each with its own time (`kvusage` events), so an outage written later lands in
 /// the hours it happened in. Here the drains of one hour are added up, which the sink stores the same.
+#[rstest]
 #[tokio::test]
 async fn owed_counts_keep_one_record_for_each_hour() {
     let ledger = Arc::new(UsageLedger::new());
@@ -360,6 +367,7 @@ async fn owed_counts_keep_one_record_for_each_hour() {
 }
 
 /// Go drops the oldest events of its queue at `maxEventInMemory`; the counts of one flag are not all lost.
+#[rstest]
 #[tokio::test]
 async fn the_bound_drops_the_oldest_records_and_not_the_same_flags() {
     let ledger = Arc::new(UsageLedger::new());
@@ -395,6 +403,7 @@ async fn the_bound_drops_the_oldest_records_and_not_the_same_flags() {
 
 /// Go `settleEarlier` blocks the flag set of the open attempt and no other: the other sets are written, and the ledger
 /// is drained on every flush.
+#[rstest]
 #[tokio::test]
 async fn a_parked_chunk_blocks_only_its_own_flag_set() {
     let ledger = Arc::new(UsageLedger::new());
@@ -445,6 +454,7 @@ async fn a_parked_chunk_blocks_only_its_own_flag_set() {
 }
 
 /// `onExhausted: drop` gives up a chunk whose answer was lost: the sink forgets its attempt (no leak).
+#[rstest]
 #[tokio::test]
 async fn a_lost_chunk_dropped_when_the_retries_are_over_leaves_no_open_attempt() {
     let ledger = Arc::new(UsageLedger::new());
@@ -503,6 +513,7 @@ async fn owed_records_are_bounded_as_the_queue_of_the_go_relay(
 
 /// The "oldest dropped" warning is told once for each episode over the bound; the counter keeps counting; it is told
 /// again after the owed records were strictly under the bound.
+#[rstest]
 #[tokio::test]
 async fn the_bound_warning_is_told_once_for_each_episode() {
     let log = capture_logs();
@@ -868,6 +879,7 @@ impl Span for WatchSpan {
     fn ok(&mut self) {}
 }
 
+#[rstest]
 #[tokio::test]
 async fn queued_holds_every_record_of_a_flush_that_starts() {
     let ledger = Arc::new(UsageLedger::new());
@@ -887,6 +899,7 @@ async fn queued_holds_every_record_of_a_flush_that_starts() {
     assert_eq!(flusher.state().queued, 0);
 }
 
+#[rstest]
 #[tokio::test]
 async fn counts_taken_by_a_flush_that_panics_before_sending_are_counted_as_lost() {
     let ledger = Arc::new(UsageLedger::new());
@@ -944,6 +957,7 @@ impl UsageSink for SettlePanics {
     }
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_flush_that_panics_every_time_keeps_no_more_than_the_bound() {
     let ledger = Arc::new(UsageLedger::new());
@@ -983,6 +997,7 @@ async fn a_flush_that_panics_every_time_keeps_no_more_than_the_bound() {
 }
 
 /// Go `the exporter delivered its first batch`: once for the life of the exporter.
+#[rstest]
 #[tokio::test]
 async fn the_first_delivered_batch_is_logged_once() {
     let log = capture_logs();
@@ -1041,6 +1056,7 @@ impl UsageSink for Logging {
 }
 
 /// Go logs the lines of a pass with the context of its root span: the lines of a flush are inside the IDs of the flush.
+#[rstest]
 #[tokio::test]
 async fn a_flush_runs_inside_its_own_span() {
     // the one subscriber of the binary: one scoped to this thread can find a callsite cached as disabled, when another
@@ -1073,6 +1089,7 @@ async fn a_flush_runs_inside_its_own_span() {
     assert_eq!(inside, [true, true, false], "{text}");
 }
 
+#[rstest]
 #[tokio::test]
 async fn no_last_use_is_later_than_the_clock_of_the_flusher() {
     let ledger = Arc::new(UsageLedger::new());

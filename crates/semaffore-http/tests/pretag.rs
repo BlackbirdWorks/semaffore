@@ -33,32 +33,12 @@ const WRONG_KEY: &str = "a2V5LTk=";
 const VIP: &str = r#"{"context":{"targetingKey":"user-1","tier":"vip"}}"#;
 const SIZE: &str = r#"{"context":{"targetingKey":"user-1","n":1}}"#;
 
-const FLAGS: &str = "\
-a:
-  variations: {on: true, off: false}
-  targeting:
-    - {query: 'tier eq \"vip\"', variation: on}
-  defaultRule: {variation: off}
-b:
-  variations: {on: true, off: false}
-  targeting:
-    - {query: 'targetingKey in segment(\"beta\")', variation: on}
-  defaultRule: {variation: off}
-";
+const FLAGS: &str = include_str!("fixtures/pretag_flags.yaml");
 
 const EDITED: &str = "a:\n  variations: {on: true}\n  defaultRule: {variation: on}\n";
 
 /// [`FLAGS`] with another flag `b`.
-const OUTSIDE: &str = "\
-a:
-  variations: {on: true, off: false}
-  targeting:
-    - {query: 'tier eq \"vip\"', variation: on}
-  defaultRule: {variation: off}
-b:
-  variations: {on: true, off: false}
-  defaultRule: {variation: on}
-";
+const OUTSIDE: &str = include_str!("fixtures/pretag_outside_flags.yaml");
 
 const SECOND: &str = "z:\n  variations: {on: true}\n  defaultRule: {variation: on}\n";
 
@@ -262,16 +242,7 @@ async fn a_tag_is_not_confirmed_for_another_flag_set_or_context(
 }
 
 /// A flag over a segment that is asked of the store by every request, and one over nothing.
-const AUDIENCE: &str = "\
-a:
-  variations: {on: true, off: false}
-  targeting:
-    - {query: 'targetingKey in segment(\"audience\")', variation: on}
-  defaultRule: {variation: off}
-b:
-  variations: {on: true}
-  defaultRule: {variation: on}
-";
+const AUDIENCE: &str = include_str!("fixtures/pretag_segment_flags.yaml");
 
 /// What happens to the store between the two requests of a client.
 #[derive(Debug, Clone, Copy)]
@@ -535,6 +506,7 @@ impl Parent for Swap {
     }
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_swap_during_a_request_leaves_the_old_body_under_the_old_tag() {
     let old = relay().send(ask(VIP), None).await;
@@ -798,18 +770,7 @@ async fn the_key_is_everything_that_decides_the_body(
 }
 
 /// Flags whose answers tell a large or a negative number from another.
-const LARGE: &str = "\
-c:
-  variations: {on: true, off: false}
-  targeting:
-    - {query: 'n gt 100', variation: on}
-  defaultRule: {variation: off}
-d:
-  variations: {on: true, off: false}
-  targeting:
-    - {query: 'n lt 0', variation: on}
-  defaultRule: {variation: off}
-";
+const LARGE: &str = include_str!("fixtures/pretag_large_flags.yaml");
 
 #[rstest]
 #[case::bits_of_a_float_as_an_integer(
@@ -1010,6 +971,7 @@ async fn a_loader_pass_over_the_same_content_keeps_the_tag(
     assert_eq!(again.remembered, flags == FLAGS);
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_scheduled_step_that_became_due_is_evaluated() {
     let relay = relay_with(SCHEDULED);
@@ -1140,6 +1102,7 @@ async fn the_spans_of_a_bulk_304(
     assert_eq!(bulk, Some(counted));
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_request_holds_no_count_of_the_relay_snapshot_while_its_body_arrives() {
     let relay = relay_with(FLAGS);
@@ -1188,6 +1151,7 @@ async fn watched(relay: &Relay) -> usize {
 }
 
 /// A snapshot set that could not be read again still answers, marked stale: that is not the answer the tag was made of.
+#[rstest]
 #[tokio::test]
 async fn a_stale_snapshot_changes_the_tag() {
     let store = Arc::new(MemoryStore::new());
@@ -1267,6 +1231,7 @@ async fn a_snapshot_answer_is_per_context(#[case] user: &str, #[case] want: (Sta
 }
 
 /// The same answer from a static segment and from a store is not the same answer to a client that caches.
+#[rstest]
 #[tokio::test]
 async fn a_segment_that_turns_dynamic_changes_the_tag() {
     let relay = relay();
@@ -1312,18 +1277,7 @@ async fn each_kind_of_flag_set_has_its_own_tag(#[case] first: Held, #[case] seco
 #[case::the_other_way_round(r#"["first","b","b"]"#, r#""value":false"#)]
 #[tokio::test]
 async fn a_rule_reads_the_list_of_flags_as_sent(#[case] list: &str, #[case] want: &str) {
-    let relay = relay_with(
-        r#"
-first:
-  variations: {on: true, off: false}
-  targeting:
-    - {query: '{"==": [{"var": "semaphore.flagList.0"}, "b"]}', variation: on}
-  defaultRule: {variation: off}
-b:
-  variations: {on: 1}
-  defaultRule: {variation: on}
-"#,
-    );
+    let relay = relay_with(include_str!("fixtures/pretag_two_sets_flags.yaml"));
     let body = format!(r#"{{"context":{{"targetingKey":"u","semaphore":{{"flagList":{list}}}}}}}"#);
     let got = relay.send(ask(&body), None).await;
     assert!(got.body.contains(want), "{}", got.body);
@@ -1332,6 +1286,7 @@ b:
 const GAMMA_A: &str = "a:\n  variations: {on: true, off: false}\n  targeting:\n    - {query: 'targetingKey in segment(\"gamma\")', variation: on}\n  defaultRule: {variation: off}\n";
 
 /// Two flag sets name one segments file; the edit is of a segment that only the second uses.
+#[rstest]
 #[tokio::test]
 async fn an_edit_of_a_segment_of_another_flag_set_keeps_the_304() {
     let files = Files::default();
@@ -1365,6 +1320,7 @@ async fn an_edit_of_a_segment_of_another_flag_set_keeps_the_304() {
 const LOOKUP_BETA: &str =
     "segments:\n  - {name: beta, connection: v, mode: lookup, lru: {enabled: false}}\n";
 
+#[rstest]
 #[tokio::test]
 async fn a_segment_that_no_file_defined_and_is_now_looked_up_changes_the_tag() {
     let relay = relay();
@@ -1417,6 +1373,7 @@ async fn a_recovery_gives_the_first_tag_again(
 }
 
 /// An empty flag set has a tag that is confirmed; a relay with no flag set refuses the caller, whatever tag it holds.
+#[rstest]
 #[tokio::test]
 async fn an_empty_flag_set_has_a_tag_and_no_flag_set_confirms_none() {
     let empty = semaffore_testhelpers::flag_set(

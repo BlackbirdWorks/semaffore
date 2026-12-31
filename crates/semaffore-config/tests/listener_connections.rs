@@ -29,7 +29,7 @@ fn a_count_is_the_cap_and_zero_or_nothing_is_none(
     assert_eq!(cap_of(keys).unwrap(), want);
 }
 
-#[test]
+#[rstest]
 fn a_negative_count_is_refused_by_its_path() {
     assert_eq!(
         cap_of(", maxConnections: -1").unwrap_err().to_string(),

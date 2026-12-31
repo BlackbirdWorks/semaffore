@@ -27,7 +27,7 @@ fn there_is_one_wording(#[case] told: Told<'_>, #[case] want: &str) {
 }
 
 /// A key that is written twice is told by the line of the second one, and the keys after it by theirs.
-#[test]
+#[rstest]
 fn places_are_those_of_the_file_when_a_key_is_written_twice() {
     let (first, after) = (decoded(SPACED), decoded(USER_AT_HOST));
     let yaml = format!(
@@ -43,7 +43,7 @@ fn places_are_those_of_the_file_when_a_key_is_written_twice() {
 }
 
 /// What is not read is listed under the name as it is told, which the rules are built with too.
-#[test]
+#[rstest]
 fn what_is_not_read_is_listed_under_the_name_as_told() {
     let name = decoded(SPACED);
     let yaml = format!(
@@ -134,7 +134,7 @@ fn an_unknown_key_without_a_mark_has_a_line_only_when_it_is_certain(
 }
 
 /// An element that was taken out of a list moves the ones after it up: each is still told by its own line.
-#[test]
+#[rstest]
 fn a_set_file_entry_after_one_taken_out_is_told_by_its_own_line() {
     let name = decoded(SPACED);
     let text = format!(
@@ -147,7 +147,7 @@ fn a_set_file_entry_after_one_taken_out_is_told_by_its_own_line() {
 }
 
 /// A repeated key of a `client` block keeps its first value, and so the place of the first.
-#[test]
+#[rstest]
 fn a_repeated_client_key_is_told_by_the_place_of_the_one_kept() {
     let text = "version: 2\nconnections:\n  v:\n    type: valkey\n    addresses: ['h:1']\n    client:\n      typo: 1\n      typo: 2\n";
     let part = Bootstrap::check_rules(text, &Overrides::default())
@@ -159,7 +159,7 @@ fn a_repeated_client_key_is_told_by_the_place_of_the_one_kept() {
 }
 
 /// A document refused for its aliases is not read for names, also when the refusal comes from inside a list.
-#[test]
+#[rstest]
 fn no_name_is_read_of_a_document_refused_for_its_aliases() {
     // each list names the one before it ten times: a few hundred bytes with over ten thousand aliases to follow
     let ten = |name: char| vec![format!("*{name}"); 10].join(", ");

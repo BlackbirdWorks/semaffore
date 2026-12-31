@@ -4,6 +4,7 @@
 
 #![cfg(test)]
 
+use rstest::rstest;
 use semaffore_testhelpers::LogBuffer;
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -170,6 +171,7 @@ fn secret_file(word: &str) -> tempfile::NamedTempFile {
     file
 }
 
+#[rstest]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_s3_pass_logs_no_credential() {
     let log = captured();
@@ -204,6 +206,7 @@ async fn an_s3_pass_logs_no_credential() {
     assert_clean(&log.text(), &[&decode(KEY_ID), &decode(ENCODED_STORE)]);
 }
 
+#[rstest]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_valkey_connect_logs_no_password() {
     let log = captured();
@@ -238,7 +241,7 @@ async fn a_valkey_connect_logs_no_password() {
 
 /// The relay binary with an OTLP header from the environment: the export reaches the listener with the header, and
 /// no line of the output holds its value.
-#[test]
+#[rstest]
 fn an_otlp_export_logs_no_header_value() {
     let (tx, rx) = mpsc::channel();
     let address = listener(
@@ -294,7 +297,7 @@ fn an_otlp_export_logs_no_header_value() {
 
 /// An STS refusal quotes the role and may quote the external id, and the AWS SDK puts that text in a `warn` line: at
 /// the most verbose level of the file neither reaches the output, and the relay's own line names the connection.
-#[test]
+#[rstest]
 fn a_refused_assume_role_logs_no_role_and_no_external_id() {
     let (tx, rx) = mpsc::channel();
     let address = listener(sts_refusal(), tx);
@@ -372,7 +375,7 @@ fn sts_refusal() -> Vec<u8> {
 /// `partial_success.error_message` at `warn` under a target of its own, and a collector can put anything in it. The
 /// filter keeps that target below `warn`, so no line holds the collector text. The tracer is shut down, which flushes
 /// the export and waits for the answer: nothing is waited for by time.
-#[test]
+#[rstest]
 fn an_otlp_partial_success_text_of_the_collector_is_not_logged() {
     let captured = captured_both();
     let log = &captured.log;

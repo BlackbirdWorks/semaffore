@@ -366,6 +366,7 @@ mod rows {
 
     /// HTTP/2: the answer comes while the request stream is open with no data, and the connection serves the next
     /// request.
+    #[rstest]
     #[tokio::test]
     async fn http2_answers_before_the_data_and_keeps_the_connection() {
         let (address, server) = listening(relay().app).await;
@@ -391,6 +392,7 @@ mod rows {
 
     /// A flood of refusals writes nothing above debug: one access log line each at that level, without the key (Go
     /// `requestLevel`).
+    #[rstest]
     #[tokio::test]
     async fn refusals_write_debug_access_lines_only() {
         let logs = capture_all_logs();
@@ -494,6 +496,7 @@ mod rows {
     }
 
     /// The accepted key reaches both doubles, so their silence under refusals says something.
+    #[rstest]
     #[tokio::test]
     async fn the_accepted_key_reaches_the_store_and_the_ledger() {
         let relay = relay();
@@ -506,6 +509,7 @@ mod rows {
 
     /// Every route the router serves, without a key and with a wrong one: a 401, or an answer that holds no flag and
     /// reaches neither the segment store nor the ledger. The routes are the list the router is built from.
+    #[rstest]
     #[tokio::test]
     async fn no_route_of_the_main_port_gives_a_flag_without_a_key() {
         let relay = relay();
@@ -532,6 +536,7 @@ mod rows {
     }
 
     /// A handler that is reached without the main service around it checks the key itself.
+    #[rstest]
     #[tokio::test]
     async fn a_handler_on_its_own_refuses_too() {
         let relay = relay();

@@ -4,7 +4,7 @@
 use rstest::rstest;
 use semaffore_config::ConfigError;
 
-const HEAD: &str = "version: 2\nflags: {sources: [{connection: fs, key: a.json}]}\nconnections:\n  fs: {type: file, path: flags}\n  v: {type: valkey, addresses: [\"h:6379\"]}\nexporters:\n  u:\n    kind: valkey\n    connection: v\n    eventType: usage\n";
+const HEAD: &str = include_str!("fixtures/exporter_bounds_base.yaml");
 
 fn paths(err: &ConfigError, out: &mut Vec<String>) {
     match err {

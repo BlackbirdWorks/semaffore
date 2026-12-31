@@ -116,6 +116,7 @@ async fn ask(segments: &Segments, id: &str) -> (SegmentState, u64, u64, bool) {
     told(&segments.prefetch_traced(&[("s", id)], &OFF).await, id)
 }
 
+#[rstest]
 #[tokio::test(start_paused = true)]
 async fn an_abandoned_call_that_answers_late_fills_the_cache() {
     let rig = rig();
@@ -200,6 +201,7 @@ async fn an_abandoned_probe_settles_the_breaker(
 }
 
 /// A call whose task panics answers everyone who waits for it as a failed call, and is not made again for them.
+#[rstest]
 #[tokio::test(start_paused = true)]
 async fn a_call_that_panics_fails_its_waiters() {
     let rig = rig();

@@ -34,7 +34,7 @@ impl Clock for PanickingClock {
 /// The admin key of the reload, base64.
 const ADMIN_KEY_B64: &str = "cmVsb2FkLWFkbWluLWtleQ==";
 
-const FILE: &str = "version: 2\nauth:\n  adminKeys:\n    - {fromEnv: ADMIN}\nconnections:\n  control: {type: file, path: /flags}\nflagSets:\n  sources:\n    - {connection: control, prefix: flagsets/}\n";
+const FILE: &str = include_str!("fixtures/reload_panic_bootstrap.yaml");
 
 /// `clock_panics` is how often the clock panics: the first time in the apply step, then where the rejection is dated.
 /// `lookup_panics`: the read step panics, in the secret lookup.
@@ -127,6 +127,7 @@ impl std::io::Write for PanicsAtApplied {
     }
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_panic_after_the_settings_changed_leaves_them_applied_and_not_rejected() {
     let writer = PanicsAtApplied(Arc::new(AtomicBool::new(true)));

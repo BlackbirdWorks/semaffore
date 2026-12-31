@@ -231,6 +231,7 @@ async fn a_setting_that_is_not_supported_is_named_once(#[case] case: Unsupported
     assert!(!logs.contains(&token()), "{logs}");
 }
 
+#[rstest]
 #[tokio::test]
 async fn supported_settings_are_not_named() {
     let dir = workspace();

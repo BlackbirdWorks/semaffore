@@ -117,7 +117,7 @@ fn a_listener_without_tls_loads(#[case] extra: &str, #[values("api", "ops")] rol
     assert_eq!(refused_key(listener(role, extra)), None);
 }
 
-#[test]
+#[rstest]
 fn the_text_names_the_key_and_no_value() {
     let error = listener("ops", "tls: {key: {fromEnv: SECRET_NAME_MARKER}}").err();
     let text = error.map_or_default(|e| e.to_string());

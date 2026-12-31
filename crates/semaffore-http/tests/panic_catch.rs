@@ -120,6 +120,7 @@ async fn a_panic_is_a_500_and_the_service_keeps_serving(#[case] at: PanicsIn) {
     );
 }
 
+#[rstest]
 #[tokio::test]
 async fn an_answer_that_does_not_panic_passes_unchanged() {
     let inner = service_fn(|_request: Request| {
@@ -133,6 +134,7 @@ async fn an_answer_that_does_not_panic_passes_unchanged() {
     assert_eq!(body, "fine");
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_panic_on_the_ops_port_is_a_500_and_the_port_keeps_serving() {
     let log = capture_logs();

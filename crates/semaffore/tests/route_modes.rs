@@ -311,6 +311,7 @@ async fn the_document_of_a_wired_relay_names_the_main_listener(
 }
 
 // nothing is loaded yet: the document describes that `/info` too
+#[rstest]
 #[tokio::test]
 async fn info_of_an_empty_relay_matches_the_document() {
     let relay = relay("").await;

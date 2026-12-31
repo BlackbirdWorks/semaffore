@@ -78,6 +78,7 @@ fn full_stderr() -> (UnixStream, OwnedFd) {
 ///
 /// The limit of this row: the relay must be there at that first look, and nothing more. A relay that gave up on its
 /// reader after some bound of its own would pass; that `main` sets no such bound is held by review.
+#[rstest]
 #[tokio::test]
 async fn the_last_lines_arrive_from_a_process_that_waits_for_its_reader() {
     let dir = tempfile::tempdir().unwrap();
@@ -158,6 +159,7 @@ impl Write for Gate {
 
 /// The queue is full when the wait begins: it asks the queue again until there is room, and every line that the queue
 /// took is written when it returns.
+#[rstest]
 #[tokio::test]
 async fn a_drop_with_a_full_queue_writes_every_line_that_the_queue_took() {
     let (gate, in_write, release, written) = gate();
@@ -298,14 +300,11 @@ async fn exits(relay: &mut Child) -> Option<i32> {
 }
 
 /// One more signal ends a process that waits for a reader that takes nothing.
+#[rstest]
 #[tokio::test]
 async fn a_signal_ends_the_wait_for_a_reader_that_takes_nothing() {
     // the start fails: the flag sets are in a folder that is not there
-    let (mut relay, _reader, _dir) = unread(
-        "version: 2\nconnections:\n  files: {type: file, path: DIR/none}\nflags:\n  apiKeys: []\n  \
-         sources:\n    - {connection: files, key: flags.yaml}\n",
-        &[],
-    );
+    let (mut relay, _reader, _dir) = unread(include_str!("fixtures/log_exit_bootstrap.yaml"), &[]);
     let pid = relay.id();
     let came = wait_until(Duration::from_millis(5), async || at_its_end(pid)).await;
     // the wait listens before the thread that writes is there, so one signal is enough
@@ -317,6 +316,7 @@ async fn a_signal_ends_the_wait_for_a_reader_that_takes_nothing() {
 }
 
 /// A second signal during the shutdown ends the relay although nobody reads its lines.
+#[rstest]
 #[tokio::test]
 async fn a_hard_stop_does_not_wait_for_a_reader_that_takes_nothing() {
     let port = free_port();
@@ -355,6 +355,7 @@ async fn a_hard_stop_does_not_wait_for_a_reader_that_takes_nothing() {
 ///
 /// The collector's connection shows that the stage began. The stage has a bound of its own, so on a slow machine the
 /// signal may come after it: the wait for the last lines hears it then, and the exit is the same.
+#[rstest]
 #[tokio::test]
 async fn a_second_signal_during_the_telemetry_stop_does_not_wait_for_the_reader() {
     let port = free_port();
@@ -415,6 +416,7 @@ fn in_runtime_shutdown(pid: u32) -> bool {
 
 /// A second signal that comes while the runtime of the relay waits for a stuck blocking call is not lost: the wait for a
 /// reader that takes nothing is bounded after it.
+#[rstest]
 #[tokio::test]
 async fn a_second_signal_during_the_runtime_shutdown_bounds_the_wait_for_the_reader() {
     let port = free_port();
@@ -559,6 +561,7 @@ fn readiness(port: u16) -> Option<u16> {
 }
 
 /// An empty write of a caller is not taken for the mark of the drop: the drop still waits for the lines behind it.
+#[rstest]
 #[tokio::test]
 async fn an_empty_write_of_a_caller_does_not_end_the_wait_of_the_drop() {
     let (gate, in_write, release, written) = gate();
@@ -589,6 +592,7 @@ async fn an_empty_write_of_a_caller_does_not_end_the_wait_of_the_drop() {
 
 /// A drop, as of a future that is cancelled, returns although the writer takes nothing: it never holds a runtime thread
 /// for good.
+#[rstest]
 #[tokio::test]
 async fn a_drop_does_not_wait_for_a_writer_that_takes_nothing() {
     let (gate, in_write, release, _written) = gate();
@@ -686,6 +690,7 @@ const SECOND_SIGNAL_CHILD: &str = "SEMAFFORE_TEST_SECOND_SIGNAL_CHILD";
 
 /// A second signal that comes once the run has let its caller register is still heard by the run: the run stops
 /// listening only after that, so no signal falls between it and what the caller registered.
+#[rstest]
 #[tokio::test]
 async fn a_second_signal_after_the_servers_are_down_is_still_heard_by_the_run() {
     if let Ok(file) = std::env::var(SECOND_SIGNAL_CHILD) {
@@ -714,6 +719,7 @@ async fn a_second_signal_after_the_servers_are_down_is_still_heard_by_the_run() 
 ///
 /// The collector's connection shows that the stage began. The signal has to arrive within the bound of that stage
 /// (`TELEMETRY_BOUND`): a later one finds nobody who records it, and the row fails.
+#[rstest]
 #[tokio::test]
 async fn a_second_signal_during_the_telemetry_stop_is_reported_by_the_run() {
     if let Ok(file) = std::env::var(SECOND_SIGNAL_CHILD) {

@@ -182,6 +182,7 @@ async fn check_refuses_the_bootstrap_file_with_the_message_of_the_start(
 }
 
 /// What needs a secret, a store or a file of the relay's host is not run, and each is told.
+#[rstest]
 #[tokio::test(flavor = "multi_thread")]
 async fn check_tells_what_it_cannot_check() {
     let marker = marker();
@@ -217,7 +218,7 @@ async fn check_tells_what_it_cannot_check() {
     assert!(!ran.err.contains(&marker), "{}", ran.err);
 }
 
-#[test]
+#[rstest]
 fn check_takes_a_path_that_is_not_utf8() {
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt as _;

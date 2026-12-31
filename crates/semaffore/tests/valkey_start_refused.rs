@@ -267,6 +267,7 @@ async fn a_connection_with_startup_starts_with_a_refused_command_and_the_flag_se
     refused_case(&case, &password, &log).await;
 }
 
+#[rstest]
 #[tokio::test]
 async fn skip_starts_the_relay_and_the_check_logs_the_refusal_once() {
     let server = Server::start().await;

@@ -3,6 +3,7 @@
 use semaffore_testhelpers::set_file_from_yaml;
 use std::path::{Path, PathBuf};
 
+use rstest::rstest;
 use semaffore_config::{ConfigError, FlagSetDocument};
 use yaml_serde::Value;
 
@@ -160,7 +161,7 @@ fn load(kind: &Kind, text: &str) -> Result<(), ConfigError> {
     }
 }
 
-#[test]
+#[rstest]
 #[cfg_attr(
     miri,
     ignore = "reads the semaphore tree from disk, which Miri isolation refuses"
@@ -179,18 +180,21 @@ fn every_in_scope_semaphore_document_loads() {
     let mut failures = Vec::new();
     for (name, text) in &documents {
         let Some(kind) = classify(text) else {
-            skipped += 1;
+            skipped = skipped.saturating_add(1);
             continue;
         };
         match load(&kind, text) {
-            Ok(()) => loaded += 1,
+            Ok(()) => loaded = loaded.saturating_add(1),
             Err(ConfigError::NotSupported { key }) => {
-                refused += 1;
-                *reasons
+                refused = refused.saturating_add(1);
+                let entry = reasons
                     .entry(key.split(':').next().unwrap_or(&key).to_owned())
-                    .or_default() += 1;
+                    .or_default();
+                *entry = entry.saturating_add(1);
             }
-            Err(_) if is_invalid_fixture(name) => expected_invalid += 1,
+            Err(_) if is_invalid_fixture(name) => {
+                expected_invalid = expected_invalid.saturating_add(1);
+            }
             Err(other) => failures.push(format!("{name}: {other}")),
         }
     }

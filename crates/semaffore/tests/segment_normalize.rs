@@ -108,6 +108,7 @@ async fn a_snapshot_is_asked_for_the_normalised_and_the_raw_id(
 
 /// Two raw ids of one evaluation with one key: the second lookup waits on the flight that its own evaluation leads. Both
 /// are answered and the store is asked for the key once.
+#[rstest]
 #[tokio::test]
 async fn two_raw_ids_of_one_evaluation_with_one_key_are_one_lookup() {
     let store = Arc::new(MemoryStore::new());
@@ -190,9 +191,11 @@ struct IdRow {
 }
 
 /// Go `resolver.KeyWithin`, every recorded row: from a bootstrap file to the id the store is asked for.
+#[rstest]
+#[case::ids(include_str!("fixtures/segment_ids/ids.jsonl"))]
 #[tokio::test]
-async fn the_store_is_asked_for_the_key_semaphore_gives() {
-    let rows: Vec<IdRow> = rows(include_str!("fixtures/segment_ids/ids.jsonl"));
+async fn the_store_is_asked_for_the_key_semaphore_gives(#[case] text: &str) {
+    let rows: Vec<IdRow> = rows(text);
     assert!(rows.len() > 90, "rows: {}", rows.len());
     let mut relays = BTreeMap::new();
     for row in rows {
@@ -224,19 +227,19 @@ async fn the_store_is_asked_for_the_key_semaphore_gives() {
 }
 
 /// Every Unicode code point as an id under `trimLower`: the recorded key, or the code point itself.
-#[test]
-fn every_code_point_is_lowered_and_trimmed_as_semaphore_does() {
+#[rstest]
+#[case::code_points(include_str!("fixtures/segment_ids/code_points.jsonl"))]
+fn every_code_point_is_lowered_and_trimmed_as_semaphore_does(#[case] text: &str) {
     #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Row {
         c: u32,
         key: String,
     }
-    let changed: BTreeMap<u32, String> =
-        rows::<Row>(include_str!("fixtures/segment_ids/code_points.jsonl"))
-            .into_iter()
-            .map(|row| (row.c, row.key))
-            .collect();
+    let changed: BTreeMap<u32, String> = rows::<Row>(text)
+        .into_iter()
+        .map(|row| (row.c, row.key))
+        .collect();
     assert!(changed.len() > 1400, "rows: {}", changed.len());
     let differ: Vec<u32> = (0..=u32::from(char::MAX))
         .filter_map(char::from_u32)

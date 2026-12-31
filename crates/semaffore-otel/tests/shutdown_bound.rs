@@ -210,6 +210,7 @@ async fn shutdown_bounded_ends_at_injected_bound_against_silent_collector(
     assert_eq!(outcome, ShutdownOutcome::TimedOut);
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_fast_in_memory_exporter_completes_before_the_bound() {
     let cfg = common::settings();
@@ -242,6 +243,7 @@ async fn a_fast_in_memory_exporter_completes_before_the_bound() {
     );
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_panicking_shutdown_worker_reports_worker_failed() {
     let waiter = ManualWaiter::new();

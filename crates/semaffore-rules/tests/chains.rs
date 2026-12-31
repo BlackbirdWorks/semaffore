@@ -160,7 +160,7 @@ fn parse_refuses_one_past_each_limit_with_its_own_error(
     assert_eq!(past, Err(want), "one past it");
 }
 
-#[test]
+#[rstest]
 fn nesting_is_limited_at_200_levels() {
     let nest = |depth: usize| format!("{}a eq 1{}", "(".repeat(depth), ")".repeat(depth));
     assert_eq!(matches(&nest(MAX_NESTING_DEPTH)), Ok(true), "200 levels");

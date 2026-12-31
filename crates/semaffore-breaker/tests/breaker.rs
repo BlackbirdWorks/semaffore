@@ -83,7 +83,7 @@ fn the_settings(
 }
 
 /// A probe that succeeds right after a lookup was refused changes nothing of what that lookup was told.
-#[test]
+#[rstest]
 fn a_refusal_is_of_the_admission_that_got_it() {
     let breaker = Breaker::new(BreakerTuning::new(Some(1), None));
     let at = Duration::from_secs;

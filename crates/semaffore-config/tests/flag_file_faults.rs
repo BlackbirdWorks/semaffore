@@ -6,8 +6,6 @@
 use rstest::rstest;
 use semaffore_config::{ConfigError, ReadFault};
 
-const ROWS: &str = include_str!("fixtures/flag_file_faults.jsonl");
-
 fn told(fault: &ReadFault) -> String {
     match fault {
         ReadFault::Value { flag } => format!("invalid-value:{}", flag.as_deref().unwrap_or("")),
@@ -16,18 +14,19 @@ fn told(fault: &ReadFault) -> String {
     }
 }
 
-#[test]
-fn a_refused_flag_file_names_the_line_as_the_go_relay_does() {
+#[rstest]
+#[case::flag_file_faults(include_str!("fixtures/flag_file_faults.jsonl"))]
+fn a_refused_flag_file_names_the_line_as_the_go_relay_does(#[case] rows_text: &str) {
     let mut wrong = Vec::new();
     let mut count = 0_usize;
-    for row in ROWS.lines() {
+    for row in rows_text.lines() {
         let row: serde_json::Value = serde_json::from_str(row).expect("a row of the fixture");
         let (name, input, want) = (
             row["name"].as_str().unwrap_or_default(),
             row["input"].as_str().unwrap_or_default(),
             row["go"].as_str().unwrap_or_default(),
         );
-        count += 1;
+        count = count.saturating_add(1);
         // Miri reads YAML thousands of times slower: a spread sample of the rows
         if cfg!(miri) && count % 8 != 1 {
             continue;
@@ -52,7 +51,7 @@ fn a_refused_flag_file_names_the_line_as_the_go_relay_does() {
 
 /// Files the Go relay serves, with what it serves: a `!!binary` rule name is read as its decoded text, and 2,000 plain
 /// maps in one merge list are no alias expansion.
-#[test]
+#[rstest]
 #[cfg_attr(
     miri,
     ignore = "over 2 minutes under Miri; the unsafe code is in semaffore-yaml, which Miri tests; runs in normal CI"

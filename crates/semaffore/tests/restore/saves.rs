@@ -332,6 +332,7 @@ async fn a_save_that_keeps_failing_is_tried_less_often_than_the_passes(
 
 /// The lane of the `flags` block is given every saved flag set of the bootstrap file and of flag set files; only its own
 /// copy can be said not to be restored.
+#[rstest]
 #[tokio::test]
 async fn a_restored_default_flag_set_is_not_told_as_refused_for_the_other_copies() {
     let (files, cache) = source(false);

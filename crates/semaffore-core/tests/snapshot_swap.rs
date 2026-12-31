@@ -88,6 +88,7 @@ async fn a_pull_installs_a_set_only_when_it_differs(
 }
 
 /// An empty set whose key then goes away is read the same, yet installed as missing: it is still one set in memory.
+#[rstest]
 #[tokio::test]
 async fn a_set_installed_again_is_counted_once() {
     let store = Arc::new(MemoryStore::new());
@@ -372,6 +373,7 @@ fn a_first_load_forgotten_while_it_is_compared_is_read_anew(
 }
 
 /// The watcher gathers the segments of a snapshot once, and keeps no replaced snapshot alive until its next tick.
+#[rstest]
 #[tokio::test]
 async fn a_replaced_snapshot_is_not_kept_by_the_watcher() {
     let held = held_pull(false, &["alice"]).await;

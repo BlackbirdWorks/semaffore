@@ -131,6 +131,7 @@ fn the_breaker_opens_probes_and_closes_as_semaphores_does(#[case] parts: &[&[Row
     }
 }
 
+#[rstest]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn of_many_tasks_at_the_half_open_moment_exactly_one_probes() {
     const TASKS: usize = 64;
@@ -261,7 +262,7 @@ fn a_revived_breaker_probes_at_once_and_once(
     assert_eq!(got, want);
 }
 
-#[test]
+#[rstest]
 fn a_revived_closed_breaker_stays_closed() {
     let closed = Breaker::new(BreakerTuning::default());
     closed.revive();
@@ -270,6 +271,7 @@ fn a_revived_closed_breaker_stays_closed() {
 
 /// semaphore `reviveBreaker`: the store opened its lost connection again, so the next lookup asks it, however long the
 /// cool-down is. A store that did not reconnect keeps the breaker open.
+#[rstest]
 #[tokio::test]
 async fn a_reconnect_of_the_store_lets_the_open_breaker_probe_at_once() {
     let clock = Arc::new(ManualTicker::default());
@@ -278,8 +280,10 @@ async fn a_reconnect_of_the_store_lets_the_open_breaker_probe_at_once() {
     let setup = SegmentSetup {
         stores: BTreeMap::from([("c".to_owned(), dynamic)]),
         clock,
-        call: CallBound::new(None, Arc::new(TimerWaiter))
-            .with_breaker(Some(BreakerTuning::new(Some(5), Some(COOLDOWN * 30)))),
+        call: CallBound::new(None, Arc::new(TimerWaiter)).with_breaker(Some(BreakerTuning::new(
+            Some(5),
+            Some(COOLDOWN.saturating_mul(30)),
+        ))),
         ..semaffore_testhelpers::segment_setup()
     };
     let segments = setup.build(

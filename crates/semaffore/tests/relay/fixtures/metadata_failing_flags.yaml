@@ -1,0 +1,10 @@
+bucketed:
+  variations: {a: 1, b: 2}
+  bucketingKey: companyId
+  defaultRule: {percentage: {a: 50, b: 50}}
+  metadata: {owner: growth, ticket: 42}
+unbucketed:
+  variations: {a: 1, b: 2}
+  bucketingKey: ""
+  defaultRule: {percentage: {a: 50, b: 50}}
+  metadata: {owner: core}

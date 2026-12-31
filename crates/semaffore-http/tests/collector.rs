@@ -296,7 +296,7 @@ fn marked(row: &Value, event: &ClientEvent, want: &Value, got: &mut Value) {
 
 /// The 1652 bodies that semaphore recorded for its reader (`testdata/fixtures/collect_inputs`). A row with a
 /// `semaphore` note is a known difference: the body is refused here.
-#[test]
+#[rstest]
 fn every_recorded_body_is_read_as_semaphore_reads_it() {
     let admission = Admission {
         limit: 20_000,
@@ -304,7 +304,7 @@ fn every_recorded_body_is_read_as_semaphore_reads_it() {
         takes: &|_| true,
     };
     let mut wrong = Vec::new();
-    let mut rows = 0;
+    let mut rows = 0_usize;
     for line in GOLDEN.lines() {
         let row: Value = serde_json::from_str(line).unwrap();
         let body = match (row["body"].as_str(), row["bodyBase64"].as_str()) {
@@ -343,7 +343,7 @@ fn every_recorded_body_is_read_as_semaphore_reads_it() {
         if got != want {
             wrong.push(format!("{}\n  got  {got}\n  want {want}", row["name"]));
         }
-        rows += 1;
+        rows = rows.saturating_add(1);
     }
     assert_eq!(rows, 1652);
     assert!(
@@ -523,6 +523,7 @@ async fn the_limit_of_the_body_and_its_type(
 }
 
 /// Over the limit the rest of a body is not asked for.
+#[rstest]
 #[tokio::test]
 async fn a_body_over_the_limit_is_read_no_further() {
     let relay = relay(None, room(ROOM), Vec::new());
@@ -646,7 +647,7 @@ async fn an_event_over_a_bound_is_dropped_and_counted(
 }
 
 /// The metadata of a request is one map that its events share, wherever it stands in the body.
-#[test]
+#[rstest]
 fn the_metadata_of_a_request_is_not_copied() {
     let body = format!(r#"{{"events":[{FEATURE},{FEATURE}],"meta":{{"a":"b"}}}}"#);
     let batch = decoded(10, true, body.as_bytes()).unwrap();
@@ -663,13 +664,14 @@ fn the_metadata_of_a_request_is_not_copied() {
 }
 
 /// With no exporter of events nothing of a request is kept, however many events it has.
-#[test]
+#[rstest]
 fn events_that_go_nowhere_are_not_kept() {
     let batch = decoded(1000, false, list(&[TRACKED; 1000]).as_bytes()).unwrap();
     assert_eq!((batch.received, batch.events.capacity()), (1000, 0));
 }
 
 /// Collected events are not usage, as in semaphore: only what the relay evaluated is.
+#[rstest]
 #[tokio::test]
 async fn collected_events_are_not_counted_as_usage() {
     let relay = relay(None, CollectLimits::default(), Vec::new());
@@ -892,6 +894,7 @@ async fn other_methods_and_paths_are_not_found(#[case] method: &str, #[case] aft
 
 /// The bytes of the collector bodies of a flag set are bounded together: a body that does not fit is refused, and the bytes come
 /// back when the request that held them is answered. A wrong key is told so without a look at them.
+#[rstest]
 #[tokio::test]
 async fn bodies_in_flight_share_one_bound() {
     let key = key();
@@ -960,6 +963,7 @@ fn keyed(key: &str, body: Body) -> Request {
 }
 
 /// A caller that holds all the bytes its flag set may hold leaves the other flag sets theirs.
+#[rstest]
 #[tokio::test]
 async fn a_slow_caller_blocks_no_other_flag_set() {
     let key = key();
@@ -1045,7 +1049,7 @@ fn a_body_of_many_objects_holds_a_bounded_multiple_of_itself(
 }
 
 /// An event whose copies have used up the room of its request is counted and left out, never handed over in part.
-#[test]
+#[rstest]
 fn an_event_whose_copy_does_not_fit_is_oversized() {
     // each map is within the bounds of an event, and costs many times its bytes to copy
     let entries: Vec<String> = (0..60).map(|i| format!(r#""{i}":{{"":{{}}}}"#)).collect();
@@ -1058,7 +1062,7 @@ fn an_event_whose_copy_does_not_fit_is_oversized() {
         "{kept} {}",
         batch.oversized
     );
-    assert_eq!(kept + batch.oversized, 100);
+    assert_eq!(kept.saturating_add(batch.oversized), 100);
     assert!(batch.events.iter().all(ClientEvent::within_bounds));
 
     // metadata of the request that does not fit drops every feature event, wherever in the body it stands
@@ -1080,6 +1084,7 @@ fn an_event_whose_copy_does_not_fit_is_oversized() {
 }
 
 /// Large bodies are decoded one budget at a time: the next one waits for the work ahead of it, then is answered.
+#[rstest]
 #[tokio::test]
 async fn a_body_waits_for_the_one_being_decoded() {
     const ROOM: u64 = 100 << 10;
@@ -1119,22 +1124,25 @@ async fn a_body_waits_for_the_one_being_decoded() {
 }
 
 /// The room for copies comes from the body, not from its text: an invalid byte, three bytes of text, buys no more.
-#[test]
+#[rstest]
 fn invalid_bytes_buy_no_room_for_copies() {
     let value = format!("[{}]", vec![r#"{"a":0}"#; 1000].join(","));
     let event = format!(r#"{{"key":"pub","value":{value}}}"#);
     let mut body = br#"{"pad":""#.to_vec();
-    body.resize(body.len() + 20_000, 0xFF);
+    body.resize(body.len().saturating_add(20_000), 0xFF);
     body.extend_from_slice(format!(r#"","events":[{}]}}"#, vec![event; 4].join(",")).as_bytes());
     let batch = decoded(4, true, &body).unwrap();
     // 16 times the body and 64 KiB of copies, and 128 bytes for each of the 4000 names
-    let most = 16 * u64::try_from(body.len()).unwrap() + (64 << 10) + 4000 * 128;
+    let most = 16_u64
+        .saturating_mul(u64::try_from(body.len()).unwrap())
+        .saturating_add(64 << 10)
+        .saturating_add(4000 * 128);
     assert!(batch.held <= most, "{} > {most}", batch.held);
     assert!(batch.oversized > 0);
 }
 
 /// The strings that are copied take room as the maps and lists do.
-#[test]
+#[rstest]
 fn a_copied_string_takes_room() {
     let value = "v".repeat(10_000);
     let body = format!(r#"{{"events":[{{"key":"pub","value":"{value}"}}]}}"#);
@@ -1340,6 +1348,7 @@ fn a_repeated_member_stays_bounded(#[case] value: String) {
 }
 
 /// Where the double of a buffer does not fit, it grows by a step, not by each chunk.
+#[rstest]
 #[tokio::test]
 async fn a_buffer_near_a_full_share_grows_by_a_step() {
     const ROOM: u64 = 100 << 10;
@@ -1364,6 +1373,7 @@ async fn a_buffer_near_a_full_share_grows_by_a_step() {
 /// A declared length below the body does not let the buffer grow without being charged: with the share of the flag
 /// set full the body is refused. A server reads no more than the declared length, so this takes a request that was
 /// handed to the router.
+#[rstest]
 #[tokio::test]
 async fn a_body_over_its_declared_length_is_charged() {
     let key = key();
@@ -1473,7 +1483,7 @@ proptest! {
 /// Once the copies of an event have used up their room, the old value of a repeated member stays. Its size was stored
 /// when it was kept, so no repeat goes over it: a body under the default limit with a large kept value and tens of
 /// thousands of repeats of its name.
-#[test]
+#[rstest]
 fn repeats_after_the_room_is_used_up_leave_the_kept_value_alone() {
     let three = |item: &str| format!("[{}]", vec![item; 65].join(","));
     let large = three(&three(&three("0")));
@@ -1486,12 +1496,15 @@ fn repeats_after_the_room_is_used_up_leave_the_kept_value_alone() {
         (batch.received, batch.events.len(), batch.oversized),
         (2, 1, 1)
     );
-    let most = 48 * u64::try_from(body.len()).unwrap() + (64 << 10);
+    let most = 48_u64
+        .saturating_mul(u64::try_from(body.len()).unwrap())
+        .saturating_add(64 << 10);
     assert!(batch.held <= most, "{} > {most}", batch.held);
 }
 
 /// The line about events that were not taken counts every oversized one: those that did not fit the copies and those
 /// that are over a bound when they are handed over.
+#[rstest]
 #[tokio::test]
 async fn the_log_line_counts_every_oversized_event() {
     let long = "k".repeat(4096);
@@ -1627,6 +1640,7 @@ impl tower_service::Service<Request> for TellsGone {
 }
 
 /// The same over HTTP/2, where the client leaves by resetting its stream and keeps the connection.
+#[rstest]
 #[tokio::test]
 async fn a_client_that_resets_its_h2_stream_stops_the_hand_over() {
     let body = list(&[FEATURE; 1000]);
@@ -1648,7 +1662,10 @@ async fn a_client_that_resets_its_h2_stream_stops_the_hand_over() {
         listener,
         app,
         None,
-        ListenLimits::api(true, Duration::from_secs(1)),
+        ListenLimits {
+            write: None,
+            ..ListenLimits::api(true, Duration::from_secs(1))
+        },
         std::future::pending::<()>(),
     ));
     let tcp = tokio::net::TcpStream::connect(address).await.unwrap();
@@ -1664,7 +1681,7 @@ async fn a_client_that_resets_its_h2_stream_stops_the_hand_over() {
     sink.reached.notified().await;
     stream.send_reset(h2::Reason::CANCEL);
     // the connection reads the reset and the task of the stream drops the request later: wait for the drop itself
-    tokio::time::timeout(Duration::from_secs(10), gone.notified())
+    tokio::time::timeout(semaffore_testhelpers::test_timeout(), gone.notified())
         .await
         .expect("the reset request is not dropped");
     sink.release();
@@ -1702,6 +1719,7 @@ impl EventSink for Leaver {
 }
 
 /// The same over a connection: `hyper` sees that the client of a small request has left.
+#[rstest]
 #[tokio::test]
 async fn a_client_that_leaves_stops_the_hand_over_of_a_small_body() {
     use std::io::Write as _;
@@ -1758,6 +1776,7 @@ fn heavy_event() -> String {
 
 /// The shares of removed flag sets go: a relay whose flag sets come and go under new names keeps no more shares than it
 /// serves flag sets, not one for every name it has seen.
+#[rstest]
 #[tokio::test]
 async fn shares_of_removed_flag_sets_do_not_add_up() {
     const SERVED: usize = 8;
@@ -1781,6 +1800,7 @@ async fn shares_of_removed_flag_sets_do_not_add_up() {
 }
 
 /// Flag sets that are served keep their shares: sending in turn does not write the map of them again.
+#[rstest]
 #[tokio::test]
 async fn two_flag_sets_that_send_in_turn_keep_their_shares() {
     let key = key();
@@ -1801,6 +1821,7 @@ async fn two_flag_sets_that_send_in_turn_keep_their_shares() {
 
 /// A share with bytes in hand stays when the shares of removed flag sets go, also when its own flag set was removed:
 /// a flag set of that name that is served again has what is left of it, and the bytes come back to it.
+#[rstest]
 #[tokio::test]
 async fn a_share_in_use_is_not_dropped() {
     const ROOM: u64 = 2500;

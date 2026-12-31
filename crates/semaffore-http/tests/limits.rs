@@ -129,13 +129,14 @@ mod rows {
             .is_err()
     }
 
+    #[rstest]
     #[tokio::test(start_paused = true)]
     async fn a_client_that_stops_inside_the_headers_is_cut_with_no_status() {
         let server = start(ListenLimits::api(false, DEFAULT_DRAIN)).await;
         let mut client = connect(server.address).await;
         send(&mut client, b"GET /ok HTTP/1.1\r\nHost: x\r\n").await;
         let seen = tokio::time::timeout(
-            READ_HEADER_TIMEOUT + Duration::from_secs(1),
+            READ_HEADER_TIMEOUT.saturating_add(Duration::from_secs(1)),
             until_closed(&mut client),
         )
         .await
@@ -144,6 +145,7 @@ mod rows {
         server.end().await;
     }
 
+    #[rstest]
     #[tokio::test(start_paused = true)]
     async fn a_body_that_is_not_finished_in_the_read_time_is_answered_400_and_closed() {
         let server = start(ListenLimits::api(false, DEFAULT_DRAIN)).await;
@@ -167,6 +169,7 @@ mod rows {
         server.end().await;
     }
 
+    #[rstest]
     #[tokio::test(start_paused = true)]
     async fn a_response_that_is_not_written_in_the_write_time_cuts_the_connection_on_the_api_only()
     {
@@ -190,7 +193,7 @@ mod rows {
         let mut client = connect(ops.address).await;
         send(&mut client, b"GET /stuck HTTP/1.1\r\nHost: x\r\n\r\n").await;
         assert!(
-            still_open(&mut client, WRITE_TIMEOUT * 5).await,
+            still_open(&mut client, WRITE_TIMEOUT.saturating_mul(5)).await,
             "the ops listener has no write limit"
         );
         ops.end().await;
@@ -236,6 +239,7 @@ mod rows {
         body
     }
 
+    #[rstest]
     #[tokio::test(start_paused = true)]
     async fn a_body_that_starts_late_gets_only_what_is_left_of_the_whole_request_time() {
         let server = start(ListenLimits::api(false, DEFAULT_DRAIN)).await;
@@ -263,6 +267,7 @@ mod rows {
     }
 
     /// Over HTTP/2 the stream gets the 400 and the connection serves on, as the Go `http2` server.
+    #[rstest]
     #[tokio::test(start_paused = true)]
     async fn an_h2_body_that_is_late_is_answered_400_and_the_connection_stays() {
         let server = start(ListenLimits::api(true, DEFAULT_DRAIN)).await;
@@ -302,13 +307,14 @@ mod rows {
         assert!(seen.contains("\r\nconnection: close\r\n"), "{seen}");
     }
 
+    #[rstest]
     #[tokio::test(start_paused = true)]
     async fn a_response_body_that_the_client_does_not_read_is_cut_at_the_write_time() {
         let server = start(ListenLimits::api(false, DEFAULT_DRAIN)).await;
         let mut client = connect(server.address).await;
         send(&mut client, b"GET /big HTTP/1.1\r\nHost: x\r\n\r\n").await;
         // the paused clock: this moves past the write limit, it waits for nothing
-        tokio::time::sleep(WRITE_TIMEOUT + Duration::from_secs(1)).await;
+        tokio::time::sleep(WRITE_TIMEOUT.saturating_add(Duration::from_secs(1))).await;
         let got = tokio::time::timeout(Duration::from_secs(5), drain(&mut client))
             .await
             .expect("the connection is closed");
@@ -316,6 +322,7 @@ mod rows {
         server.end().await;
     }
 
+    #[rstest]
     #[tokio::test(start_paused = true)]
     async fn a_reader_that_is_slow_but_finishes_inside_the_write_time_gets_the_whole_body() {
         let server = start(ListenLimits::api(false, DEFAULT_DRAIN)).await;
@@ -331,6 +338,7 @@ mod rows {
     }
 
     /// Real time with a short limit: the paused clock jumps over socket reads, so it cannot say when a reset arrived.
+    #[rstest]
     #[tokio::test]
     async fn an_h2_response_body_that_stalls_is_reset_at_the_write_time() {
         let write = Duration::from_secs(3);
@@ -381,6 +389,7 @@ mod rows {
         }
     }
 
+    #[rstest]
     #[tokio::test(start_paused = true)]
     async fn an_idle_h2c_connection_whose_preface_came_in_pieces_is_not_cut_at_the_header_time() {
         let server = start(ListenLimits::api(true, DEFAULT_DRAIN)).await;
@@ -391,7 +400,11 @@ mod rows {
         // an empty SETTINGS frame, then silence
         send(&mut client, &[0, 0, 0, 4, 0, 0, 0, 0, 0]).await;
         assert!(
-            open_after(&mut client, READ_HEADER_TIMEOUT + Duration::from_secs(5)).await,
+            open_after(
+                &mut client,
+                READ_HEADER_TIMEOUT.saturating_add(Duration::from_secs(5))
+            )
+            .await,
             "open past the header time"
         );
         // a PING keeps the connection in use and is answered
@@ -400,11 +413,18 @@ mod rows {
             &[0, 0, 8, 6, 0, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8],
         )
         .await;
-        assert!(open_after(&mut client, READ_HEADER_TIMEOUT + Duration::from_secs(5)).await);
+        assert!(
+            open_after(
+                &mut client,
+                READ_HEADER_TIMEOUT.saturating_add(Duration::from_secs(5))
+            )
+            .await
+        );
         server.end().await;
     }
 
     /// `net/http` waits 2 seconds for the whole first SETTINGS frame: its header alone does not end the wait.
+    #[rstest]
     #[tokio::test(start_paused = true)]
     async fn an_h2c_first_settings_frame_without_its_payload_is_closed() {
         let server = start(ListenLimits::api(true, DEFAULT_DRAIN)).await;
@@ -416,6 +436,7 @@ mod rows {
         server.end().await;
     }
 
+    #[rstest]
     #[tokio::test(start_paused = true)]
     async fn a_kept_alive_connection_that_stays_silent_is_closed_after_the_idle_time() {
         let server = start(ListenLimits::api(false, DEFAULT_DRAIN)).await;
@@ -454,6 +475,7 @@ mod rows {
         );
     }
 
+    #[rstest]
     #[tokio::test(start_paused = true)]
     async fn a_second_request_after_a_long_idle_time_is_served() {
         let server = start(ListenLimits::api(false, DEFAULT_DRAIN)).await;
@@ -464,6 +486,7 @@ mod rows {
         server.end().await;
     }
 
+    #[rstest]
     #[tokio::test(start_paused = true)]
     async fn a_slow_header_after_an_idle_time_is_cut_ten_seconds_after_its_first_byte() {
         let server = start(ListenLimits::api(false, DEFAULT_DRAIN)).await;
@@ -485,6 +508,7 @@ mod rows {
         server.end().await;
     }
 
+    #[rstest]
     #[tokio::test(start_paused = true)]
     async fn a_stuck_request_does_not_hold_the_stop_past_the_drain_bound() {
         let bound = Duration::from_secs(7);
@@ -493,13 +517,14 @@ mod rows {
         send(&mut client, b"GET /stuck HTTP/1.1\r\nHost: x\r\n\r\n").await;
         assert!(still_open(&mut client, Duration::from_secs(1)).await);
         let _ = server.stop.send(());
-        tokio::time::timeout(bound + Duration::from_secs(1), server.task)
+        tokio::time::timeout(bound.saturating_add(Duration::from_secs(1)), server.task)
             .await
             .expect("the listener ends at the bound")
             .expect("task");
         assert_eq!(until_closed(&mut client).await, Vec::<u8>::new());
     }
 
+    #[rstest]
     #[tokio::test]
     async fn the_stop_aborts_the_handler_of_an_h2_stream() {
         let (dropped, gone) = oneshot::channel::<()>();
@@ -547,6 +572,7 @@ mod rows {
         request.abort();
     }
 
+    #[rstest]
     #[tokio::test(start_paused = true)]
     async fn an_h2_peer_that_ignores_the_goaway_does_not_hold_the_stop_past_the_drain_bound() {
         let bound = Duration::from_secs(7);
@@ -562,7 +588,7 @@ mod rows {
         let mut first = [0_u8; 64];
         assert!(client.read(&mut first).await.expect("read") > 0);
         let _ = server.stop.send(());
-        tokio::time::timeout(bound + Duration::from_secs(1), server.task)
+        tokio::time::timeout(bound.saturating_add(Duration::from_secs(1)), server.task)
             .await
             .expect("the listener ends at the bound")
             .expect("task");
@@ -989,6 +1015,7 @@ mod rows {
 
     /// The handler moves the paused clock on before it waits, so the limit inside the stream cannot take its deadline
     /// from the time it is first polled: the stream task would then end it first, and `h2` would send `CANCEL`.
+    #[rstest]
     #[tokio::test(start_paused = true)]
     async fn an_h2_handler_still_running_at_the_write_time_is_reset_with_internal_error() {
         let router = Router::new().route(
@@ -1024,6 +1051,7 @@ mod rows {
         server.end().await;
     }
 
+    #[rstest]
     #[tokio::test(start_paused = true)]
     async fn a_slow_h2_client_that_keeps_giving_window_gets_the_whole_answer() {
         let server = start_with(words(), ListenLimits::api(true, DEFAULT_DRAIN)).await;
@@ -1045,6 +1073,7 @@ mod rows {
         server.end().await;
     }
 
+    #[rstest]
     #[tokio::test(start_paused = true)]
     async fn an_h2_peer_that_stays_after_the_idle_goaway_is_closed_a_second_later() {
         let idle = Duration::from_secs(7);
@@ -1068,12 +1097,18 @@ mod rows {
         while let Some(&[a, b, c, kind]) = rest.first_chunk::<4>() {
             let length = usize::try_from(u32::from_be_bytes([0, a, b, c])).expect("length");
             kinds.push(kind);
-            rest = rest.get(length + 9..).unwrap_or_default();
+            rest = rest.get(length.saturating_add(9)..).unwrap_or_default();
         }
         assert!(kinds.contains(&GOAWAY), "{kinds:?}");
-        assert!(closed >= idle + Duration::from_secs(1), "{closed:?}");
+        assert!(
+            closed >= idle.saturating_add(Duration::from_secs(1)),
+            "{closed:?}"
+        );
         // virtual time: without the forced close only the ping timeout, far later, would end it
-        assert!(closed < idle + Duration::from_secs(10), "{closed:?}");
+        assert!(
+            closed < idle.saturating_add(Duration::from_secs(10)),
+            "{closed:?}"
+        );
         server.end().await;
     }
 
@@ -1178,7 +1213,7 @@ mod rows {
     }
 
     fn http_client(prior_knowledge: bool) -> reqwest::Client {
-        let builder = reqwest::Client::builder().timeout(Duration::from_secs(20));
+        let builder = reqwest::Client::builder().timeout(semaffore_testhelpers::test_timeout());
         if prior_knowledge {
             builder.http2_prior_knowledge().build().expect("client")
         } else {
@@ -1225,6 +1260,7 @@ mod rows {
         }
     }
 
+    #[rstest]
     #[tokio::test(start_paused = true)]
     async fn a_partial_http_prefix_costs_no_wakeup_until_the_next_byte_or_the_deadline() {
         let polls = Arc::new(AtomicUsize::new(0));
@@ -1296,6 +1332,7 @@ mod rows {
         server.end().await;
     }
 
+    #[rstest]
     #[tokio::test(start_paused = true)]
     async fn the_hard_stop_tells_the_requests_in_flight_of_all_connections() {
         let logs = capture_logs();

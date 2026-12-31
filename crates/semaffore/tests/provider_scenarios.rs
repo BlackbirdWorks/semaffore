@@ -124,7 +124,7 @@ fn files_below(dir: &str, found: &mut Vec<String>) {
     }
 }
 
-#[test]
+#[rstest]
 fn copied_files_are_as_source_json_records_them() {
     let source: Source = parsed("SOURCE.json");
     assert_eq!(source.commit.len(), 40, "commit");
@@ -379,6 +379,7 @@ fn scenario_store() -> tempfile::TempDir {
     store
 }
 
+#[rstest]
 #[tokio::test]
 async fn every_scenario_single_and_bulk() {
     let file: ScenarioFile = parsed("ofrep-scenarios/scenarios.json");
@@ -387,7 +388,7 @@ async fn every_scenario_single_and_bulk() {
     let client = http_client();
     let key = scenario_key();
     let mut failures = Vec::new();
-    let mut ran = 0;
+    let mut ran = 0_usize;
     for scenario in &file.scenarios {
         let mut call = Call {
             at: &scenario.name,
@@ -428,7 +429,7 @@ async fn every_scenario_single_and_bulk() {
             (Bulk::Same | Bulk::Error, None) => wrong.push("no bulk item".to_owned()),
         }
         failures.extend(wrong.into_iter().map(|what| format!("{name}: {what}")));
-        ran += 1;
+        ran = ran.saturating_add(1);
     }
     if !failures.is_empty() {
         failures.push(relay.log_of());
@@ -789,7 +790,7 @@ fn an_empty_body_passes_only_a_step_that_expects_one(#[case] step: Value, #[case
     assert_eq!(got, want);
 }
 
-#[test]
+#[rstest]
 #[should_panic(expected = "s [step 0]: no context \"gone\"")]
 fn a_missing_context_names_the_step() {
     named(
@@ -800,13 +801,13 @@ fn a_missing_context_names_the_step() {
     );
 }
 
-#[test]
+#[rstest]
 #[should_panic(expected = "s [step 0]: no saved value \"gone\"")]
 fn a_missing_saved_value_names_the_step() {
     resolve(&Saved::new(), "$gone", "s [step 0]");
 }
 
-#[test]
+#[rstest]
 #[should_panic(expected = "s [step 0]: no document \"gone\"")]
 fn a_missing_document_names_the_step() {
     let set = FlagSet {
@@ -930,6 +931,7 @@ const NO_FAULT: &str = "500 is for a fault of the relay, which no request provok
 
 /// Every requirement of the pinned document is reached by a request here or is in [`EXEMPT`], so that a new version of
 /// the document cannot be taken with silent gaps. Every answer is checked against the document by [`Call::send`].
+#[rstest]
 #[tokio::test]
 async fn every_requirement_of_the_document_is_reached() {
     let file: ScenarioFile = parsed("ofrep-scenarios/scenarios.json");
@@ -1226,7 +1228,7 @@ sequence_cases! {
 }
 
 /// A sequence of the file cannot be left without a case, nor a case without a sequence.
-#[test]
+#[rstest]
 fn every_sequence_has_a_case() {
     let file: SequenceFile = parsed("ofrep-scenarios/sequences.json");
     let mut held: Vec<&str> = file

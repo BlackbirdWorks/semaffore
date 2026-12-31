@@ -302,6 +302,7 @@ impl Load<'_> {
     }
 }
 
+#[rstest]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stop_under_http1_load_fails_no_request() {
     let relay = Relay::start("", LOAD_DRAIN).await;
@@ -335,7 +336,7 @@ async fn a_stop_under_http1_load_fails_no_request() {
     let (release, released) = oneshot::channel();
     let in_flight = tokio::spawn(slow.send(held(released)));
 
-    balancer.terminate(&relay, WORKERS * 2).await;
+    balancer.terminate(&relay, WORKERS.saturating_mul(2)).await;
     while let Some(done) = fresh.join_next().await {
         done.unwrap();
     }
@@ -354,6 +355,7 @@ async fn a_stop_under_http1_load_fails_no_request() {
     relay.ended_cleanly().await;
 }
 
+#[rstest]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stop_under_http2_load_finishes_the_streams_and_says_goaway() {
     let relay = Relay::start(", protocols: [h2c]", LOAD_DRAIN).await;
@@ -389,7 +391,7 @@ async fn a_stop_under_http2_load_finishes_the_streams_and_says_goaway() {
     let in_flight = tokio::spawn(client.send(held(released)));
     assert_eq!(client.evaluate().await.unwrap(), StatusCode::OK);
 
-    balancer.terminate(&relay, WORKERS * 2).await;
+    balancer.terminate(&relay, WORKERS.saturating_mul(2)).await;
     while let Some(done) = fresh.join_next().await {
         done.unwrap();
     }

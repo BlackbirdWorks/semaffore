@@ -300,6 +300,7 @@ async fn a_round_of_r_requests_ends_in_r_over_limit_passes(
     assert_eq!(got, case.want);
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_cut_pass_is_not_a_failed_one_unless_nothing_could_be_listed() {
     let mut rig = rig(5);
@@ -314,6 +315,7 @@ async fn a_cut_pass_is_not_a_failed_one_unless_nothing_could_be_listed() {
     assert_eq!(empty.loader.pass().await.failures, 1, "the listing failed");
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_round_ends_at_the_first_pass_the_limit_does_not_cut() {
     let mut rig = rig(5);
@@ -328,6 +330,7 @@ async fn a_round_ends_at_the_first_pass_the_limit_does_not_cut() {
     assert_eq!(requests, [3, 2]);
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_failure_of_the_store_drops_the_round() {
     let mut rig = rig(5);
@@ -346,6 +349,7 @@ async fn a_failure_of_the_store_drops_the_round() {
     assert_eq!((passes, made), (10, 50));
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_set_of_several_files_is_served_only_whole() {
     let mut rig = rig(1);
@@ -641,6 +645,7 @@ async fn a_round_under_the_request_limit_is_degraded_until_it_is_read(
 }
 
 /// A refused flag set file stays `degraded` while the request limit holds back the read of its next version.
+#[rstest]
 #[tokio::test]
 async fn a_refused_file_stays_degraded_while_its_read_is_held_back() {
     let mut rig = rig_of(1, 1);
@@ -660,6 +665,7 @@ async fn a_refused_file_stays_degraded_while_its_read_is_held_back() {
     assert_eq!(seen, [Readiness::Ready("degraded")]);
 }
 
+#[rstest]
 #[tokio::test]
 async fn the_warning_of_a_long_round_says_the_place_the_limit_and_what_is_left() {
     let log = capture_logs();
@@ -764,7 +770,6 @@ struct OnlyAFailedStoreEndsTheCase {
             error: SourceError::failed("down"),
             want: true,
         })]
-#[test]
 fn only_a_failed_store_ends_the_round_and_a_refused_object_does_not(
     #[case] case: OnlyAFailedStoreEndsTheCase,
 ) {
@@ -824,6 +829,7 @@ async fn first_pass_of(limit: u32, entries: &[&str]) -> (usize, Readiness) {
 }
 
 /// Neither a prefix that the request limit refused nor an invalid file delays the next pass (semaphore `troubleOf`).
+#[rstest]
 #[tokio::test]
 async fn a_refused_prefix_beside_an_invalid_file_delays_no_pass() {
     let (failures, readiness) = first_pass_of(3, &["[", "[{prefix: big/}]"]).await;
@@ -831,6 +837,7 @@ async fn a_refused_prefix_beside_an_invalid_file_delays_no_pass() {
 }
 
 /// semaphore `Readiness.state`: a listing that the store refused says `degraded`, also when the limit cut the pass.
+#[rstest]
 #[tokio::test]
 async fn a_denied_listing_is_degraded_beside_a_read_that_the_limit_refused() {
     // `s00` is served, so the answer is not `empty`; the limit refuses the read of `g.yaml`
@@ -933,6 +940,7 @@ async fn a_round_with_more_refused_requests_than_the_limit_ends(
 }
 
 /// A paged listing over the limit is refused without a request, and says that no page was answered.
+#[rstest]
 #[tokio::test]
 async fn a_paged_listing_over_the_request_limit_is_refused_with_no_page() {
     let files = Arc::new(Files::default());
@@ -1034,6 +1042,7 @@ async fn a_lost_claim_is_degraded(#[case] case: ALostClaimIsDegradedCase) {
 
 /// A key that was listed before and now cannot be listed is read to judge it. With more such keys than requests a
 /// second the round still ends, so the places are listed again and a new flag set file is served.
+#[rstest]
 #[tokio::test]
 async fn a_round_with_more_unlisted_keys_than_the_limit_ends() {
     let mut rig = rig_of(2, 1);
@@ -1107,6 +1116,7 @@ fn block_of(key: &str) -> DefaultSet {
     }
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_named_key_of_the_flags_block_is_read_and_judged_without_a_listing() {
     let flag =
@@ -1296,6 +1306,7 @@ async fn a_failed_pass_and_its_recovery_are_told_once(#[case] case: AFailedPassA
 
 /// Issue #261, under a request limit: a `key:` file of the `flags` block that turns unreadable inside a round is not judged while the round is
 /// open, and is told once a round has read it, as semaphore (which reads it in the next round: `polling`, `held`).
+#[rstest]
 #[tokio::test]
 async fn a_key_that_turns_unreadable_inside_a_round_is_noticed_in_the_next_one() {
     const OTHERS: usize = 30;
@@ -1367,6 +1378,7 @@ async fn a_key_that_turns_unreadable_inside_a_round_is_noticed_in_the_next_one()
 
 /// "Once while it lasts" is per entry: a prefix that recovers and fails again is told again, also while another prefix
 /// keeps every pass partial.
+#[rstest]
 #[tokio::test]
 async fn a_prefix_that_fails_again_is_told_again() {
     let log = capture_logs();
@@ -1464,6 +1476,7 @@ async fn a_source_whose_flag_set_files_cannot_be_read_tells_why_at_the_start(
 }
 
 /// Two places that list their flag set files and can read none of them: each is told with its own cause.
+#[rstest]
 #[tokio::test]
 async fn each_never_read_place_is_told_with_its_own_cause() {
     let log = capture_logs();
@@ -1538,6 +1551,7 @@ impl Waiter for Stepped {
 
 /// `check` reads the files of a refused flag set file under the request limit as the store lets it: the limit is waited
 /// for, and only the store's own answer is told of a file.
+#[rstest]
 #[tokio::test]
 async fn a_check_waits_for_the_limit_and_tells_why_a_file_cannot_be_read() {
     let files = Arc::new(Files::default());
@@ -1593,6 +1607,7 @@ async fn a_check_waits_for_the_limit_and_tells_why_a_file_cannot_be_read() {
 }
 
 /// A pass that did not ask all it needs shows no recovery: the failure stays told until a whole pass reads.
+#[rstest]
 #[tokio::test]
 async fn a_pass_the_request_limit_cuts_is_no_recovery() {
     let log = capture_logs();
@@ -1614,6 +1629,7 @@ async fn a_pass_the_request_limit_cuts_is_no_recovery() {
 
 /// A store that answers for one object is not silent: one slow object beside a missing one is no line about the
 /// connection.
+#[rstest]
 #[tokio::test(start_paused = true)]
 async fn an_answer_for_a_missing_object_is_an_answer_of_its_connection() {
     let log = capture_logs();
@@ -1654,6 +1670,7 @@ async fn an_answer_for_a_missing_object_is_an_answer_of_its_connection() {
 
 /// semaphore `Readiness.state`: what could not be listed is looked at before whether anything is served, so a relay
 /// with nothing to serve for a denied listing says `degraded` and not `empty`.
+#[rstest]
 #[tokio::test]
 async fn a_denied_listing_with_nothing_served_is_degraded() {
     let (_, readiness) = first_pass_of(100, &["[{key: denied/x.yaml}]"]).await;
@@ -1685,6 +1702,7 @@ fn flags_of_x(rig: &Rig) -> Option<usize> {
 
 /// A file never read whose reads outlast their bound and then fail holds its flag set once: the next pass serves the
 /// set without it, and every pass asks for the file again.
+#[rstest]
 #[tokio::test]
 async fn a_file_that_hangs_and_then_fails_holds_its_set_once() {
     let mut rig = rig_of(1000, 0);
@@ -1743,6 +1761,7 @@ async fn a_file_that_hangs_and_then_fails_holds_its_set_once() {
 
 /// The `HeadObject` requests of the named keys after the first are sent at once during the start, so that several that
 /// hang take one bound and not one each. The store answers neither of the two before it holds both.
+#[rstest]
 #[tokio::test(start_paused = true)]
 async fn the_start_probes_the_named_keys_at_once() {
     let mut rig = rig_of(1000, 0);
@@ -1776,6 +1795,7 @@ async fn the_start_probes_the_named_keys_at_once() {
 
 /// Ten named keys, the first answered and the second held: the rest are all asked while it is held, also beyond the
 /// eight that are in flight at once.
+#[rstest]
 #[tokio::test(start_paused = true)]
 async fn a_held_probe_does_not_keep_an_answered_one_in_its_place() {
     let mut rig = rig_of(1000, 0);
@@ -1857,6 +1877,7 @@ async fn a_refused_first_key_does_not_send_the_rest_together(#[case] undescribed
 
 /// Hung reads that take all eight readers at the start: a flag set whose file got no reader is not served without it,
 /// at the start deadline and after it.
+#[rstest]
 #[tokio::test]
 async fn a_set_whose_file_gets_no_reader_at_the_start_is_not_served_without_it() {
     let mut rig = rig_of(1000, 0);

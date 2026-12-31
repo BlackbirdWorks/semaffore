@@ -56,11 +56,10 @@ mod rows {
         let sets = keys
             .into_iter()
             .map(|(name, keys)| {
-                let flags = semaffore_testhelpers::flags(
-                    "f:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n",
-                )
-                .expect("flags")
-                .0;
+                let flags =
+                    semaffore_testhelpers::flags(semaffore_testhelpers::fixtures::SINGLE_FLAG)
+                        .expect("flags")
+                        .0;
                 let queries = Queries::for_flags(flags.values());
                 semaffore_testhelpers::flag_set(
                     name.to_owned(),
@@ -334,6 +333,7 @@ mod rows {
         assert_eq!(limiter.open(), 0);
     }
 
+    #[rstest]
     #[tokio::test]
     async fn the_slot_is_given_back_when_the_handler_panics_or_the_route_does_not_take_it() {
         let (state, limiter) = (state(false), limiter(10));
@@ -402,6 +402,7 @@ mod rows {
     }
 
     /// The query holds the key: nothing of it is in a log line at any level, or in what a span is told.
+    #[rstest]
     #[tokio::test]
     async fn the_query_is_in_no_log_line_and_no_span() {
         const MARKER: &str = "query-marker";
@@ -436,6 +437,7 @@ mod rows {
     }
 
     /// Many connects over the cap: every answer is a stream or a 503, and the counts agree with them.
+    #[rstest]
     #[tokio::test]
     async fn many_connects_over_the_cap_get_the_cap_and_no_more() {
         const ASKS: u64 = 200;
@@ -469,7 +471,11 @@ mod rows {
         let stats = limiter.stats();
         assert_eq!(stats.peak, 7);
         assert_eq!(
-            stats.refused.sse.cap + stats.refused.websocket.cap,
+            stats
+                .refused
+                .sse
+                .cap
+                .saturating_add(stats.refused.websocket.cap),
             ASKS - 7
         );
         assert!(answers.iter().all(|answer| !answer.body().is_end_stream()));

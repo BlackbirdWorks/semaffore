@@ -2,9 +2,11 @@
 
 #![cfg(test)]
 
+use rstest::rstest;
 use semaffore_file::FileSource;
 use semaffore_testhelpers::conformance;
 
+#[rstest]
 #[tokio::test]
 async fn the_file_source_passes_the_source_rows() {
     let root = tempfile::tempdir().unwrap();

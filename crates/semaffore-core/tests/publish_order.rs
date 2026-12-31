@@ -48,7 +48,6 @@ struct AReloadAndAPublicationNeverCase {
 #[case::the_lane_keeps_every_set(AReloadAndAPublicationNeverCase {
             published: 2,
         })]
-#[test]
 fn a_reload_and_a_publication_never_undo_each_other(#[case] case: AReloadAndAPublicationNeverCase) {
     // decoded, so that no secret text is in the source
     let first = key("b2xkLWtleQ==");
@@ -99,7 +98,6 @@ struct AKeyLongerThanTheLongestCase {
             presented: |_, longest| longest.repeat(100_000),
             want: None,
         })]
-#[test]
 fn a_key_longer_than_the_longest_configured_key_resolves_to_no_flag_set(
     #[case] case: AKeyLongerThanTheLongestCase,
 ) {

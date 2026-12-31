@@ -155,6 +155,7 @@ async fn the_flush_span_status_follows_the_flush(
 
 /// A flush whose only work is a flag set that the store cannot settle sends nothing and is an error, as the flush that
 /// parked it was.
+#[rstest]
 #[tokio::test]
 async fn a_flush_blocked_by_an_unsettled_set_is_an_error() {
     let exporter = InMemorySpanExporter::default();
@@ -183,6 +184,7 @@ async fn a_flush_blocked_by_an_unsettled_set_is_an_error() {
 }
 
 /// A flush cut because the relay stops (future dropped) ends without an error status (Go `TestExporterFlush_CutStatus`).
+#[rstest]
 #[tokio::test]
 async fn a_flush_cut_by_shutdown_is_no_error() {
     let exporter = InMemorySpanExporter::default();

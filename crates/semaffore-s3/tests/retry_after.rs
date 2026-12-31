@@ -91,6 +91,7 @@ async fn asked_wait(
 }
 
 /// While the wait runs nothing is sent; at its end the store is asked again.
+#[rstest]
 #[tokio::test]
 async fn a_held_connection_sends_nothing_until_the_wait_ends() {
     let (source, clock) = held(&[(503, "Retry-After: 60\r\n", "SlowDown")]).await;

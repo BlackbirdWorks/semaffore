@@ -11,6 +11,7 @@ pub mod from_bootstrap;
 #[path = "common/valkey_docker.rs"]
 pub mod valkey_docker;
 
+use rstest::rstest;
 use semaffore_testhelpers::free_port;
 use std::sync::Arc;
 use std::time::Duration;
@@ -43,6 +44,7 @@ impl Server {
 
 const FLAGS: &str = "gated:\n  variations: {a: A, b: B}\n  targeting:\n    - {name: in-beta, query: 'userId in segment(\"beta\")', variation: a}\n  defaultRule: {name: default, variation: b}\n";
 
+#[rstest]
 #[tokio::test]
 async fn the_whole_relay_serves_segments_from_a_replica_only_endpoint() {
     let primary = Server::start("primary", None).await;
@@ -192,6 +194,7 @@ async fn lookup_state(port: u16) -> (AppState, tempfile::TempDir) {
 
 /// The tree of one single and one bulk evaluation over the real Valkey adapter: the client span of the call is a child
 /// of `segmentLookups`, named after what was sent (`MULTI` ... `EXEC`).
+#[rstest]
 #[tokio::test]
 async fn the_real_valkey_adapter_has_its_client_span_under_the_lookup_span() {
     use axum::body::Body;

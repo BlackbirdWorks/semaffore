@@ -11,15 +11,7 @@ use std::time::Instant;
 use rstest::rstest;
 use semaffore_testhelpers::{free_port, read_json, test_timeout};
 
-const FLAGS: &str = r#"plain:
-  variations: {on: in, off: out}
-  targeting: [{query: 'targetingKey in segment("vip")', variation: on}]
-  defaultRule: {variation: off}
-deny:
-  variations: {on: in, off: out}
-  targeting: [{query: 'not (targetingKey in segment("vip"))', variation: on}]
-  defaultRule: {variation: off}
-"#;
+const FLAGS: &str = include_str!("fixtures/refs_flags.yaml");
 const ONE: &str = "one:\n  variations: {on: in, off: out}\n  defaultRule: {variation: on}\n";
 const HEAD: &str = "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - ";
 const DEFAULT: &str = "flags:\n  sources: [{connection: fs, key: flags.yaml}]\n  segments: [{connection: fs, key: segs.yaml}]\n  apiKeys: [KEY_S]\n";

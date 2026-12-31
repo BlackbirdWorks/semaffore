@@ -101,6 +101,7 @@ fn count(ledger: &UsageLedger, flag_set: &str, now: i64) {
         .count("f", now);
 }
 
+#[rstest]
 #[tokio::test(start_paused = true)]
 async fn one_flush_of_a_silent_store_is_bounded_and_every_count_lands_once_in_its_hour() {
     let log = capture_logs();
@@ -173,6 +174,7 @@ impl UsageSink for Slow {
     }
 }
 
+#[rstest]
 #[tokio::test(start_paused = true)]
 async fn max_elapsed_counts_the_time_of_the_attempts() {
     let ledger = Arc::new(UsageLedger::new());
@@ -266,6 +268,7 @@ async fn every_flag_set_of_a_slow_store_is_written_in_turn(
 }
 
 /// `onExhausted: drop`: a slow flush that ends between two batches drops nothing, and the warning says so.
+#[rstest]
 #[tokio::test(start_paused = true)]
 async fn a_warning_that_says_dropped_is_told_only_when_counts_were_dropped() {
     let log = capture_logs();
@@ -330,6 +333,7 @@ impl UsageSink for OneHung {
     }
 }
 
+#[rstest]
 #[tokio::test(start_paused = true)]
 async fn a_hung_question_about_a_lost_answer_holds_back_its_flag_set_only() {
     let ledger = Arc::new(UsageLedger::new());
@@ -354,6 +358,7 @@ async fn a_hung_question_about_a_lost_answer_holds_back_its_flag_set_only() {
     }
 }
 
+#[rstest]
 #[tokio::test(start_paused = true)]
 async fn a_recovery_that_only_settles_a_lost_answer_is_told_and_clears_the_error() {
     let log = capture_logs();
@@ -404,6 +409,7 @@ impl UsageSink for ReadOnlyThenSilent {
     }
 }
 
+#[rstest]
 #[tokio::test(start_paused = true)]
 async fn a_silent_store_after_a_read_only_refusal_is_told_and_named_a_timeout() {
     let log = capture_logs();
@@ -544,6 +550,7 @@ async fn a_chunk_cut_by_the_end_of_the_flush_is_dropped_only_when_the_retries_ar
 
 /// The last flush at shutdown is over when the drain window is: a question that gets no answer takes a share of the
 /// window, not of the longer bound of a flush.
+#[rstest]
 #[tokio::test(start_paused = true)]
 async fn a_hung_question_at_shutdown_leaves_the_healthy_flag_sets_the_drain_window() {
     let ledger = Arc::new(UsageLedger::new());
@@ -698,6 +705,7 @@ impl UsageSink for NeverA {
 
 /// Go `markSlow`, `sendOrder`: a flag set whose write ran out the flush goes last until it is written, so the others
 /// are written in every flush after.
+#[rstest]
 #[tokio::test(start_paused = true)]
 async fn a_flag_set_whose_write_hangs_goes_last() {
     let ledger = Arc::new(UsageLedger::new());
@@ -766,6 +774,7 @@ impl UsageSink for Remainder {
 }
 
 /// A flag set that only got what was left of a flush is not slow: it keeps the first turn of the next one.
+#[rstest]
 #[tokio::test(start_paused = true)]
 async fn a_flag_set_that_got_the_rest_of_a_flush_is_not_slow() {
     let ledger = Arc::new(UsageLedger::new());

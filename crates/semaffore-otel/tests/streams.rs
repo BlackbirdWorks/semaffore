@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use opentelemetry_sdk::metrics::InMemoryMetricExporter;
 use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData, ScopeMetrics};
+use rstest::rstest;
 use semaffore_core::Monotonic;
 use semaffore_otel::{RuntimeMetrics, StreamCounts, TransportCounts, WebSocketCounts};
 use semaffore_stream::limiter::{Caller, Caps, Limiter, Transport, random_jitter};
@@ -17,6 +18,7 @@ fn labels<'a>(attributes: impl Iterator<Item = &'a opentelemetry::KeyValue>) -> 
     labels.join(",")
 }
 
+#[rstest]
 #[tokio::test(flavor = "multi_thread")]
 async fn the_counts_of_the_streams_are_exported() {
     let settings = common::settings();

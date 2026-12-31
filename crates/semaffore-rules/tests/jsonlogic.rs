@@ -33,9 +33,10 @@ fn run(query: &str, attrs: &Value, key: &str) -> Result<bool, String> {
 
 const ERR: &str = "jsonlogic: the rule cannot be applied to the context";
 
-#[test]
-fn operators_follow_the_library() {
-    let rows: Vec<Value> = serde_json::from_str(include_str!("jsonlogic_rows.json")).unwrap();
+#[rstest]
+#[case::jsonlogic_rows(include_str!("jsonlogic_rows.json"))]
+fn operators_follow_the_library(#[case] text: &str) {
+    let rows: Vec<Value> = serde_json::from_str(text).unwrap();
     let mut failures = Vec::new();
     for row in &rows {
         let name = row["name"].as_str().unwrap_or_default();
@@ -265,7 +266,7 @@ fn build(next: &mut dyn FnMut() -> u64, ops: &[&str], depth: u32) -> Value {
     Value::Object(map)
 }
 
-#[test]
+#[rstest]
 fn arbitrary_documents_do_not_panic() {
     // a small deterministic generator in place of a fuzz target: the repository has none
     let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
@@ -332,7 +333,7 @@ fn arbitrary_documents_do_not_panic() {
     for _ in 0..documents {
         let doc = build(&mut next, &ops, 8).to_string();
         if let Ok(query) = Query::parse(&doc) {
-            compiled += 1;
+            compiled = compiled.saturating_add(1);
             let _ = query.evaluate(&ctx, &Members::default());
         }
     }
@@ -489,7 +490,7 @@ fn evaluate_follows_the_order_of_the_segment_operands(
     assert_eq!(asked, lookups);
 }
 
-#[test]
+#[rstest]
 fn segment_terms_are_collected_once() {
     let query = Query::parse(&format!(
         r#"{{"or":[{},{},{}]}}"#,
@@ -632,7 +633,7 @@ fn hostile_shapes_end_in_the_limit_after_bounded_work(#[case] doc: String) {
     assert!(usage.bytes <= MAX_PRODUCED_BYTES, "{usage:?}");
 }
 
-#[test]
+#[rstest]
 fn evaluate_counted_charges_a_real_rule_little() {
     let (result, usage) = counted(
         r#"{"and":[{"in":[{"var":"c"},["fr","de","nl"]]},{"some":[{"var":"tags"},{"==":[{"var":""},"b"]}]}]}"#,
@@ -679,7 +680,7 @@ fn compile_keeps_nested_computed_names_as_large_as_the_text(
     assert_eq!(got, Err(EvalError::JsonLogic));
 }
 
-#[test]
+#[rstest]
 fn references_to_variables_count_against_the_node_limit() {
     // variables that can fail, each referred to by every one of the 20 operators around them
     let wrapped = |count: usize| {
@@ -775,7 +776,7 @@ fn a_rule_that_keeps_much_more_than_its_text_is_refused(#[case] wraps: usize) {
     );
 }
 
-#[test]
+#[rstest]
 fn rules_that_differ_only_in_an_operand_outside_the_tree_are_not_equal() {
     // the third operand of `map` is dropped from the tree but still bound by the `some` around it
     let rule = |name: &str| {
@@ -861,7 +862,7 @@ fn evaluate_counted_charges_for_what_it_copies(
     assert_eq!(used(&large), used(&small).saturating_add(more));
 }
 
-#[test]
+#[rstest]
 #[cfg_attr(miri, ignore = "slow under Miri; this crate forbids unsafe code")]
 fn a_long_text_joined_at_many_levels_is_over_the_budget() {
     let attrs = json!({"v": nested(&json!(1e308), 1000, 40)});

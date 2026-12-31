@@ -8,26 +8,25 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
+use rstest::rstest;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 /// The golden files of this crate that hold rules: an array of rows, or a row on each line.
 const FILES: &[&str] = &[
-    "go_corpus_rows.json",
-    "go_evaluate_rows.json",
-    "go_number_rows.json",
-    "jsonlogic_corpus.jsonl",
-    "jsonlogic_fuzz_rows.jsonl",
-    "jsonlogic_generated_rows.jsonl",
-    "jsonlogic_known_rows.jsonl",
-    "jsonlogic_rows.json",
-    "rule_text_rows.json",
+    include_str!("go_corpus_rows.json"),
+    include_str!("go_evaluate_rows.json"),
+    include_str!("go_number_rows.json"),
+    include_str!("jsonlogic_corpus.jsonl"),
+    include_str!("jsonlogic_fuzz_rows.jsonl"),
+    include_str!("jsonlogic_generated_rows.jsonl"),
+    include_str!("jsonlogic_known_rows.jsonl"),
+    include_str!("jsonlogic_rows.json"),
+    include_str!("rule_text_rows.json"),
 ];
 
-fn rows(file: &str) -> Vec<Value> {
-    let path = format!("{}/tests/{file}", env!("CARGO_MANIFEST_DIR"));
-    let text = std::fs::read_to_string(path).unwrap();
-    serde_json::from_str(&text).unwrap_or_else(|_| {
+fn rows(text: &str) -> Vec<Value> {
+    serde_json::from_str(text).unwrap_or_else(|_| {
         text.lines()
             .map(|line| serde_json::from_str(line).unwrap())
             .collect()
@@ -49,7 +48,7 @@ fn file_name(rule: &str) -> String {
 fn seeds() -> [(&'static str, BTreeMap<String, String>); 2] {
     let mut logic = BTreeMap::new();
     let mut query = BTreeMap::new();
-    for row in FILES.iter().flat_map(|file| rows(file)) {
+    for row in FILES.iter().flat_map(|text| rows(text)) {
         let Some(rule) = row.get("rule").or_else(|| row.get("query")) else {
             continue;
         };
@@ -75,7 +74,7 @@ fn seeds() -> [(&'static str, BTreeMap<String, String>); 2] {
     [("jsonlogic_structured", logic), ("query_structured", query)]
 }
 
-#[test]
+#[rstest]
 #[cfg_attr(miri, ignore = "reads files, which Miri isolation refuses")]
 fn the_golden_seeds_are_the_rules_of_the_golden_files() {
     let write = std::env::var_os("SEMAFFORE_WRITE_SEEDS").is_some();

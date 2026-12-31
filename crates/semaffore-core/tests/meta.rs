@@ -39,6 +39,7 @@ fn the_metadata_key_is_the_one_semaphore_makes(#[case] prefix: &str, #[case] wan
     assert_eq!(meta_key(prefix, "vip"), want);
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_snapshot_pulls_again_when_the_metadata_version_changes() {
     let store = Arc::new(MemoryStore::new());
@@ -72,6 +73,7 @@ async fn a_snapshot_pulls_again_when_the_metadata_version_changes() {
     assert_eq!(segments.stats().snapshot_loads, 3);
 }
 
+#[rstest]
 #[tokio::test]
 async fn no_metadata_is_unmanaged_and_behaves_as_before() {
     let store = Arc::new(MemoryStore::new());
@@ -181,6 +183,7 @@ async fn a_declared_version_does_not_hide_an_unsupported_format(#[case] yaml: &s
     assert_eq!(state, SegmentState::Unknown);
 }
 
+#[rstest]
 #[tokio::test]
 async fn all_segments_of_a_connection_are_read_in_one_call() {
     let store = Arc::new(MemoryStore::new());
@@ -196,6 +199,7 @@ async fn all_segments_of_a_connection_are_read_in_one_call() {
     }
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_lookup_forgets_its_answers_when_the_version_changes() {
     let store = Arc::new(MemoryStore::new());
@@ -214,7 +218,7 @@ async fn a_lookup_forgets_its_answers_when_the_version_changes() {
     store.put_meta(META, announced(2));
     pass(&segments).await;
     assert_eq!(ask(&segments, "s", "alice").await, NotMember);
-    assert_eq!(segments.stats().round_trips, trips + 1);
+    assert_eq!(segments.stats().round_trips, trips.saturating_add(1));
     // a followed version that is gone drops the answers once
     store.put_set(SET, &["alice"]);
     store.remove_meta(META);
@@ -230,6 +234,7 @@ async fn a_lookup_forgets_its_answers_when_the_version_changes() {
     );
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_failed_read_marks_the_metadata_stale_and_keeps_the_set() {
     let store = Arc::new(MemoryStore::new());
@@ -256,6 +261,7 @@ async fn a_failed_read_marks_the_metadata_stale_and_keeps_the_set() {
     assert!(segments.meta_of("s").unwrap().stale);
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_denied_read_turns_the_following_off_and_tries_again_later() {
     let store = Arc::new(MemoryStore::new());
@@ -295,6 +301,7 @@ async fn pass(segments: &Segments) -> usize {
     unread.saturating_add(segments.refresh().await)
 }
 
+#[rstest]
 #[tokio::test]
 async fn an_unsupported_format_keeps_the_last_snapshot_and_is_told_once_until_it_recovers() {
     let logs = semaffore_testhelpers::capture_logs();
@@ -323,6 +330,7 @@ async fn an_unsupported_format_keeps_the_last_snapshot_and_is_told_once_until_it
     assert_eq!(told("a segment metadata format is supported again"), 1);
 }
 
+#[rstest]
 #[tokio::test]
 async fn an_unsupported_format_stops_lookups_without_a_store_call_and_drops_cached_answers() {
     let store = Arc::new(MemoryStore::new());
@@ -342,6 +350,7 @@ async fn an_unsupported_format_stops_lookups_without_a_store_call_and_drops_cach
     assert_eq!(ask(&segments, "s", "alice").await, Member);
 }
 
+#[rstest]
 #[tokio::test]
 async fn writer_settings_that_differ_are_told_once_and_shown_until_they_match() {
     let logs = semaffore_testhelpers::capture_logs();
@@ -398,6 +407,7 @@ async fn status(segments: &Segments) -> SegmentStatus {
     got.answer("s", Some(&alice)).status
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_pull_that_a_change_of_format_overtakes_publishes_nothing() {
     let store = Arc::new(MemoryStore::new());
@@ -420,6 +430,7 @@ async fn a_pull_that_a_change_of_format_overtakes_publishes_nothing() {
     assert_eq!(ask(&segments, "s", "alice").await, SegmentState::Unknown);
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_loaded_snapshot_is_stale_as_soon_as_its_format_is_found_unsupported() {
     let store = Arc::new(MemoryStore::new());
@@ -436,6 +447,7 @@ async fn a_loaded_snapshot_is_stale_as_soon_as_its_format_is_found_unsupported()
     assert_eq!(ask(&segments, "s", "alice").await, Member);
 }
 
+#[rstest]
 #[tokio::test]
 async fn an_unsupported_format_stops_a_lookup_that_has_no_cache_too() {
     let store = Arc::new(MemoryStore::new());

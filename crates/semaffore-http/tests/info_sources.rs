@@ -126,6 +126,7 @@ fn answer(entries: Vec<LaneEntry>) -> LaneOut {
     }
 }
 
+#[rstest]
 #[tokio::test]
 async fn pending_places_are_waited_for_and_the_start_is_complete() {
     let state = state();
@@ -154,6 +155,7 @@ async fn pending_places_are_waited_for_and_the_start_is_complete() {
     assert_eq!(get(&state, "/readyz").await.0, 200);
 }
 
+#[rstest]
 #[tokio::test]
 async fn more_than_ten_pending_places_are_counted() {
     let state = state();
@@ -170,6 +172,7 @@ async fn more_than_ten_pending_places_are_counted() {
     assert_eq!((waiting.len(), &waiting[10]), (11, &json!("and 2 more")));
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_restored_flag_set_is_unconfirmed_until_its_place_is_read() {
     let state = state();
@@ -203,6 +206,7 @@ async fn a_restored_flag_set_is_unconfirmed_until_its_place_is_read() {
     );
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_claim_that_moves_to_an_earlier_place_during_the_first_pull_is_counted() {
     let state = state();
@@ -229,6 +233,7 @@ fn keys(value: &Value) -> BTreeSet<String> {
 /// The keys against a copy of semaphore's model (`golden/info_model.json`, the properties of `ConfigInfo` and
 /// `FlagSourceInfo` of its `openapi.json`): a field of semaphore that is left out when empty shows in no recorded
 /// answer.
+#[rstest]
 #[tokio::test]
 async fn info_has_the_keys_of_the_model_of_semaphore() {
     let model: BTreeMap<String, BTreeSet<String>> =
@@ -286,6 +291,7 @@ async fn info_has_the_keys_of_the_model_of_semaphore() {
 }
 
 /// `rules` of `/info`: left out while every rule is cheap and evaluates, then the counts and the numbers of the costly one.
+#[rstest]
 #[tokio::test]
 async fn info_shows_the_rules_that_failed_or_were_costly() {
     let state = state();
@@ -320,6 +326,7 @@ async fn info_shows_the_rules_that_failed_or_were_costly() {
 
 /// semaphore `addSegmentInfo`: what the segment writer's metadata says of a snapshot and of a lookup segment, a
 /// format that is not read and a setting that differs included (`snapshotVersions`, `lookupVersions`).
+#[rstest]
 #[tokio::test]
 async fn info_shows_the_writer_metadata_of_snapshot_and_lookup_segments() {
     const YAML: &str = "segments:
@@ -523,6 +530,7 @@ async fn metadata_that_cannot_be_used_is_told_with_the_segment(
 }
 
 /// The counts and the last error of each source, and the file of each flag set.
+#[rstest]
 #[tokio::test]
 async fn each_source_is_told_with_its_passes_and_each_flag_set_with_its_file() {
     let state = state();
@@ -609,6 +617,7 @@ async fn the_last_error_of_the_flag_sources_is_all_that_the_last_failed_place_la
 }
 
 /// A pass that the start bound cut did not read all of its source: no good pass of it.
+#[rstest]
 #[tokio::test]
 async fn a_pass_cut_at_the_start_bound_is_no_good_pass_of_its_source() {
     let state = state();
@@ -629,6 +638,7 @@ async fn a_pass_cut_at_the_start_bound_is_no_good_pass_of_its_source() {
 }
 
 /// The digest is of the content alone: a second read of the same files shows the same one.
+#[rstest]
 #[tokio::test]
 async fn info_shows_the_content_digest_of_each_flag_set() {
     let state = state();
@@ -643,6 +653,7 @@ async fn info_shows_the_content_digest_of_each_flag_set() {
     assert_eq!(first["flagsetDigests"], second["flagsetDigests"]);
 }
 
+#[rstest]
 #[tokio::test]
 async fn the_dropped_log_lines_are_told_by_a_relay_that_counts_them() {
     let state = state();
@@ -656,6 +667,7 @@ async fn the_dropped_log_lines_are_told_by_a_relay_that_counts_them() {
 }
 
 /// An operator sees on `/info` that a pass with nothing changed publishes no snapshot and rebuilds no flag set.
+#[rstest]
 #[tokio::test]
 async fn info_counts_what_was_published() {
     struct Case {
@@ -714,6 +726,7 @@ fn pass_members(value: &Value) -> Vec<String> {
 }
 
 /// Every time and count of the flag sources and of one source is set, so that nothing is left out as empty.
+#[rstest]
 #[tokio::test]
 async fn no_member_of_a_full_info_answer_holds_pass_but_a_count() {
     let state = state();

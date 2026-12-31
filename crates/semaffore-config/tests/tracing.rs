@@ -83,7 +83,7 @@ fn tracing_keys_table(#[case] document: &str, #[case] refused: Option<&str>) {
 }
 
 /// The endpoint can carry user information: `Debug` of the block, and so of the whole document, does not print it.
-#[test]
+#[rstest]
 fn debug_does_not_print_the_endpoint() {
     let document =
         read("    otlpEndpoint: \"http://collector.invalid:4318/marker\"\n").expect("accepted");

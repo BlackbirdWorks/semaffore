@@ -57,7 +57,7 @@ fn span_attrs(span: &SpanData) -> BTreeMap<String, String> {
     )
 }
 
-#[test]
+#[rstest]
 fn instrumentation_scopes_match_go_relay() {
     let exporter = InMemorySpanExporter::default();
     let tracer = OtelTracer::with_simple_exporter(&settings(None), exporter.clone());
@@ -136,7 +136,7 @@ fn background_linked_records_root_span_with_request_link(#[case] with_link: bool
     assert_eq!(got, want);
 }
 
-#[test]
+#[rstest]
 fn span_link_rejects_zero_ids() {
     assert!(SpanLink::new([0; 16], [1; 8], 1).is_none());
     assert!(SpanLink::new([1; 16], [0; 8], 1).is_none());

@@ -92,7 +92,7 @@ fn a_date_of_the_bootstrap_file_is_no_string(
     assert_eq!(semaffore_testhelpers::bootstrap(&text).is_ok(), want);
 }
 
-#[test]
+#[rstest]
 fn a_date_as_the_cache_dir_is_refused() {
     let cache = "version: 2\ncacheDir: 2024-01-01\nconnections:\n  c: {type: file, path: /tmp}\nflags:\n  sources:\n    - {connection: c, key: a.yaml}\n";
     let got = semaffore_testhelpers::bootstrap(cache);

@@ -1,0 +1,9 @@
+version: 2
+auth:
+  adminKeys:
+    - {fromEnv: ADMIN}
+connections:
+  control: {type: file, path: /flags}
+flagSets:
+  sources:
+    - {connection: control, prefix: flagsets/}

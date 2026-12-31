@@ -5,6 +5,7 @@ use std::fmt::Write;
 use std::path::{Path, PathBuf};
 
 use aws_lc_rs::digest::{Context, SHA256};
+use rstest::rstest;
 
 /// Everything that decides which answer a context gets, and its bytes.
 const DECIDING: [&str; 7] = [
@@ -30,7 +31,7 @@ fn files(path: &Path, name: String, found: &mut Vec<(String, PathBuf)>) -> std::
     Ok(())
 }
 
-#[test]
+#[rstest]
 fn the_marker_covers_every_source_that_decides_an_answer() -> std::io::Result<()> {
     let mut found = Vec::new();
     for source in DECIDING {

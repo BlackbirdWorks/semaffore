@@ -157,6 +157,7 @@ async fn a_file_link_is_read_only_inside_the_root(
     assert_eq!(got, want.map(|s| s.as_bytes().to_vec()));
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_link_planted_at_objects_is_neither_written_nor_cleared() {
     let base = tempfile::tempdir().unwrap();
@@ -180,6 +181,7 @@ async fn a_link_planted_at_objects_is_neither_written_nor_cleared() {
 
 /// Semaphore `statedir` over `os.Root`: the directory that was locked is the one that is written and cleared, also
 /// when a link to another cache directory takes its path.
+#[rstest]
 #[tokio::test]
 async fn a_link_that_takes_the_place_of_the_held_directory_is_not_followed() {
     let base = tempfile::tempdir().unwrap();
@@ -248,6 +250,7 @@ async fn a_copy_that_could_not_be_restored_does_not_replace_the_saved_one(
 
 /// Semaphore `filestore.List` over `os.Root`: a file that goes between the read of the directory and the look at it is
 /// no failure of the listing. The files around it are listed, however often it comes and goes.
+#[rstest]
 #[tokio::test]
 async fn a_file_that_vanishes_during_a_listing_does_not_empty_the_source() {
     use std::sync::atomic::{AtomicBool, Ordering};

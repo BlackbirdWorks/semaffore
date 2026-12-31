@@ -6,6 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use rstest::rstest;
 use semaffore_core::{
     BoxFuture, Loader, LoaderConfig, Object, ObjectInfo, Registry, SegmentSetup, SetSource, Source,
     SourceError, Status, SystemTicker, Version,
@@ -16,7 +17,7 @@ const ON: &str = "on:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n";
 const OTHER: &str = "other:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n";
 const THIRD: &str = "third:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n";
 /// A segments file that is not a flag file: `segments` is no flag.
-const SEGMENTS_ONLY: &str = "apiVersion: semaphore/v1\nkind: Segments\nsegments: []\n";
+const SEGMENTS_ONLY: &str = semaffore_testhelpers::fixtures::SEGMENTS_EMPTY;
 
 fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
     value.lock().unwrap_or_else(PoisonError::into_inner)
@@ -115,6 +116,7 @@ fn served(registry: &Registry, set: &str) -> Vec<String> {
 
 /// One object is a flag file of one flag set and a segments file of another (refused until then). It turns into a segments file that is no
 /// flag file: what is refused of it as flags stays refused, told and served as before, whatever its other use takes.
+#[rstest]
 #[tokio::test]
 async fn a_segments_use_of_a_file_does_not_end_its_refusal_as_a_flag_file() {
     let files = Arc::new(Files::default());
@@ -152,6 +154,7 @@ async fn a_segments_use_of_a_file_does_not_end_its_refusal_as_a_flag_file() {
 
 /// A read that never ended is remembered while a flag set names the file, and no longer: a flag set that names it later,
 /// when the store cannot list it, is served without it like any other file that is not given.
+#[rstest]
 #[tokio::test]
 async fn an_unfinished_read_is_forgotten_when_no_flag_set_names_the_file() {
     let files = Arc::new(Files::default());

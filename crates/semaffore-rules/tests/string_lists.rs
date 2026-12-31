@@ -78,7 +78,7 @@ fn a_list_built_unsorted(#[case] value: &str, #[case] want: Match) {
     assert_eq!(asked(&query, value).0, want);
 }
 
-#[test]
+#[rstest]
 fn an_empty_list_is_refused() {
     let got = Query::parse("id in []");
     assert!(matches!(got, Err(ParseError::Syntax { .. })), "{got:?}");

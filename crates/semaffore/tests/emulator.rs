@@ -339,6 +339,7 @@ fn served(rig: &Rig, i: usize) -> Option<String> {
         .map(|s| s.version.clone())
 }
 
+#[rstest]
 #[tokio::test]
 async fn first_load_unchanged_poll_and_one_changed_file() {
     let (emulator, bucket, mut rig) = Box::pin(seeded("poll", 5)).await;
@@ -366,7 +367,7 @@ async fn first_load_unchanged_poll_and_one_changed_file() {
     rig.loader.pass().await;
     assert_eq!(
         rig.stats.gets(),
-        gets + 1,
+        gets.saturating_add(1),
         "only the changed object is read"
     );
     assert_eq!(rig.status.readiness(), Readiness::Ready("serving"));
@@ -376,6 +377,7 @@ async fn first_load_unchanged_poll_and_one_changed_file() {
     }
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_deleted_set_file_withdraws_the_set_and_a_new_one_appears() {
     let (emulator, bucket, mut rig) = Box::pin(seeded("gone", 2)).await;
@@ -431,6 +433,7 @@ async fn an_unusable_object_keeps_the_last_good_state(
     assert_eq!(rig.status.readiness(), Readiness::Ready("serving"));
 }
 
+#[rstest]
 #[tokio::test]
 async fn an_oversized_object_is_refused_and_the_last_good_state_kept() {
     let (emulator, bucket, mut rig) = Box::pin(seeded("big", 1)).await;
@@ -451,6 +454,7 @@ async fn an_oversized_object_is_refused_and_the_last_good_state_kept() {
     assert_eq!(rig.status.readiness(), Readiness::Ready("degraded"));
 }
 
+#[rstest]
 #[tokio::test]
 async fn an_unreachable_endpoint_is_not_ready_until_it_answers() {
     let emulator = Emulator::start("late").await;
@@ -528,6 +532,7 @@ impl Served {
     }
 }
 
+#[rstest]
 #[tokio::test]
 async fn end_to_end_ofrep_answers_from_the_bucket_and_follows_a_change() {
     let emulator = Emulator::start("e2e").await;
@@ -602,6 +607,7 @@ impl Elapsed for Stepped {
     }
 }
 
+#[rstest]
 #[tokio::test]
 async fn the_request_limit_allows_its_rate_under_an_injected_clock() {
     let (emulator, _bucket, _) = Box::pin(seeded("limit", 1)).await;
@@ -695,6 +701,7 @@ async fn a_transient_failure_is_retried_once_and_the_pass_succeeds(
 
 /// A listing of five set files in pages of two takes three requests of the limit (one per page), and a listing that
 /// the limit stops resumes after its last good page (Go: `TestSource_Poll_RateLimitResumesFromTheLastPage`).
+#[rstest]
 #[tokio::test]
 async fn the_request_limit_counts_pages_and_a_stopped_listing_resumes() {
     let (emulator, _bucket, _) = Box::pin(seeded("pages", 5)).await;
@@ -769,6 +776,7 @@ async fn denying_proxy(target: String) -> (String, Arc<AtomicBool>) {
 
 /// Credentials denied from the start, then accepted (Go: the first pass fails and the relay is not ready, the next
 /// good pass makes it ready and serves the flags; nothing stops the loop).
+#[rstest]
 #[tokio::test]
 async fn denied_credentials_are_not_ready_until_they_are_accepted() {
     let (emulator, _bucket, _) = Box::pin(seeded("denied", 2)).await;
@@ -796,6 +804,7 @@ async fn denied_credentials_are_not_ready_until_they_are_accepted() {
 /// the key id and the secret, whole or in part, are in no log line and in no error text. Credentials are built at run
 /// time from base64, the emulator does not check them (it cannot deny; the proxy does). At the default level (info).
 /// Known gap, not asserted here: at `debug` the AWS SDK prints the access key id of the credentials it signs with.
+#[rstest]
 #[tokio::test]
 async fn a_denied_pass_logs_no_credential_material() {
     const KEY_B64: &str = "QUtJQURFTklFRDEyMzQ1Ng==";
@@ -864,6 +873,7 @@ fn names(rig: &Rig, i: usize) -> Vec<String> {
 /// Flag files named by one key, by several keys and by a prefix; a deleted file of a prefix leaves the set, a deleted
 /// file named by its key keeps its own last good content while the other files serve what they read now
 /// (`TestFileStore_RemovedFlagFileKeepsTheLastGoodVersion`, `TestConsumer_Handle_FailedFileOfASet`).
+#[rstest]
 #[tokio::test]
 async fn key_forms_and_a_deleted_flag_file() {
     let emulator = Emulator::start("forms").await;
@@ -928,6 +938,7 @@ async fn key_forms_and_a_deleted_flag_file() {
 
 /// A place whose flag set files the store cannot give is not read yet: not ready with `flag-source-unread`; a bad
 /// flag set file among good ones leaves the relay ready (`TestConsumer_Run_UnreadSources`, `TestReadiness`).
+#[rstest]
 #[tokio::test]
 async fn readiness_after_a_first_read_that_failed() {
     let emulator = Emulator::start("first").await;
@@ -955,6 +966,7 @@ async fn readiness_after_a_first_read_that_failed() {
 
 /// Sixty flag set files of one flag file behind five requests a second: 63 requests, so 13 passes (semaphore measures
 /// the same on this emulator), and no pass goes over the limit.
+#[rstest]
 #[tokio::test]
 async fn a_round_under_the_request_limit_ends_in_thirteen_passes() {
     let (emulator, _bucket, _) = Box::pin(seeded("round", 1)).await;
@@ -1000,6 +1012,7 @@ async fn a_round_under_the_request_limit_ends_in_thirteen_passes() {
     assert_eq!(made, [5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 3]);
 }
 
+#[rstest]
 #[tokio::test]
 async fn the_s3_source_passes_the_source_rows() {
     let emulator = Emulator::start("conformance").await;

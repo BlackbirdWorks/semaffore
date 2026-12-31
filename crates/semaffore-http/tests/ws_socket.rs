@@ -343,6 +343,7 @@ mod rows {
 
     /// semaphore `TestSSEServiceCloseDuringAHeldWriteDoesNotWait`, on the WebSocket: a stop of the relay while a write
     /// is stalled ends the held connection with the idle one, without the limit of the write.
+    #[rstest]
     #[tokio::test(start_paused = true)]
     async fn a_stop_during_a_stalled_write_does_not_wait_for_it() {
         let rig = Rig::new();
@@ -361,6 +362,7 @@ mod rows {
 
     /// A stop that comes while a write is under way, one the socket can finish: the client gets the message and then
     /// the close frame, not a socket that is dropped under it.
+    #[rstest]
     #[tokio::test(start_paused = true)]
     async fn a_stop_while_a_write_is_under_way_still_tells_the_client() {
         let rig = Rig::new();
@@ -375,6 +377,7 @@ mod rows {
 
     /// The same write, with a publication that takes the client's key just ahead of the stop: the socket could take
     /// the message now, and the client gets nothing of it.
+    #[rstest]
     #[tokio::test(start_paused = true)]
     async fn a_stop_after_a_revocation_writes_nothing_more() {
         let rig = Rig::new();

@@ -13,23 +13,7 @@ use crate::Rig;
 const SET: &str =
     "name: s\npublic: true\nflags:\n  - key: flags.yaml\nsegments:\n  - key: segs.yaml\n";
 const SEGMENTS: &str = "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: beta, connection: mem, mode: lookup}\n  - {name: staff, members: [carol]}\n";
-const FLAGS: &str = "
-gated:
-  variations: {a: A, b: B}
-  targeting:
-    - {name: in-beta, query: 'userId in segment(\"beta\")', variation: a}
-  defaultRule: {name: default, variation: b}
-second:
-  variations: {a: A, b: B}
-  targeting:
-    - {name: in-beta, query: 'org in segment(\"beta\")', variation: a}
-  defaultRule: {name: default, variation: b}
-staff-only:
-  variations: {a: A, b: B}
-  targeting:
-    - {name: staff, query: 'userId in segment(\"staff\")', variation: a}
-  defaultRule: {name: default, variation: b}
-";
+const FLAGS: &str = include_str!("fixtures/segments_flags.yaml");
 
 async fn rig(store: &Arc<MemoryStore>) -> Rig {
     rig_with(store, FLAGS).await
@@ -113,6 +97,7 @@ async fn evaluate_flag_with_a_segment(
     rig.stop().await;
 }
 
+#[rstest]
 #[tokio::test]
 async fn bulk_prefetches_once_for_every_flag() {
     let store = Arc::new(MemoryStore::new());
@@ -137,6 +122,7 @@ async fn bulk_prefetches_once_for_every_flag() {
     rig.stop().await;
 }
 
+#[rstest]
 #[tokio::test]
 async fn undefined_segments_are_reported_once_and_the_rule_matches_nobody() {
     let files = [
@@ -186,6 +172,7 @@ async fn undefined_segments_are_reported_once_and_the_rule_matches_nobody() {
 }
 
 /// A dynamic definition of a connection that is not there is told without the name of the segment.
+#[rstest]
 #[tokio::test]
 async fn a_rejected_dynamic_definition_is_told_without_its_name() {
     let files = [
@@ -220,37 +207,7 @@ async fn a_rejected_dynamic_definition_is_told_without_its_name() {
     assert!(!lines[0].contains("beta"), "{}", lines[0]);
 }
 
-const HOLD_FLAGS: &str = "
-short-and:
-  variations: {old: false, new: true}
-  targeting:
-    - {query: 'plan eq \"pro\" and targetingKey in segment(\"beta\")', variation: new}
-  defaultRule: {variation: old}
-  metadata: {owner: growth, semaphore_cacheable: true, gofeatureflag_cacheable: true}
-matched-or:
-  variations: {old: false, new: true}
-  targeting:
-    - {query: 'plan eq \"free\" or targetingKey in segment(\"beta\")', variation: new}
-  defaultRule: {variation: old}
-earlier-rule:
-  variations: {old: false, new: true}
-  targeting:
-    - {query: 'plan eq \"free\"', variation: new}
-    - {query: 'targetingKey in segment(\"beta\")', variation: old}
-  defaultRule: {variation: old}
-switched-off:
-  variations: {old: false, new: true}
-  disable: true
-  targeting:
-    - {query: 'targetingKey in segment(\"beta\")', variation: new}
-  defaultRule: {variation: old}
-static-not-reached:
-  variations: {old: false, new: true}
-  targeting:
-    - {query: 'plan eq \"pro\" and targetingKey in segment(\"staff\")', variation: new}
-  defaultRule: {variation: old}
-  metadata: {semaphore_cacheable: mine}
-";
+const HOLD_FLAGS: &str = include_str!("fixtures/segments_hold_flags.yaml");
 
 async fn bulk(rig: &Rig, context: &Value) -> Value {
     rig.client

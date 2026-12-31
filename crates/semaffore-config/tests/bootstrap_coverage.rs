@@ -163,7 +163,7 @@ fn a_key(path: &str) -> bool {
 }
 
 /// A struct that the table has as a plain value would hide its own keys from the test above.
-#[test]
+#[rstest]
 fn every_key_of_the_base_document_is_listed() -> Result<(), serde_json::Error> {
     let keys = listed();
     let mut present = BTreeSet::new();
@@ -177,7 +177,7 @@ fn every_key_of_the_base_document_is_listed() -> Result<(), serde_json::Error> {
     Ok(())
 }
 
-#[test]
+#[rstest]
 fn every_key_the_reader_accepts_is_written() -> Result<(), serde_json::Error> {
     let keys = listed();
     let present = present()?;

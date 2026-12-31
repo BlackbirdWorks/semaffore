@@ -66,6 +66,7 @@ struct Envelope {
     snapshot: String,
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_saved_generation_is_dated_by_the_clock_it_was_given() {
     let dir = tempfile::tempdir().unwrap();

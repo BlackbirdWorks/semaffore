@@ -5,12 +5,13 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use futures_util::FutureExt;
+use rstest::rstest;
 use semaffore::app::drain_delay;
 use semaffore_core::{Monotonic, TimerWaiter};
 use semaffore_stream::limiter::{Caller, Caps, Limiter, Reason, Slot, Transport};
 use semaffore_testhelpers::{ManualTicker, ManualWaiter};
 
-#[test]
+#[rstest]
 fn the_drain_delay_ends_the_streams_inside_it_and_lasts_as_long_without_them() {
     let delay = Duration::from_secs(8);
     let waiter = ManualWaiter::new();
@@ -48,6 +49,7 @@ fn the_drain_delay_ends_the_streams_inside_it_and_lasts_as_long_without_them() {
 
 /// The timer rounds every wait up to a millisecond: with more streams than the delay has milliseconds, a drain that adds
 /// one wait to the next ends far past the delay.
+#[rstest]
 #[tokio::test(start_paused = true)]
 async fn the_drain_of_many_streams_ends_with_the_delay() {
     const STREAMS: u32 = 10_000;
@@ -66,7 +68,7 @@ async fn the_drain_of_many_streams_ends_with_the_delay() {
     drain_delay(Some(&limiter), delay, &TimerWaiter).await;
     let took = began.elapsed();
     assert!(
-        took >= delay && took <= delay + Duration::from_millis(1),
+        took >= delay && took <= delay.saturating_add(Duration::from_millis(1)),
         "{took:?}"
     );
     assert!(slots.iter().all(Slot::is_ending), "every stream was told");

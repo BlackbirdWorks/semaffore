@@ -144,6 +144,7 @@ async fn the_excess_answers_at_once_while_the_admitted_calls_finish(
     assert_eq!(ask(&rig.segments, "s", "carol").await, OTHER);
 }
 
+#[rstest]
 #[tokio::test(start_paused = true)]
 async fn a_lookup_that_shares_a_call_takes_no_place() {
     let rig = rig(1);
@@ -157,6 +158,7 @@ async fn a_lookup_that_shares_a_call_takes_no_place() {
     assert_eq!((rig.store.calls(), rig.refused()), (1, 0));
 }
 
+#[rstest]
 #[tokio::test(start_paused = true)]
 async fn the_cap_is_of_the_connection_and_shared_by_the_flag_sets() {
     let rig = rig(1);
@@ -211,6 +213,7 @@ async fn the_place_is_free_when_its_call_is_over(#[case] end: End) {
     assert_eq!(rig.refused(), 1);
 }
 
+#[rstest]
 #[tokio::test(start_paused = true)]
 async fn a_refusal_is_no_failure_for_the_breaker() {
     let rig = rig_with(1, Some(BreakerTuning::new(Some(1), None)));
@@ -231,6 +234,7 @@ async fn a_refusal_is_no_failure_for_the_breaker() {
     assert_eq!(ask(&rig.segments, "s", "e").await, OTHER);
 }
 
+#[rstest]
 #[tokio::test(start_paused = true)]
 async fn a_full_cap_takes_no_probe_from_a_breaker() {
     struct Case {
@@ -334,6 +338,7 @@ impl Span for Recorded {
     fn ok(&mut self) {}
 }
 
+#[rstest]
 #[tokio::test(start_paused = true)]
 async fn the_span_of_a_refused_lookup_names_the_limit_and_the_connection() {
     let rig = rig(1);

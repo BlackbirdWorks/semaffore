@@ -1,6 +1,7 @@
 //! Every rule string of semaphore's rules tests (`tools/golden/rows`), evaluated by the Go parser against a fixed set of
 //! contexts. A rule that Go refuses must be refused here; a rule that Go evaluates must give the same answer.
 
+use rstest::rstest;
 use semaffore_rules::{
     EvalContext, Match, Query, SegmentAnswer, SegmentLookup, SegmentState, SegmentStatus,
 };
@@ -92,15 +93,14 @@ fn step(total: usize) -> usize {
     semaffore_testhelpers::corpus_sample().map_or(1, |rows| total.div_ceil(rows).max(1))
 }
 
-const ROWS: &str = include_str!("go_corpus_rows.json");
 const ROW_START: &str = r#"{"name":""#;
 
 /// The sampled rows and the number of rows in the file. The file is one line, and parsing all of it is what takes Miri
 /// minutes, so the array is cut at its row boundaries first: `},{"name":"` cannot occur inside a string, whose quotes
 /// are escaped, and only the rows kept are parsed. A run that reads every row also parses the whole file and checks
 /// that the cut found the same rows.
-fn read_rows() -> Option<(Vec<Value>, usize)> {
-    let body = ROWS.trim().strip_prefix('[')?.strip_suffix(']')?;
+fn read_rows(text: &str) -> Option<(Vec<Value>, usize)> {
+    let body = text.trim().strip_prefix('[')?.strip_suffix(']')?;
     if let Some(keep) = semaffore_testhelpers::corpus_sample() {
         return read_spread(body, keep);
     }
@@ -143,11 +143,12 @@ fn read_spread(body: &str, keep: usize) -> Option<(Vec<Value>, usize)> {
     Some((rows, read))
 }
 
-#[test]
-fn go_corpus_rows() {
-    let (rows, total) = read_rows().unwrap();
+#[rstest]
+#[case::go_corpus_rows(include_str!("go_corpus_rows.json"))]
+fn go_corpus_rows(#[case] text: &str) {
+    let (rows, total) = read_rows(text).unwrap();
     if semaffore_testhelpers::corpus_sample().is_none() {
-        let whole: Vec<Value> = serde_json::from_str(ROWS).unwrap();
+        let whole: Vec<Value> = serde_json::from_str(text).unwrap();
         assert_eq!(
             whole, rows,
             "the cut of the file at row boundaries differs from the parse"
@@ -177,7 +178,7 @@ fn go_corpus_rows() {
         {
             continue;
         }
-        compared += 1;
+        compared = compared.saturating_add(1);
         let ctx = EvalContext::new(&attrs, key.unwrap_or(""), false);
         let (got, ok) = row["states"].as_str().and_then(state_of).map_or_else(
             || plain_row(query, &ctx, &row["want"]),

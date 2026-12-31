@@ -13,6 +13,7 @@ use proptest::prelude::{Just, Strategy, any, prop_oneof};
 use proptest::sample::{select, subsequence};
 use proptest::strategy::{BoxedStrategy, Union};
 use proptest::test_runner::{Config, RngAlgorithm, TestCaseError, TestRng, TestRunner};
+use rstest::rstest;
 use semaffore_testhelpers::{GO_RELAY_IMAGE, free_port, pulled};
 use serde_json::{Map, Value, json};
 
@@ -518,7 +519,7 @@ struct Tally {
 async fn compare(world: &World, ports: [u16; 2], tally: &mut Tally) -> Result<(), String> {
     // a client for this world alone: no pooled connection leads to the relays of the last one
     let http = &reqwest::Client::builder()
-        .timeout(Duration::from_secs(10))
+        .timeout(semaffore_testhelpers::test_timeout())
         .build()
         .unwrap();
     let (_rig, _dir, [go_base, rs_base]) = start(world, ports, http).await;
@@ -639,7 +640,7 @@ fn run_seed(seed: u64, runtime: &tokio::runtime::Runtime, ports: [u16; 2], tally
     }
 }
 
-#[test]
+#[rstest]
 fn random_flag_sets_answer_alike() {
     if !image_present(GO_RELAY_IMAGE) {
         assert!(

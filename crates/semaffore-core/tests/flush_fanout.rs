@@ -98,6 +98,7 @@ fn uses(flags: &[(&str, i64)]) -> Vec<(String, i64)> {
 }
 
 /// Every exporter gets every record, whichever of them drains the ledger.
+#[rstest]
 #[tokio::test]
 async fn every_exporter_receives_every_record() {
     let ledger = Arc::new(UsageLedger::new());
@@ -114,6 +115,7 @@ async fn every_exporter_receives_every_record() {
 }
 
 /// A store that hangs in the middle of a flush holds back its own queue only.
+#[rstest]
 #[tokio::test]
 async fn a_hung_store_does_not_stop_the_other() {
     let ledger = Arc::new(UsageLedger::new());
@@ -172,6 +174,7 @@ async fn the_bound_and_the_counters_are_per_exporter(
 
 /// A healthy exporter that flushes rarely holds one record per flag and hour however often another one drains the
 /// ledger: a small bound drops nothing and both stores end up with the same totals.
+#[rstest]
 #[tokio::test]
 async fn an_exporter_that_flushes_rarely_drops_nothing() {
     let ledger = Arc::new(UsageLedger::new());
@@ -193,6 +196,7 @@ async fn an_exporter_that_flushes_rarely_drops_nothing() {
 }
 
 /// Uses of two hours stay two records, so each is written to the hour it was made in.
+#[rstest]
 #[tokio::test]
 async fn hours_are_not_merged() {
     let ledger = Arc::new(UsageLedger::new());
@@ -208,6 +212,7 @@ async fn hours_are_not_merged() {
 
 /// Counts that the drain of another exporter pushed over the bound fail the next flush of the one that lost them,
 /// once.
+#[rstest]
 #[tokio::test]
 async fn a_drop_by_the_drain_of_another_exporter_fails_the_next_flush() {
     let ledger = Arc::new(UsageLedger::new());
@@ -226,6 +231,7 @@ async fn a_drop_by_the_drain_of_another_exporter_fails_the_next_flush() {
 }
 
 /// A flusher that is dropped leaves no queue behind for the others to fill.
+#[rstest]
 #[tokio::test]
 async fn a_dropped_flusher_leaves_no_queue() {
     let ledger = Arc::new(UsageLedger::new());
@@ -243,6 +249,7 @@ async fn a_dropped_flusher_leaves_no_queue() {
 
 /// An exporter with a long interval beside a fast one sends early when `maxEventInMemory` records wait, so its bound
 /// is not passed however many hours go by.
+#[rstest]
 #[tokio::test]
 async fn an_exporter_with_a_long_interval_sends_early_at_max_event_in_memory() {
     let ledger = Arc::new(UsageLedger::new());
@@ -272,13 +279,16 @@ async fn an_exporter_with_a_long_interval_sends_early_at_max_event_in_memory() {
         async move { slow.run(&*waiter, stopped).await }
     });
     let total = |store: &Store| store.applied().iter().map(|(_, n)| n).sum::<i64>();
-    for hour in 1..=50 {
-        counters.count("x", hour * 3600);
-        counters.count("y", hour * 3600);
+    for hour in 1_i64..=50 {
+        counters.count("x", hour.saturating_mul(3600));
+        counters.count("y", hour.saturating_mul(3600));
         fast.flush(&NoWait).await;
         // two hours are four records
-        let sent = hour % 2 != 0
-            || wait_until(Duration::from_millis(1), async || total(bt) == 2 * hour).await;
+        let sent = hour.checked_rem(2) != Some(0)
+            || wait_until(Duration::from_millis(1), async || {
+                total(bt) == hour.saturating_mul(2)
+            })
+            .await;
         if !sent {
             break;
         }
@@ -298,6 +308,7 @@ async fn let_run() {
 
 /// A stop that is ready at the same time as an early flush wins: only the last flush, the one the drain window bounds,
 /// is made. Many rounds, for a choice left to chance to show.
+#[rstest]
 #[tokio::test]
 async fn a_stop_is_taken_before_an_early_flush() {
     let mut flushes = Vec::new();
@@ -335,6 +346,7 @@ async fn a_stop_is_taken_before_an_early_flush() {
 }
 
 /// A store that fails is not asked again by every drain: the early flush pauses one second, then two.
+#[rstest]
 #[tokio::test(start_paused = true)]
 async fn a_failed_early_flush_pauses_the_next_one() {
     let ledger = Arc::new(UsageLedger::new());
@@ -375,6 +387,7 @@ async fn a_failed_early_flush_pauses_the_next_one() {
 
 /// Only an early flush lifts the pause (Go `flushNow`; its periodic flush does not go through it): a tick that sends
 /// everything leaves the pause and the count of failures as they are.
+#[rstest]
 #[tokio::test(start_paused = true)]
 async fn a_tick_that_succeeds_does_not_lift_the_pause_of_the_early_flush() {
     let ledger = Arc::new(UsageLedger::new());
@@ -413,7 +426,7 @@ async fn a_tick_that_succeeds_does_not_lift_the_pause_of_the_early_flush() {
     // one second still, then two: the failure before the tick counts
     for (at, millis) in [999, 1, 1_999, 1].into_iter().enumerate() {
         tokio::time::advance(Duration::from_millis(millis)).await;
-        counters.count("x", i64::try_from(at).unwrap() + 1);
+        counters.count("x", i64::try_from(at).unwrap().saturating_add(1));
         fast.flush(&NoWait).await;
         let_run().await;
         tries.push(slow.stats().flushes());
@@ -424,6 +437,7 @@ async fn a_tick_that_succeeds_does_not_lift_the_pause_of_the_early_flush() {
 
 /// The pause counts from the failure, not from the start of the flush: a store that fails late is not asked again at
 /// once.
+#[rstest]
 #[tokio::test(start_paused = true)]
 async fn an_early_flush_that_fails_late_pauses_from_its_failure() {
     let ledger = Arc::new(UsageLedger::new());
@@ -464,7 +478,7 @@ async fn an_early_flush_that_fails_late_pauses_from_its_failure() {
     let mut tries = vec![slow.stats().flushes()];
     for (at, millis) in [999, 1].into_iter().enumerate() {
         tokio::time::advance(Duration::from_millis(millis)).await;
-        counters.count("x", i64::try_from(at).unwrap() + 2);
+        counters.count("x", i64::try_from(at).unwrap().saturating_add(2));
         fast.flush(&NoWait).await;
         let_run().await;
         tries.push(slow.stats().flushes());

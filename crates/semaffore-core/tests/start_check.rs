@@ -154,6 +154,7 @@ async fn a_wait_check_retries_what_waiting_cures_until_the_bound_on_the_injected
     assert_eq!(usize::try_from(verdict.attempts).ok(), Some(store.tries()));
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_connection_nothing_uses_is_passed_when_the_bound_ends() {
     let store = Scripted::new(vec![Check::Failed(Class::NotUsed, "")]);
@@ -284,7 +285,7 @@ async fn a_check_tells_one_line_with_the_connection_kind_and_endpoint_and_one_su
 }
 
 /// The summary counts every connection of the start and comes once, after the last one.
-#[test]
+#[rstest]
 fn the_summary_comes_once_after_the_last_connection_with_the_counts() {
     use semaffore_core::{CheckOutcome, CheckTally};
     let log = capture_logs();
@@ -316,6 +317,7 @@ impl Awaited for PanicsOnce {
 }
 
 /// The start wait runs in the poller task: a panic that left it would stop flag loading.
+#[rstest]
 #[tokio::test]
 async fn a_check_that_panics_is_told_and_tried_again() {
     let log = capture_logs();
@@ -438,6 +440,7 @@ async fn a_connection_first_used_after_the_bound_is_checked_then(
 
 /// The bound of a check beside the start is its own, from the first use on: a connection first used just before the
 /// bound of the wait for a use has ended is not reported as timed out for the time it was not used.
+#[rstest]
 #[tokio::test(start_paused = true)]
 async fn a_check_has_its_whole_bound_from_the_first_use() {
     struct Late(Scripted);

@@ -411,6 +411,7 @@ fn a_recording_holds_no_long_digit_run(#[case] fixture: &str) {
 /// A state: its name, the file that leads to it with its new text (none: removed), and the Go object.
 type Step<'a> = (&'a str, Option<(&'a str, Option<&'a str>)>, &'a str);
 
+#[rstest]
 #[tokio::test]
 async fn info_config_is_semaphores_through_the_life_of_a_flag_file() {
     let relay = Relay::start(Setup::default()).await;
@@ -482,6 +483,7 @@ async fn info_config_shows_a_request_limit_and_two_sources_as_semaphore_does(
     relay.stop().await;
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_listing_that_fails_is_counted_and_told_until_one_works() {
     let relay = Relay::start(Setup::default()).await;
@@ -517,6 +519,7 @@ async fn a_listing_that_fails_is_counted_and_told_until_one_works() {
     relay.stop().await;
 }
 
+#[rstest]
 #[tokio::test]
 async fn refused_requests_and_cache_saves_are_counted() {
     let relay = Relay::start(Setup {
@@ -541,6 +544,7 @@ async fn refused_requests_and_cache_saves_are_counted() {
     relay.stop().await;
 }
 
+#[rstest]
 #[tokio::test]
 async fn an_admin_key_collision_is_told_on_the_flag_set_as_semaphore_tells_it() {
     let opened = STANDARD.decode(STANDARD.encode("key-one")).unwrap();
@@ -678,6 +682,7 @@ async fn info_checksums_take_nothing_from_the_api_keys(#[case] case: Rotation) {
     relay.stop().await;
 }
 
+#[rstest]
 #[tokio::test]
 async fn the_reason_of_a_repeated_api_key_holds_no_hash_of_it() {
     // not a subscriber of this thread only: another test can then leave the line of the problem disabled
@@ -714,14 +719,15 @@ async fn the_reason_of_a_repeated_api_key_holds_no_hash_of_it() {
 
 // semaphore run with `refusedHeaders: [x-team]`: a flag that asks for one is not served, its flag set and `/readyz` say
 // `degraded`, the flag is counted as rejected and no load is
+#[rstest]
 #[tokio::test]
 async fn a_flag_that_asks_for_a_refused_header_is_rejected_as_semaphore_says_it() {
     const ASKS: &str = "asks:\n  variations: {a: true, b: false}\n  defaultRule: {variation: a}\n  \
                         spanAttributes: {requestHeaders: [x-team]}\n";
     let relay = Relay::start(Setup::default()).await;
     let states = [
-        (format!("{FLAG_A}{ASKS}"), "degraded", "degraded", 1),
-        (FLAG_A.to_owned(), "serving", "ready", 0),
+        (format!("{FLAG_A}{ASKS}"), "degraded", "degraded", 1_u64),
+        (FLAG_A.to_owned(), "serving", "ready", 0_u64),
     ];
     for (file, readiness, set_state, rejected) in states {
         write_file(relay.dir.path(), "f.yaml", &file);
@@ -756,7 +762,7 @@ async fn a_flag_that_asks_for_a_refused_header_is_rejected_as_semaphore_says_it(
             (
                 &Value::from(1),
                 &Value::from(rejected),
-                &Value::from(1 + rejected)
+                &Value::from(1_u64.saturating_add(rejected))
             ),
         );
         assert_eq!(config["reloads"]["rejected"], 0);
@@ -767,6 +773,7 @@ async fn a_flag_that_asks_for_a_refused_header_is_rejected_as_semaphore_says_it(
 
 /// `lastReload` is the latest event, not the latest stamp: a clock that moved back between a reload that changed
 /// nothing and a change that was applied does not bring the older one back.
+#[rstest]
 #[tokio::test(flavor = "multi_thread")]
 async fn last_reload_is_the_latest_event_when_the_clock_moves_back() {
     let relay = Relay::start(Setup::default()).await;
@@ -1027,6 +1034,7 @@ async fn info_tells_the_entries_of_each_lookup_cache(
 }
 
 // the first definition of a name stands; the later one is told in the log and on `/info`, by names and files alone
+#[rstest]
 #[tokio::test]
 async fn a_segment_name_defined_twice_is_told() {
     let logs = capture_logs();
@@ -1070,6 +1078,7 @@ fn segments_with(name: &str, member: &str) -> String {
 }
 
 // a name that a file starts or stops defining on a reload: list order decides, and each change is told once
+#[rstest]
 #[tokio::test]
 async fn a_reload_takes_the_first_definition_and_tells_a_conflict_once() {
     let logs = capture_logs();
@@ -1287,6 +1296,7 @@ async fn a_conflict_of_a_flag_set_that_comes_back_is_told_again(#[case] gone: Op
     );
 }
 
+#[rstest]
 #[tokio::test]
 async fn files_under_a_prefix_define_in_the_order_of_their_keys() {
     let dir = tempfile::tempdir().unwrap();
@@ -1311,6 +1321,7 @@ async fn files_under_a_prefix_define_in_the_order_of_their_keys() {
 }
 
 // `/info` and the log name 20 conflicts of a flag set; the count, and one more line, say how many there are besides
+#[rstest]
 #[tokio::test]
 async fn the_conflicts_that_are_named_are_bounded_and_the_rest_counted() {
     let logs = capture_logs();
@@ -1411,6 +1422,7 @@ async fn a_conflict_of_many_flag_sets_is_one_line(
 }
 
 // the bound of 20 lines is over all flag sets, in the order of the names, and counts the new conflicts only
+#[rstest]
 #[tokio::test]
 async fn the_bound_on_the_conflict_lines_is_over_all_flag_sets() {
     let logs = capture_logs();
@@ -1462,6 +1474,7 @@ async fn the_bound_on_the_conflict_lines_is_over_all_flag_sets() {
 
 // a flag set whose file turned unreadable keeps its last good state: a name that an earlier file gains meanwhile
 // does not take over from the file that the state was built from (semaphore: a frozen flag set keeps its catalog)
+#[rstest]
 #[tokio::test]
 async fn a_flag_set_that_keeps_its_last_good_state_keeps_its_definitions() {
     let dir = tempfile::tempdir().unwrap();
@@ -1490,6 +1503,7 @@ async fn a_flag_set_that_keeps_its_last_good_state_keeps_its_definitions() {
 
 /// A relay runs for a long time over a folder where flag sets come and go under new names: after 1,000 of them `/info`
 /// still names the 256 that left last and no more, so its size stops growing (semaphore `DefaultWithdrawnCap`).
+#[rstest]
 #[tokio::test]
 async fn info_stays_bounded_while_a_thousand_flag_sets_come_and_go() {
     const ROUNDS: usize = 10;
@@ -1498,7 +1512,7 @@ async fn info_stays_bounded_while_a_thousand_flag_sets_come_and_go() {
     let name = |n: usize| format!("churn-{n:04}");
     let mut sizes = Vec::new();
     for round in 0..ROUNDS {
-        let added = round * EACH..(round + 1) * EACH;
+        let added = round.saturating_mul(EACH)..round.saturating_add(1).saturating_mul(EACH);
         for n in added.clone() {
             let key = STANDARD.encode(format!("key-{n:04}"));
             let text = set_file(&name(n), &key, "{key: f.yaml}");
@@ -1509,7 +1523,11 @@ async fn info_stays_bounded_while_a_thousand_flag_sets_come_and_go() {
             );
         }
         relay.pass().await;
-        assert_eq!(relay.status.report().sets.len(), EACH + 1, "round {round}");
+        assert_eq!(
+            relay.status.report().sets.len(),
+            EACH.saturating_add(1),
+            "round {round}"
+        );
         for n in added {
             std::fs::remove_file(relay.dir.path().join(format!("flagsets/{}.yaml", name(n))))
                 .unwrap();
@@ -1526,12 +1544,12 @@ async fn info_stays_bounded_while_a_thousand_flag_sets_come_and_go() {
         .iter()
         .filter_map(|left| left["name"].as_str())
         .collect();
-    let newest = name(ROUNDS * EACH - 1);
+    let newest = name(ROUNDS.saturating_mul(EACH).saturating_sub(1));
     assert!(names.contains(&newest.as_str()), "the newest are kept");
     assert!(!names.contains(&name(0).as_str()), "the oldest are dropped");
     // full from the third round on: what is left to change is the digits of counts and times
-    let (third, last) = (sizes[2], sizes[ROUNDS - 1]);
-    assert!(last < third + 1024, "{sizes:?}");
+    let (third, last) = (sizes[2], sizes[ROUNDS.saturating_sub(1)]);
+    assert!(last < third.saturating_add(1024), "{sizes:?}");
     relay.stop().await;
 }
 

@@ -321,6 +321,7 @@ mod rows {
         assert_eq!(got, (Some((status, closes)), next));
     }
 
+    #[rstest]
     #[tokio::test]
     async fn an_http2_answer_to_a_body_over_the_limit_has_no_connection_header() {
         let (address, _) = serve(true, true).await;
@@ -340,6 +341,7 @@ mod rows {
         assert_eq!((response.status().as_u16(), header), (400, None));
     }
 
+    #[rstest]
     #[tokio::test]
     async fn a_client_that_disconnects_leaves_its_lookup_running() {
         let (address, store) = serve(false, false).await;

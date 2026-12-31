@@ -327,6 +327,7 @@ async fn a_reconnect_does_not_send_the_lookups_of_a_request_again(#[case] member
 
 /// A lookup that is told its slot has no primary while the reconnect waits to end keeps it: one more round follows,
 /// with no further lookup.
+#[rstest]
 #[tokio::test]
 async fn a_failure_that_arrives_as_the_reconnect_ends_gets_one_more_round() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

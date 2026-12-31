@@ -123,6 +123,7 @@ async fn advance(waiter: &ManualWaiter, passes: &Passes, ticks: u64) {
     }
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_version_bump_is_seen_after_one_tick_with_no_flag_pass() {
     let store = Arc::new(MemoryStore::new());
@@ -175,6 +176,7 @@ async fn a_version_bump_is_seen_after_one_tick_with_no_flag_pass() {
     task.await.unwrap();
 }
 
+#[rstest]
 #[tokio::test]
 async fn two_flag_sets_on_one_connection_share_the_state_of_the_connection() {
     let log = capture_logs();
@@ -226,6 +228,7 @@ async fn two_flag_sets_on_one_connection_share_the_state_of_the_connection() {
 /// Port of semaphore `TestSegmentPollPasses` and `TestSegmentPassThatHangsIsReported` (`segbinding_test.go`): the loop
 /// never waits for a pass, a connection whose pass still runs is not started twice, a store that hangs delays no other
 /// connection, and a pass that runs for more than twice the pull deadline is reported once as hung.
+#[rstest]
 #[tokio::test]
 async fn a_store_that_hangs_delays_no_other_connection_and_no_flag_pass() {
     let log = capture_logs();
@@ -258,7 +261,7 @@ async fn a_store_that_hangs_delays_no_other_connection_and_no_flag_pass() {
                     tracer: None,
                 },
                 waiter.as_ref(),
-                |limit| limit / 2,
+                |limit| limit.checked_div(2).unwrap_or_default(),
                 stopped,
             )
             .await;
@@ -269,7 +272,7 @@ async fn a_store_that_hangs_delays_no_other_connection_and_no_flag_pass() {
     // the first tick arms both bindings with half a second of spread (the injected source): none is due yet
     advance(&wait_a, &passes_a, 1).await;
     advance(&wait_b, &passes_b, 1).await;
-    assert_eq!(passes_a.started() + passes_b.started(), 0);
+    assert_eq!(passes_a.started().saturating_add(passes_b.started()), 0);
     // the first poll comes at the sixth tick: `a` hangs inside its pass, `b` is read
     advance(&wait_b, &passes_b, 5).await;
     for _ in 0..5 {
@@ -306,12 +309,13 @@ async fn a_store_that_hangs_delays_no_other_connection_and_no_flag_pass() {
     let _ = stop.send(true);
     for task in tasks {
         // the hung task is stopped by the signal as well
-        let _ = tokio::time::timeout(Duration::from_secs(5), task)
+        let _ = tokio::time::timeout(semaffore_testhelpers::test_timeout(), task)
             .await
             .unwrap();
     }
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_metadata_failure_is_told_once_for_each_distinct_text() {
     let log = capture_logs();
@@ -368,6 +372,7 @@ async fn a_metadata_failure_is_told_once_for_each_distinct_text() {
 
 /// A build reads the metadata of the segment writer once (`probeMeta`), but never waits behind a read of the watcher
 /// that hangs: the connection is being read, and the watcher carries the metadata too.
+#[rstest]
 #[tokio::test]
 async fn a_build_does_not_wait_behind_a_hanging_watcher_read() {
     let entered = Arc::new(tokio::sync::Notify::new());
@@ -382,10 +387,10 @@ async fn a_build_does_not_wait_behind_a_hanging_watcher_read() {
         tokio::spawn(
             async move { watch_pass(&watcher, "a", semaffore_core::Due::ALL, None).await },
         );
-    tokio::time::timeout(Duration::from_secs(5), entered.notified())
+    tokio::time::timeout(semaffore_testhelpers::test_timeout(), entered.notified())
         .await
         .expect("the watcher must reach the store read");
-    let unread = tokio::time::timeout(Duration::from_secs(5), builder.follow_meta())
+    let unread = tokio::time::timeout(semaffore_testhelpers::test_timeout(), builder.follow_meta())
         .await
         .expect("the build must not wait for the gate of a hanging read");
     assert_eq!(
@@ -431,6 +436,7 @@ impl Store for Gated {
 /// Port of semaphore `TestSerialPullsWithinTheirDeadlinesAreNotHung` (`segbinding_test.go`): three bindings of one
 /// connection are read one after the other, each takes 45 s (under the 60 s pull deadline) and the pass takes 135 s in
 /// all (over twice the deadline); every step tells the pass is alive, so it is not hung and no state line is told.
+#[rstest]
 #[tokio::test]
 async fn a_pass_of_slow_reads_that_keep_moving_is_not_hung() {
     let log = capture_logs();
@@ -462,7 +468,7 @@ async fn a_pass_of_slow_reads_that_keep_moving_is_not_hung() {
                     tracer: None,
                 },
                 waiter.as_ref(),
-                |limit| limit / 2,
+                |limit| limit.checked_div(2).unwrap_or_default(),
                 stopped,
             )
             .await;
@@ -488,6 +494,7 @@ async fn a_pass_of_slow_reads_that_keep_moving_is_not_hung() {
 }
 
 /// Semaphore `checkHung`: hung is what the pass is now, so a binding that ends lifts it while the pass still runs.
+#[rstest]
 #[tokio::test]
 async fn a_hung_pass_that_moves_again_is_not_reported_hung() {
     let log = capture_logs();
@@ -518,7 +525,7 @@ async fn a_hung_pass_that_moves_again_is_not_reported_hung() {
                     tracer: None,
                 },
                 waiter.as_ref(),
-                |limit| limit / 2,
+                |limit| limit.checked_div(2).unwrap_or_default(),
                 stopped,
             )
             .await;
@@ -567,6 +574,7 @@ async fn the_check_of_the_store_leaves_the_metadata_out_while_it_is_off(
     assert_eq!(asked, [want]);
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_refusal_of_the_check_left_while_off_does_not_turn_the_following_off_again() {
     let store = Arc::new(MemoryStore::new());
@@ -795,6 +803,7 @@ async fn an_answer_of_a_key_that_no_binding_follows_pulls_no_snapshot(
 
 /// What a lookup read of a key is the newest answer of it: a snapshot that is built while the connection is read pulls
 /// by it, not by the older answer that another snapshot was given.
+#[rstest]
 #[tokio::test]
 async fn what_a_lookup_read_of_a_key_is_what_a_later_snapshot_pulls_by() {
     const SNAPSHOT: &str =
@@ -883,6 +892,7 @@ async fn released(segments: &Arc<Segments>) {
 
 /// A set in an unsupported format is not pulled, so it is no reason to refresh sooner than every five seconds, which
 /// would pull every other set of the connection in full each time.
+#[rstest]
 #[tokio::test]
 async fn an_unsupported_snapshot_that_never_loaded_does_not_hasten_the_refresh() {
     let store = Arc::new(MemoryStore::new());
@@ -928,6 +938,7 @@ async fn an_unsupported_snapshot_that_never_loaded_does_not_hasten_the_refresh()
 const TWO_A: &str = "segments:\n  - {name: sc, connection: a, mode: snapshot}\n";
 
 /// The watcher keeps the bindings of the snapshot it last saw: a reload is followed from the next tick on.
+#[rstest]
 #[tokio::test]
 async fn a_reload_moves_the_watcher_to_the_new_bindings() {
     let store = Arc::new(MemoryStore::new());

@@ -276,7 +276,7 @@ fn every_form_of_a_listen_address_serves(
 
 /// A listener without a host is one socket of both families: an IPv4 client is accepted there as an IPv4-mapped IPv6
 /// address, and its spans name the plain IPv4 address, as Go's do.
-#[test]
+#[rstest]
 fn the_span_of_an_ipv4_client_names_its_ipv4_address() {
     let collector = TcpListener::bind("127.0.0.1:0").unwrap();
     let endpoint = format!("http://{}", collector.local_addr().unwrap());
@@ -615,7 +615,7 @@ fn a_second_signal_ends_the_wait_for_a_request_in_flight_with_code_1(#[case] sec
     assert_eq!(answer, Vec::<u8>::new(), "nothing is answered");
 }
 
-#[test]
+#[rstest]
 fn a_single_signal_ends_after_the_drain_delay_with_code_0() {
     let port = free_port();
     let site = Site::new(port, &shutdown("1s"));
@@ -735,7 +735,7 @@ fn evaluate_with(port: u16, header: &str) -> Option<u16> {
     text.split(' ').nth(1)?.parse().ok()
 }
 
-#[test]
+#[rstest]
 fn sighup_applies_a_changed_source_list_while_the_relay_keeps_serving() {
     struct Case {
         name: &'static str,
@@ -970,7 +970,7 @@ fn flags_block_cases() -> Vec<BlockCase> {
     ]
 }
 
-#[test]
+#[rstest]
 fn sighup_applies_the_flags_block_and_refuses_a_removed_key() {
     let (port, ops) = (free_port(), free_port());
     let site = site_with_flags_block(port);
@@ -1064,7 +1064,7 @@ fn dir_holds(dir: &Path, text: &str) -> bool {
     })
 }
 
-#[test]
+#[rstest]
 fn a_restored_copy_does_not_bring_back_a_key_that_a_reload_removed() {
     let port = free_port();
     let site = site_with_flags_block(port);
@@ -1215,7 +1215,7 @@ fn a_reload_names_the_settings_that_need_a_restart_and_nothing_else(
     );
 }
 
-#[test]
+#[rstest]
 fn a_reload_names_the_ignored_keys_again_only_when_they_changed() {
     const MESSAGE: &str = "bootstrap keys not supported by this relay are ignored";
     let port = free_port();
@@ -1249,7 +1249,7 @@ fn a_reload_names_the_ignored_keys_again_only_when_they_changed() {
     assert_eq!(output.matches(MESSAGE).count(), 2, "{output}");
 }
 
-#[test]
+#[rstest]
 fn a_sighup_after_the_stop_signal_is_not_read() {
     let port = free_port();
     let site = Site::new(port, &shutdown("60s"));
@@ -1361,7 +1361,7 @@ fn the_other_variables_are_read_by_name(
 }
 
 /// Which allocator the binary runs on; a sanitizer build keeps the system one.
-#[test]
+#[rstest]
 fn the_start_log_names_the_allocator() {
     let port = free_port();
     let site = Site::new(port, "");
@@ -1378,7 +1378,7 @@ fn the_start_log_names_the_allocator() {
     assert!(output.contains(&want), "{want} in {output}");
 }
 
-#[test]
+#[rstest]
 fn the_variables_of_the_shutdown_are_applied() {
     let port = free_port();
     let site = Site::new(port, "");
@@ -1491,7 +1491,7 @@ fn a_variable_that_is_not_utf8_is_refused_with_its_name(
     assert!(output.contains(want), "{output}");
 }
 
-#[test]
+#[rstest]
 fn a_sighup_reads_the_file_with_the_variables_of_the_start() {
     let (file_port, port) = (free_port(), free_port());
     let site = Site::new(file_port, "");
@@ -1692,7 +1692,7 @@ fn the_variables_and_flags_are_applied(#[case] row: Applied) {
     }
 }
 
-#[test]
+#[rstest]
 fn the_cache_dir_flag_wins_over_the_variable() {
     let port = free_port();
     let site = Site::new(port, "");
@@ -1848,7 +1848,7 @@ impl Drop for Hung {
 
 /// The second signal ends the last stage, the stop of OpenTelemetry, and the exit code is 1: it is a hard stop whatever
 /// it found left to cut (Go `errStoppedByRequest`). The collector never answers.
-#[test]
+#[rstest]
 fn a_second_signal_ends_the_telemetry_stage_and_the_exit_code_is_1() {
     let port = free_port();
     let collector = Hung::start();
@@ -1984,7 +1984,7 @@ fn info_of_a_running_relay_says_what_open_telemetry_and_the_listeners_do(
     assert_eq!(listeners, want_listeners);
 }
 
-#[test]
+#[rstest]
 fn info_names_the_settings_that_wait_for_a_restart() {
     let (port, ops) = (free_port(), free_port());
     let site = Site::new(port, "");
@@ -2024,7 +2024,7 @@ fn info_names_the_settings_that_wait_for_a_restart() {
 
 /// semaphore: a root that goes away is a failed listing, never the removal of its flag sets, and a relay does not
 /// start without it (`filestore.New`).
-#[test]
+#[rstest]
 fn a_missing_root_keeps_the_flag_sets_and_stops_the_next_start() {
     let port = free_port();
     let site = Site::new(port, "");
@@ -2076,7 +2076,7 @@ fn info_config(ops: u16) -> serde_json::Value {
     serde_json::from_str::<serde_json::Value>(json).unwrap()["config"].clone()
 }
 
-#[test]
+#[rstest]
 fn info_shows_the_segments_and_the_ignored_reloads_as_semaphore_does() {
     struct Case {
         name: &'static str,
@@ -2217,7 +2217,7 @@ const ADMIN_VALUE: &str = "YW4tYWRtaW4tdmFsdWUtb2YtdGhlLXRlc3Q=";
 
 /// Semaphore `planBootstrap`: a SIGHUP of a file whose admin key cannot be read is a rejected round, which `/info`
 /// counts and names until a later round applies.
-#[test]
+#[rstest]
 fn info_shows_a_rejected_reload_as_semaphore_does() {
     let (port, ops) = (free_port(), free_port());
     let listener = format!("    - {{name: ops, role: ops, address: \"127.0.0.1:{ops}\"}}\n");
@@ -2770,7 +2770,7 @@ fn info_says_which_exporters_run_and_holds_no_value_of_a_variable(
 
 /// The running relay joins its S3 client and its meter provider: a listing of a flag source is in the exported
 /// `http.client.request.duration` (Go `otelhttp` on the S3 transport).
-#[test]
+#[rstest]
 fn an_s3_call_is_in_the_exported_client_duration_metric() {
     let store = TcpListener::bind("127.0.0.1:0").unwrap();
     let s3 = format!("http://{}", store.local_addr().unwrap());
@@ -2818,7 +2818,7 @@ fn an_s3_call_is_in_the_exported_client_duration_metric() {
     ];
     let relay = Relay::start(dir.path(), &[], &env);
     // one bound for the whole wait: other exports keep coming while the metric is missing
-    let deadline = Instant::now() + test_timeout();
+    let deadline = Instant::now().checked_add(test_timeout()).unwrap();
     loop {
         let request = exported.recv_timeout(deadline.saturating_duration_since(Instant::now()));
         let request = request.unwrap_or_else(|_| panic!("no export: {}", relay.output()));
@@ -2830,7 +2830,7 @@ fn an_s3_call_is_in_the_exported_client_duration_metric() {
 
 /// One connection that never began its handshake does not make a stop fail: it is closed once it is 5 seconds old, as
 /// `net/http` closes it, long before the shutdown bound.
-#[test]
+#[rstest]
 fn a_silent_tls_connection_does_not_fail_the_stop() {
     let pair = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
     let port = free_port();

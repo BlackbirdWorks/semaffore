@@ -29,7 +29,7 @@ fn only_an_owner_of_this_pid_space_that_no_longer_runs_is_gone(
     assert_eq!(got, want);
 }
 
-#[test]
+#[rstest]
 fn a_reaped_child_has_ended_and_this_process_runs() {
     let mut child = std::process::Command::new("true").spawn().unwrap();
     let pid = child.id();

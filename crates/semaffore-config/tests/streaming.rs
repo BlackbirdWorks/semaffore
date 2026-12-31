@@ -498,7 +498,7 @@ fn the_defaults_and_the_given_values(#[case] server: &str, #[case] want: Limits)
     assert_eq!(limits(server).unwrap(), want);
 }
 
-#[test]
+#[rstest]
 fn the_keys_of_the_streams_are_applied() {
     let file = read("  streams: {sse: {enabled: true, publicUrl: \"https://f.example.com\", inactivityDelaySec: 3}, websocket: {enabled: true}}\n  collector: {maxEvents: 5}\n  inProcessEvaluation: true")
         .expect("a good file");
@@ -535,7 +535,7 @@ fn quoted_backslash_url() -> String {
 }
 
 // review of pull request 288: a user written `DOMAIN\name` must not slip past the credentials rule
-#[test]
+#[rstest]
 fn a_url_with_a_backslash_that_the_library_reads_as_a_slash_is_refused_in_every_setting() {
     let url = quoted_backslash_url();
     let server = format!("  streams: {{sse: {{enabled: true, publicUrl: {url}}}}}");
@@ -565,13 +565,9 @@ fn a_connection_url_with_a_backslash_is_refused(#[case] path: &str, #[case] sett
 }
 
 // what was judged is what is used: every setting holds the library's serialisation, never the text of the file
-#[test]
+#[rstest]
 fn a_url_setting_holds_what_the_url_library_read() {
-    let file = "version: 2\nconnections:\n  c: {type: file, path: flags}\n  s:\n    type: s3\n    bucket: b\n    region: r\n    \
-        endpoint: |\n      HTTP://Minio.Local:80\n    credentials:\n      type: assumeRole\n      roleArn: a\n      \
-        stsEndpoint: \" https:/Sts.Local \"\nflagSets:\n  sources:\n    - {connection: c, prefix: flagsets/}\nserver:\n  \
-        streams:\n    sse:\n      enabled: true\n      publicUrl: |\n        HTTPS://Flags.Example.com:443/base\n    \
-        allowedOrigins: [\"*\", \"HTTPS://App.Example.com:443\"]\n";
+    let file = include_str!("fixtures/streaming_url_settings.yaml");
     let file = semaffore_testhelpers::bootstrap(file).expect("a good file");
     let Some(semaffore_config::Connection::S3(s3)) = file.connections.get("s") else {
         panic!("no S3 connection");
@@ -599,11 +595,9 @@ fn a_url_setting_holds_what_the_url_library_read() {
 }
 
 /// Semaphore `normalizeOrigin`: the host is compared as written, so it is kept as written and not read as an address.
-#[test]
+#[rstest]
 fn an_allowed_origin_is_kept_as_semaphore_writes_it() {
-    let file = "version: 2\nconnections:\n  c: {type: file, path: flags}\nflagSets:\n  sources:\n    \
-        - {connection: c, prefix: flagsets/}\nserver:\n  \
-        streams: {allowedOrigins: [\"HTTP://127.1:80\", \"https://[::0001]:443\", \"https://App.Example:8443\"]}\n";
+    let file = include_str!("fixtures/streaming_allowed_origins.yaml");
     let file = semaffore_testhelpers::bootstrap(file).expect("a good file");
     assert_eq!(
         file.server.streams.allowed_origins(),
@@ -615,7 +609,7 @@ fn an_allowed_origin_is_kept_as_semaphore_writes_it() {
     );
 }
 
-#[test]
+#[rstest]
 fn a_server_block_tagged_null_is_unset() {
     let file = format!(
         "{}server: !!null {{streams: {{banana: 1}}}}\n",

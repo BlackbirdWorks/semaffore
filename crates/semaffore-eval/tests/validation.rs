@@ -45,10 +45,10 @@ const fn go_fragment(kind: &FindingKind) -> &'static str {
     }
 }
 
-#[test]
-fn validation_agrees_with_flagcheck() {
-    let rows: Vec<Value> =
-        serde_json::from_str(include_str!("golden/validation_rows.json")).unwrap();
+#[rstest]
+#[case::validation_rows(include_str!("golden/validation_rows.json"))]
+fn validation_agrees_with_flagcheck(#[case] text: &str) {
+    let rows: Vec<Value> = serde_json::from_str(text).unwrap();
     let mut failures = Vec::new();
     let mut refused = 0_usize;
     for row in &rows {
@@ -78,7 +78,7 @@ fn validation_agrees_with_flagcheck() {
                     |first| {
                         let flag = row["flag"].as_str().unwrap_or("flag-a");
                         if first.flag == flag && want.contains(go_fragment(&first.kind)) {
-                            refused += 1;
+                            refused = refused.saturating_add(1);
                             want.to_owned()
                         } else {
                             format!("{first}")
@@ -102,7 +102,7 @@ fn validation_agrees_with_flagcheck() {
 }
 
 /// Of one flag, at most as many findings as are asked for are held; the others that stand are counted.
-#[test]
+#[rstest]
 fn a_check_counts_the_findings_it_does_not_hold() {
     let rules = "{variation: zz}, ".repeat(5);
     let text =

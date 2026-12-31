@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag, TagEnd};
+use rstest::rstest;
 use semaffore_testhelpers::{clear_environment, write_file};
 use serde::Deserialize;
 use yaml_serde::{Mapping, Value};
@@ -15,7 +16,7 @@ use yaml_serde::{Mapping, Value};
 const BASE: &str = "version: 2\nconnections:\n  files: {type: file, path: .}\n  main: {type: valkey, addresses: [\"127.0.0.1:6379\"]}\n  audiences: {type: valkey, addresses: [\"127.0.0.1:6379\"]}\n";
 const SOURCES: &str = "flagSets:\n  sources:\n    - {connection: files, prefix: flagsets/}\n";
 const FLAG: &str = "stub-flag:\n  variations: {a: 1, b: 2}\n  defaultRule: {variation: a}\n";
-const NO_SEGMENTS: &str = "apiVersion: semaphore/v1\nkind: Segments\nsegments: []\n";
+const NO_SEGMENTS: &str = semaffore_testhelpers::fixtures::SEGMENTS_EMPTY;
 const HEADER: &str = "apiVersion: semaphore/v1\nkind: Segments\n";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -350,7 +351,7 @@ fn check(dir: &Path, block: &Block) -> (Option<i32>, Vec<String>) {
     (output.status.code(), problems)
 }
 
-#[test]
+#[rstest]
 fn every_configuration_example_loads() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")

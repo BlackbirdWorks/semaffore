@@ -345,6 +345,7 @@ fn crowded() -> (Arc<Store>, Vec<String>) {
     (store, keys)
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_folder_is_listed_for_two_pages_at_most_and_then_asked_by_key() {
     let (store, keys) = crowded();
@@ -359,6 +360,7 @@ async fn a_folder_is_listed_for_two_pages_at_most_and_then_asked_by_key() {
     assert_eq!((lists, heads), (3, 3), "listed again");
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_folder_that_shrank_goes_back_to_one_listing_after_ten_passes() {
     let (store, _) = crowded();
@@ -442,6 +444,7 @@ async fn a_folder_listing_has_no_sub_folders(#[case] case: AFolderListingHasNoSu
     assert_eq!(rig.pass().await, (2, 0, 0), "again");
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_key_under_a_listed_prefix_costs_no_request_of_its_own() {
     let store = Store::paged(1000);
@@ -523,6 +526,7 @@ async fn a_cut_folder_scan_goes_on_from_its_page(#[case] limit: u32) {
 
 // semaphore `TestSource_Poll_PrefixFailures` "a prefix with too many keys" (`resolvePrefix`): the cap counts every key
 // of the listing, and it is the problem of the flag set file, which keeps what it served
+#[rstest]
 #[tokio::test]
 async fn a_prefix_of_a_flag_set_file_holds_1000_keys_at_most() {
     let store = Store::paged(1000);
@@ -548,6 +552,7 @@ async fn a_prefix_of_a_flag_set_file_holds_1000_keys_at_most() {
     assert_eq!((fresh.flags(), reads), (0, 1), "never served");
 }
 
+#[rstest]
 #[tokio::test]
 async fn an_over_bound_prefix_keeps_the_last_good_copies_of_the_set() {
     let store = Store::paged(1000);
@@ -596,6 +601,7 @@ async fn a_folder_scan_cut_by_the_limit_keeps_its_two_page_bound(#[case] limit: 
     assert_eq!((rig.flags(), made), (3, (3, 3, 4)), "limit {limit}");
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_prefix_over_its_bound_is_listed_once_for_every_set_that_names_it() {
     let store = Store::paged(1000);
@@ -660,6 +666,7 @@ async fn a_flag_set_file_over_a_bound_is_refused_without_a_request(
 
 /// Go `TestSource_Poll_MissingFileBackoff`: a key that the store says is missing is asked for after two passes, then
 /// four, then eight, and at once when its flag set file changes. It is never read.
+#[rstest]
 #[tokio::test]
 async fn a_missing_file_is_asked_for_less_often_until_its_set_file_changes() {
     let store = Store::paged(1000);
@@ -691,6 +698,7 @@ async fn a_missing_file_is_asked_for_less_often_until_its_set_file_changes() {
 
 /// Go `TestSource_Poll_FlagFilesOutsideTheSources_BackoffKeepsTheFolder`: while the flag set waits for its missing
 /// files the folder is not forgotten: they are asked for by key, never paged through again.
+#[rstest]
 #[tokio::test]
 async fn the_wait_for_a_missing_file_keeps_the_folder_asked_by_key() {
     let store = Store::paged(1000);
@@ -717,6 +725,7 @@ async fn the_wait_for_a_missing_file_keeps_the_folder_asked_by_key() {
 
 /// Go `TestSource_Poll_FlagFilesOutsideTheSources_Connections`: flag files on two connections are grouped by connection,
 /// each listed for its own folder.
+#[rstest]
 #[tokio::test]
 async fn flag_files_are_grouped_by_connection() {
     let (first, second) = (Store::paged(1000), Store::paged(1000));
@@ -748,6 +757,7 @@ async fn flag_files_are_grouped_by_connection() {
 }
 
 /// Go `TestSource_Poll_FlagFilesOutsideTheSources_PrefixEntry`: a prefix entry is one listing that covers its files.
+#[rstest]
 #[tokio::test]
 async fn a_prefix_entry_is_one_listing() {
     let store = Store::paged(1000);
@@ -791,6 +801,7 @@ async fn the_same_bytes_written_again_move_the_date_of_the_flag_set(#[case] file
 
 /// Go `TestSource_Poll_FlagFilesOutsideTheSources_DeletedBetweenListAndRead`: a file gone between the listing and the
 /// read is a problem of its own flag set file and of nothing else.
+#[rstest]
 #[tokio::test]
 async fn a_file_deleted_between_the_listing_and_the_read_fails_alone() {
     let store = Store::paged(1000);
@@ -814,6 +825,7 @@ async fn a_file_deleted_between_the_listing_and_the_read_fails_alone() {
 /// Go `TestSource_Poll_FlagFilesOutsideTheSources_MissingBucket`: a key in a bucket that is not there is a failure of the
 /// store, not a missing file. (A source of this relay asks for one key with a listing, which names the bucket, so it has
 /// no `HEAD` to confirm.)
+#[rstest]
 #[tokio::test]
 async fn a_missing_bucket_is_not_a_missing_file() {
     let log = semaffore_testhelpers::capture_logs();
@@ -847,6 +859,7 @@ async fn a_missing_bucket_is_not_a_missing_file() {
 
 /// semaphore `confirmAbsent`: a store is asked to tell a missing bucket from a missing key only before a request of
 /// the pass has succeeded on its connection, and each pass starts again.
+#[rstest]
 #[tokio::test]
 async fn a_head_after_an_answer_of_the_pass_is_asked_as_such() {
     let store = Store::paged(1000);
@@ -865,6 +878,7 @@ async fn a_head_after_an_answer_of_the_pass_is_asked_as_such() {
 
 /// Go `TestSource_Poll_RateLimitRoundBound`: under a limit a round asks what an unlimited pass asks, every pass but the
 /// last makes exactly the limit, and nothing is read twice.
+#[rstest]
 #[tokio::test]
 async fn a_limited_round_ends_in_its_requests_over_the_limit() {
     let layout = |sets: usize| {
@@ -964,6 +978,7 @@ async fn a_key_that_cannot_be_asked_for_refuses_the_flag_set_file(
 
 /// semaphore `listFolder`: the folder listing of the first pass carries the start deadline like every other request;
 /// the pass ends at it.
+#[rstest]
 #[tokio::test]
 async fn a_folder_listing_that_hangs_is_cut_at_the_start_bound() {
     let store = Store::paged(1000);
@@ -979,7 +994,7 @@ async fn a_folder_listing_that_hangs_is_cut_at_the_start_bound() {
         status.end_first_pull_at_bound();
     };
     // ends the row if the pass outlasts the bound
-    let pass = tokio::time::timeout(Duration::from_secs(20), rig.pass());
+    let pass = tokio::time::timeout(semaffore_testhelpers::test_timeout(), rig.pass());
     let (passed, ()) = tokio::join!(pass, bound);
     assert!(passed.is_ok(), "the pass waits for the folder listing");
     // every request after the deadline is given up too: the next pass reads the files

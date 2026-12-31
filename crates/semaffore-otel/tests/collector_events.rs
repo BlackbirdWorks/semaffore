@@ -8,9 +8,11 @@ use std::sync::Arc;
 
 use opentelemetry_sdk::metrics::InMemoryMetricExporter;
 use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData, ScopeMetrics};
+use rstest::rstest;
 use semaffore_core::EventIntake;
 use semaffore_otel::RuntimeMetrics;
 
+#[rstest]
 #[tokio::test(flavor = "multi_thread")]
 async fn the_counts_go_out_by_outcome() {
     let exporter = InMemoryMetricExporter::default();

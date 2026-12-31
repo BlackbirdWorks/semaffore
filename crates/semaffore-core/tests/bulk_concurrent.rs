@@ -286,6 +286,7 @@ impl Store for Once {
 
 /// Sets that list one segments file share its lookup segment and its breaker. They are asked one after another, as
 /// semaphore does, so the probe of a half-open breaker has closed it before the next set asks.
+#[rstest]
 #[tokio::test]
 async fn sets_that_share_a_lookup_segment_wait_for_its_probe() {
     let store = Arc::new(Once {

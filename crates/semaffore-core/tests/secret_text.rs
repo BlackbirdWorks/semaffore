@@ -56,7 +56,6 @@ struct ABase64ValueIsReadAsCase {
             input: "",
             want: Some(""),
         })]
-#[test]
 fn a_base64_value_is_read_as_semaphore_reads_it(#[case] case: ABase64ValueIsReadAsCase) {
     assert_eq!(decode_base64(case.input).as_deref(), case.want);
 }
@@ -112,6 +111,7 @@ async fn a_reference_that_cannot_be_read_is_an_error(
     );
 }
 
+#[rstest]
 #[tokio::test]
 async fn an_absent_key_is_not_an_error() {
     assert_eq!(resolve_secret_with(None, |_| None).await, Ok(None));

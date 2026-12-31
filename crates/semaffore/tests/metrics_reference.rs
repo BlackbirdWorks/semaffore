@@ -6,7 +6,6 @@
 use semaffore_testhelpers::snapshot_of;
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
-use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -15,6 +14,7 @@ use opentelemetry_sdk::metrics::InMemoryMetricExporter;
 use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData, ScopeMetrics};
 use opentelemetry_sdk::trace::InMemorySpanExporter;
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+use rstest::rstest;
 use semaffore_core::{
     CallBound, ConnStates, EventIntake, FlagSetState, FlushSettings, Flusher, LineDrops,
     LoadReport, Monotonic, Registry, SegmentSetup, SegmentsHandle, ServerStart, SourceReport,
@@ -308,11 +308,12 @@ fn documented(document: &str) -> (Metrics, Words) {
     (found, named)
 }
 
+const METRICS_PAGE: &str = include_str!("../../../docs/userguide/relay-proxy/metrics.md");
+
+#[rstest]
 #[tokio::test(flavor = "multi_thread")]
 async fn the_metrics_page_names_every_exported_metric_and_no_other() {
-    let path =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/userguide/relay-proxy/metrics.md");
-    let (page, page_words) = documented(&std::fs::read_to_string(path).unwrap());
+    let (page, page_words) = documented(METRICS_PAGE);
     let (relay, relay_words) = exported().await;
     assert_eq!(page, relay, "(the page, the relay)");
     let missing: Vec<_> = relay_words.difference(&page_words).collect();

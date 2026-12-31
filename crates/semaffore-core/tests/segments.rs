@@ -180,6 +180,7 @@ async fn one_round_trip_for_one_three_and_ten_segments_mixed_layouts(#[case] cou
     assert_eq!(store.calls(), 1, "all hits");
 }
 
+#[rstest]
 #[tokio::test]
 async fn static_snapshot_normalisation_and_undefined() {
     let store = populated();
@@ -250,6 +251,7 @@ async fn static_snapshot_normalisation_and_undefined() {
 
 /// Two raw ids of one evaluation that normalise to one key: the second waits on the lookup that its own evaluation
 /// started, so both are answered by one call and nothing waits on itself.
+#[rstest]
 #[tokio::test]
 async fn two_raw_ids_of_one_evaluation_with_one_key_share_one_lookup() {
     let store = populated();
@@ -279,6 +281,7 @@ async fn two_raw_ids_of_one_evaluation_with_one_key_share_one_lookup() {
 
 /// An id over the limit is answered as not a member without a call: it is neither a cache hit nor a miss, in the
 /// counters and in the tally of the span (Go `normalized.oversized`, which counts it apart).
+#[rstest]
 #[tokio::test]
 async fn an_id_over_the_limit_is_neither_a_hit_nor_a_miss() {
     let store = populated();
@@ -400,6 +403,7 @@ async fn a_missing_set_is_a_failed_answer_only_when_its_call_failed(
 
 /// A snapshot read that does not end is given up after the minute of the whole refresh (semaphore
 /// `DefaultPullTimeout`): the read fails and the last complete set stays. The bound is waited on the injected waiter.
+#[rstest]
 #[tokio::test]
 async fn a_snapshot_read_that_never_ends_fails_at_the_refresh_bound() {
     let store = populated();

@@ -35,7 +35,7 @@ fn a_reading_error_holds_no_value_of_the_document(#[case] yaml: &str, #[case] va
     }
 }
 
-#[test]
+#[rstest]
 fn an_unknown_key_is_told_by_its_line() {
     let err = semaffore_testhelpers::bootstrap("version: 2\nzzUnknown: 1\n").unwrap_err();
     let told = err.to_string();

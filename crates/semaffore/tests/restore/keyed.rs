@@ -260,6 +260,7 @@ async fn a_public_definition_reads_again_what_a_keyed_build_parsed(
 
 /// A build that lost its claim and waits to be served was made under keys: a cut pass of the public definition does
 /// not take it for the last read.
+#[rstest]
 #[tokio::test]
 async fn a_cut_public_pass_does_not_take_a_waiting_keyed_build() {
     let (files, cache, open, key) = keyed_files();
@@ -289,6 +290,7 @@ async fn a_cut_public_pass_does_not_take_a_waiting_keyed_build() {
 
 /// Two files of one place name one flag set. The keyed one that does not parse for a while yields to the public one and
 /// keeps its content for when it is back.
+#[rstest]
 #[tokio::test]
 async fn a_keyed_file_that_yields_to_a_public_one_keeps_its_content() {
     let (files, cache, open, key) = keyed_files();
@@ -378,6 +380,7 @@ fn fail_segments(files: &Bucket) {
     lock(&files.fails).insert("t.yaml", || SourceError::failed("down"));
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_public_file_that_takes_a_name_after_a_restart_never_gets_the_keyed_segments() {
     let (files, _) = named_files();
@@ -397,6 +400,7 @@ async fn a_public_file_that_takes_a_name_after_a_restart_never_gets_the_keyed_se
     assert_eq!(leaks, Vec::<String>::new());
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_public_file_that_took_a_name_never_gets_the_keyed_segments() {
     let (files, _) = named_files();
@@ -426,6 +430,7 @@ async fn a_public_file_that_took_a_name_never_gets_the_keyed_segments() {
 
 /// The segments of the keyed file that lost the name stay with no one: the public file keeps what it read itself
 /// through a later failed read, and never gets those segments.
+#[rstest]
 #[tokio::test]
 async fn a_public_file_that_took_a_name_keeps_its_content_without_the_keyed_segments() {
     let (files, _) = named_files();
@@ -519,6 +524,7 @@ async fn a_public_definition_never_takes_a_kept_segments_file_of_a_keyed_one(
 
 /// A parse that outlives its abandoned pass is of the bytes that pass read: it answers only for those bytes, never for
 /// a later read of a file whose marker is the same.
+#[rstest]
 #[tokio::test]
 async fn a_parse_of_an_abandoned_keyed_pass_never_answers_a_public_read() {
     let (files, cache, open, _) = keyed_files();
@@ -543,6 +549,7 @@ async fn a_parse_of_an_abandoned_keyed_pass_never_answers_a_public_read() {
     assert!(!leaked, "the keyed content is not served");
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_segments_parse_of_an_abandoned_keyed_pass_never_answers_a_public_read() {
     let (files, _) = named_files();
@@ -575,6 +582,7 @@ async fn a_segments_parse_of_an_abandoned_keyed_pass_never_answers_a_public_read
 }
 
 /// The other direction drops nothing: what was read without keys is served behind them.
+#[rstest]
 #[tokio::test]
 async fn a_public_flag_set_turned_keyed_keeps_serving_through_a_failed_flag_file_read() {
     let (files, cache, open, key) = keyed_files();

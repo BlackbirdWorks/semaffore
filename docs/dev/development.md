@@ -28,13 +28,26 @@ exception is `unsafe_code` in `crates/semaffore-yaml`.
 [ofrep-providers](https://github.com/BlackbirdWorks/ofrep-providers) (needs Docker and the Go toolchain). See
 [provider_tests/README.md](../../provider_tests/README.md).
 
+## Table tests
+
+Every table test uses `#[rstest]` with named `#[case::name(...)]` rows, so each row runs in parallel, fails on its own
+and can be filtered by name; do not loop over rows inside one test. Small literal cross products may use `#[values]`.
+Async rows use `#[rstest]` with `#[tokio::test]` and build their own rig; do not use `#[once]` fixtures or static
+parsed caches. Long inputs and expected outputs live in fixture files embedded at compile time (`include_str!`,
+`include_bytes!`, `#[files(...)]`), with shared fixtures in `crates/semaffore-testhelpers/fixtures/` and fixtures for
+one test file in a `fixtures/` directory beside it. Separate test functions that drive the same path with different
+data merge into one table; standalone tests stay only when their steps differ. New and reorganized tests live in
+`tests/` (black box) and follow the public surface. Recorded golden replays, corpus runs, property tests and large or generated sweeps stay one
+test that walks its input. See [AGENTS.md](../../AGENTS.md) for the full rule.
+
 ## Test timeouts
 
 A test waits for an event or a resource, never for an amount of time, so it passes on a slow machine. What ends a test
 that would never end is one guard, the environment variable `TEST_TIMEOUT`: a duration such as `90s` or `10m`, 5 minutes
 when it is not set (CI sets `5m`). A value that is not a positive duration fails the test. Use
 `semaffore_testhelpers::within_test_timeout` or `test_timeout` for a new wait; the guard is never what a test asserts.
-Some older rows still wait under a bound of their own (for example in the tests of `semaffore-http`).
+Some rows in virtual-clock (`start_paused`) tests keep a bound of their own, and explicit upper-bound assertions against
+a configured timer keep fixed durations.
 
 ## Pull requests and CI
 

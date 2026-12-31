@@ -37,6 +37,7 @@ async fn an_exporter_setting_that_is_not_served_refuses_the_start_with_a_message
 
 /// `meta` is a key of every exporter in semaphore and only its webhook exporter uses it: a Valkey usage exporter takes
 /// the key and starts, as semaphore does.
+#[rstest]
 #[tokio::test]
 async fn meta_is_a_known_key_of_the_exporter_and_the_start_goes_on() {
     let yaml = format!(

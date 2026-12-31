@@ -7,6 +7,7 @@ use super::{
 use crate::common_serve::serve;
 use crate::decode;
 use jiff::Timestamp;
+use rstest::rstest;
 use semaffore_core::{
     LaneKey, Loader, LoaderConfig, LoaderStats, PassReport, Readiness, Registry, SegmentSetup,
     SetSource, Source, Status, Store,
@@ -46,6 +47,7 @@ fn generation_files(generation: i64) -> Vec<(String, String)> {
 /// Reloads in a loop against the real HTTP routes (single and bulk) of a bound listener: every flag carries the
 /// generation, a bulk answer holds one generation (the handler resolves one snapshot per request), and no reader sees
 /// a generation older than one it already saw (newest wins).
+#[rstest]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn reloads_against_http_requests_never_mix_or_go_back() {
     let mem = Arc::new(Mem::default());
@@ -117,7 +119,7 @@ async fn reloads_against_http_requests_never_mix_or_go_back() {
                     return Err(format!("bulk went back from {last} to {all}"));
                 }
                 last = all;
-                answers += 1;
+                answers = answers.saturating_add(1);
                 // checked after a full round: a reader that starts after the last reload still answers once
                 if done.load(Ordering::Acquire) {
                     break;
@@ -146,6 +148,7 @@ async fn reloads_against_http_requests_never_mix_or_go_back() {
 /// The version of a flag set follows the content it serves (`Consumer.add`: the object name of a served file carries
 /// the checksum of its served content): while a changed file is unreadable and its last good content stands in, the
 /// set is not versioned by the new object, so the pass that reads it gives another version.
+#[rstest]
 #[tokio::test]
 async fn the_version_follows_the_served_content_of_a_file() {
     let mem = Arc::new(Mem::default());
@@ -169,6 +172,7 @@ async fn the_version_follows_the_served_content_of_a_file() {
 }
 
 /// A scheduled step of a file that two flag sets hold is advanced once: they go on sharing its flags.
+#[rstest]
 #[tokio::test]
 async fn a_due_step_of_a_shared_flag_file_is_advanced_once() {
     // more dates than are made ready when the file is loaded
@@ -221,6 +225,7 @@ impl Clock for Movable {
 }
 
 /// The stores are told the commands of what is served: a refused build does not replace them.
+#[rstest]
 #[tokio::test]
 async fn a_refused_build_does_not_replace_the_commands_a_store_was_told() {
     let lookup = |key: &str| {
@@ -264,6 +269,7 @@ async fn a_refused_build_does_not_replace_the_commands_a_store_was_told() {
 }
 
 /// Two segments files of two connections with one key and one version are two files: the set follows the one it names.
+#[rstest]
 #[tokio::test]
 async fn the_segments_of_another_connection_are_not_taken_for_the_served_ones() {
     let set = |connection: &str| {
@@ -310,6 +316,7 @@ async fn the_segments_of_another_connection_are_not_taken_for_the_served_ones() 
 
 /// A build that lost a claim is kept by its lane as soon as a pass of another place releases it, before its own next
 /// pass, as a lane that waits in the relay is told to: the provider of the build it served before is dropped.
+#[rstest]
 #[tokio::test]
 async fn a_released_build_is_kept_before_the_next_pass_of_its_lane() {
     let mem = Arc::new(Mem::default());
@@ -368,6 +375,7 @@ async fn a_released_build_is_kept_before_the_next_pass_of_its_lane() {
 }
 
 /// Every lane reads the one registry: a parse that the lanes share is counted once.
+#[rstest]
 #[tokio::test]
 async fn the_stats_of_the_lanes_count_a_shared_parse_once() {
     let mem = Arc::new(Mem::default());
@@ -399,6 +407,7 @@ async fn the_stats_of_the_lanes_count_a_shared_parse_once() {
 }
 
 /// A loader that is not a lane has nowhere to publish: its pass reads nothing and holds nothing.
+#[rstest]
 #[tokio::test]
 async fn a_pass_of_a_loader_that_is_not_a_lane_holds_nothing() {
     let mem = Arc::new(Mem::default());
@@ -413,6 +422,7 @@ async fn a_pass_of_a_loader_that_is_not_a_lane_holds_nothing() {
 }
 
 /// Lanes share their sources: a place is forgotten only when no lane names it any more.
+#[rstest]
 #[tokio::test]
 async fn a_place_that_another_lane_names_is_not_forgotten() {
     let mem = Arc::new(Mem::default());
@@ -449,6 +459,7 @@ async fn a_place_that_another_lane_names_is_not_forgotten() {
 }
 
 /// The source is told of a place that no flag set names any more, so it drops what it kept of a listing of it.
+#[rstest]
 #[tokio::test]
 async fn a_place_that_no_flag_set_names_is_forgotten() {
     let mem = Arc::new(Mem::default());
@@ -474,6 +485,7 @@ async fn a_place_that_no_flag_set_names_is_forgotten() {
 /// `pass.go` (`strings.HasSuffix(item.Key, "/")`): a prefix listing skips a key that ends in `/` (the folder marker
 /// that S3 lists), for flag set files and for flag files. The file connection cannot hold such a key, so the bucket is in
 /// memory; the dot rule has its own row in `loader.rs`.
+#[rstest]
 #[tokio::test]
 async fn a_key_ending_in_a_slash_of_a_prefix_listing_is_not_read() {
     let (key, folder) = (decode("cmVsb2FkLWtleQ=="), decode("Zm9sZGVy"));

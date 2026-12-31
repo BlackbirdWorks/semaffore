@@ -11,6 +11,7 @@ use proptest::prelude::{
     Just, ProptestConfig, Strategy, TestCaseError, any, prop, prop_assert, prop_assert_eq,
     prop_oneof, proptest,
 };
+use rstest::rstest;
 use semaffore_http::Target;
 use semaffore_http::decode_context;
 use semaffore_testhelpers::gofuzz;
@@ -161,7 +162,7 @@ proptest! {
     }
 }
 
-#[test]
+#[rstest]
 fn the_go_seed_and_the_regressions_are_a_context_or_the_one_error() {
     let seed = include_str!("fuzz_seeds/FuzzCollectEvalData_Handle-d60fa5b208d0bb12");
     let mut bodies = gofuzz::bytes(seed);

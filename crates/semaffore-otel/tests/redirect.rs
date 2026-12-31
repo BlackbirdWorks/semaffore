@@ -27,7 +27,7 @@ fn redirecting_collector(
     let handle = std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
         stream
-            .set_read_timeout(Some(Duration::from_secs(5)))
+            .set_read_timeout(Some(semaffore_testhelpers::test_timeout()))
             .unwrap();
         let mut head = Vec::new();
         let mut byte = [0_u8; 1];

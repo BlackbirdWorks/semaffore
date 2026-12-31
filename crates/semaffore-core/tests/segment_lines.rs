@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use rstest::rstest;
 use semaffore_core::{
     BoxFuture, BreakerTuning, CallBound, Command, ConnStates, FileId, Members, Normalize, Reply,
     SegmentSetup, Segments, Store, StoreError, Trace,
@@ -66,6 +67,7 @@ async fn ask(segments: &Segments, name: &str, id: &str) {
     segments.prefetch_traced(&[(name, id)], &Trace::off()).await;
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_segment_tells_of_a_long_id_and_of_its_absence_once_for_all_flag_sets() {
     let written = Written::default();
@@ -195,6 +197,7 @@ fn guarded_by_a_breaker(store: Arc<dyn Store>, clock: &Arc<ManualTicker>) -> Seg
 }
 
 /// One line for each time the breaker of a segment opens or closes, however many lookups it refuses; no id in it.
+#[rstest]
 #[tokio::test]
 async fn a_breaker_tells_of_each_opening_and_closing_once() {
     let written = Written::default();

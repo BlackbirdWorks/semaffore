@@ -6,6 +6,7 @@ pub mod from_bootstrap;
 use std::sync::Arc;
 
 use from_bootstrap::from_bootstrap;
+use rstest::rstest;
 use semaffore_core::{Loader, Registry, Status};
 
 // a flag key for each place: public sets may not share one
@@ -15,6 +16,7 @@ fn flag(key: &str, value: u32) -> String {
     )
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_pass_of_one_place_reads_only_that_place() {
     let dir = tempfile::tempdir().unwrap();

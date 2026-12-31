@@ -50,18 +50,7 @@ impl Clock for Told {
 
 /// `a-dated`, the heavy flags and `quick`, in this order.
 fn flags() -> String {
-    let mut text = "\
-a-dated:
-  variations: {old: old, new: new}
-  defaultRule: {variation: old}
-  scheduledRollout:
-    - date: 2030-01-01T00:00:00Z
-      defaultRule: {variation: new}
-quick:
-  variations: {on: true}
-  defaultRule: {variation: on}
-"
-    .to_owned();
+    let mut text = include_str!("fixtures/bulk_yields_flags.yaml").to_owned();
     let list = vec!["1"; ELEMENTS].join(",");
     for index in 0..HEAVY {
         write!(
@@ -126,6 +115,7 @@ async fn ask(relay: MainService<Router>, path: &str, list: &[&str]) -> Value {
     serde_json::from_slice(&body).unwrap()
 }
 
+#[rstest]
 #[tokio::test]
 async fn another_request_is_answered_while_a_heavy_bulk_is_in_progress() {
     let events = Events::default();
@@ -154,6 +144,7 @@ async fn another_request_is_answered_while_a_heavy_bulk_is_in_progress() {
 }
 
 /// The flags of the heavy bulk are answered as in requests of one flag each, which never yield: no total fails a flag.
+#[rstest]
 #[tokio::test]
 async fn a_bulk_that_yields_answers_each_flag_as_it_is_answered_alone() {
     let relay = relay(&Events::default());

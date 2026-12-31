@@ -11,9 +11,6 @@ use std::fmt::Write as _;
 use semaffore_config::{ConfigError, ReadFault};
 use serde_json::Value;
 
-const ROWS: &str = include_str!("fixtures/flag_file_rows.jsonl");
-const GAPS: &str = include_str!("fixtures/flag_file_gaps.jsonl");
-
 /// What this reader serves for a file: the value of the default variation of each flag, or `None` when it refuses.
 fn read(text: &str) -> Option<BTreeMap<String, Value>> {
     // the loader refuses a zero-byte object before it reads the text (the loader rows in the `semaffore` crate)
@@ -60,9 +57,13 @@ fn differs(want: &Value, got: Option<&BTreeMap<String, Value>>) -> bool {
     }
 }
 
-#[test]
-fn flag_file_rows_agree_with_the_go_relay() {
-    let gaps: BTreeMap<String, String> = GAPS
+#[rstest]
+#[case::flag_file_rows(
+    include_str!("fixtures/flag_file_rows.jsonl"),
+    include_str!("fixtures/flag_file_gaps.jsonl")
+)]
+fn flag_file_rows_agree_with_the_go_relay(#[case] rows_text: &str, #[case] gaps_text: &str) {
+    let gaps: BTreeMap<String, String> = gaps_text
         .lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
         .map(|row| {
@@ -75,9 +76,9 @@ fn flag_file_rows_agree_with_the_go_relay() {
     let mut unexpected = Vec::new();
     let mut fixed = Vec::new();
     let mut count = 0usize;
-    for line in ROWS.lines() {
+    for line in rows_text.lines() {
         let row: Value = serde_json::from_str(line).expect("row");
-        count += 1;
+        count = count.saturating_add(1);
         // Miri reads about a kilobyte of YAML in a minute or more: a spread sample of the short rows
         if cfg!(miri) && (count % 10 != 1 || line.len() > 1_000) {
             continue;
@@ -157,7 +158,7 @@ fn busy_flag(key: &str) -> String {
 /// The file limit is 16 MiB and the input size bounds plain nodes, so a valid file of that size is read whole. The
 /// debug build reads 8 MiB (above the old bound, which refused 6 MiB of this shape) to keep the test fast; a release
 /// build reads the whole 16 MiB.
-#[test]
+#[rstest]
 #[cfg_attr(
     miri,
     ignore = "reads a file of megabytes, too slow for Miri; natively checked"
@@ -170,9 +171,9 @@ fn a_valid_flag_file_of_the_size_limit_is_read() {
     };
     let mut text = String::new();
     let mut count = 0usize;
-    while text.len() + 1_000 < limit {
+    while text.len().saturating_add(1_000) < limit {
         text.push_str(&busy_flag(&format!("flag{count}")));
-        count += 1;
+        count = count.saturating_add(1);
     }
     assert!(text.len() > limit - 2_000 && text.len() <= limit);
     let flags = semaffore_testhelpers::flags(&text).expect("read");
@@ -227,7 +228,7 @@ fn anchored(kind: &str) -> String {
 }
 
 /// A cycle in a field that is read: the decoder fails at it, before the flag check (`flag_file_faults.jsonl`).
-#[test]
+#[rstest]
 fn a_sequence_cycle_is_refused() {
     let cycle = format!("f: &f {{{HEAD}, metadata: {{m: &c [*c, *c]}}}}\n");
     let got = semaffore_testhelpers::flags(&cycle);

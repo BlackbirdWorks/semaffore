@@ -59,6 +59,7 @@ fn flag_set(
     checked_by_file(setup.build(&definitions), &setup, files.iter().copied())
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_failed_check_is_returned_once_until_it_changes_and_nothing_is_asked_after_a_pass() {
     struct Case {
@@ -246,6 +247,7 @@ async fn the_line_of_held_sets_is_detail_while_the_connection_is_down(
 
 /// Semaphore `lazyBinding.Init` and `ErrNotConnected`: the check of a store that is not connected is told once, in the
 /// relay's own words.
+#[rstest]
 #[tokio::test]
 async fn a_store_that_is_not_connected_is_told_once_by_the_watcher() {
     let log = capture_logs();
@@ -268,6 +270,7 @@ async fn a_store_that_is_not_connected_is_told_once_by_the_watcher() {
     );
 }
 
+#[rstest]
 #[tokio::test]
 async fn the_watcher_checks_each_flag_set_at_its_ticks_until_it_passes() {
     let log = capture_logs();

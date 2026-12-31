@@ -784,6 +784,7 @@ async fn a_reply_of_the_wrong_shape_fails_the_whole_call(
 }
 
 /// Go `TestContainsFailures`, row "server down": nothing listens, so every lookup is unknown and failed.
+#[rstest]
 #[tokio::test]
 async fn a_server_that_is_down_fails_every_lookup() {
     let port = semaffore_testhelpers::free_port();
@@ -840,6 +841,7 @@ fn split_slots(first: u16, second: u16, end: u16) -> String {
 
 /// A group that is never answered holds no other back: with more slot groups than may be in flight at once, every
 /// other group and the plain one are still sent and answered inside the one `lookupTimeout`.
+#[rstest]
 #[tokio::test]
 async fn a_silent_group_does_not_keep_the_later_groups_from_being_sent() {
     let mut keys: Vec<String> = (0..20).map(|n| format!("checked-{n}")).collect();
@@ -953,6 +955,7 @@ async fn a_silent_node_leaves_the_plain_lookups_of_the_other_node_answered(#[cas
 
 /// A dial refused with `NOPERM` is no refusal of a write: the counts stay owed and the retentions note stays due, and
 /// the flush after the connection is made writes it once (semaphore `announceOnce` runs after a dial that succeeded).
+#[rstest]
 #[tokio::test]
 async fn a_dial_that_is_refused_leaves_the_note_and_the_counts_due() {
     // two seeds: with one, a `NOPERM` that names CLUSTER says the server is no cluster and the dial goes on
@@ -1030,6 +1033,7 @@ fn one_use() -> [UsageRecord; 1] {
 
 /// A store that answers no transaction is not asked for the note either, which stays due: semaphore probes the store
 /// first and stops there, so the try is not spent on an outage.
+#[rstest]
 #[tokio::test]
 async fn a_retentions_note_is_not_tried_while_the_store_does_not_answer() {
     let fake = Fake::start().await;
@@ -1132,6 +1136,7 @@ async fn an_unanswered_retentions_note_is_tried_once_and_takes_no_time_from_a_fl
 
 /// A relay whose only flush is the one at shutdown still sends its retentions note: that flush waits for it, within
 /// `drainTimeout`. Here the node never answers it, so the wait ends when the write of it fails.
+#[rstest]
 #[tokio::test]
 async fn the_flush_at_shutdown_waits_for_the_retentions_note() {
     let fake = Fake::start().await;
@@ -1267,6 +1272,7 @@ async fn a_lost_batch_given_up_leaves_no_attempt_in_the_sink(
 
 /// The try of a refused transaction is a task of the store: the close ends it and waits for it, so the try has ended
 /// (and is counted) when the close returns.
+#[rstest]
 #[tokio::test]
 async fn the_close_waits_for_the_try_of_a_refused_transaction() {
     let fake = Fake::start().await;
@@ -1432,6 +1438,7 @@ async fn a_cursor_is_the_number_it_spells(#[case] reply: &str) {
 }
 
 /// semaphore compares the bytes of a version key: two values that differ in bytes that are no UTF-8 are two versions.
+#[rstest]
 #[tokio::test]
 async fn versions_are_compared_without_loss() {
     let values: [&[u8]; 5] = [
@@ -1952,6 +1959,7 @@ async fn a_user_that_nothing_names_the_server_to_reads_and_is_told_once(
 }
 
 /// A connection that is opened again is asked the naming commands once more, so a grant made meanwhile is used.
+#[rstest]
 #[tokio::test]
 async fn a_connection_opened_again_is_asked_who_answers_again() {
     let fake = Fake::start().await;
@@ -2200,6 +2208,7 @@ async fn a_connection_is_dialled_when_something_uses_it(
 }
 
 /// Lookups that run together on a connection that is up are all served.
+#[rstest]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn many_lookups_at_once_on_a_connection_that_is_up_are_served() {
     let fake = Fake::start().await;
@@ -2223,6 +2232,7 @@ async fn many_lookups_at_once_on_a_connection_that_is_up_are_served() {
 
 /// The first reads of a connection that nothing used before are what dial it. They wait for that dial within their
 /// own bound, not within the one short wait of the requests, and they share it.
+#[rstest]
 #[tokio::test]
 async fn the_first_reads_wait_for_the_dial_that_they_start() {
     let options = GlideOptions {
@@ -2333,6 +2343,7 @@ async fn an_exporter_only_connection_is_dialled_and_told(
 
 /// Once both commands that name the server are refused they are not sent again for a set of one page: each send would
 /// be one more refusal on the server.
+#[rstest]
 #[tokio::test]
 async fn refused_naming_commands_are_not_sent_again_for_one_page_sets() {
     let fake = Fake::start_as(false).await;

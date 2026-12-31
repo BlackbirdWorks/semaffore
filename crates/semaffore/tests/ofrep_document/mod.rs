@@ -4,23 +4,19 @@
 //! with the schemas left to a JSON Schema library.
 
 use std::collections::BTreeSet;
-use std::sync::LazyLock;
 
 use serde_json::{Value, json};
 
 const SINGLE_PATH: &str = "/ofrep/v1/evaluate/flags/{key}";
 const BULK_PATH: &str = "/ofrep/v1/evaluate/flags";
 
-static DOCUMENT: LazyLock<Value> = LazyLock::new(|| {
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../provider_tests/ofrep-document/document.yaml"
-    );
-    let mut document: Value =
-        yaml_serde::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+const DOCUMENT_YAML: &str = include_str!("../../../../provider_tests/ofrep-document/document.yaml");
+
+fn document() -> Value {
+    let mut document: Value = yaml_serde::from_str(DOCUMENT_YAML).unwrap();
     add_rules(&mut document);
     document
-});
+}
 
 /// The rules the Go validator adds to the document, written into its schemas.
 fn add_rules(document: &mut Value) {
@@ -100,10 +96,10 @@ pub enum Violation {
 }
 
 /// The validator of one schema of the document.
-fn compile(schema: &Value) -> jsonschema::Validator {
+fn compile(document: &Value, schema: &Value) -> jsonschema::Validator {
     // the references of the schema are pointers into the components
     let mut root = schema.clone();
-    root["components"] = DOCUMENT["components"].clone();
+    root["components"] = document["components"].clone();
     jsonschema::draft202012::options()
         .should_validate_formats(true)
         .build(&root)
@@ -125,8 +121,9 @@ pub fn check(response: &Response<'_>) -> Result<(), Violation> {
     } else {
         BULK_PATH
     };
+    let document = document();
     let status = response.status.to_string();
-    let documented = DOCUMENT["paths"][path]["post"]["responses"]
+    let documented = document["paths"][path]["post"]["responses"]
         .get(&status)
         .ok_or(Violation::Status)?;
     for name in documented["headers"]
@@ -152,7 +149,7 @@ pub fn check(response: &Response<'_>) -> Result<(), Violation> {
         return Err(Violation::ContentType);
     }
     let body: Value = serde_json::from_slice(response.body).map_err(|_| Violation::NotJson)?;
-    let wrong: Vec<String> = compile(schema)
+    let wrong: Vec<String> = compile(&document, schema)
         .iter_errors(&body)
         .map(|error| error.instance_path().to_string())
         .collect();
@@ -174,9 +171,12 @@ pub fn check(response: &Response<'_>) -> Result<(), Violation> {
 /// The pinned document cannot be read or is not of the shape this walks.
 #[must_use]
 pub fn requirements() -> BTreeSet<String> {
+    fn entries(value: &Value) -> impl Iterator<Item = (&String, &Value)> {
+        value.as_object().into_iter().flatten()
+    }
+    let document = document();
     let mut ids = BTreeSet::new();
-    let entries = |value: &'static Value| value.as_object().into_iter().flatten();
-    for (path, methods) in entries(&DOCUMENT["paths"]) {
+    for (path, methods) in entries(&document["paths"]) {
         for (status, response) in entries(&methods["post"]["responses"]) {
             ids.insert(format!("response {path} {status}"));
             for (name, _) in entries(&response["headers"]) {
@@ -194,7 +194,7 @@ pub fn requirements() -> BTreeSet<String> {
             ids.insert(format!("param {name}"));
         }
     }
-    let components = &DOCUMENT["components"];
+    let components = &document["components"];
     for (name, _) in entries(&components["securitySchemes"]) {
         ids.insert(format!("security {name}"));
     }

@@ -113,6 +113,7 @@ async fn a_start_refuses_flags_on_a_segment_store_as_a_reload_does(
 }
 
 /// Go compares the `client` block as a map: a file that only writes its keys in another order asks for no restart.
+#[rstest]
 #[tokio::test]
 async fn a_reload_with_the_client_keys_in_another_order_is_unchanged() {
     let text = |block: &str| {

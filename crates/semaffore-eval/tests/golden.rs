@@ -7,12 +7,9 @@ use semaffore_testhelpers::same_json;
 use std::collections::BTreeMap;
 
 use jiff::Timestamp;
+use rstest::rstest;
 use semaffore_eval::{Context, EvalInputs, Outcome, Queries, evaluate};
 use serde_json::{Map, Value};
-
-const FLAGS: &str = include_str!("golden/flags.yaml");
-const CONTEXTS: &str = include_str!("golden/contexts.jsonl");
-const EVALS: &str = include_str!("golden/eval.jsonl");
 
 fn text(line: &Value, field: &str) -> String {
     line.get(field)
@@ -24,10 +21,10 @@ fn text(line: &Value, field: &str) -> String {
 const NO: semaffore_rules::NoSegments = semaffore_rules::NoSegments;
 
 /// Every row, or a sample spread over the whole corpus (the rows are grouped by flag or by case).
-fn rows() -> Vec<&'static str> {
+fn rows(evals: &str) -> Vec<&str> {
     semaffore_testhelpers::corpus_sample().map_or_else(
-        || EVALS.lines().collect(),
-        |rows| semaffore_testhelpers::spread_lines(EVALS, rows),
+        || evals.lines().collect(),
+        |rows| semaffore_testhelpers::spread_lines(evals, rows),
     )
 }
 
@@ -62,13 +59,22 @@ fn written_metadata(got: &Outcome<'_>) -> Value {
     }
 }
 
-#[test]
-fn golden_agrees_with_semaphore() {
-    let flags = semaffore_testhelpers::flags(FLAGS).unwrap().0;
+#[rstest]
+#[case::golden(
+    include_str!("golden/flags.yaml"),
+    include_str!("golden/contexts.jsonl"),
+    include_str!("golden/eval.jsonl")
+)]
+fn golden_agrees_with_semaphore(
+    #[case] flags_yaml: &str,
+    #[case] contexts_jsonl: &str,
+    #[case] evals_jsonl: &str,
+) {
+    let flags = semaffore_testhelpers::flags(flags_yaml).unwrap().0;
     let queries = Queries::for_flags(flags.values());
     let inputs = EvalInputs::new(&FixedClock(Timestamp::UNIX_EPOCH), &NO);
     // the line number of a context is its id; a context is read when a row asks for it, so a sample parses few
-    let context_lines: Vec<&str> = CONTEXTS.lines().collect();
+    let context_lines: Vec<&str> = contexts_jsonl.lines().collect();
     let mut contexts: BTreeMap<u64, (String, Map<String, Value>)> = BTreeMap::new();
     let fields = [
         "variation",
@@ -84,8 +90,8 @@ fn golden_agrees_with_semaphore() {
     let mut bad: BTreeMap<&str, usize> = BTreeMap::new();
     let mut samples: Vec<String> = Vec::new();
     let mut total = 0_usize;
-    for line in rows() {
-        total += 1;
+    for line in rows(evals_jsonl) {
+        total = total.saturating_add(1);
         let want: Value = serde_json::from_str(line).unwrap();
         let name = text(&want, "flag");
         let id = want["ctx"].as_u64().unwrap();
@@ -143,7 +149,8 @@ fn golden_agrees_with_semaphore() {
         ];
         for (field, ok) in row {
             if !ok {
-                *bad.entry(field).or_default() += 1;
+                let entry = bad.entry(field).or_default();
+                *entry = entry.saturating_add(1);
                 if samples.len() < 12 {
                     samples.push(format!("{field}: {line}\n   got {got:?}"));
                 }

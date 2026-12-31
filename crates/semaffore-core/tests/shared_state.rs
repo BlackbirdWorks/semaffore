@@ -117,6 +117,7 @@ async fn the_first_load_reads_the_store_once_however_many_flag_sets_list_the_fil
     assert_eq!(got, want);
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_refresh_reads_the_held_set_once_for_all_the_flag_sets() {
     let rig = rig();
@@ -133,6 +134,7 @@ async fn a_refresh_reads_the_held_set_once_for_all_the_flag_sets() {
     }
 }
 
+#[rstest]
 #[tokio::test]
 async fn the_watcher_refreshes_a_shared_snapshot_once_at_each_due_time() {
     let rig = rig();
@@ -188,6 +190,7 @@ async fn the_watcher_refreshes_a_shared_snapshot_once_at_each_due_time() {
     assert_eq!(pulls, 3);
 }
 
+#[rstest]
 #[tokio::test]
 async fn sharing_lasts_as_long_as_a_flag_set_names_the_segment_and_follows_the_definition() {
     let rig = rig();
@@ -204,7 +207,7 @@ async fn sharing_lasts_as_long_as_a_flag_set_names_the_segment_and_follows_the_d
     assert_eq!(ask(&small, "held", "bob").await, SegmentState::Member);
     assert_eq!(
         rig.store.calls(),
-        before + 1,
+        before.saturating_add(1),
         "too large to hold under its limit"
     );
     drop(second);
@@ -212,13 +215,14 @@ async fn sharing_lasts_as_long_as_a_flag_set_names_the_segment_and_follows_the_d
     assert_eq!(ask(&again, "held", "alice").await, SegmentState::Member);
     assert_eq!(
         rig.store.calls(),
-        before + 2,
+        before.saturating_add(2),
         "nothing is held once the last flag set is gone"
     );
 }
 
 // the request path finds the state of its connection without a lock: many evaluations at once, of three flag sets on one
 // connection, answer as one does, and the store is asked once for each id whatever the number of askers
+#[rstest]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn parallel_lookups_of_several_flag_sets_ask_the_store_once_for_each_id() {
     let rig = rig();
@@ -248,7 +252,7 @@ async fn parallel_lookups_of_several_flag_sets_ask_the_store_once_for_each_id() 
             let (id, got, want) = done.unwrap();
             assert_eq!(got, want, "{round}: {id}");
         }
-        assert_eq!(rig.store.calls() - before, 4, "{round}");
+        assert_eq!(rig.store.calls().saturating_sub(before), 4, "{round}");
     }
 }
 
@@ -396,6 +400,7 @@ async fn a_skipped_definition_beside_a_kept_one_adds_no_work(
 }
 
 // one name of the two is kept: nothing of the other
+#[rstest]
 #[tokio::test]
 async fn of_a_file_with_one_name_skipped_only_the_kept_name_is_worked() {
     let one = work_of(&[SKIPS_HELD], false).await;
@@ -406,6 +411,7 @@ async fn of_a_file_with_one_name_skipped_only_the_kept_name_is_worked() {
     );
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_definition_is_loaded_when_it_becomes_kept_and_left_when_it_is_skipped_again() {
     let rig = rig();
@@ -414,7 +420,7 @@ async fn a_definition_is_loaded_when_it_becomes_kept_and_left_when_it_is_skipped
     let keeps: &[(&str, &str)] = &[("b.yaml", FILE)];
     // a second holder of the file that keeps none of it: the binding lives through every step
     let other = listing(&rig.setup, skips).await;
-    let mut reads = 0;
+    let mut reads = 0_u64;
     for (name, files, loads, held) in [
         ("skipped", skips, 0, 0),
         ("kept", keeps, 2, 3),
@@ -423,7 +429,7 @@ async fn a_definition_is_loaded_when_it_becomes_kept_and_left_when_it_is_skipped
     ] {
         let set = listing(&rig.setup, files).await;
         refresh_held(&set, None).await;
-        reads += loads;
+        reads = reads.saturating_add(loads);
         assert_eq!(rig.store.set_reads(), reads, "{name}");
         assert_eq!(work(&rig, &[Arc::clone(&set)]).members_held, held, "{name}");
         let want = if loads > 0 {
@@ -439,6 +445,7 @@ async fn a_definition_is_loaded_when_it_becomes_kept_and_left_when_it_is_skipped
     }
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_name_that_a_second_flag_set_keeps_is_checked_at_the_store() {
     let rig = rig();
@@ -452,6 +459,7 @@ async fn a_name_that_a_second_flag_set_keeps_is_checked_at_the_store() {
 }
 
 // `/info` tells the writer's metadata of the definition a flag set took, never that of one it skipped
+#[rstest]
 #[tokio::test]
 async fn the_metadata_of_a_skipped_definition_is_not_told() {
     let mut rig = rig();
@@ -481,6 +489,7 @@ async fn the_metadata_of_a_skipped_definition_is_not_told() {
 }
 
 // a skipped snapshot beside a kept one of the same file: the due times of the kept one do not read it
+#[rstest]
 #[tokio::test]
 async fn a_skipped_snapshot_is_not_pulled_with_the_others_of_its_file() {
     let two = "segments:\n  - {name: held, connection: v, mode: snapshot}\n  - {name: snap, connection: v, mode: snapshot}\n";
@@ -495,6 +504,7 @@ async fn a_skipped_snapshot_is_not_pulled_with_the_others_of_its_file() {
 
 // a request can be the last holder of a flag set's segments, so their drop releases nothing and takes no lock: the
 // watcher releases what no flag set holds any more
+#[rstest]
 #[tokio::test]
 async fn what_the_last_holder_of_a_segment_leaves_is_released_by_the_watcher() {
     let rig = rig();
@@ -510,7 +520,7 @@ async fn what_the_last_holder_of_a_segment_leaves_is_released_by_the_watcher() {
     assert_eq!(work(&rig, &kept).members_held, 0, "after the watcher");
 }
 
-#[test]
+#[rstest]
 fn holders_that_go_at_the_same_time_leave_nothing_behind() {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_time()
@@ -604,6 +614,7 @@ async fn a_refresh_between_two_flag_sets_does_not_count_a_shared_segment_twice(
 
 /// A segments file that changed hands the unchanged set on to its new content: flag sets that hold the old and the
 /// new content at once hold its members once.
+#[rstest]
 #[tokio::test]
 async fn a_set_that_old_and_new_content_of_a_file_share_is_counted_once() {
     let rig = rig();
@@ -618,6 +629,7 @@ async fn a_set_that_old_and_new_content_of_a_file_share_is_counted_once() {
     assert_eq!(bindings.held_members(), 1);
 }
 
+#[rstest]
 #[tokio::test]
 async fn the_written_members_of_a_skipped_definition_are_not_held() {
     let rig = rig();
@@ -654,6 +666,7 @@ fn serving(sets: &[&Arc<Segments>]) -> Snapshot {
     snapshot_of(flag_sets)
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_segment_that_is_taken_again_is_told_of_the_same_failure_again() {
     let rig = rig();
@@ -704,6 +717,7 @@ async fn a_segment_that_is_taken_again_is_told_of_the_same_failure_again() {
 }
 
 // the watcher releases while its own pass still reads: what that read brings in is released at a later tick
+#[rstest]
 #[tokio::test]
 async fn a_snapshot_released_while_it_is_read_is_released_again() {
     let rig = rig();
@@ -751,6 +765,7 @@ async fn a_snapshot_released_while_it_is_read_is_released_again() {
 }
 
 // a build that finds its connection being read does not read the metadata; a later build of the same file does
+#[rstest]
 #[tokio::test]
 async fn a_first_metadata_read_that_was_skipped_is_done_by_a_later_build() {
     let rig = rig();
@@ -789,10 +804,11 @@ async fn a_first_metadata_read_that_was_skipped_is_done_by_a_later_build() {
     reader.await.unwrap();
     let before = rig.store.meta_calls();
     build(&rig.setup).follow_meta().await;
-    assert_eq!(rig.store.meta_calls(), before + 1);
+    assert_eq!(rig.store.meta_calls(), before.saturating_add(1));
 }
 
 // a snapshot that a flag set takes while the watcher waits for the versions was not asked about: that pass leaves it
+#[rstest]
 #[tokio::test]
 async fn a_snapshot_taken_while_the_versions_are_read_is_not_marked_failed() {
     const VERSIONED: &str = "segments:\n  - {name: one, connection: v, mode: snapshot, version: {key: \"ver:one\", interval: 1s}}\n  - {name: two, connection: v, mode: snapshot, version: {key: \"ver:two\", interval: 1s}}\n";
@@ -845,6 +861,7 @@ async fn a_snapshot_taken_while_the_versions_are_read_is_not_marked_failed() {
 }
 
 // a connection that is being read does not hide the failure of the read of another one
+#[rstest]
 #[tokio::test]
 async fn a_failed_first_metadata_read_is_counted_besides_a_skipped_one() {
     const TWO: &str = "segments:\n  - {name: more, connection: v, mode: lookup}\n  - {name: far, connection: w, mode: lookup}\n";
@@ -1012,6 +1029,7 @@ async fn a_new_content_of_a_segments_file_loads_only_the_snapshots_that_changed(
 }
 
 // the set that a new content kept for a definition which no flag set takes is released as any other
+#[rstest]
 #[tokio::test]
 async fn a_snapshot_set_that_a_new_content_kept_and_no_flag_set_takes_is_released() {
     let rig = rig();

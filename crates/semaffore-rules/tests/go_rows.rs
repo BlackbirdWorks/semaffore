@@ -1,6 +1,7 @@
 //! Rows transcribed from semaphore's rules tests (`rules/evaluate_test.go`, `rules/parser/parse_simple_test.go`):
 //! the query, the context and the result. `want` is a boolean, or `"error"` when Go expects an error.
 
+use rstest::rstest;
 use semaffore_rules::{EvalContext, EvalError, ParseError, Query};
 use serde_json::{Map, Value};
 
@@ -10,9 +11,10 @@ enum RowError {
     Eval(EvalError),
 }
 
-#[test]
-fn go_rows() {
-    let rows: Vec<Value> = serde_json::from_str(include_str!("go_evaluate_rows.json")).unwrap();
+#[rstest]
+#[case::go_evaluate_rows(include_str!("go_evaluate_rows.json"))]
+fn go_rows(#[case] text: &str) {
+    let rows: Vec<Value> = serde_json::from_str(text).unwrap();
     let mut failures = Vec::new();
     for row in &rows {
         let query = row["query"].as_str().unwrap();

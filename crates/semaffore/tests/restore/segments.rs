@@ -111,6 +111,7 @@ async fn a_restored_segment_provider_is_kept_while_its_file_cannot_be_used(
 }
 
 // a name defined twice: what a restore serves is what the read served, the first definition of the list
+#[rstest]
 #[tokio::test]
 async fn a_restore_keeps_the_first_definition_of_a_name() {
     let (files, cache) = source(false);

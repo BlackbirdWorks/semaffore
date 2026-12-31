@@ -5,8 +5,6 @@ use rstest::rstest;
 use semaffore_config::ConfigError;
 use yaml_serde::Value;
 
-const BASE: &str = include_str!("golden/bootstrap_base.json");
-
 const ROWS: &str = include_str!("golden/bootstrap_rows.jsonl.b64");
 
 #[cfg(not(miri))]
@@ -166,12 +164,9 @@ fn corpus_rows(encoded: &str) -> Option<Vec<String>> {
     )
 }
 
-const GAPS: &str = include_str!("golden/bootstrap_gaps.txt");
-
 // semaphore tells a refused or unknown name of a connection or an exporter; here it is told by its line
 // (go-test-0059, go-test-0272, the two `add unknown` rows). It does not judge the settings of an Azure Blob Storage
 // connection, which has no adapter here: those rows name what else is missing (go-test-0920, 0933, 1317, 1318).
-const PATH_GAPS: &str = include_str!("golden/bootstrap_path_gaps.txt");
 
 /// What one part of the corpus found.
 #[derive(Default)]
@@ -186,11 +181,22 @@ struct Found {
 /// semaffore leaves out is refused as not supported and is not part of the fixture.
 ///
 /// The corpus is read in one part for each processor: in one thread this is the slowest test of the workspace.
-#[test]
-fn the_bootstrap_loader_agrees_with_semaphore() {
-    let base: Value = yaml_serde::from_str(BASE).unwrap();
-    let gaps: std::collections::BTreeSet<&str> = GAPS.lines().collect();
-    let path_gaps: std::collections::BTreeSet<&str> = PATH_GAPS.lines().collect();
+#[rstest]
+#[case::bootstrap(
+    include_str!("golden/bootstrap_base.json"),
+    include_str!("golden/bootstrap_rows.jsonl.b64"),
+    include_str!("golden/bootstrap_gaps.txt"),
+    include_str!("golden/bootstrap_path_gaps.txt")
+)]
+fn the_bootstrap_loader_agrees_with_semaphore(
+    #[case] base_text: &str,
+    #[case] rows_text: &str,
+    #[case] gaps_text: &str,
+    #[case] path_gaps_text: &str,
+) {
+    let base: Value = yaml_serde::from_str(base_text).unwrap();
+    let gaps: std::collections::BTreeSet<&str> = gaps_text.lines().collect();
+    let path_gaps: std::collections::BTreeSet<&str> = path_gaps_text.lines().collect();
     // a closure of the test and not a function: the lints that a test may break apply to a test alone
     let compare = |lines: &[&str]| {
         let mut found = Found::default();
@@ -207,7 +213,7 @@ fn the_bootstrap_loader_agrees_with_semaphore() {
             if out_of_scope {
                 continue;
             }
-            found.compared += 1;
+            found.compared = found.compared.saturating_add(1);
             if !go_accepts && !rust_accepts && !keys.iter().any(|k| k.starts_with("yaml:")) {
                 let mut go_paths: Vec<String> = row["paths"]
                     .as_sequence()
@@ -238,7 +244,7 @@ fn the_bootstrap_loader_agrees_with_semaphore() {
         }
         found
     };
-    let text = corpus_rows(ROWS).unwrap();
+    let text = corpus_rows(rows_text).unwrap();
     let rows: Vec<&str> = text.iter().map(String::as_str).collect();
     let parts = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
     let size = rows.len().div_ceil(parts).max(1);
@@ -340,7 +346,7 @@ fn startup_of_a_connection_is_judged_as_semaphore_judges_it(
 
 /// semaphore `isMergeKey`: `!!merge` on a key other than `<<` makes no merge key, so the bootstrap file is not refused
 /// for a merge key: the v1.15.0 relay loads the connection under that name.
-#[test]
+#[rstest]
 fn a_merge_tag_on_another_key_of_the_bootstrap_file_is_an_ordinary_key() {
     let text = "version: 2\nconnections:\n  !!merge control: {type: file, path: flags}\nflagSets:\n  sources:\n    - {connection: control, prefix: a/}\n";
     let loaded =

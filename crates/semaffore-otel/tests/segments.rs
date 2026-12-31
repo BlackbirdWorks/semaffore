@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use opentelemetry_sdk::metrics::InMemoryMetricExporter;
 use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData};
+use rstest::rstest;
 use semaffore_core::{BoxFuture, Command, Members, Reply, Store, StoreError};
 use semaffore_otel::RuntimeMetrics;
 
@@ -34,6 +35,7 @@ impl Store for Refused {
     }
 }
 
+#[rstest]
 #[tokio::test(flavor = "multi_thread")]
 async fn the_lookups_refused_while_dialing_are_exported_as_one_sum() {
     let settings = common::settings();

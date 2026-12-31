@@ -149,11 +149,13 @@ async fn a_store_that_never_connected_is_refused_without_a_retry(#[case] extra: 
 
 /// The longest wait between two reconnects of the client stays far below the 3.2 s of the library default (`factor *
 /// base^(n+1)` ms for the n-th wait, then the last one for good).
-#[test]
+#[rstest]
 fn the_reconnect_wait_is_short_and_capped() {
     let strategy = semaffore_valkey::RECONNECT_STRATEGY;
     let wait = |n: u32| {
-        Duration::from_millis(u64::from(strategy.factor) * u64::from(strategy.exponent_base).pow(n))
+        Duration::from_millis(
+            u64::from(strategy.factor).saturating_mul(u64::from(strategy.exponent_base).pow(n)),
+        )
     };
     let longest = wait(strategy.num_of_retries);
     assert_eq!(
@@ -220,6 +222,7 @@ async fn refusing_then_silent(
 }
 
 /// While the next dial runs, a lookup still says why the last one failed.
+#[rstest]
 #[tokio::test]
 async fn a_lookup_during_a_retry_keeps_the_class_of_the_last_failed_dial() {
     let (silent, hung) = (Arc::new(AtomicBool::new(false)), Arc::default());

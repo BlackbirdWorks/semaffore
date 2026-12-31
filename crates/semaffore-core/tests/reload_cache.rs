@@ -128,6 +128,7 @@ async fn a_reload_keeps_the_answers_of_an_unchanged_definition_only(
     assert_eq!(ask(&first, "alice").await, Member, "the earlier one");
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_held_set_is_carried_over_and_read_once_for_both_contents() {
     let rig = Rig::new();
@@ -193,6 +194,7 @@ async fn the_format_of_the_new_content_stands_after_a_reload(
     assert_eq!(ask(&first, "alice").await, want, "the earlier one");
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_content_that_does_not_read_a_segment_leaves_its_followed_version() {
     let rig = Rig::new();

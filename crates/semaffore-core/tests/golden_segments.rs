@@ -6,6 +6,7 @@ use semaffore_testhelpers::prepare_flag;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use rstest::rstest;
 use semaffore_config::Layout;
 use semaffore_core::{SegmentSetup, Segments, Store, Trace, default_key};
 use semaffore_eval::{Context, EvalInputs, Queries, SegmentStatus, evaluate};
@@ -58,6 +59,7 @@ fn text(line: &Value, field: &str) -> String {
         .to_owned()
 }
 
+#[rstest]
 #[tokio::test]
 async fn segment_rules_agree_with_semaphore() {
     let flags = semaffore_testhelpers::flags(FLAGS).unwrap().0;
@@ -76,7 +78,7 @@ async fn segment_rules_agree_with_semaphore() {
     let mut total = 0_usize;
     let mut reached = 0_usize;
     for line in EVALS.lines() {
-        total += 1;
+        total = total.saturating_add(1);
         let want: Value = serde_json::from_str(line).unwrap();
         let name = text(&want, "flag");
         let (key, attrs) = &contexts[&want["ctx"].as_u64().unwrap()];
@@ -111,7 +113,7 @@ async fn segment_rules_agree_with_semaphore() {
             SegmentStatus::NotConfigured => "NOT_CONFIGURED",
             SegmentStatus::StoreError => "STORE_ERROR",
         };
-        reached += usize::from(got.segment_status != SegmentStatus::None);
+        reached = reached.saturating_add(usize::from(got.segment_status != SegmentStatus::None));
         let want_rule = want.get("ruleName").and_then(Value::as_str);
         let row: [(&str, bool); 8] = [
             ("variation", got.variation == text(&want, "variation")),
@@ -139,7 +141,8 @@ async fn segment_rules_agree_with_semaphore() {
         ];
         for (field, ok) in row {
             if !ok {
-                *bad.entry(field).or_default() += 1;
+                let entry = bad.entry(field).or_default();
+                *entry = entry.saturating_add(1);
                 if samples.len() < 12 {
                     samples.push(format!("{field}: {line}\n   got {got:?}"));
                 }

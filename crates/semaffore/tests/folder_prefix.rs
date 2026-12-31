@@ -89,7 +89,7 @@ fn folders() -> tempfile::TempDir {
     write_file(
         dir.path(),
         "seg/own.yaml",
-        "apiVersion: semaphore/v1\nkind: Segments\nsegments: []\n",
+        semaffore_testhelpers::fixtures::SEGMENTS_EMPTY,
     );
     write_file(dir.path(), "seg-secret/other.yaml", "not: [segments");
     dir

@@ -37,6 +37,7 @@ fn store_of(members: &[&str]) -> Arc<MemoryStore> {
 
 const DEFAULT: &str = "segments:\n  - {name: s, connection: v, mode: lookup}\n";
 
+#[rstest]
 #[tokio::test]
 async fn defaults_ttl_negative_ttl_and_hold_period() {
     // no hold: the defaults alone. A member is cached 30 s, a non-member 5 s.
@@ -61,6 +62,7 @@ async fn defaults_ttl_negative_ttl_and_hold_period() {
     assert_eq!(store.calls(), 4, "alice expired at 30 s");
 }
 
+#[rstest]
 #[tokio::test]
 async fn held_set_answers_members_and_non_members_with_no_store_call() {
     let ids: Vec<String> = (0..1000).map(|n| format!("m-{n:04}")).collect();
@@ -85,6 +87,7 @@ async fn held_set_answers_members_and_non_members_with_no_store_call() {
     }
 }
 
+#[rstest]
 #[tokio::test]
 async fn held_set_with_an_id_over_the_limit_answers_its_other_members() {
     let long = "x".repeat(600);
@@ -97,6 +100,7 @@ async fn held_set_with_an_id_over_the_limit_answers_its_other_members() {
     assert_eq!(store.calls(), 0);
 }
 
+#[rstest]
 #[tokio::test]
 async fn held_set_is_read_again_every_negative_ttl_and_ages_out_with_the_store_down() {
     let store = store_of(&["alice"]);
@@ -164,6 +168,7 @@ async fn sets_that_are_not_held(#[case] yaml: &str, #[case] size: usize) {
     assert_eq!(store.calls(), 1);
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_missing_set_that_means_not_member_is_held_empty() {
     let store = Arc::new(MemoryStore::new());
@@ -220,6 +225,7 @@ async fn until(what: &str, mut done: impl FnMut() -> bool) {
     assert!(met, "{what}");
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_store_that_never_answers_delays_no_other_connection_and_stop_ends_the_holder() {
     let silent = Arc::new(MemoryStore::new());
@@ -253,6 +259,7 @@ async fn a_store_that_never_answers_delays_no_other_connection_and_stop_ends_the
     task.await.expect("the holder exits without a panic");
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_round_ends_at_the_first_unanswered_call_and_the_next_takes_the_other_set() {
     let store = Arc::new(MemoryStore::new());
@@ -331,6 +338,7 @@ async fn a_holder_step_that_the_metadata_overtakes(
     assert_eq!(got, want, "failed sets, sets read");
 }
 
+#[rstest]
 #[tokio::test]
 async fn the_holder_tells_a_failure_once_until_it_reads_again() {
     let log = capture_logs();
@@ -372,6 +380,7 @@ async fn the_holder_tells_a_failure_once_until_it_reads_again() {
 
 /// A read of a held set that does not end is given up after the minute of the whole refresh (semaphore
 /// `DefaultPullTimeout`), as a failed read. The bound is waited on the injected waiter.
+#[rstest]
 #[tokio::test]
 async fn a_read_of_a_held_set_that_never_ends_fails_at_the_refresh_bound() {
     let store = store_of(&["alice"]);
@@ -390,6 +399,7 @@ async fn a_read_of_a_held_set_that_never_ends_fails_at_the_refresh_bound() {
 }
 
 /// The count and the scan of a held set share the one minute: 50 s each is past it. The clock is paused.
+#[rstest]
 #[tokio::test(start_paused = true)]
 async fn the_count_and_the_scan_of_a_held_set_share_the_refresh_bound() {
     let store = store_of(&["alice"]);

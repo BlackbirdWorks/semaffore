@@ -361,7 +361,7 @@ mod rows {
         assert!(gone.try_recv().is_err(), "h2 {h2}: open before the signal");
         cut.send(true).expect("listened to");
         // a guard against a hang only: a cut that does not happen fails here
-        let ended = tokio::time::timeout(Duration::from_secs(120), gone).await;
+        let ended = tokio::time::timeout(semaffore_testhelpers::test_timeout(), gone).await;
         assert!(ended.is_ok(), "h2 {h2}: the stream was not cut");
         drop(clients);
         server.end().await;
@@ -398,7 +398,7 @@ mod rows {
             .expect("write");
         // a guard against a hang only: a first request that is not read fails here
         tokio::time::timeout(
-            Duration::from_secs(60),
+            semaffore_testhelpers::test_timeout(),
             read_until(&mut client, "\r\n\r\nok"),
         )
         .await
@@ -409,10 +409,13 @@ mod rows {
             .expect("write");
         let mut rest = String::new();
         // a guard against a hang only: a lost wakeup fails here
-        tokio::time::timeout(Duration::from_secs(60), client.read_to_string(&mut rest))
-            .await
-            .unwrap_or_else(|_| panic!("streams {streams}: the second request was not read"))
-            .expect("read");
+        tokio::time::timeout(
+            semaffore_testhelpers::test_timeout(),
+            client.read_to_string(&mut rest),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("streams {streams}: the second request was not read"))
+        .expect("read");
         assert!(
             rest.starts_with("HTTP/1.1 200 OK"),
             "streams {streams}: {rest}"
@@ -432,10 +435,13 @@ mod rows {
         client.shutdown().await.expect("shutdown");
         let mut rest = Vec::new();
         // a guard against a hang only: an end that is not seen fails here
-        tokio::time::timeout(Duration::from_secs(60), client.read_to_end(&mut rest))
-            .await
-            .unwrap_or_else(|_| panic!("streams {streams}: the end was not seen"))
-            .expect("read");
+        tokio::time::timeout(
+            semaffore_testhelpers::test_timeout(),
+            client.read_to_end(&mut rest),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("streams {streams}: the end was not seen"))
+        .expect("read");
         server.end().await;
     }
 
@@ -456,16 +462,22 @@ mod rows {
         request.resize(request.len().saturating_add(LENGTH), b'x');
         // one write on the runtime of the server: the request waits in the socket before the server reads it
         // a guard against a hang only: a write that the server never makes room for fails here
-        tokio::time::timeout(Duration::from_secs(60), client.write_all(&request))
-            .await
-            .unwrap_or_else(|_| panic!("streams {streams}: the request was not taken"))
-            .expect("write");
+        tokio::time::timeout(
+            semaffore_testhelpers::test_timeout(),
+            client.write_all(&request),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("streams {streams}: the request was not taken"))
+        .expect("write");
         let mut answer = String::new();
         // a guard against a hang only: bytes left in the socket fail here
-        tokio::time::timeout(Duration::from_secs(60), client.read_to_string(&mut answer))
-            .await
-            .unwrap_or_else(|_| panic!("streams {streams}: the request was not read"))
-            .expect("read");
+        tokio::time::timeout(
+            semaffore_testhelpers::test_timeout(),
+            client.read_to_string(&mut answer),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("streams {streams}: the request was not read"))
+        .expect("read");
         assert!(
             answer.starts_with("HTTP/1.1 200 OK") && answer.ends_with(&format!("\r\n\r\n{LENGTH}")),
             "streams {streams}: {answer}"
@@ -473,6 +485,7 @@ mod rows {
         server.end().await;
     }
 
+    #[rstest]
     #[tokio::test(start_paused = true)]
     async fn a_stream_outlives_the_write_and_idle_limits_over_http1() {
         let (events, received) = mpsc::channel(1);
@@ -496,6 +509,7 @@ mod rows {
         server.end().await;
     }
 
+    #[rstest]
     #[tokio::test(start_paused = true)]
     async fn a_stream_outlives_the_write_limit_over_http2() {
         let (events, received) = mpsc::channel(1);
@@ -503,7 +517,7 @@ mod rows {
         *ends.events.lock().unwrap() = Some(received);
         let server = start(&ends, short_limits(true)).await;
         let (_send, mut body) = ask_h2(server.address, "/events").await;
-        tokio::time::sleep(SHORT_WRITE + SECOND).await;
+        tokio::time::sleep(SHORT_WRITE.saturating_add(SECOND)).await;
         events
             .send(Bytes::from_static(b"late"))
             .await
@@ -597,6 +611,7 @@ mod rows {
         server.end().await;
     }
 
+    #[rstest]
     #[tokio::test(start_paused = true)]
     async fn the_request_after_a_stream_has_the_write_limit_again() {
         let server = start(&Ends::default(), short_limits(false)).await;
@@ -610,7 +625,7 @@ mod rows {
         assert!(rest.is_empty(), "no status");
         let held = began.elapsed();
         assert!(
-            held >= SHORT_WRITE && held < SHORT_WRITE + SECOND,
+            held >= SHORT_WRITE && held < SHORT_WRITE.saturating_add(SECOND),
             "{held:?}"
         );
         server.end().await;
@@ -651,6 +666,7 @@ mod rows {
         server.end().await;
     }
 
+    #[rstest]
     #[tokio::test(start_paused = true)]
     async fn the_stop_waits_for_an_upgraded_connection_and_cuts_it_at_the_bound() {
         let bound = Duration::from_secs(7);
@@ -719,6 +735,7 @@ mod rows {
 
     /// Every frame has a limit of its own, so a client that is slow and never stops keeps its stream, however long the
     /// backlog stays.
+    #[rstest]
     #[tokio::test(start_paused = true)]
     async fn a_slow_client_that_keeps_reading_keeps_its_stream_over_http1() {
         let (ends, mut cut) = Ends::watched();
@@ -858,6 +875,7 @@ mod rows {
 
     /// Windows wide open and a socket that takes nothing: what the stream sent waits in the connection, under the same
     /// limit.
+    #[rstest]
     #[tokio::test(start_paused = true)]
     async fn a_quiet_http2_stream_whose_socket_takes_nothing_is_cut_at_the_limit_of_one_write() {
         let (ends, events, cut) = Ends::fed();
@@ -880,6 +898,7 @@ mod rows {
     }
 
     /// The stream ends while its last data is still queued for a socket that takes nothing: the limit stays.
+    #[rstest]
     #[tokio::test(start_paused = true)]
     async fn an_ended_http2_stream_keeps_the_limit_of_the_socket_for_what_is_still_queued() {
         let (ends, events, ended) = Ends::fed();
@@ -943,6 +962,7 @@ mod rows {
     }
 
     /// Where HTTP/2 over cleartext is off it stays off, with and without streams.
+    #[rstest]
     #[tokio::test(start_paused = true)]
     async fn an_http1_listener_does_not_take_the_preface_of_http2() {
         let plain = ListenLimits::api(false, DEFAULT_DRAIN);
@@ -1045,7 +1065,7 @@ mod rows {
             read_until(&mut client, "\r\n\r\n").await;
             drop(client);
         }
-        tokio::time::timeout(Duration::from_secs(60), ended)
+        tokio::time::timeout(semaffore_testhelpers::test_timeout(), ended)
             .await
             .expect("the server sees the client leave")
             .expect("dropped");

@@ -8,9 +8,6 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 
-const ROWS: &str = include_str!("fixtures/variation_rows.jsonl");
-const GAPS: &str = include_str!("fixtures/variation_gaps.jsonl");
-
 /// Every `step`th row, so that the sample spreads over the whole corpus.
 fn step(total: usize) -> usize {
     semaffore_testhelpers::corpus_sample().map_or(1, |rows| total.div_ceil(rows).max(1))
@@ -47,9 +44,13 @@ fn differs(row: &Value) -> bool {
     }
 }
 
-#[test]
-fn variation_rows_agree_with_the_go_relay() {
-    let gaps: BTreeMap<String, String> = GAPS
+#[rstest]
+#[case::variation_rows(
+    include_str!("fixtures/variation_rows.jsonl"),
+    include_str!("fixtures/variation_gaps.jsonl")
+)]
+fn variation_rows_agree_with_the_go_relay(#[case] rows_text: &str, #[case] gaps_text: &str) {
+    let gaps: BTreeMap<String, String> = gaps_text
         .lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
         .map(|row| {
@@ -62,10 +63,10 @@ fn variation_rows_agree_with_the_go_relay() {
     let mut unexpected = Vec::new();
     let mut fixed = Vec::new();
     let mut count = 0usize;
-    let rows: Vec<&str> = ROWS.lines().collect();
+    let rows: Vec<&str> = rows_text.lines().collect();
     for line in rows.iter().step_by(step(rows.len())) {
         let row: Value = serde_json::from_str(line).expect("row");
-        count += 1;
+        count = count.saturating_add(1);
         let input = row["yaml"].as_str().unwrap_or_default().to_owned();
         let differs = differs(&row);
         match (differs, gaps.contains_key(&input)) {

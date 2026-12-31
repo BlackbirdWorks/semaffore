@@ -20,7 +20,7 @@ fn ticks_to_f64_converts_64_bit_counters_in_two_halves(#[case] input: u64, #[cas
     assert_eq!(ticks_to_f64(input).to_bits(), want.to_bits());
 }
 
-#[test]
+#[rstest]
 fn process_cpu_time_is_exported_for_user_and_system() {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()

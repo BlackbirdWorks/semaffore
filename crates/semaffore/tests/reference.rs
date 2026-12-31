@@ -4,9 +4,9 @@
 #![cfg(test)]
 
 use std::collections::BTreeSet;
-use std::path::Path;
 
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+use rstest::rstest;
 use semaffore::cmdline::usage;
 use semaffore::environment::ALL_VARIABLES;
 use semaffore_config::schema::{BOOTSTRAP, Node};
@@ -60,17 +60,13 @@ fn cells(document: &str, heading: &str, column: usize) -> BTreeSet<String> {
     found
 }
 
-fn reference() -> String {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../docs/userguide/reference/configuration.md");
-    std::fs::read_to_string(path).unwrap()
-}
+const REFERENCE_PAGE: &str = include_str!("../../../docs/userguide/reference/configuration.md");
 
-#[test]
+#[rstest]
 fn the_reference_names_the_keys_of_the_schema_and_no_other() {
     let mut schema = BTreeSet::new();
     schema_keys(BOOTSTRAP, "", &mut schema);
-    let documented = first_cells(&reference(), "Key");
+    let documented = first_cells(REFERENCE_PAGE, "Key");
     let missing: Vec<_> = schema.difference(&documented).collect();
     let unknown: Vec<_> = documented.difference(&schema).collect();
     assert_eq!(
@@ -80,9 +76,9 @@ fn the_reference_names_the_keys_of_the_schema_and_no_other() {
     );
 }
 
-#[test]
+#[rstest]
 fn the_reference_names_the_variables_of_the_relay_and_no_other() {
-    let documented = first_cells(&reference(), "Variable");
+    let documented = first_cells(REFERENCE_PAGE, "Variable");
     let read: BTreeSet<String> = ALL_VARIABLES
         .iter()
         .map(|name| (*name).to_owned())
@@ -90,9 +86,9 @@ fn the_reference_names_the_variables_of_the_relay_and_no_other() {
     assert_eq!(documented, read);
 }
 
-#[test]
+#[rstest]
 fn the_reference_names_the_flags_of_the_relay_and_no_other() {
-    let documented = cells(&reference(), "Variable", 1);
+    let documented = cells(REFERENCE_PAGE, "Variable", 1);
     // every flag with a value, as the help lists it: `--config=FILE`
     let read: BTreeSet<String> = usage()
         .split_whitespace()

@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use jiff::Timestamp;
+use rstest::rstest;
 use semaffore_core::{
     BoxFuture, Loader, LoaderConfig, Object, ObjectInfo, Registry, SetSource, Source, SourceError,
     Status, Version,
@@ -82,6 +83,7 @@ fn day(of: u8) -> Timestamp {
     format!("2030-01-0{of}T00:00:00Z").parse().unwrap()
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_pass_prepares_the_dates_that_follow() {
     let files = Files::default();

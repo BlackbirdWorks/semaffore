@@ -149,6 +149,7 @@ fn relay(files: &Arc<Files>) -> (Steps, Arc<Status>) {
     (Steps::new(loader), status)
 }
 
+#[rstest]
 #[tokio::test]
 async fn an_applied_change_is_told_once_with_its_counts() {
     let written = capture_logs();
@@ -195,6 +196,7 @@ async fn an_applied_change_is_told_once_with_its_counts() {
     }
 }
 
+#[rstest]
 #[tokio::test]
 async fn the_lines_of_a_pass_carry_its_ids_and_its_source_counts_it() {
     let written = capture_logs();
@@ -335,6 +337,7 @@ impl semaffore_eval::Clock for Moved {
     }
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_publication_without_a_pass_is_not_timed_from_an_older_one() {
     let written = capture_logs();

@@ -18,7 +18,7 @@ use semaffore_testhelpers::rulecase::differential::{
 };
 use serde_json::{Value, json};
 
-#[test]
+#[rstest]
 #[cfg_attr(miri, ignore = "reads files, which Miri isolation refuses")]
 fn fuzz_inputs_answer_as_the_library() {
     let checked_in = concat!(
@@ -85,7 +85,7 @@ fn fuzz_inputs_answer_as_the_library() {
 /// One row for each known difference: what the library answers and what the engine answers today. A fix makes the row
 /// fail; then take the difference off the list. `jsonlogic_known_rows.jsonl` holds the library's answers, recorded by
 /// `tools/golden/jsonlogic` and compared again by `tools/golden/drift.sh`.
-#[test]
+#[rstest]
 fn known_differences_are_as_listed() {
     struct Row {
         known: Known,

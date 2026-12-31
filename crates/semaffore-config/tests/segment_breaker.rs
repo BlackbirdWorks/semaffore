@@ -59,7 +59,7 @@ fn a_length_that_no_duration_string_holds_is_refused(#[case] nanos: u64, #[case]
 }
 
 // semaphore has no such key: the JSON of a definition, whose hash is its identity on both relays, leaves it out
-#[test]
+#[rstest]
 fn a_breaker_block_is_no_part_of_the_identity_of_a_definition() {
     let json = |block: &str| {
         let text = format!(

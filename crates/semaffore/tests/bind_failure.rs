@@ -5,6 +5,7 @@
 #[path = "common/run_relay.rs"]
 pub mod run_relay;
 
+use rstest::rstest;
 use run_relay::run_relay;
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -35,6 +36,7 @@ fn collector(seen: mpsc::Sender<String>) -> String {
     address
 }
 
+#[rstest]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_bind_failure_ends_through_the_bounded_telemetry_shutdown() {
     let (tx, rx) = mpsc::channel();

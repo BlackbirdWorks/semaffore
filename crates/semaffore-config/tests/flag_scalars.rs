@@ -96,7 +96,7 @@ fn variation_scalars_resolve_as_yaml_v3_does(#[case] input: &str, #[case] want: 
     }
 }
 
-#[test]
+#[rstest]
 fn nested_and_scheduled_variations_resolve_too() {
     let text = "f:\n  variations: {a: [1_000, \"010\"], b: {k: 010}}\n  defaultRule: {name: d, variation: a}\n  scheduledRollout:\n    - date: 2030-01-01T00:00:00Z\n      variations: {a: 1_0}\n";
     let flags = semaffore_testhelpers::flags(text).expect("reads");

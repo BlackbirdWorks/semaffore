@@ -218,6 +218,7 @@ async fn trusted_caller_decides_what_a_traceparent_does(#[case] trusted: bool) {
     assert_eq!(got, want);
 }
 
+#[rstest]
 #[tokio::test]
 async fn no_key_targeting_key_or_query_is_exported() {
     let decode = |text: &str| {
@@ -248,6 +249,7 @@ async fn no_key_targeting_key_or_query_is_exported() {
     assert!(!everything.contains(&targeting));
 }
 
+#[rstest]
 #[tokio::test]
 async fn background_span_is_a_new_root_with_its_component() {
     let (_app, exporter, tracer) = app(true, &[]);
@@ -274,6 +276,7 @@ async fn background_span_is_a_new_root_with_its_component() {
 /// The accepted key of the panicking route, in base64.
 const PANIC_ROUTE_KEY: &str = "cGFuaWMtcm91dGUta2V5";
 
+#[rstest]
 #[tokio::test]
 async fn a_panicking_route_is_a_500_and_its_span_ends_with_an_error() {
     use semaffore_core::Status as Readiness;
@@ -418,6 +421,7 @@ async fn malformed_trace_headers_are_no_parent_and_no_link(
     );
 }
 
+#[rstest]
 #[tokio::test]
 async fn query_is_never_exported_as_the_go_relay_does() {
     // the Go relay replaces the URL of the traced request by one without query before huma-middleware reads it, so the
@@ -444,6 +448,7 @@ async fn query_is_never_exported_as_the_go_relay_does() {
     }
 }
 
+#[rstest]
 #[tokio::test]
 async fn body_sizes_protocol_version_and_bounded_fields_as_the_go_relay_records() {
     let (app, exporter, _tracer) = app(false, &[]);
@@ -477,10 +482,14 @@ async fn body_sizes_protocol_version_and_bounded_fields_as_the_go_relay_records(
     );
     let path = attr(&spans[2], "url.path").unwrap();
     assert!(path.ends_with("...[cut: 5001 bytes]"), "{}", path.len());
-    assert_eq!(path.len(), 2048 + "...[cut: 5001 bytes]".len());
+    assert_eq!(
+        path.len(),
+        2048_usize.saturating_add("...[cut: 5001 bytes]".len())
+    );
 }
 
 // no key is needed for either, and the span queue is bounded by count only
+#[rstest]
 #[tokio::test]
 async fn a_long_user_agent_and_a_long_method_are_cut_on_the_span() {
     let (app, exporter, _tracer) = app(false, &[]);
@@ -649,6 +658,7 @@ async fn run_one_meta_pass(registry: Arc<Registry>, tracer: SharedTracer) {
 
 /// Port of Go `TestRunVersions_BackgroundSpans`: snapshot refresh, lookup version check, and held-set refresh each emit
 /// a root span with exact attributes, no segment name or member ID, and error status only on store failure.
+#[rstest]
 #[tokio::test]
 async fn segment_background_spans_are_roots_with_connection_attribute() {
     use semaffore_core::SegmentsHandle;
@@ -831,6 +841,7 @@ impl semaffore_core::Waiter for Elapsed {
     }
 }
 
+#[rstest]
 #[tokio::test]
 async fn the_lookup_span_of_a_call_over_its_bound_says_timeout_as_in_semaphore() {
     use semaffore_core::{CallBound, Store};
@@ -895,6 +906,7 @@ async fn one_set_loader(dir: &std::path::Path) -> semaffore_core::Loader {
 }
 
 /// Semaphore `lane.endPass`: the span of a pass says how many keys the listings held and how many flag sets changed.
+#[rstest]
 #[tokio::test]
 async fn the_poll_span_counts_what_was_listed_and_what_changed() {
     let dir = tempfile::tempdir().unwrap();
@@ -937,6 +949,7 @@ impl semaffore_core::Source for Hanging {
 }
 
 /// Semaphore `lane.endPass`: a pass that the stop of the relay cuts is `cancelled`, which is not an error.
+#[rstest]
 #[tokio::test]
 async fn a_pass_that_is_cut_has_the_cancelled_result() {
     let dir = tempfile::tempdir().unwrap();
@@ -973,6 +986,7 @@ async fn a_pass_that_is_cut_has_the_cancelled_result() {
 }
 
 /// Semaphore `lane.endPass` of a pass abandoned at its bound (`lane.readPass`): the result is `failed`, an error.
+#[rstest]
 #[tokio::test]
 async fn a_pass_abandoned_at_its_bound_is_a_failed_pass() {
     use semaffore_core::{PollSettings, Waiter};
@@ -1436,6 +1450,7 @@ async fn a_cut_request_has_a_status_in_the_duration_metric(
 }
 
 /// Semaphore `runSchedule`: a tick that found a change has its own root span, a tick without has none.
+#[rstest]
 #[tokio::test]
 async fn a_schedule_tick_has_a_root_span_only_when_it_found_a_change() {
     let (_app, exporter, tracer) = app(true, &[]);

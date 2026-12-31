@@ -18,7 +18,7 @@ use semaffore_core::{
 use semaffore_testhelpers::{ManualTicker, ManualWaiter};
 use tokio::sync::watch;
 
-const FLAG: &str = "f:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n";
+const FLAG: &str = semaffore_testhelpers::fixtures::SINGLE_FLAG;
 const BEFORE: &str = "name: a\napiKeys: [before]\nflags: [{key: good.yaml}]\n";
 const AFTER: &str = "name: a\napiKeys: [after]\nflags: [{key: good.yaml}]\n";
 const WITH_FILE: &str = "name: s\npublic: true\nflags: [{key: good.yaml}, {key: bad/f.yaml}]\n";

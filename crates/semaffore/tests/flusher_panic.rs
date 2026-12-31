@@ -84,6 +84,7 @@ async fn until(what: &str, mut done: impl FnMut() -> bool) {
 }
 
 /// The rows run on the one thread of the test runtime, so the captured log sees the spawned tasks.
+#[rstest]
 #[tokio::test]
 async fn a_flusher_writes_again_after_a_panic() {
     let log = capture_logs();

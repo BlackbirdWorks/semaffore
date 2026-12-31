@@ -300,6 +300,7 @@ fn hard_stop_pair() -> (watch::Sender<bool>, watch::Receiver<bool>) {
 }
 
 /// The last stage has a bound of its own, whatever the shutdown timeout is (Go `stopTelemetryBound`).
+#[rstest]
 #[tokio::test(start_paused = true)]
 async fn telemetry_stops_on_a_bound_of_its_own() {
     let (_hard, hard_rx) = hard_stop_pair();
@@ -352,6 +353,7 @@ async fn a_second_signal_ends_either_last_stage_with_an_error(#[case] hold_tasks
     assert!(matches!(result, Err(RunError::HardStop)), "{result:?}");
 }
 
+#[rstest]
 #[tokio::test(start_paused = true)]
 async fn a_stop_that_is_never_polled_aborts_its_tasks() {
     let (ends, ended) = tokio::sync::oneshot::channel::<()>();
@@ -469,7 +471,7 @@ async fn no_lookup_call_uses_a_store_once_its_close_began(
     };
     let definitions =
         semaffore_testhelpers::segments_document(&semaffore_testhelpers::segments_file(
-            "segments:\n  - {name: s, connection: c, mode: lookup, lru: {hold: false}}\n",
+            semaffore_testhelpers::fixtures::SEGMENTS_LOOKUP_NO_HOLD,
         ))
         .unwrap()
         .segments;
@@ -514,6 +516,7 @@ impl Drop for CutAt {
 
 /// Two exporters with windows of their own: each task that does not end is cut at its own `drainTimeout`, the one that
 /// is listed later and has the shorter window too.
+#[rstest]
 #[tokio::test(start_paused = true)]
 async fn each_exporter_is_cut_at_its_own_bound_whatever_its_place_in_the_list() {
     let windows = [Duration::from_secs(20), Duration::from_secs(2)];

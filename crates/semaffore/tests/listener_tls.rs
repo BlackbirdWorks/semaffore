@@ -66,6 +66,7 @@ async fn only_a_listener_with_tls_or_h2_gets_a_certificate(
     );
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_certificate_that_cannot_be_loaded_ends_the_start_with_its_class() {
     let bad = bootstrap(

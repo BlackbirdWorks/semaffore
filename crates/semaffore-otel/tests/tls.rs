@@ -3,6 +3,7 @@
 
 pub mod common;
 
+use rstest::rstest;
 use semaffore_testhelpers::LogBuffer;
 use std::time::Duration;
 
@@ -129,7 +130,7 @@ fn one_span(tracer: &OtelTracer) {
     });
 }
 
-#[test]
+#[rstest]
 fn https_collector_export_trusted_and_untrusted() {
     let log = LogBuffer::default();
     tracing::subscriber::set_global_default(
@@ -170,7 +171,9 @@ fn https_collector_export_trusted_and_untrusted() {
     .unwrap();
     one_span(&tracer);
     tracer.shutdown(Duration::from_secs(10)).unwrap();
-    let line = requests.recv_timeout(Duration::from_secs(10)).unwrap();
+    let line = requests
+        .recv_timeout(semaffore_testhelpers::test_timeout())
+        .unwrap();
     assert_eq!(line, "POST /base/v1/traces HTTP/1.1");
     assert!(
         log.text().contains("export delivered its first batch"),
@@ -190,6 +193,8 @@ fn https_collector_export_trusted_and_untrusted() {
     .unwrap();
     one_span(&tracer);
     tracer.shutdown(Duration::from_secs(10)).unwrap();
-    let line = requests.recv_timeout(Duration::from_secs(10)).unwrap();
+    let line = requests
+        .recv_timeout(semaffore_testhelpers::test_timeout())
+        .unwrap();
     assert_eq!(line, "POST /base/v1/traces HTTP/1.1");
 }

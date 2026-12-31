@@ -11,6 +11,7 @@
 use proptest::prelude::{Strategy, any, prop};
 use proptest::strategy::ValueTree;
 use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
+use rstest::rstest;
 use semaffore_testhelpers::rulecase::differential::{case, difference, known};
 use serde_json::{Value, json};
 
@@ -30,9 +31,10 @@ fn cases() -> Vec<(Value, Value)> {
         .collect()
 }
 
-#[test]
+#[rstest]
+#[case::jsonlogic_generated_rows(include_str!("jsonlogic_generated_rows.jsonl"))]
 #[cfg_attr(miri, ignore = "writes a file, which Miri isolation refuses")]
-fn generated_expressions_answer_as_the_library() {
+fn generated_expressions_answer_as_the_library(#[case] text: &str) {
     let inputs: Vec<String> = cases()
         .iter()
         .map(|(rule, context)| json!({ "rule": rule, "context": context }).to_string())
@@ -40,7 +42,7 @@ fn generated_expressions_answer_as_the_library() {
     let written = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("jsonlogic_inputs.jsonl");
     std::fs::write(&written, inputs.join("\n")).unwrap();
 
-    let mut lines = include_str!("jsonlogic_generated_rows.jsonl").lines();
+    let mut lines = text.lines();
     let source: Value = serde_json::from_str(lines.next().unwrap()).unwrap();
     assert!(
         source["semaphore"].is_string(),

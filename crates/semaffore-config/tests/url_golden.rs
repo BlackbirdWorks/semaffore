@@ -7,10 +7,9 @@ use std::fmt::Write as _;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use rstest::rstest;
 use semaffore_config::ConfigError;
 use serde::Deserialize;
-
-const ROWS: &str = include_str!("golden/urls.jsonl");
 
 /// A URL, then what this relay says of it as `publicUrl` and as an origin.
 type Listed = (&'static str, &'static str, &'static str);
@@ -177,8 +176,11 @@ fn reason(path: &str, server: &str) -> Result<String, String> {
     }
 }
 
-#[test]
-fn every_url_is_judged_as_semaphore_judges_it_but_for_the_known_differences() {
+#[rstest]
+#[case::urls(include_str!("golden/urls.jsonl"))]
+fn every_url_is_judged_as_semaphore_judges_it_but_for_the_known_differences(
+    #[case] rows_text: &str,
+) {
     let mut known = BTreeMap::new();
     for (why, rows) in KNOWN_DIFFERENCES {
         for &(url, public_url, origin) in *rows {
@@ -191,7 +193,7 @@ fn every_url_is_judged_as_semaphore_judges_it_but_for_the_known_differences() {
         }
     }
     // the first line names the semaphore version
-    let rows: Vec<(String, [String; 2])> = ROWS
+    let rows: Vec<(String, [String; 2])> = rows_text
         .lines()
         .skip(1)
         .map(|line| {

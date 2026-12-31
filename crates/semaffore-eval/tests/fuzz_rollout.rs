@@ -52,7 +52,7 @@ fn share() -> impl Strategy<Value = f64> {
     ]
 }
 
-#[test]
+#[rstest]
 fn the_go_corpus_serves_a_share() {
     let corpus = gofuzz::parse(include_str!(
         "fuzz_seeds/FuzzPercentageRollout-2faecd1ecdc11932"

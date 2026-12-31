@@ -174,6 +174,7 @@ async fn a_reload_applies_a_changed_override_and_keeps_the_other_breakers(
 }
 
 // two flag sets hold two contents of one file: the later content replaces the newest one, not any that matches
+#[rstest]
 #[tokio::test]
 async fn a_breaker_is_kept_from_the_newest_earlier_content_only() {
     let rig = Rig::new(|call| call.with_breaker(Some(defaults(2, 10))));
@@ -189,6 +190,7 @@ async fn a_breaker_is_kept_from_the_newest_earlier_content_only() {
 }
 
 // one reconnect of the store is one early probe, whichever of the two contents sees it first
+#[rstest]
 #[tokio::test]
 async fn a_reconnect_probes_a_shared_breaker_once() {
     let rig = Rig::new(|call| call.with_breaker(Some(defaults(1, 10))));
@@ -202,6 +204,7 @@ async fn a_reconnect_probes_a_shared_breaker_once() {
     }
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_shared_breaker_is_counted_once() {
     let rig = Rig::new(|call| call.with_breaker(Some(defaults(1, 10))));
@@ -213,7 +216,7 @@ async fn a_shared_breaker_is_counted_once() {
     assert_eq!(counts["c"].open, 2);
 }
 
-#[test]
+#[rstest]
 fn the_settings_in_force_are_told_for_each_segment() {
     let rig = Rig::new(|call| call.with_breaker(Some(defaults(2, 10))));
     let told = |over| {

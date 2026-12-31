@@ -5,6 +5,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use rstest::rstest;
 use semaffore::signals::{Drain, StopSignals, spawn_signals};
 use semaffore_core::{BoxFuture, Status, Waiter};
 use semaffore_testhelpers::{capture_logs, test_timeout};
@@ -37,6 +38,7 @@ async fn told(what: &str, flag: &mut watch::Receiver<bool>) {
     assert!(told, "{what}");
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_panic_in_the_drain_leaves_the_task_listening() {
     let log = capture_logs();

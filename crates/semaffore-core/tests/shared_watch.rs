@@ -299,6 +299,7 @@ async fn a_change_of_a_shared_snapshot_is_pulled_once(
 }
 
 /// A pull that failed is not taken over: the other binding tries it too (semaphore `takeRefresh`).
+#[rstest]
 #[tokio::test]
 async fn a_failed_pull_of_a_set_with_no_version_is_tried_by_each_binding() {
     let beside = Beside::over(Rig::announcing(None), FOLLOWS_META, true).await;
@@ -333,6 +334,7 @@ async fn a_failed_metadata_read_of_one_binding_keeps_the_set_fresh(#[case] answe
 
 /// A new content that shares a set in a format that is not read keeps the mark, also when its own metadata read
 /// fails: the set is not pulled and both answer by `onError` (semaphore `carryOf`: the holder keeps its source).
+#[rstest]
 #[tokio::test]
 async fn a_new_content_keeps_the_unsupported_mark_of_a_shared_set() {
     let rig = Rig::new();
@@ -350,6 +352,7 @@ async fn a_new_content_keeps_the_unsupported_mark_of_a_shared_set() {
 }
 
 /// The flag set that follows the file stops listing the segments object: the frozen one keeps the set fresh.
+#[rstest]
 #[tokio::test]
 async fn the_frozen_flag_set_alone_keeps_refreshing_the_shared_set() {
     let beside = Beside::start(SNAPSHOT, true).await;

@@ -187,6 +187,7 @@ async fn an_error_answer_is_a_refusal_a_miss_or_a_failure(
 
 /// Each flag source place is a lane in its own task, and the S3 sources share one [`PassTrace`]: two passes that run
 /// at the same time keep their own calls, also after the other one ended.
+#[rstest]
 #[tokio::test]
 async fn two_passes_at_once_keep_their_own_calls() {
     let exporter = InMemorySpanExporter::default();
@@ -246,6 +247,7 @@ async fn two_passes_at_once_keep_their_own_calls() {
 }
 
 // semaphore `lane.list`: a listing that passes its key bound asks for no further page.
+#[rstest]
 #[tokio::test]
 async fn a_listing_stops_at_the_page_that_passes_its_key_bound() {
     const FIRST: &str = "<ListBucketResult><IsTruncated>true</IsTruncated><Contents><Key>p/a</Key>\

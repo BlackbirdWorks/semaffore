@@ -493,6 +493,7 @@ mod rows {
             .expect("served");
     }
 
+    #[rstest]
     #[tokio::test]
     async fn plain_http_on_a_tls_listener_gets_the_answer_of_net_http() {
         let Pki { files, .. } = pki();
@@ -518,6 +519,7 @@ mod rows {
         running.stop().await;
     }
 
+    #[rstest]
     #[tokio::test]
     async fn a_client_that_never_finishes_the_handshake_is_cut_and_counted() {
         let Pki {
@@ -587,6 +589,7 @@ mod rows {
     }
 
     // the clock does not move, so no handshake gets older than the grace age however slow the machine is
+    #[rstest]
     #[tokio::test]
     async fn a_full_set_of_young_handshakes_closes_none_for_the_clients_that_wait() {
         let Pki {
@@ -619,6 +622,7 @@ mod rows {
     }
 
     // the connection limit is reached before the bound on handshakes: the client is never accepted to ask for a place
+    #[rstest]
     #[tokio::test]
     async fn a_listener_at_its_connection_limit_closes_its_oldest_silent_handshake() {
         let Pki {
@@ -662,6 +666,7 @@ mod rows {
     }
 
     // the listener takes connections in the order they were made, so both silent ones hold a slot before the client
+    #[rstest]
     #[tokio::test]
     async fn a_full_set_of_old_silent_handshakes_loses_its_oldest_to_a_new_client() {
         let Pki {
@@ -745,6 +750,7 @@ mod rows {
         assert!(!error.to_string().contains(MARKER), "{error}");
     }
 
+    #[rstest]
     #[tokio::test]
     async fn a_pair_given_as_secrets_is_served_and_reported_as_env() {
         let authority = authority();
@@ -780,6 +786,7 @@ mod rows {
         running.stop().await;
     }
 
+    #[rstest]
     #[tokio::test]
     async fn a_changed_pair_is_served_by_the_next_handshakes_and_a_broken_one_keeps_the_last_good_one()
      {
@@ -836,6 +843,7 @@ mod rows {
         running.stop().await;
     }
 
+    #[rstest]
     #[tokio::test]
     async fn an_open_connection_keeps_its_certificate_and_its_requests_across_a_reload() {
         let authority = authority();
@@ -890,6 +898,7 @@ mod rows {
         running.stop().await;
     }
 
+    #[rstest]
     #[tokio::test]
     async fn a_generated_certificate_is_described_pinned_and_renewed_before_it_ends() {
         let clock = clock();
@@ -928,8 +937,8 @@ mod rows {
         // five minutes before the start, one year after it, UTC
         let base = clock.0.load(Ordering::SeqCst);
         let at = |seconds: i64| Timestamp::from_second(seconds).expect("time").to_string();
-        assert_eq!(info.not_before, at(base - 300));
-        assert_eq!(info.not_after, at(base + 365 * 24 * 3600));
+        assert_eq!(info.not_before, at(base.saturating_sub(300)));
+        assert_eq!(info.not_after, at(base.saturating_add(365 * 24 * 3600)));
         assert_eq!(info.fingerprint.len(), 64);
         assert!(
             info.certificate
@@ -946,7 +955,9 @@ mod rows {
         assert_eq!(answer.status(), 200);
 
         // 30 days before the end the loop replaces it
-        clock.0.store(base + 336 * 24 * 3600, Ordering::SeqCst);
+        clock
+            .0
+            .store(base.saturating_add(336 * 24 * 3600), Ordering::SeqCst);
         until("the loop waits", || running.waiter.waits() == 1).await;
         running.waiter.tick();
         until("the certificate is renewed", || {
@@ -955,11 +966,12 @@ mod rows {
         .await;
         assert_eq!(
             running.registry.snapshot()[0].not_before,
-            at(base + 336 * 24 * 3600 - 300)
+            at(base.saturating_add(336 * 24 * 3600).saturating_sub(300))
         );
         running.stop().await;
     }
 
+    #[rstest]
     #[tokio::test]
     async fn shutdown_lets_a_request_in_flight_finish_over_tls() {
         let Pki {
@@ -1112,6 +1124,7 @@ mod rows {
         drop(held);
     }
 
+    #[rstest]
     #[tokio::test]
     async fn the_registry_of_a_listener_is_what_info_says() {
         let Pki { files, .. } = pki();
@@ -1151,7 +1164,7 @@ mod rows {
         cut: oneshot::Receiver<()>,
         body: h2::RecvStream,
         /// The connection of the client: nothing is read from the socket unless it is polled.
-        client: std::pin::Pin<Box<dyn Future<Output = Result<(), h2::Error>>>>,
+        client: std::pin::Pin<Box<dyn Future<Output = Result<(), h2::Error>> + Send>>,
     }
 
     async fn unread_stream() -> Unread {
@@ -1233,6 +1246,7 @@ mod rows {
 
     /// TLS takes a part into its own buffer while the socket takes nothing: that is no progress of the client, so the
     /// parts that keep coming do not renew the limit of one write.
+    #[rstest]
     #[tokio::test]
     async fn a_tls_stream_whose_client_stops_reading_is_cut_while_more_is_sent() {
         let mut stream = unread_stream().await;
@@ -1258,10 +1272,11 @@ mod rows {
         // virtual time: the limit of one write, with room for what the sockets still take meanwhile
         let cut = began.elapsed();
         let limit = semaffore_http::STREAM_WRITE_TIMEOUT;
-        assert!(cut >= limit && cut <= limit * 3, "{cut:?}");
+        assert!(cut >= limit && cut <= limit.saturating_mul(3), "{cut:?}");
     }
 
     /// A client that takes something within each limit keeps its stream, however long the backlog of TLS stays.
+    #[rstest]
     #[tokio::test]
     async fn a_tls_stream_whose_client_reads_slowly_is_not_cut() {
         let mut stream = unread_stream().await;
@@ -1363,6 +1378,7 @@ mod rows {
     /// The TLS form of the row of the waiting frame in `tests/sse.rs`: the frame is in the buffer of TLS, so no write
     /// takes it up again and only the flush of the writable socket would send it. The stream has that one frame, which
     /// ends in `!`, and then waits.
+    #[rstest]
     #[tokio::test]
     async fn a_waiting_tls_frame_does_not_leave_when_the_socket_frees_after_access_ended() {
         use std::sync::atomic::AtomicBool;

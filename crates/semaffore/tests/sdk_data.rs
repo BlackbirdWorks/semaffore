@@ -514,7 +514,7 @@ async fn check(setup: &Setup, writer: &SdkWriter) {
             .unwrap(),
     );
     let http = reqwest::Client::builder()
-        .timeout(Duration::from_secs(10))
+        .timeout(semaffore_testhelpers::test_timeout())
         .build()
         .unwrap();
     for relay in &relays {

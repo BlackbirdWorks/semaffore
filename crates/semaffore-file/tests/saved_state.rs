@@ -3,6 +3,7 @@
 
 #![cfg(test)]
 
+use rstest::rstest;
 use semaffore_testhelpers::FixedClock;
 use std::path::Path;
 use std::sync::Arc;
@@ -51,7 +52,7 @@ fn saved_file() -> impl Strategy<Value = Vec<u8>> {
     ]
 }
 
-#[test]
+#[rstest]
 fn a_restore_of_any_bytes_returns() {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()
@@ -96,7 +97,7 @@ fn record(name: &str, flags: &[Vec<u8>], segments: &[Vec<u8>]) -> Arc<SetRecord>
     })
 }
 
-#[test]
+#[rstest]
 fn what_was_saved_reads_back_equal() {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()
@@ -122,6 +123,7 @@ fn what_was_saved_reads_back_equal() {
 }
 
 /// A save that keeps failing for one reason is logged when it starts, and the recovery once (semaphore `statedir`).
+#[rstest]
 #[tokio::test]
 async fn a_failing_save_is_logged_when_it_changes() {
     let log = semaffore_testhelpers::capture_logs();
@@ -148,6 +150,7 @@ async fn a_failing_save_is_logged_when_it_changes() {
 }
 
 /// While saves keep failing the directory does not grow: what a failed save wrote goes with it.
+#[rstest]
 #[tokio::test]
 async fn a_failed_save_leaves_no_object_files() {
     let dir = tempfile::tempdir().unwrap();
@@ -172,7 +175,7 @@ async fn a_failed_save_leaves_no_object_files() {
 
 /// A file size limit of the process is a failure of the file system, which may end: it is not taken for content over
 /// a bound, which is not tried again. The limit is set on a child, this same test run through a shell.
-#[test]
+#[rstest]
 fn a_write_the_file_system_refuses_as_too_large_is_tried_again() {
     const CHILD: &str = "SEMAFFORE_TEST_FILE_LIMIT_DIR";
     if let Some(dir) = std::env::var_os(CHILD) {

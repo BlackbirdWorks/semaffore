@@ -55,6 +55,7 @@ async fn an_object_is_read_up_to_the_size_limit_and_no_further(
 }
 
 // Go `s3store`: the marker is `ETag/size`, the same for a listing and a read, with or without an `ETag`.
+#[rstest]
 #[tokio::test]
 async fn without_an_etag_a_listing_and_a_read_of_the_same_bytes_have_the_same_version() {
     let listing =
@@ -296,6 +297,7 @@ fn exchange(status: Option<u16>, port: impl std::fmt::Display) -> String {
 
 /// A server that takes the connection and never answers: the exchange that the request timeout ends is timed, with no
 /// status.
+#[rstest]
 #[tokio::test]
 async fn an_exchange_that_is_never_answered_is_timed() {
     let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -313,6 +315,7 @@ async fn an_exchange_that_is_never_answered_is_timed() {
 }
 
 /// Go `otelhttp` on the transport of the S3 client: each HTTP exchange is timed, a retried one too.
+#[rstest]
 #[tokio::test]
 async fn each_http_exchange_is_timed() {
     let steps = vec![answer(500, "", ""), answer(200, "", "{}")];
@@ -329,6 +332,7 @@ async fn each_http_exchange_is_timed() {
 
 /// The labels are those of the request as sent (Go `otelhttp`), not those the settings suggest: with virtual-host
 /// addressing the host has the bucket in it.
+#[rstest]
 #[tokio::test]
 async fn the_host_of_a_timed_exchange_is_the_one_of_its_request() {
     let (endpoint, _requests) = server(vec![answer(200, "", "{}")]).await;
@@ -352,6 +356,7 @@ async fn the_host_of_a_timed_exchange_is_the_one_of_its_request() {
 }
 
 /// A read that its caller gives up on (the start bound) is timed too, with no status.
+#[rstest]
 #[tokio::test]
 async fn an_exchange_that_is_given_up_is_timed() {
     let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

@@ -19,17 +19,18 @@ use crate::{Kind, deviations, difference, versions};
 fn a_metadata_key_that_must_be_absent_is_reported(#[case] kind: Kind) {
     let scenario = Feature::Targeting
         .scenarios()
+        .into_iter()
         .find(|scenario| scenario.name == "targeting rule miss falls to the default rule")
         .unwrap();
-    let mut got = deviations::want(kind, scenario);
-    assert_eq!(difference(kind, scenario, &got), None);
+    let mut got = deviations::want(kind, &scenario);
+    assert_eq!(difference(kind, &scenario, &got), None);
     got.flag_metadata
         .insert("semaphore_defaultRule".to_owned(), json!(true));
-    assert!(difference(kind, scenario, &got).is_some());
+    assert!(difference(kind, &scenario, &got).is_some());
 }
 
 /// A driver that reports one provider as often as it has kinds does not pass for all of them.
-#[test]
+#[rstest]
 #[should_panic(expected = "the driver does not report kind")]
 fn a_repeated_provider_is_not_every_provider() {
     let table: Value = serde_json::from_str(versions::VERSIONS).unwrap();
@@ -39,7 +40,7 @@ fn a_repeated_provider_is_not_every_provider() {
 }
 
 /// A process that ignores SIGTERM does not hold up the test: it is killed once the bound has passed.
-#[test]
+#[rstest]
 fn a_relay_that_ignores_sigterm_is_killed() {
     // ignores the signal, says so, and then waits for input that never comes
     let mut child = Command::new("sh")

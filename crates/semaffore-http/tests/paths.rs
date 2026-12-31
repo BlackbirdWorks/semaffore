@@ -79,60 +79,64 @@ where
     status
 }
 
+#[derive(Clone, Copy, Debug)]
+enum Caller {
+    Accepted,
+    Wrong,
+    None,
+}
+
 /// `accepted`, `wrong`, `none`: the status with the accepted key, with a wrong key and with none. A trailing slash stays
 /// and an encoded slash is data of its segment; the Go router compares the decoded segments of a route, decoded once.
 #[rstest]
-#[case::a_double_slash_ahead("POST", "//ofrep/v1/evaluate/flags", 200, 401, 401)]
-#[case::a_double_slash_inside("POST", "/ofrep//v1/evaluate/flags/a", 200, 401, 401)]
-#[case::a_dot_segment("POST", "/ofrep/./v1/evaluate/flags", 200, 401, 401)]
-#[case::a_two_dot_segment("POST", "/x/../ofrep/v1/evaluate/flags", 200, 401, 401)]
-#[case::an_encoded_two_dot_segment("POST", "/x/%2e%2E/ofrep/v1/evaluate/flags/a", 200, 401, 401)]
-#[case::two_dots_at_the_root_and_a_query("POST", "/../ofrep/v1/evaluate/flags?x=1", 200, 401, 401)]
-#[case::a_trailing_slash("POST", "/ofrep/v1/evaluate/flags/", 404, 404, 404)]
-#[case::a_double_slash_and_a_trailing_slash("POST", "//ofrep/v1/evaluate/flags/", 404, 404, 404)]
-#[case::a_trailing_slash_after_a_flag("POST", "/ofrep/v1/evaluate/flags/a/", 404, 404, 404)]
-#[case::an_encoded_slash("POST", "/ofrep%2Fv1/evaluate/flags", 404, 404, 404)]
+#[case::a_double_slash_ahead("POST", "//ofrep/v1/evaluate/flags", [200, 401, 401])]
+#[case::a_double_slash_inside("POST", "/ofrep//v1/evaluate/flags/a", [200, 401, 401])]
+#[case::a_dot_segment("POST", "/ofrep/./v1/evaluate/flags", [200, 401, 401])]
+#[case::a_two_dot_segment("POST", "/x/../ofrep/v1/evaluate/flags", [200, 401, 401])]
+#[case::an_encoded_two_dot_segment("POST", "/x/%2e%2E/ofrep/v1/evaluate/flags/a", [200, 401, 401])]
+#[case::two_dots_at_the_root_and_a_query("POST", "/../ofrep/v1/evaluate/flags?x=1", [200, 401, 401])]
+#[case::a_trailing_slash("POST", "/ofrep/v1/evaluate/flags/", [404, 404, 404])]
+#[case::a_double_slash_and_a_trailing_slash("POST", "//ofrep/v1/evaluate/flags/", [404, 404, 404])]
+#[case::a_trailing_slash_after_a_flag("POST", "/ofrep/v1/evaluate/flags/a/", [404, 404, 404])]
+#[case::an_encoded_slash("POST", "/ofrep%2Fv1/evaluate/flags", [404, 404, 404])]
 // a dot segment at the end leaves no slash
-#[case::two_dots_at_the_end("POST", "/ofrep/v1/evaluate/flags/a/..", 200, 401, 401)]
+#[case::two_dots_at_the_end("POST", "/ofrep/v1/evaluate/flags/a/..", [200, 401, 401])]
 // found by fuzzing: the cleaned path is the single route, whatever its key holds
 #[case::a_flag_key_of_quotes_and_a_dot(
     "POST",
     "/ofrep/v1/evaluate/flags/\"currentDateTime\"/.",
-    404,
-    401,
-    401
+    [404, 401, 401]
 )]
-#[case::ops_health_with_a_double_slash("GET", "//health", 200, 200, 200)]
-#[case::ops_readyz_after_two_dots("GET", "/a/../readyz", 503, 503, 503)]
-#[case::ops_startupz_with_a_double_slash("GET", "//startupz", 200, 200, 200)]
-#[case::ops_health_with_a_trailing_slash("GET", "/health/", 404, 404, 404)]
-#[case::an_escaped_letter_of_health("GET", "/%68ealth", 200, 200, 200)]
-#[case::an_escaped_letter_of_startupz("GET", "/st%61rtupz", 200, 200, 200)]
-#[case::escaped_letters_of_the_bulk_route("POST", "/ofrep/v1/%65valuate/fl%61gs", 200, 401, 401)]
+#[case::ops_health_with_a_double_slash("GET", "//health", [200, 200, 200])]
+#[case::ops_readyz_after_two_dots("GET", "/a/../readyz", [503, 503, 503])]
+#[case::ops_startupz_with_a_double_slash("GET", "//startupz", [200, 200, 200])]
+#[case::ops_health_with_a_trailing_slash("GET", "/health/", [404, 404, 404])]
+#[case::an_escaped_letter_of_health("GET", "/%68ealth", [200, 200, 200])]
+#[case::an_escaped_letter_of_startupz("GET", "/st%61rtupz", [200, 200, 200])]
+#[case::escaped_letters_of_the_bulk_route("POST", "/ofrep/v1/%65valuate/fl%61gs", [200, 401, 401])]
 #[case::escaped_letters_of_the_route_and_the_key(
     "POST",
     "/%6Ffrep/v1/evaluate/flags/%61",
-    200,
-    401,
-    401
+    [200, 401, 401]
 )]
 // decoded once: what is left is no name of a route
-#[case::an_escaped_percent_sign("GET", "/%2568ealth", 404, 404, 404)]
-#[case::two_percent_signs("GET", "/%%368ealth", 404, 404, 404)]
+#[case::an_escaped_percent_sign("GET", "/%2568ealth", [404, 404, 404])]
+#[case::two_percent_signs("GET", "/%%368ealth", [404, 404, 404])]
 #[tokio::test]
 async fn the_main_listener_routes_the_cleaned_path(
     #[case] method: &str,
     #[case] path: &str,
-    #[case] accepted: u16,
-    #[case] wrong: u16,
-    #[case] none: u16,
+    #[case] expected: [u16; 3],
+    #[values(Caller::Accepted, Caller::Wrong, Caller::None)] caller: Caller,
 ) {
+    let [accepted, wrong, none] = expected;
     let app: semaffore_http::MainService<Router> = router(state());
-    let mut got = Vec::new();
-    for key in [Some(KEY), Some(WRONG), None] {
-        got.push(status_of(app.clone(), method, path, key).await.as_u16());
-    }
-    assert_eq!(got, [accepted, wrong, none]);
+    let (key, want) = match caller {
+        Caller::Accepted => (Some(KEY), accepted),
+        Caller::Wrong => (Some(WRONG), wrong),
+        Caller::None => (None, none),
+    };
+    assert_eq!(status_of(app, method, path, key).await.as_u16(), want);
 }
 
 #[rstest]
@@ -143,11 +147,13 @@ async fn the_main_listener_routes_the_cleaned_path(
 #[case::a_trailing_slash("/info/", 404)]
 #[case::two_double_slashes("//info//", 404)]
 #[tokio::test]
-async fn the_ops_listener_routes_the_cleaned_path(#[case] path: &str, #[case] want: u16) {
-    for key in [Some(KEY), Some(WRONG), None] {
-        let got = status_of(ops_router(state()), "GET", path, key).await;
-        assert_eq!(got.as_u16(), want, "{key:?}");
-    }
+async fn the_ops_listener_routes_the_cleaned_path(
+    #[case] path: &str,
+    #[case] want: u16,
+    #[values(Some(KEY), Some(WRONG), None)] key: Option<&str>,
+) {
+    let got = status_of(ops_router(state()), "GET", path, key).await;
+    assert_eq!(got.as_u16(), want, "{key:?}");
 }
 
 #[rstest]

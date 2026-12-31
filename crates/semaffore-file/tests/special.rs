@@ -62,7 +62,7 @@ fn a_flag_file_that_is_not_a_regular_file_is_refused_without_waiting(#[case] Mak
 }
 
 /// A look before the open could be of the file that was there a moment ago: the open itself must not wait.
-#[test]
+#[rstest]
 fn a_flag_file_swapped_with_a_fifo_while_it_is_read_never_hangs_the_read() {
     const READS: usize = 2000;
     let root = tempfile::tempdir().unwrap();

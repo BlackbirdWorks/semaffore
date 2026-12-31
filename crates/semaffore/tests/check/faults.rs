@@ -4,11 +4,12 @@ use super::BOOTSTRAP;
 use super::one;
 use super::run;
 use super::tells;
+use rstest::rstest;
 use semaffore_testhelpers::write_file;
 use std::fmt::Write as _;
 
 /// Broken rules of one flag are cut as its decode faults are, and a line says so; the next flag is told still.
-#[test]
+#[rstest]
 fn check_cuts_the_broken_rules_of_one_flag_at_twenty() {
     let rules = "    - {query: a eq 1, variation: zz}\n".repeat(25);
     let flags = format!(
@@ -32,14 +33,21 @@ fn check_cuts_the_broken_rules_of_one_flag_at_twenty() {
 
 /// Each step adds a rule, and every step judges all of them: two million findings, of which twenty are kept and the
 /// rest only counted.
-#[test]
+#[rstest]
 fn check_counts_the_broken_rules_it_does_not_keep() {
     let mut flags = String::from(
         "f:\n  variations: {a: true}\n  defaultRule: {variation: a}\n  scheduledRollout:\n",
     );
-    for step in 0..2000 {
-        let (day, hour) = (step / 24 + 1, step % 24);
-        let (month, day) = ((day - 1) / 28 + 1, (day - 1) % 28 + 1);
+    for step in 0_u32..2000 {
+        let (day, hour) = (
+            step.checked_div(24).unwrap().saturating_add(1),
+            step.checked_rem(24).unwrap(),
+        );
+        let zero_based = day.saturating_sub(1);
+        let (month, day) = (
+            zero_based.checked_div(28).unwrap().saturating_add(1),
+            zero_based.checked_rem(28).unwrap().saturating_add(1),
+        );
         writeln!(
             flags,
             "    - date: 2020-{month:02}-{day:02}T{hour:02}:00:00Z\n      \

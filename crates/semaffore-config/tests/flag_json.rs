@@ -13,10 +13,17 @@ struct Row {
     json: String,
 }
 
-#[test]
-fn every_field_of_a_flag_is_written_as_semaphore_writes_it() {
-    let (flags, _) = Flags::from_yaml_noting(include_str!("golden/flag_json.yaml")).unwrap();
-    let want: BTreeMap<String, String> = include_str!("golden/flag_json.jsonl")
+#[rstest]
+#[case::flag_json(
+    include_str!("golden/flag_json.yaml"),
+    include_str!("golden/flag_json.jsonl")
+)]
+fn every_field_of_a_flag_is_written_as_semaphore_writes_it(
+    #[case] yaml_text: &str,
+    #[case] jsonl_text: &str,
+) {
+    let (flags, _) = Flags::from_yaml_noting(yaml_text).unwrap();
+    let want: BTreeMap<String, String> = jsonl_text
         .lines()
         .map(|line| serde_json::from_str::<Row>(line).unwrap())
         .map(|row| (row.key, row.json))
@@ -36,9 +43,10 @@ fn every_field_of_a_flag_is_written_as_semaphore_writes_it() {
     assert_eq!(got, want);
 }
 
-#[test]
-fn a_written_flag_reads_back_and_writes_the_same_text() {
-    let (flags, _) = Flags::from_yaml_noting(include_str!("golden/flag_json.yaml")).unwrap();
+#[rstest]
+#[case::flag_json(include_str!("golden/flag_json.yaml"))]
+fn a_written_flag_reads_back_and_writes_the_same_text(#[case] yaml_text: &str) {
+    let (flags, _) = Flags::from_yaml_noting(yaml_text).unwrap();
     for (key, flag) in &flags.0 {
         // `-0` reads back as the integer 0, and a DEL is written as it is, which the YAML reader refuses
         if ["float-flag", "escapes-flag"].contains(&key.as_str()) {

@@ -18,6 +18,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+#[rstest]
 #[tokio::test]
 async fn store_goes_away_follows_on_error_and_recovers() {
     let port = free_port();
@@ -61,6 +62,7 @@ async fn store_goes_away_follows_on_error_and_recovers() {
     assert!(back_up, "the store did not come back");
 }
 
+#[rstest]
 #[tokio::test]
 async fn tls_with_a_generated_ca_passed_in_the_connection() {
     let (dir, server) = tls_server("tls").await;
@@ -103,6 +105,7 @@ async fn segments_without_ca(server: &Server) -> (SegmentState, bool) {
 /// the client to have grown (seconds), the store that is back is found again and answers. That the wait between two
 /// reconnects stays short is asserted on the setting (`deadline.rs`, `the_reconnect_wait_is_short_and_capped` and
 /// `both_client_configurations_carry_the_reconnect_strategy`), not on the time this takes.
+#[rstest]
 #[tokio::test]
 async fn the_lookups_after_an_outage_are_answered() {
     let port = free_port();
@@ -185,6 +188,7 @@ async fn a_store_with_a_slow_connect_is_answered_after_the_dial(#[case] delay: u
 /// A store that takes the connection and never answers: the first lookup waits one lookup timeout and answers by its
 /// `onError`; every lookup after that is refused at once while the dial runs (the store counts each), and 200 at the same
 /// time make no connection of their own: the one dial is the only one, shared by all.
+#[rstest]
 #[tokio::test]
 async fn a_silent_store_costs_one_dial_not_one_for_each_request() {
     let proxy = semaffore_testhelpers::DelayProxy::start(None, Duration::ZERO)
@@ -232,6 +236,7 @@ async fn a_silent_store_costs_one_dial_not_one_for_each_request() {
 /// A store that is down when the relay starts and comes up later: the refused dial ends without the client's own tries
 /// (which have [`FAR`]), the lookups then fail at once, and the first dial after the store is up, one retry wait later,
 /// makes the connection that answers the true membership.
+#[rstest]
 #[tokio::test]
 async fn a_store_that_comes_up_after_a_refused_start_is_answered() {
     let port = free_port();
@@ -304,6 +309,7 @@ impl Waiter for WatchedWaiter {
 /// After the first dial of a store that never answers has ended (the connect timeout), the lookups still fail at once
 /// and nothing dials again until the retry wait of the connection is over: the dial of the next try is the one
 /// connection, never one for each request.
+#[rstest]
 #[tokio::test]
 async fn a_store_that_hangs_at_the_start_answers_at_once_after_the_dial_bound() {
     let proxy = semaffore_testhelpers::DelayProxy::start(None, Duration::ZERO)
@@ -348,7 +354,7 @@ async fn a_store_that_hangs_at_the_start_answers_at_once_after_the_dial_bound() 
         );
         assert_eq!(
             store.refused_while_dialing(),
-            refused + round,
+            refused.saturating_add(round),
             "round {round}: refused at once"
         );
     }
@@ -427,6 +433,7 @@ async fn a_panic_in_the_dial_task_does_not_end_the_dialing(
 /// The one wait of the first dial is spent once, though a request's own deadline (`callTimeout`, shorter than the lookup
 /// timeout here) cuts each lookup short: after the lookup timeout the lookups fail at once. No breaker: it would refuse
 /// the lookups after its fifth failure whatever the connection does.
+#[rstest]
 #[tokio::test]
 async fn the_wait_for_the_first_dial_is_spent_across_lookups() {
     let proxy = semaffore_testhelpers::DelayProxy::start(None, Duration::ZERO)
@@ -503,6 +510,7 @@ impl Waiter for Parked {
 
 /// The shutdown ends the task that dials and waits for it, while the store is still alive: the task is parked in its
 /// retry wait after a dial that ended, and the close drops that wait.
+#[rstest]
 #[tokio::test]
 async fn closing_the_store_ends_the_dial_task() {
     let proxy = semaffore_testhelpers::DelayProxy::start(None, Duration::ZERO)
@@ -576,6 +584,7 @@ impl Waiter for PanicThenHold {
 
 /// After a panic the next dial waits for the retry delay like after any failed dial: no connection is taken between the
 /// panicking wait and the wait that follows it.
+#[rstest]
 #[tokio::test]
 async fn a_dial_that_panicked_is_dialled_again_only_after_the_retry_wait() {
     let proxy = Arc::new(
@@ -616,6 +625,7 @@ async fn a_dial_that_panicked_is_dialled_again_only_after_the_retry_wait() {
 
 /// With a `retry` block a store that is not connected is refused at once, as without one: the read retries are for a
 /// connection that was made.
+#[rstest]
 #[tokio::test]
 async fn a_store_that_is_not_connected_is_refused_at_once_with_a_retry_block() {
     let proxy = semaffore_testhelpers::DelayProxy::start(None, Duration::ZERO)
@@ -656,6 +666,7 @@ async fn a_store_that_is_not_connected_is_refused_at_once_with_a_retry_block() {
 
 /// The look at the address has its own connect timeout: a TLS handshake that takes more than half of it leaves the
 /// client its whole budget, so the store comes up.
+#[rstest]
 #[tokio::test]
 async fn a_slow_tls_handshake_does_not_take_the_budget_of_the_client() {
     let (dir, server) = tls_server("slow-tls").await;
@@ -686,6 +697,7 @@ async fn a_slow_tls_handshake_does_not_take_the_budget_of_the_client() {
 
 /// A connection that was made and is lost is read again after a network error until the deadline of the call, when the
 /// connection has a `retry` block and no transaction (valkey-go `DoMulti` on an established connection).
+#[rstest]
 #[tokio::test]
 async fn a_lost_connection_is_read_again_until_the_deadline() {
     let server = Server::start("lost").await;
@@ -757,6 +769,7 @@ async fn the_retry_block_turns_the_read_retry_on_unless_attempts_is_zero(
     }
 }
 
+#[rstest]
 #[tokio::test]
 async fn the_valkey_store_passes_the_store_rows() {
     let server = Server::start("conformance").await;
@@ -771,6 +784,7 @@ async fn the_valkey_store_passes_the_store_rows() {
 
 /// semaphore `TestResolver_Contains_AReconnectLetsTheOpenBreakerProbeAtOnce`: the store is down, five lookups open
 /// the breaker, the store comes back: the first lookup after the reconnect asks it, long before the cool-down ends.
+#[rstest]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_reconnect_lets_the_open_breaker_ask_the_store_again() {
     let server = Server::start("reconnect-breaker").await;
@@ -821,6 +835,7 @@ async fn a_reconnect_lets_the_open_breaker_ask_the_store_again() {
 
 /// A standalone connection that goes silent and stays open is replaced: the snapshot follows the store again and the
 /// writes arrive, each once (issue #369).
+#[rstest]
 #[tokio::test]
 async fn a_silent_standalone_connection_is_replaced() {
     let server = Server::start("mute").await;
@@ -845,7 +860,7 @@ async fn a_silent_standalone_connection_is_replaced() {
     let followed = wait_until(Duration::from_millis(200), async || {
         let read = store.members("held").await == Ok(Some(both.clone()));
         let ok = store.transaction(&add).await == Ok(vec![None]);
-        written += u64::from(ok);
+        written = written.saturating_add(u64::from(ok));
         read && ok
     })
     .await;
@@ -855,6 +870,7 @@ async fn a_silent_standalone_connection_is_replaced() {
 
 /// Every unanswered call of a slow server is dropped long before its answer: the client is asked once before it is
 /// replaced, and it answers (#370 review, Low 1).
+#[rstest]
 #[tokio::test]
 async fn a_slow_server_keeps_its_client() {
     let log = capture_logs();
@@ -894,6 +910,7 @@ async fn a_slow_server_keeps_its_client() {
 
 /// A connect that never returns (a cluster whose node never says the slots: the client waits for them with no bound)
 /// is given up, and a later one is made once the node says them (#370 review, Low 6).
+#[rstest]
 #[tokio::test]
 async fn a_connect_that_never_returns_is_given_up_and_tried_again() {
     use std::sync::atomic::Ordering::SeqCst;

@@ -7,6 +7,7 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::extract::Request;
 use axum::response::Response;
+use rstest::rstest;
 use semaffore::app::log_panics;
 use semaffore::logs;
 use semaffore::reload::{ReloadFile, ReloadTarget, Reloader};
@@ -99,6 +100,7 @@ async fn panicking_reload() {
     reloader.reload().await;
 }
 
+#[rstest]
 #[tokio::test]
 async fn every_panic_is_logged_with_its_location_and_never_with_its_message() {
     let log = LogBuffer::default();

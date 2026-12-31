@@ -6,7 +6,7 @@ use super::run_fixture;
 use rstest::rstest;
 use semaffore_testhelpers::write_file;
 
-#[test]
+#[rstest]
 fn check_cuts_the_broken_rules_of_a_flag_set_file_at_twenty() {
     let dir = tempfile::tempdir().unwrap();
     write_file(dir.path(), "bootstrap.yaml", BOOTSTRAP);
@@ -22,9 +22,9 @@ fn check_cuts_the_broken_rules_of_a_flag_set_file_at_twenty() {
         .filter(|line| line.contains("flags[") || line.contains("are not told"))
         .collect();
     told.sort_unstable();
-    let mut want: Vec<String> = (0..20)
+    let mut want: Vec<String> = (0_usize..20)
         .map(|at| {
-            let line = at + 3;
+            let line = at.saturating_add(3);
             format!("error: control/flagsets/a.yaml: line {line}: flags[{at}]: each entry sets exactly one of key and prefix")
         })
         .collect();

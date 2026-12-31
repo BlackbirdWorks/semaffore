@@ -4,6 +4,7 @@
 
 pub mod common;
 
+use rstest::rstest;
 use semaffore_testhelpers::FixedClock;
 use semaffore_testhelpers::snapshot_of;
 use std::collections::{BTreeMap, BTreeSet};
@@ -170,6 +171,7 @@ fn two_places() -> LoadReport {
     }
 }
 
+#[rstest]
 #[tokio::test(flavor = "multi_thread")]
 async fn the_state_of_the_relay_is_exported() {
     let settings = common::settings();
@@ -265,11 +267,12 @@ async fn the_state_of_the_relay_is_exported() {
         .iter()
         .filter(|(name, _)| name.starts_with("semaffore.rules.failures"))
         .collect();
-    assert_eq!(rules.len(), MAX_FLAG_SERIES + 1, "{rules:?}");
+    assert_eq!(rules.len(), MAX_FLAG_SERIES.saturating_add(1), "{rules:?}");
     assert_eq!(found["semaffore.rules.failures true"], 2);
 }
 
 /// The durations of the calls to the stores, under the names of the client libraries of semaphore.
+#[rstest]
 #[tokio::test(flavor = "multi_thread")]
 async fn the_calls_to_the_stores_are_timed() {
     let settings = common::settings();
@@ -329,6 +332,7 @@ async fn the_calls_to_the_stores_are_timed() {
 }
 
 /// The segment counts are by connection, and a segment that two flag sets hold is counted once.
+#[rstest]
 #[tokio::test(flavor = "multi_thread")]
 async fn the_segment_counts_are_exported_by_connection() {
     let settings = common::settings();
@@ -427,6 +431,7 @@ async fn the_segment_counts_are_exported_by_connection() {
 
 /// The lookups refused by the cap on the calls of their connection, an addition over semaphore.
 // one worker: the held call cannot end between the two asks
+#[rstest]
 #[tokio::test]
 async fn the_lookups_refused_by_the_concurrency_limit_are_counted() {
     let Rig {
@@ -457,6 +462,7 @@ async fn the_lookups_refused_by_the_concurrency_limit_are_counted() {
 
 /// semaphore `semaphore_segment_unsupported_format`: the segments of each connection whose metadata format is not read,
 /// each name once.
+#[rstest]
 #[tokio::test(flavor = "multi_thread")]
 async fn the_segments_in_an_unsupported_format_are_counted_by_connection() {
     let settings = common::settings();
@@ -592,6 +598,7 @@ fn rig_with(call: CallBound) -> Rig {
 /// semaphore `semaphore_segment_lookup_duration_seconds`, `semaphore_segment_unknown_total` and
 /// `semaphore_segment_breaker_transitions_total`: each series is absent until its first event, and an answer from
 /// memory is not timed.
+#[rstest]
 #[tokio::test(flavor = "multi_thread")]
 async fn the_events_of_the_lookups_are_counted_and_timed() {
     let Rig {

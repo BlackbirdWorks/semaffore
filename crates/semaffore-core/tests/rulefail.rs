@@ -25,28 +25,10 @@ impl Clock for Fixed {
     }
 }
 
-const DIRECT_RULES: &str = r#"
-f:
-  variations: {on: true, off: false}
-  targeting:
-    - query: '{"%":[1]}'
-      variation: off
-    - query: '{"==":[1,1]}'
-      variation: on
-  defaultRule: {variation: off}
-"#;
+const DIRECT_RULES: &str = include_str!("fixtures/rulefail_direct_rules.yaml");
 
 /// The failing rule is only in a scheduled step, due before the [`Fixed`] clock.
-const STEP_RULES: &str = r#"
-f:
-  variations: {on: true, off: false}
-  defaultRule: {variation: off}
-  scheduledRollout:
-    - date: 1969-01-01T00:00:00Z
-      targeting:
-        - query: '{"%":[1]}'
-          variation: off
-"#;
+const STEP_RULES: &str = include_str!("fixtures/rulefail_step_rules.yaml");
 
 /// The clock of the budget, moved by the test.
 #[derive(Default)]
@@ -92,6 +74,7 @@ fn context() -> Context {
     }
 }
 
+#[rstest]
 #[tokio::test]
 async fn failing_evaluations_are_counted_and_told_within_the_budget_of_each_second() {
     struct Case {
@@ -189,6 +172,7 @@ async fn failing_evaluations_are_counted_and_told_within_the_budget_of_each_seco
     }
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_failing_rule_of_a_scheduled_step_is_told() {
     let log = capture_logs();
@@ -215,6 +199,7 @@ async fn a_failing_rule_of_a_scheduled_step_is_told() {
 
 /// A rule that a request drives over its budget: the flag falls to its next rule or its default, the relay answers the next
 /// request, and the failure is counted and told as a limit.
+#[rstest]
 #[tokio::test]
 async fn a_rule_over_its_budget_leaves_the_flag_to_its_default() {
     const RULES: &str = r#"
@@ -278,7 +263,7 @@ fn cost(rule_index: usize, steps: usize, nodes: usize) -> RuleCost {
     }
 }
 
-#[test]
+#[rstest]
 fn a_costly_rule_is_told_at_most_once_in_a_second() {
     let log = capture_logs();
     let clock = Arc::new(Millis::default());
@@ -318,6 +303,7 @@ async fn numbers_of(rules: &[String]) -> semaffore_core::RuleStats {
     failures.stats()
 }
 
+#[rstest]
 #[tokio::test]
 async fn the_numbers_of_every_costly_rule_are_kept() {
     let _log = capture_logs();
@@ -344,23 +330,12 @@ async fn the_numbers_of_every_costly_rule_are_kept() {
     assert_eq!((large.failures, large.over_budget), (1, 1), "{large:?}");
 }
 
+#[rstest]
 #[tokio::test]
 async fn the_rules_of_all_flags_share_one_budget() {
     let log = capture_logs();
     let failures = relay_log(&Arc::default());
-    let yaml = r#"
-a:
-  variations: {on: true, off: false}
-  targeting:
-    - {query: '{"%":[1]}', variation: off}
-    - {query: '{"%":[2]}', variation: off}
-  defaultRule: {variation: on}
-b:
-  variations: {on: true, off: false}
-  targeting:
-    - {query: '{"%":[3]}', variation: off}
-  defaultRule: {variation: on}
-"#;
+    let yaml = include_str!("fixtures/rulefail_flags.yaml");
     let set = load("main", yaml, &failures);
     for _ in 0..2 {
         evaluate_many_in(
@@ -409,7 +384,7 @@ async fn a_flag_list_answers_the_named_flags_that_exist_in_key_order(
 }
 
 /// A publication without a flag gives back its series once all of them are taken.
-#[test]
+#[rstest]
 fn a_removed_flag_gives_back_its_series() {
     let registry = Registry::new();
     let log = registry.rule_failure_log();

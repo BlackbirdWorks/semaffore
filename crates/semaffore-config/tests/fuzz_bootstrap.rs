@@ -178,14 +178,14 @@ fn a_nesting_of_the_longest_length_is_bounded(#[case] open: &str) {
 }
 
 /// What the `bootstrap_yaml` target checks of a marker written into each regression.
-#[test]
+#[rstest]
 fn a_regression_tells_no_marker_the_fuzz_target_writes() {
     for (name, text) in REGRESSIONS {
         secrets::check_markers(name, text);
     }
 }
 
-#[test]
+#[rstest]
 fn the_seeds_and_the_regressions_never_panic() {
     let mut texts = seeds();
     texts.extend(REGRESSIONS.iter().map(|(_, text)| (*text).to_owned()));

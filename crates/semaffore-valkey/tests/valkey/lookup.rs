@@ -11,6 +11,7 @@ use serde_json::Value;
 use std::sync::Arc;
 use std::time::Duration;
 
+#[rstest]
 #[tokio::test]
 async fn lookup_set_keys_and_missing_key() {
     let server = Server::start("lookup").await;
@@ -92,6 +93,7 @@ async fn one_segment_answers_an_error(#[case] extra: &str) {
 
 /// Go `TestContainsFailures`, row "the key check of a set fails": the user may not run `EXISTS`, so the member of a
 /// `missingKey: unknown` set is still a member and only the non-member stays unknown.
+#[rstest]
 #[tokio::test]
 async fn the_key_check_of_a_set_fails() {
     const YAML: &str = "segments:
@@ -123,6 +125,7 @@ async fn the_key_check_of_a_set_fails() {
 
 /// Cluster seeds: the first is dead, the second is a node; the client finds the cluster through it, as it does without
 /// the relay's own look at an address.
+#[rstest]
 #[tokio::test]
 async fn a_dead_first_seed_does_not_hide_a_live_second_one() {
     let (servers, nodes) = cluster("seed").await;
@@ -174,6 +177,7 @@ impl semaffore_core::CallTimer for Told {
 }
 
 /// Go `valkeyotel`: each command or pipeline of a lookup is timed.
+#[rstest]
 #[tokio::test]
 async fn each_call_of_a_lookup_is_timed() {
     let server = Server::start("timed").await;

@@ -14,7 +14,7 @@ use semaffore_testhelpers::{Steps, capture_logs, write_file};
 
 const LEFT_OUT: &str =
     "flag data: JSON and TOML files are not read (only YAML is read): rewrite them as YAML";
-const FLAG: &str = "f:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n";
+const FLAG: &str = semaffore_testhelpers::fixtures::SINGLE_FLAG;
 const PUBLIC: &str = "name: shop\npublic: true\n";
 
 /// A loader of the flag set files under `sets/` of `dir`, with `block` added to the bootstrap.
@@ -92,6 +92,7 @@ async fn a_folder_says_once_what_it_leaves_out(
     assert_eq!(told(&logs.text()), want);
 }
 
+#[rstest]
 #[tokio::test]
 async fn the_line_is_written_again_when_the_files_change() {
     let dir = tempfile::tempdir().unwrap();
@@ -104,20 +105,24 @@ async fn the_line_is_written_again_when_the_files_change() {
     relay.pass().await;
     assert_eq!(
         told(&logs.text()),
-        [
+        &[
             "connection=c prefix=sets/ count=1 files=\"sets/a.json\"",
             "connection=c prefix=sets/ count=2 files=\"sets/a.json\", \"sets/b.json\"",
         ]
     );
 }
 
+#[rstest]
 #[tokio::test]
 async fn the_line_is_written_again_when_the_files_come_back() {
     let dir = tempfile::tempdir().unwrap();
     write_file(dir.path(), "sets/a.json", "{}");
     let logs = capture_logs();
-    let block = "flags: {sources: [{connection: c, prefix: sets/}]}\n";
-    let mut relay = steps(dir.path(), block).await;
+    let mut relay = steps(
+        dir.path(),
+        "flags: {sources: [{connection: c, prefix: sets/}]}\n",
+    )
+    .await;
     relay.pass().await;
     std::fs::remove_file(dir.path().join("sets/a.json")).unwrap();
     relay.pass().await;
@@ -125,7 +130,10 @@ async fn the_line_is_written_again_when_the_files_come_back() {
     relay.pass().await;
     assert_eq!(
         told(&logs.text()),
-        ["connection=c prefix=sets/ count=1 files=\"sets/a.json\""; 2]
+        &[
+            "connection=c prefix=sets/ count=1 files=\"sets/a.json\"",
+            "connection=c prefix=sets/ count=1 files=\"sets/a.json\"",
+        ]
     );
 }
 

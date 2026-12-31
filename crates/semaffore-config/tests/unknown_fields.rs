@@ -14,7 +14,7 @@ fn owned(paths: &[&str]) -> Vec<String> {
 
 #[rstest]
 #[case::a_flag_a_default_rule_and_two_rules(
-    "f:\n  variations: {a: 1}\n  defaultRule: {variation: a, bogusDefault: 1}\n  bogusFlag: 1\n  targeting:\n    - {name: r, query: 'a eq 1', variation: a, bogusRule: 2}\n    - {name: r2, query: 'a eq 2', variation: a, zz: 1, aa: 2}\n  metadata: {free: 1}\n".to_owned(),
+    semaffore_testhelpers::fixtures::UNKNOWN_FIELDS_FLAG.to_owned(),
     (
         5,
         owned(&[
@@ -79,7 +79,7 @@ fn segments_file_unknown_keys(#[case] yaml: &str, #[case] count: usize, #[case] 
 }
 
 /// The mark in front of a later line is read as `yaml.v3` reads it, and one inside a value stays the mark it was.
-#[test]
+#[rstest]
 fn a_byte_order_mark_inside_a_value_of_a_segments_file_is_kept() {
     let yaml = concat!(
         "apiVersion: semaphore/v1\nkind: Segments\n",

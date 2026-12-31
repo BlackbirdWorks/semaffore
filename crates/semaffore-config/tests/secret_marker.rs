@@ -235,7 +235,7 @@ const CASES: &[Case] = &[
     ),
 ];
 
-#[test]
+#[rstest]
 fn a_secret_is_told_nowhere() {
     let mut shown = Vec::new();
     // under Miri a spread sample of the places: a reading takes many seconds there and this crate has no `unsafe` code
@@ -302,13 +302,13 @@ const SETTINGS: &[&str] = &[
     "observability: {tracing: {otlpEndpoint: {K}}}",
 ];
 
-#[test]
+#[rstest]
 fn a_key_below_a_secret_setting_is_never_told() {
     let mut shown = Vec::new();
     for (at, setting) in SETTINGS.iter().enumerate() {
         // under Miri, where a reading takes many seconds, one key for each setting, each key in turn
         let (skip, take) = if cfg!(miri) {
-            (at % KEYS.len(), 1)
+            (at.checked_rem(KEYS.len()).unwrap(), 1)
         } else {
             (0, KEYS.len())
         };
@@ -428,7 +428,7 @@ fn a_glued_key_is_told_by_its_place(#[case] yaml: &str, #[case] want: &str) {
 
 /// semaphore tells an unknown field in full (`walkMapping`, `sanitizeUnknownFieldPath`); here it is told by its line, in
 /// flag and segments files too.
-#[test]
+#[rstest]
 fn an_unknown_field_of_a_flag_or_segments_file_with_a_colon_is_told_by_its_line() {
     let flags = "ns:f: {variations: {a: 1}, defaultRule: {variation: a}, 'a:1': x, 'a:2': y}\n";
     let (_, unknown) = Flags::from_yaml_noting(flags).expect("the file is read");

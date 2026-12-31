@@ -162,6 +162,7 @@ impl Run {
     }
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_declared_snapshot_version_is_followed_with_no_flag_pass() {
     let store = Arc::new(MemoryStore::new());
@@ -197,6 +198,7 @@ async fn a_declared_snapshot_version_is_followed_with_no_flag_pass() {
     run.end().await;
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_lookup_with_a_declared_version_key_drops_its_cache_on_a_bump() {
     let store = Arc::new(MemoryStore::new());
@@ -227,6 +229,7 @@ async fn a_lookup_with_a_declared_version_key_drops_its_cache_on_a_bump() {
     run.end().await;
 }
 
+#[rstest]
 #[tokio::test]
 async fn each_group_is_read_at_its_own_absolute_due_time_and_both_share_one_call() {
     let store = Arc::new(MemoryStore::new());
@@ -250,11 +253,12 @@ async fn each_group_is_read_at_its_own_absolute_due_time_and_both_share_one_call
     for (at, call) in calls.iter().enumerate() {
         // both groups are due at the first poll; the slow one again at 10 s: the eleventh read of the fast one
         let want = if at == 0 || at == 10 { &both } else { &fast };
-        assert_eq!(call, want, "read {}", at + 1);
+        assert_eq!(call, want, "read {}", at.saturating_add(1));
     }
     run.end().await;
 }
 
+#[rstest]
 #[tokio::test]
 async fn two_flag_sets_on_one_connection_each_read_on_their_own_schedule() {
     let store = Arc::new(MemoryStore::new());
@@ -302,6 +306,7 @@ async fn two_flag_sets_on_one_connection_each_read_on_their_own_schedule() {
     run.end().await;
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_pass_between_two_reads_does_not_move_the_due_time() {
     let store = Arc::new(MemoryStore::new());
@@ -355,6 +360,7 @@ async fn a_snapshot_with_no_version_is_pulled_in_full_each_interval_by_the_watch
     run.end().await;
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_snapshot_with_convention_metadata_is_pulled_when_the_version_bumps() {
     let store = Arc::new(MemoryStore::new());
@@ -379,6 +385,7 @@ async fn a_snapshot_with_convention_metadata_is_pulled_when_the_version_bumps() 
     run.end().await;
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_version_that_cannot_be_read_is_told_by_each_rule_of_the_relay() {
     let log = capture_logs();
@@ -414,6 +421,7 @@ async fn a_version_that_cannot_be_read_is_told_by_each_rule_of_the_relay() {
     run.end().await;
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_snapshot_failure_is_told_once_for_each_class() {
     let log = capture_logs();
@@ -452,6 +460,7 @@ async fn a_snapshot_failure_is_told_once_for_each_class() {
 /// Port of the status rule of semaphore `Holder.Answer` (`StatusStale` for `failing`, the last refresh failed) as
 /// `TestSegmentPassThatHangsIsReported` asserts it for the overdue set: the answers are still given from the held set
 /// and say STALE; a refresh that works ends it.
+#[rstest]
 #[tokio::test]
 async fn a_set_whose_refresh_fails_answers_stale_until_a_refresh_works() {
     let store = Arc::new(MemoryStore::new());

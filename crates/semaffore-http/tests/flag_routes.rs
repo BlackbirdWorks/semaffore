@@ -240,9 +240,10 @@ async fn the_answers_are_the_bytes_of_semaphore(
 }
 
 /// `flagruntime/change.json`: one flag uses a segment of the file, the other one a segment that nothing defines.
+#[rstest]
 #[tokio::test]
 async fn the_hash_of_a_flag_follows_its_segments() {
-    const SEGMENT_FLAGS: &str = "beta-flag:\n  variations: {on: true, off: false}\n  targeting:\n    - {name: members, query: 'targetingKey in segment(\"beta\")', variation: on}\n  defaultRule: {variation: off}\nstaff-flag:\n  variations: {on: true, off: false}\n  targeting:\n    - {name: staff, query: 'targetingKey in segment(\"staff\")', variation: on}\n  defaultRule: {variation: off}\n";
+    const SEGMENT_FLAGS: &str = include_str!("fixtures/flag_routes_segment_flags.yaml");
     let change = async |segments| {
         let in_process = Some(ShownEnrichment::default());
         let relay = Relay::new(set_of(SEGMENT_FLAGS, Some(segments), true), in_process);
@@ -293,6 +294,7 @@ async fn the_routes_are_there_for_their_methods_only(
     assert_eq!(got.body == NOT_FOUND, status == StatusCode::NOT_FOUND);
 }
 
+#[rstest]
 #[tokio::test]
 async fn head_of_flag_change_answers_as_get_without_a_body() {
     let on = plain(true);
@@ -408,7 +410,7 @@ async fn a_key_removed_while_the_body_arrives_is_refused(
 }
 
 /// The key check after the body borrows the snapshot: nothing holds a count of it while the flag set is encoded.
-#[test]
+#[rstest]
 fn a_configuration_build_holds_no_count_of_the_relay_snapshot() {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .max_blocking_threads(1)
@@ -521,6 +523,7 @@ async fn a_body_that_is_no_list_is_told_as_semaphore_tells_it(
     assert_eq!(tagged, status == StatusCode::OK);
 }
 
+#[rstest]
 #[tokio::test]
 async fn the_date_of_the_flag_set_is_told_when_it_is_known() {
     let relay = Relay::on(PLAIN);
@@ -542,6 +545,7 @@ async fn the_date_of_the_flag_set_is_told_when_it_is_known() {
     assert_eq!(bad.headers.get(header::LAST_MODIFIED), None);
 }
 
+#[rstest]
 #[tokio::test]
 async fn every_flag_says_whether_it_tracks_its_events() {
     let relay = Relay::on(
@@ -560,7 +564,7 @@ fn enrichment(value: &Value) -> ShownEnrichment {
 
 /// The tag hashes every repeat of a name, as in semaphore, so a long list is not worked out on the request worker. The
 /// runtime has one blocking thread and the test holds it: an answer that waits for it is pending at its first poll.
-#[test]
+#[rstest]
 fn a_long_list_of_names_is_answered_on_a_blocking_thread() {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .max_blocking_threads(1)
@@ -599,6 +603,7 @@ fn a_long_list_of_names_is_answered_on_a_blocking_thread() {
     });
 }
 
+#[rstest]
 #[tokio::test]
 async fn the_configured_enrichment_is_shown_and_tagged() {
     let with = |value| Relay::new(set_of(PLAIN, None, true), Some(enrichment(value)));
@@ -715,6 +720,7 @@ async fn a_flag_with_an_integer_outside_32_bits_is_refused(
 }
 
 /// `TestE2E_FlagConfigurationInProcessWideNumberReload`: a flag set that goes from narrow to wide and back.
+#[rstest]
 #[tokio::test]
 async fn a_reload_to_a_wide_number_and_back_changes_the_tag() {
     let loaded = |big: &str| {
@@ -854,6 +860,7 @@ async fn a_flag_with_a_segment_is_refused(
 }
 
 /// A flag set that loses its last key is another one to an in-process provider, with the same content.
+#[rstest]
 #[tokio::test]
 async fn the_forms_follow_the_flag_set_across_loads() {
     let keyed = set_of(SEGMENT_FLAG, None, true);

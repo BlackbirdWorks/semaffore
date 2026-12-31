@@ -39,10 +39,10 @@ fn definition(seg: &SegmentDefinition) -> Value {
 /// definition and warns of the later one (semaphore issue #854).
 const DEFINED_TWICE: [&str; 2] = ["definitions aliased", "duplicate name"];
 
-#[test]
-fn the_segments_reader_answers_as_the_go_reader() {
+#[rstest]
+#[case::segments_reader(include_str!("golden/segments_reader.jsonl"))]
+fn the_segments_reader_answers_as_the_go_reader(#[case] text: &str) {
     let mut wrong = Vec::new();
-    let text = include_str!("golden/segments_reader.jsonl");
     // Miri reads YAML thousands of times slower: a spread sample of the rows
     let lines = if cfg!(miri) {
         semaffore_testhelpers::spread_lines(text, 4)
@@ -129,7 +129,7 @@ fn members_of_more_than_four_mebibytes_are_refused(
 
 /// semaphore `isMergeKey`: `!!merge` on a key other than `<<` makes no merge key. A segments file with it is refused,
 /// as the v1.15.0 relay refuses the flag set of such a file.
-#[test]
+#[rstest]
 fn a_merge_tag_on_another_key_of_a_segments_file_is_refused() {
     let text = "apiVersion: semaphore/v1\n!!merge kind: Segments\nsegments: []\n";
     let got = SegmentsDocument::from_yaml_noting(text).map(|(document, _)| document);
