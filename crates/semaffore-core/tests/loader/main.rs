@@ -3,6 +3,7 @@
 #![cfg(test)]
 
 mod folder_scan;
+mod items;
 mod limit_round;
 mod loader_lifetimes;
 mod pass_definitions;

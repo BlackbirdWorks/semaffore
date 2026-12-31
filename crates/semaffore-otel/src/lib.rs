@@ -7,14 +7,17 @@
 pub mod export_state;
 mod metrics;
 mod propagator;
+mod relay_counts;
 mod relay_metrics;
 mod resource;
 mod sampler;
+mod store_metrics;
 mod tracer;
 mod variables;
 
 pub use metrics::{RuntimeMetrics, metrics_enabled, ticks_to_f64};
 pub use propagator::{build_propagator, propagator_fields, supported_propagators};
+pub use relay_counts::{CollectorCounts, ListenerCounts};
 pub use relay_metrics::{StreamCounts, TransportCounts, WebSocketCounts};
 pub use resource::{build_resource, parse_resource_attributes};
 pub use sampler::SamplerChoice;

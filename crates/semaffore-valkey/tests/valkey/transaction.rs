@@ -2,8 +2,10 @@
 
 use crate::{DEFS, Server, connect, segments, state};
 use rstest::rstest;
+use semaffore_core::Store;
 use semaffore_core::{StoreError, Trace, default_key};
 use semaffore_rules::{SegmentLookup, SegmentState};
+use semaffore_testhelpers::segment_stats;
 use semaffore_testhelpers::wait_until;
 use semaffore_valkey::{GlideError, GlideOptions, WriteError, classify};
 use serde_json::Value;
@@ -33,7 +35,7 @@ async fn one_round_trip_for_three_mixed_segments_and_the_server_agrees() {
     assert_eq!(got.state("s", Some(&subject)), SegmentState::Member);
     assert_eq!(got.state("k", Some(&subject)), SegmentState::Member);
     assert_eq!(got.state("gone", Some(&subject)), SegmentState::Unknown);
-    let stats = segments.stats();
+    let stats = segment_stats(&segments);
     assert_eq!(stats.round_trips, 1);
     let after = (server.calls("smismember"), server.calls("exists"));
     // client: SMISMEMBER for `s` and `gone`; EXISTS for `k` and for the key of `gone`
@@ -184,7 +186,7 @@ async fn a_refused_transaction_falls_back_to_one_plain_call_and_is_tried_again()
         ..GlideOptions::default()
     };
     let store = connect(&[server.address()], "", &options).await;
-    assert!(store.transaction_enabled());
+    assert_eq!(store.transaction_enabled(), Some(true));
     let segments = segments(Arc::clone(&store), DEFS);
     // the loader tells the store which keys the segments use: the try of the transaction reads the first of them
     segments.declare_uses();
@@ -193,10 +195,10 @@ async fn a_refused_transaction_falls_back_to_one_plain_call_and_is_tried_again()
         state(&segments, "s", "alice").await,
         (SegmentState::Member, false)
     );
-    assert!(!store.transaction_enabled());
+    assert_eq!(store.transaction_enabled(), Some(false));
     // from now on ONE plain call per evaluation: one SMISMEMBER on the server, no MULTI
     let (smis, multi) = (server.calls("smismember"), server.calls("multi"));
-    let trips = segments.stats().round_trips;
+    let trips = segment_stats(&segments).round_trips;
     assert_eq!(
         state(&segments, "s", "bob").await,
         (SegmentState::Member, false)
@@ -205,7 +207,10 @@ async fn a_refused_transaction_falls_back_to_one_plain_call_and_is_tried_again()
         state(&segments, "s", "zed").await,
         (SegmentState::NotMember, false)
     );
-    assert_eq!(segments.stats().round_trips, trips.saturating_add(2));
+    assert_eq!(
+        segment_stats(&segments).round_trips,
+        trips.saturating_add(2)
+    );
     // the two evaluations, and any try of the transaction in the background (its lookup command runs plain when
     // MULTI is refused): never one inside a MULTI
     assert!(server.calls("smismember").saturating_sub(smis) >= 2);
@@ -214,7 +219,7 @@ async fn a_refused_transaction_falls_back_to_one_plain_call_and_is_tried_again()
     server.cli(&["ACL", "SETUSER", "default", "+multi", "+exec"]);
     let mut n = 0_u32;
     let restored = wait_until(Duration::from_millis(20), async || {
-        if store.transaction_enabled() {
+        if store.transaction_enabled() == Some(true) {
             return true;
         }
         n = n.saturating_add(1);
@@ -222,7 +227,7 @@ async fn a_refused_transaction_falls_back_to_one_plain_call_and_is_tried_again()
             state(&segments, "s", &format!("x{n}")).await,
             (SegmentState::NotMember, false)
         );
-        store.transaction_enabled()
+        store.transaction_enabled() == Some(true)
     })
     .await;
     assert!(restored, "the transaction was not restored");
@@ -256,7 +261,7 @@ async fn an_explicit_atomic_never_falls_back() {
     // the lookup fails (store error: onError notMember, told as failed) and the transaction stays asked for
     let (got, failed) = state(&segments, "s", "alice").await;
     assert_eq!((got, failed), (SegmentState::NotMember, true));
-    assert!(store.transaction_enabled());
+    assert_eq!(store.transaction_enabled(), Some(true));
 }
 
 #[rstest]
@@ -276,7 +281,7 @@ async fn a_refused_lookup_command_is_that_lookups_error_and_never_turns_the_tran
     for _ in 0..2 {
         let (got, failed) = state(&segments, "s", "alice").await;
         assert_eq!((got, failed), (SegmentState::NotMember, true));
-        assert!(store.transaction_enabled());
+        assert_eq!(store.transaction_enabled(), Some(true));
     }
     // both evaluations went through MULTI/EXEC, and no plain rerun was sent
     assert_eq!(server.calls("multi").saturating_sub(multi), 2);
@@ -300,5 +305,5 @@ async fn a_user_without_exec_only_falls_back_to_the_plain_call() {
         state(&segments, "s", "alice").await,
         (SegmentState::Member, false)
     );
-    assert!(!store.transaction_enabled());
+    assert_eq!(store.transaction_enabled(), Some(false));
 }

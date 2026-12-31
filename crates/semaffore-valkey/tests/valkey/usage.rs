@@ -218,7 +218,7 @@ async fn counts_owed_over_three_hours_land_in_three_hour_buckets() {
     gate.open.store(true, std::sync::atomic::Ordering::SeqCst);
     flusher.flush(&NoWait).await;
     assert_eq!(flusher.owed_count(), 0);
-    assert_eq!(flusher.stats().dropped(), 0);
+    assert_eq!(flusher.state().usage_dropped, 0);
     for (hour, want) in [("21", "2"), ("22", "1"), ("23", "4")] {
         let key = format!("semaphore:usage:v1:{{s}}:h:2099-12-31T{hour}");
         assert_eq!(server.cli(&["HGET", &key, "a"]), want, "{key}");

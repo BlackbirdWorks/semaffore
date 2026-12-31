@@ -14,13 +14,15 @@ use opentelemetry_sdk::trace::InMemorySpanExporter;
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use rstest::rstest;
 use semaffore_core::{
-    CallBound, ConnStates, EventIntake, FlagSetState, FlushSettings, Flusher, LineDrops,
-    LoadReport, Monotonic, Registry, SegmentSetup, SegmentsHandle, ServerStart, SourceReport,
-    SpanEnd, Status, Store, Stores, TimedCall, Trace, Tracer as _, UsageLedger,
+    BoundedCheck, BoxFuture, CallBound, Command, ConnStates, Elapsed, EventIntake, FlagSetState,
+    FlushSettings, Flusher, Limit, LineDrops, LoadReport, Members, Monotonic, Places, Registry,
+    Reply, RequestLimit, SegmentSetup, SegmentsHandle, ServerStart, SourceReport, SpanEnd, Status,
+    Store, StoreError, Stores, TimedCall, TimerWaiter, Trace, Tracer as _, UsageLedger, Waiter,
 };
 use semaffore_eval::RuleFailure;
 use semaffore_otel::{
-    OtelTracer, RuntimeMetrics, Settings, StreamCounts, TransportCounts, Variables, WebSocketCounts,
+    CollectorCounts, ListenerCounts, OtelTracer, RuntimeMetrics, Settings, StreamCounts,
+    TransportCounts, Variables, WebSocketCounts,
 };
 use semaffore_stream::limiter::{Caps, Limiter, random_jitter};
 use semaffore_testhelpers::{FixedClock, ManualTicker, MemoryStore, MemoryUsageSink, SwitchStore};
@@ -33,7 +35,10 @@ const CLOSED: &[&str] = &[
     "reason",
     "semaphore.exporter.kind",
     "semaphore.flagsource.result",
+    "semaphore.listener",
     "semaphore.segment.breaker.state",
+    "semaphore.segment.command",
+    "semaphore.segment.kind",
     "semaphore.segment.lookup.outcome",
     "semaphore.segment.reason",
     "transport",
@@ -157,6 +162,11 @@ fn relay(metrics: &RuntimeMetrics, registry: &Arc<Registry>) {
         FlushSettings::default(),
     ));
     status.set_adapters(Stores(BTreeMap::new()), vec![flusher]);
+    status.set_request_limits(vec![RequestLimit {
+        connection: "bucket".to_owned(),
+        max_per_second: 1,
+        limit: Arc::new(Limit::new(1, Arc::new(Monotonic::start()))),
+    }]);
     status.set_line_drops(LineDrops::new(Arc::new(|| 1)));
     status.publish_report(LoadReport {
         sources: vec![SourceReport {
@@ -190,6 +200,25 @@ fn streams(metrics: &RuntimeMetrics) {
         }],
         start_write_errors: Some(0),
         websocket: Some(WebSocketCounts::default()),
+    }));
+}
+
+/// The checks that clients ask for, the usage ledger, the data collector and the listeners.
+fn surfaces(metrics: &RuntimeMetrics) {
+    let waiter: Arc<dyn Waiter> = Arc::new(TimerWaiter);
+    let clock: Arc<dyn Elapsed> = Arc::new(Monotonic::start());
+    let places = Arc::new(Places::new(1, Duration::ZERO, &clock, &waiter));
+    let second = Duration::from_secs(1);
+    let check = BoundedCheck::new(places, second, (Arc::clone(&waiter), waiter), clock, second);
+    metrics.observe_config_checks(&Arc::new(check));
+    metrics.observe_usage_ledger(&Arc::new(UsageLedger::new()));
+    metrics.observe_collector(CollectorCounts::default);
+    metrics.observe_listeners(Arc::new(|| {
+        vec![ListenerCounts {
+            listener: "api",
+            no_delay: 1,
+            handshake_failures: Some(1),
+        }]
     }));
 }
 
@@ -240,9 +269,14 @@ async fn exported() -> (Metrics, Words) {
     let store = segments(&metrics, &registry).await;
     relay(&metrics, &registry);
     streams(&metrics);
+    surfaces(&metrics);
     calls(&metrics);
     metrics.observe_events(Arc::new(EventIntake::default()));
-    metrics.observe_segment_stores(vec![store]);
+    let transacting: Arc<dyn Store> = Arc::new(Transacting);
+    metrics.observe_segment_stores(Stores(BTreeMap::from([
+        ("one".to_owned(), store),
+        ("two".to_owned(), transacting),
+    ])));
     metrics.meter_provider().force_flush().unwrap();
     let (mut found, mut named) = (Metrics::new(), Words::new());
     for batch in exporter.get_finished_metrics().unwrap() {
@@ -304,6 +338,30 @@ fn documented(document: &str) -> (Metrics, Words) {
         }
     }
     (found, named)
+}
+
+/// A store whose lookups run in a transaction: only such a store has a `semaffore.segment.transaction.enabled` series.
+struct Transacting;
+
+impl Store for Transacting {
+    fn transaction_enabled(&self) -> Option<bool> {
+        Some(true)
+    }
+
+    fn round_trip<'a>(
+        &'a self,
+        _: &'a [Command],
+    ) -> BoxFuture<'a, Result<Vec<Result<Reply, StoreError>>, StoreError>> {
+        Box::pin(async { Err(StoreError::Unavailable) })
+    }
+
+    fn members<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Option<Members>, StoreError>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    fn version<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Option<String>, StoreError>> {
+        Box::pin(async { Ok(None) })
+    }
 }
 
 const METRICS_PAGE: &str = include_str!("../../../../docs/userguide/relay-proxy/metrics.md");

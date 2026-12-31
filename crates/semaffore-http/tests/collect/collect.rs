@@ -1,11 +1,8 @@
 //! `POST /v1/data/collector` through the router of the main port: port of semaphore `collect_eval_data_test.go`,
 //! `collect_eval_data_auth_test.go`, `collect_events_limit_test.go`, `collector_bounds_test.go` and
 //! `collector_answer_bytes_test.go`. The golden rows are the bodies and answers that semaphore recorded for its reader.
-#![cfg(test)]
 
-pub mod common;
-
-use common::app_state;
+use crate::common::app_state;
 use semaffore_testhelpers::snapshot_of;
 use semaffore_testhelpers::wait_until;
 use std::future::Future as _;
@@ -14,6 +11,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::task::Poll;
 use std::time::Duration;
 
+use crate::common::sample_value;
 use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::extract::Request;
@@ -42,9 +40,9 @@ use tokio::io::AsyncWriteExt as _;
 use tokio::sync::oneshot;
 use tower::ServiceExt;
 
-const GOLDEN: &str = include_str!("golden/collector_rows.jsonl");
-/// The key of the keyed flag set, in base64.
-const KEY: &str = "Y29sbGVjdG9yLWtleQ==";
+const GOLDEN: &str = include_str!("../golden/collector_rows.jsonl");
+/// The name of the key of the keyed flag set.
+const KEY: &str = "collector";
 const INVALID: &str = "{\"message\":\"collectEvalData: invalid input data\"}\n";
 const TOO_LARGE: &str = "{\"message\":\"Request Entity Too Large\"}\n";
 const FEATURE: &str =
@@ -221,11 +219,6 @@ fn decoded(limit: u64, takes: bool, body: &[u8]) -> Result<semaffore_http::Batch
         takes: &|_| takes,
     };
     decode_events(body, &admission)
-}
-
-/// The key that `KEY` encodes.
-fn key() -> String {
-    String::from_utf8(STANDARD.decode(KEY).unwrap()).unwrap()
 }
 
 fn events(limit: u64) -> CollectLimits {
@@ -426,7 +419,7 @@ fn invalid() -> ((StatusCode, String), EventCounts) {
 #[case::a_number_out_of_range(3, r#"{"events":[{"value":{"a":1e999}}]}"#.to_owned(), invalid())]
 #[case::the_events_of_foreign_flags_are_dropped_and_counted(3, list(&[FEATURE, FOREIGN, FOREIGN]), taken(3, 1))]
 #[tokio::test]
-async fn the_limit_of_events_holds_before_anything_is_taken(
+async fn post_v1_data_collector_event_limit(
     #[case] limit: u64,
     #[case] body: String,
     #[case] want: ((StatusCode, String), EventCounts),
@@ -503,7 +496,7 @@ const SMALL: u64 = 4096;
 // as semaphore answers a body that it cannot read
 #[case::a_body_that_cannot_be_read_is_answered_500(ROOM, JSON, broken(), (StatusCode::INTERNAL_SERVER_ERROR, "{\"message\":\"Internal Server Error\"}\n"))]
 #[tokio::test]
-async fn the_limit_of_the_body_and_its_type(
+async fn post_v1_data_collector_body_limit_and_type(
     #[case] body_bytes: u64,
     #[case] content_type: Option<&str>,
     #[case] body: Body,
@@ -561,7 +554,7 @@ const BAD_EVENT: &str = r#"{"kind":"feature","key":"pub","userKey":5}"#;
 #[case::no_exporter_of_tracking_events(Some((u64::MAX, Some(EventKind::Feature))), vec![TRACKED.into(), FEATURE.into()], 1)]
 #[case::no_exporter(None, vec![TRACKED.into(), FEATURE.into()], 0)]
 #[tokio::test]
-async fn the_answer_counts_what_was_taken(
+async fn post_v1_data_collector(
     #[case] sink: Option<(u64, Option<EventKind>)>,
     #[case] batch: Vec<String>,
     #[case] want: u64,
@@ -622,10 +615,7 @@ fn entries(count: usize) -> String {
 #[case::context_nested_3_levels(tracked(&format!(r#""evaluationContext":{}"#, nested(3))), 0)]
 #[case::context_nested_4_levels(tracked(&format!(r#""evaluationContext":{}"#, nested(4))), 1)]
 #[tokio::test]
-async fn an_event_over_a_bound_is_dropped_and_counted(
-    #[case] event: String,
-    #[case] oversized: u64,
-) {
+async fn post_v1_data_collector_oversized_events(#[case] event: String, #[case] oversized: u64) {
     let sink = Recorder::new(u64::MAX, None);
     let relay = relay(
         Some(Arc::clone(&sink)),
@@ -690,7 +680,7 @@ const UNAUTHORIZED: (StatusCode, &str) =
 #[case::a_bad_body_is_told_first("{".to_owned(), false, REFUSED)]
 #[case::the_key_became_an_admin_key(features(1), true, UNAUTHORIZED)]
 #[tokio::test]
-async fn a_key_revoked_during_the_body_is_refused(
+async fn post_v1_data_collector_auth_revoked(
     #[case] body: String,
     #[case] becomes_admin: bool,
     #[case] want: (StatusCode, &str),
@@ -699,19 +689,19 @@ async fn a_key_revoked_during_the_body_is_refused(
     let relay = relay(
         Some(Arc::clone(&sink)),
         CollectLimits::default(),
-        vec![ApiKey::from(key())],
+        vec![ApiKey::from(sample_value(KEY))],
     );
     let registry = Arc::clone(&relay.registry);
     let stream = futures_util::stream::once(async move {
         if becomes_admin {
             // the flag set still holds the key
-            registry.set_admin_keys(vec![ApiKey::from(key())]);
+            registry.set_admin_keys(vec![ApiKey::from(sample_value(KEY))]);
         } else {
             registry.store(snapshot_of(Vec::new()));
         }
         Ok::<_, std::io::Error>(Bytes::from(body))
     });
-    let (status, body) = answer(&relay, keyed(&key(), Body::from_stream(stream))).await;
+    let (status, body) = answer(&relay, keyed(&sample_value(KEY), Body::from_stream(stream))).await;
     assert_eq!((status, body.as_str()), want);
     assert_eq!(relay.events.counts(), EventCounts::default());
     assert_eq!(sink.keys(), Vec::<String>::new());
@@ -764,7 +754,7 @@ impl Stopper {
 #[case::it_leaves_at_the_first_event(1)]
 #[case::it_leaves_at_the_twentieth_event(20)]
 #[tokio::test]
-async fn a_client_that_leaves_stops_the_hand_over(#[case] at: u64) {
+async fn post_v1_data_collector_client_leaves(#[case] at: u64) {
     let body = list(&[FEATURE; 1000]);
     let sink = Stopper::at(at);
     let shared: Arc<dyn EventSink> = Arc::<Stopper>::clone(&sink);
@@ -852,7 +842,7 @@ impl Marked {
     "route=\"/v1/data/collector\" status=400"
 )]
 #[tokio::test]
-async fn nothing_of_the_body_is_told(
+async fn post_v1_data_collector_told(
     #[case] marked: Marked,
     #[case] status: StatusCode,
     #[case] line: &str,
@@ -880,7 +870,7 @@ async fn nothing_of_the_body_is_told(
 #[case::put("PUT", "")]
 #[case::a_slash_after_the_path("POST", "/")]
 #[tokio::test]
-async fn other_methods_and_paths_are_not_found(#[case] method: &str, #[case] after: &str) {
+async fn post_v1_data_collector_not_found(#[case] method: &str, #[case] after: &str) {
     let relay = relay(None, CollectLimits::default(), Vec::new());
     let request = Request::builder()
         .method(method)
@@ -897,7 +887,7 @@ async fn other_methods_and_paths_are_not_found(#[case] method: &str, #[case] aft
 #[rstest]
 #[tokio::test]
 async fn bodies_in_flight_share_one_bound() {
-    let key = key();
+    let key = sample_value(KEY);
     let relay = relay(None, room(ROOM), vec![ApiKey::from(key.clone())]);
     let keyed = |body: Body| keyed(&key, body);
 
@@ -966,7 +956,7 @@ fn keyed(key: &str, body: Body) -> Request {
 #[rstest]
 #[tokio::test]
 async fn a_slow_caller_blocks_no_other_flag_set() {
-    let key = key();
+    let key = sample_value(KEY);
     // one more set for each stalled caller, and one for the caller that comes last
     let keys: Vec<String> = (0..5).map(|n| format!("{key}{n}")).collect();
     let relay = relay(None, room(ROOM), Vec::new());
@@ -1035,7 +1025,7 @@ fn deep() -> String {
 #[case::a_list_of_small_maps(one_event(&format!(r#""value":[{}]"#, vec![r#"{"":0}"#; 10_000].join(","))))]
 #[case::deep_maps(one_event(&format!(r#""metadata":{}"#, deep())))]
 #[case::a_repeated_name(meta_of(&format!("{{{}}}", vec![r#""a":0"#; 10_000].join(","))))]
-fn a_body_of_many_objects_holds_a_bounded_multiple_of_itself(
+fn decode_events_memory_of_objects(
     #[case] body: String,
     #[values((false, 32, 0), (true, 48, 64 << 10))] exporter: (bool, u64, u64),
 ) {
@@ -1094,7 +1084,7 @@ async fn a_body_waits_for_the_one_being_decoded() {
         ..CollectLimits::default()
     };
     let relay = relay(Some(Arc::clone(&sink)), limits, Vec::new());
-    let key = key();
+    let key = sample_value(KEY);
     // two flag sets: one set cannot have two such bodies at once
     let keys = [format!("{key}0"), format!("{key}1")];
     relay.registry.store(snapshot_of(
@@ -1158,12 +1148,12 @@ fn a_copied_string_takes_room() {
 #[case::a_declared_length(Some(1500), 1000, 1500)]
 #[case::near_the_limit(None, 2000, 2500)]
 #[tokio::test]
-async fn the_buffer_of_a_body_is_charged_by_its_capacity(
+async fn post_v1_data_collector_memory_of_the_buffer(
     #[case] declared: Option<usize>,
     #[case] first: usize,
     #[case] charged: u64,
 ) {
-    let key = key();
+    let key = sample_value(KEY);
     let relay = relay(None, room(ROOM), vec![ApiKey::from(key.clone())]);
     let (body, taken, release) = gated(vec![" ".repeat(first), " ".to_owned()], "");
     let mut request = keyed(&key, body);
@@ -1196,7 +1186,7 @@ fn metadata_entries() -> String {
 #[case::metadata_of_many_entries(metadata_entries(), 2048)]
 #[case::metadata_with_a_long_list(format!(r#""metadata":{{"a":[{}]}}"#, many("0", 100_000)), 2048)]
 #[case::metadata_with_a_long_string(format!(r#""metadata":{{"a":{}}}"#, text("v", 1 << 20)), 2048)]
-fn a_member_over_its_bounds_is_cut_while_it_is_read(#[case] member: String, #[case] most: usize) {
+fn decode_events_member_bounds(#[case] member: String, #[case] most: usize) {
     let batch = decoded(1, true, one_event(&member).as_bytes()).unwrap();
     let [event @ ClientEvent::Feature(kept)] = batch.events.as_slice() else {
         panic!("no feature event");
@@ -1215,10 +1205,7 @@ fn a_member_over_its_bounds_is_cut_while_it_is_read(#[case] member: String, #[ca
 #[case::metadata(r#""metadata":{"a":[],"a":{}}"#)]
 #[case::an_escaped_name(r#""value":{"a":1,"\u0061":""}"#)]
 #[case::a_number_out_of_range(r#""value":[1e999]"#)]
-fn a_member_that_goes_nowhere_is_still_checked(
-    #[case] member: &str,
-    #[values(false, true)] takes: bool,
-) {
+fn decode_events_unused_members(#[case] member: &str, #[values(false, true)] takes: bool) {
     let got = decoded(1, takes, one_event(member).as_bytes());
     assert_eq!(got, Err(CollectError::Invalid));
 }
@@ -1318,10 +1305,7 @@ fn kept_value(value: &str) -> Value {
     format!(r#"{{"a":{o},"a":null,"a":{o},"a":null,"c":1}}"#, o = object())
 )]
 #[case::a_merged_object(a(&object()), twice(&object()))]
-fn a_repeated_member_counts_once_to_the_bound_of_a_value(
-    #[case] single: String,
-    #[case] repeated: String,
-) {
+fn decode_events_repeated_members(#[case] single: String, #[case] repeated: String) {
     assert_eq!(kept_value(&repeated), kept_value(&single));
 }
 
@@ -1330,7 +1314,7 @@ fn a_repeated_member_counts_once_to_the_bound_of_a_value(
 #[rstest]
 #[case::merged_members(format!(r#"{{"a":{{"b":{v}}},"a":{{"c":{v}}}}}"#, v = long()))]
 #[case::copies_of_one_member(format!("{{{}}}", many(r#""a":{}"#, 10_000)))]
-fn a_repeated_member_stays_bounded(#[case] value: String) {
+fn decode_events_repeated_member_bound(#[case] value: String) {
     let body = one_event(&format!(r#""value":{value}"#));
     let batch = decoded(1, true, body.as_bytes()).unwrap();
     let oversized = batch.events.iter().filter(|e| !e.within_bounds()).count();
@@ -1352,7 +1336,7 @@ fn a_repeated_member_stays_bounded(#[case] value: String) {
 #[tokio::test]
 async fn a_buffer_near_a_full_share_grows_by_a_step() {
     const ROOM: u64 = 100 << 10;
-    let key = key();
+    let key = sample_value(KEY);
     let relay = relay(None, room(ROOM), vec![ApiKey::from(key.clone())]);
     let (request, taken, release) = stalled(&key, " ".repeat(50_000));
     let first = spawned(&relay, request);
@@ -1376,7 +1360,7 @@ async fn a_buffer_near_a_full_share_grows_by_a_step() {
 #[rstest]
 #[tokio::test]
 async fn a_body_over_its_declared_length_is_charged() {
-    let key = key();
+    let key = sample_value(KEY);
     let relay = relay(None, room(ROOM), vec![ApiKey::from(key.clone())]);
 
     // the first byte is charged, then another caller takes the rest of the share
@@ -1410,7 +1394,7 @@ async fn a_body_over_its_declared_length_is_charged() {
 /// that is still being read after its last chunk must be charged for all it has sent; the buffer asserts, in every test
 /// build, that its capacity is charged.
 async fn charged(held: usize, chunks: Vec<usize>, declared: Option<usize>) {
-    let key = key();
+    let key = sample_value(KEY);
     let relay = relay(None, room(ROOM), vec![ApiKey::from(key.clone())]);
     let (rest_of_share, holds, let_go) = stalled(&key, " ".repeat(held));
     let other = spawned(&relay, rest_of_share);
@@ -1456,9 +1440,7 @@ async fn charged(held: usize, chunks: Vec<usize>, declared: Option<usize>) {
 #[case::the_last_body_that_is_under_the_limit(2499)]
 #[case::the_first_body_that_is_over_it(2500)]
 #[tokio::test]
-async fn a_caller_that_holds_the_whole_share_and_sends_one_more_byte_is_over_the_limit(
-    #[case] held: usize,
-) {
+async fn post_v1_data_collector_share_limit(#[case] held: usize) {
     charged(held, vec![1], None).await;
 }
 
@@ -1567,7 +1549,7 @@ fn given_up_after_oversized() -> (String, u64, u64) {
 #[case::while_the_twentieth_event_is_taken_the_others_are_not(given_up_at(20))]
 #[case::after_events_that_did_not_fit_they_stay_counted(given_up_after_oversized())]
 #[tokio::test]
-async fn a_small_request_given_up_takes_no_more_events(#[case] case: (String, u64, u64)) {
+async fn post_v1_data_collector_given_up(#[case] case: (String, u64, u64)) {
     let (body, taken, dropped) = case;
     assert!(body.len() <= 64 << 10, "{}", body.len());
     let sink = Recorder::new(u64::MAX, None);
@@ -1780,7 +1762,7 @@ fn heavy_event() -> String {
 #[tokio::test]
 async fn shares_of_removed_flag_sets_do_not_add_up() {
     const SERVED: usize = 8;
-    let key = key();
+    let key = sample_value(KEY);
     let relay = relay(None, CollectLimits::default(), Vec::new());
     for n in 0..1000_usize {
         // the newest flag set and the ones before it; the newest has the key that sends
@@ -1803,7 +1785,7 @@ async fn shares_of_removed_flag_sets_do_not_add_up() {
 #[rstest]
 #[tokio::test]
 async fn two_flag_sets_that_send_in_turn_keep_their_shares() {
-    let key = key();
+    let key = sample_value(KEY);
     let keys = [format!("{key}a"), format!("{key}b")];
     let relay = relay(None, CollectLimits::default(), Vec::new());
     relay.registry.store(snapshot_of(vec![
@@ -1825,7 +1807,7 @@ async fn two_flag_sets_that_send_in_turn_keep_their_shares() {
 #[tokio::test]
 async fn a_share_in_use_is_not_dropped() {
     const ROOM: u64 = 2500;
-    let key = key();
+    let key = sample_value(KEY);
     let limits = CollectLimits {
         body_bytes: ROOM,
         ..CollectLimits::default()

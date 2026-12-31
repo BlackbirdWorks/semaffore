@@ -1,6 +1,5 @@
 //! The state of the relay as metrics, read through the in-memory exporter.
 
-use rstest::rstest;
 use semaffore_testhelpers::FixedClock;
 use semaffore_testhelpers::snapshot_of;
 use std::collections::{BTreeMap, BTreeSet};
@@ -11,18 +10,64 @@ use std::time::Duration;
 use jiff::Timestamp;
 use opentelemetry_sdk::metrics::InMemoryMetricExporter;
 use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData, ScopeMetrics};
-use semaffore_config::{Layout, MissingKey, SegmentOnError};
+use rstest::rstest;
+use semaffore_config::{ApiKey, Layout, MissingKey, SegmentOnError};
 use semaffore_core::{
-    CallBound, ConnStates, Due, FlagSetState, FlushSettings, Flusher, LineDrops, LoadReport,
-    LookupSpec, MAX_FLAG_SERIES, MetaRead, Normalize, PassLines, Registry, SegmentSetup, Segments,
-    SegmentsHandle, SetReport, SourceReport, Status, Store, Stores, TimedCall, Trace, UsageError,
-    UsageLedger,
+    BoxFuture, CallBound, Command, ConnStates, Due, FlagSetState, FlushSettings, Flusher,
+    InProcess, Limit, LineDrops, LoadReport, LookupSpec, MAX_FLAG_SERIES, Members, MetaRead,
+    Monotonic, Normalize, PassLines, Registry, Reply, RequestLimit, SegmentSetup, Segments,
+    SegmentsHandle, SetReport, SourceReport, Status, Store, StoreError, Stores, TimedCall, Trace,
+    UsageError, UsageLedger,
 };
-use semaffore_eval::RuleFailure;
-use semaffore_otel::RuntimeMetrics;
+use semaffore_eval::{Queries, RuleFailure};
+use semaffore_otel::{CollectorCounts, ListenerCounts, RuntimeMetrics};
 use semaffore_testhelpers::{ManualTicker, ManualWaiter, MemoryStore, MemoryUsageSink};
 
 const EPOCH: FixedClock = FixedClock::epoch();
+
+const RELAY_NAMES: &[&str] = &[
+    "semaffore.flagsets.refused ",
+    "semaffore.flagsets.served ",
+    "semaffore.flagsource.last_pass.age semaphore.flagsource.source",
+    "semaffore.flagsource.lanes ",
+    "semaffore.flagsource.lanes.started ",
+    "semaffore.flagsource.passes semaphore.flagsource.result,semaphore.flagsource.source",
+    "semaffore.log.lines.dropped ",
+    "semaffore.reloads.rejected ",
+    "semaffore.rules.failures semaphore.flag.name,semaphore.flagset.name",
+    "semaffore.segment.inline.lists ",
+    "semaffore.segment.members.held semaphore.segment.kind",
+    "semaffore.segment.snapshot.sets ",
+    "semaffore.usage.chunks semaphore.exporter.kind,semaphore.exporter.name",
+    "semaffore.usage.dropped semaphore.exporter.kind,semaphore.exporter.name",
+    "semaffore.usage.flush_failures semaphore.exporter.kind,semaphore.exporter.name",
+    "semaffore.usage.flushes semaphore.exporter.kind,semaphore.exporter.name",
+    "semaffore.usage.lost semaphore.exporter.kind,semaphore.exporter.name",
+    "semaffore.usage.open_attempts semaphore.exporter.kind,semaphore.exporter.name",
+    "semaffore.usage.queued semaphore.exporter.kind,semaphore.exporter.name",
+    "semaffore.usage.refused_read_only semaphore.exporter.kind,semaphore.exporter.name",
+    "semaffore.usage.sent semaphore.exporter.kind,semaphore.exporter.name",
+];
+
+const SEGMENT_NAMES: &[&str] = &[
+    "semaffore.segment.breakers semaphore.segment.breaker.state,semaphore.segment.connection",
+    "semaffore.segment.cache.entries semaphore.segment.connection",
+    "semaffore.segment.cache_hits semaphore.segment.connection",
+    "semaffore.segment.commands semaphore.segment.command,semaphore.segment.connection",
+    "semaffore.segment.inline.lists ",
+    "semaffore.segment.lookups semaphore.segment.connection",
+    "semaffore.segment.members.held semaphore.segment.kind",
+    "semaffore.segment.metadata.reads semaphore.segment.connection",
+    "semaffore.segment.round_trips semaphore.segment.connection",
+    "semaffore.segment.snapshot.loads semaphore.segment.connection",
+    "semaffore.segment.snapshot.sets ",
+    "semaffore.segment.store_errors semaphore.segment.connection",
+    "semaffore.segment.unsupported_format semaphore.segment.connection",
+];
+
+fn owned(names: &[&str]) -> BTreeSet<String> {
+    names.iter().map(|name| (*name).to_owned()).collect()
+}
 
 fn labels<'a>(attributes: impl Iterator<Item = &'a opentelemetry::KeyValue>) -> String {
     let mut labels: Vec<String> = attributes.map(|label| label.value.to_string()).collect();
@@ -66,6 +111,35 @@ fn exported(metrics: &RuntimeMetrics, exporter: &InMemoryMetricExporter) -> BTre
     }
     found.retain(|name, _| name.starts_with("semaffore."));
     found
+}
+
+/// The series of the segments of one connection: `calls` are the store calls, each with one `SMISMEMBER`, and the
+/// answers held.
+fn segment_rows(
+    [lookups, hits, errors]: [u64; 3],
+    [closed, open]: [u64; 2],
+    calls: (u64, u64),
+) -> BTreeMap<String, u64> {
+    let (trips, entries) = calls;
+    want(&[
+        ("semaffore.segment.round_trips main-valkey", trips),
+        ("semaffore.segment.commands main-valkey,smismember", trips),
+        ("semaffore.segment.commands exists,main-valkey", 0),
+        ("semaffore.segment.cache.entries main-valkey", entries),
+        ("semaffore.segment.snapshot.loads main-valkey", 0),
+        ("semaffore.segment.metadata.reads main-valkey", 0),
+        ("semaffore.segment.inline.lists ", 0),
+        ("semaffore.segment.members.held dynamic", 0),
+        ("semaffore.segment.members.held static", 0),
+        ("semaffore.segment.snapshot.sets ", 0),
+        ("semaffore.segment.lookups main-valkey", lookups),
+        ("semaffore.segment.cache_hits main-valkey", hits),
+        ("semaffore.segment.store_errors main-valkey", errors),
+        ("semaffore.segment.breakers closed,main-valkey", closed),
+        ("semaffore.segment.breakers half_open,main-valkey", 0),
+        ("semaffore.segment.breakers main-valkey,open", open),
+        ("semaffore.segment.unsupported_format main-valkey", 0),
+    ])
 }
 
 /// The attribute names of each metric of the last export, as `metric key,key`.
@@ -134,14 +208,28 @@ fn two_flushers(ledger: &Arc<UsageLedger>) -> [Arc<Flusher>; 2] {
     [flusher, second]
 }
 
-/// `rows` and the series of the two exporters: dropped, flush failures, lost, queued and sent of each.
-fn with_usage(rows: &[(&str, u64)], usage: [[u64; 5]; 2]) -> BTreeMap<String, u64> {
+/// `rows` and the series of the two exporters: dropped, flush failures, lost, queued and sent of each, then the chunks,
+/// flushes and read-only refusals.
+fn with_usage(rows: &[(&str, u64)], usage: [[u64; 8]; 2]) -> BTreeMap<String, u64> {
     let mut all = want(rows);
-    let names = ["dropped", "flush_failures", "lost", "queued", "sent"];
+    let names = [
+        "dropped",
+        "flush_failures",
+        "lost",
+        "queued",
+        "sent",
+        "chunks",
+        "flushes",
+        "refused_read_only",
+    ];
     for (exporter, values) in ["usage", "other"].into_iter().zip(usage) {
         for (name, value) in names.into_iter().zip(values) {
             all.insert(format!("semaffore.usage.{name} {exporter},valkey"), value);
         }
+        all.insert(
+            format!("semaffore.usage.open_attempts {exporter},valkey"),
+            0,
+        );
     }
     all
 }
@@ -189,15 +277,22 @@ async fn the_state_of_the_relay_is_exported() {
     );
     status.set_line_drops(LineDrops::new(Arc::new(|| 7)));
     metrics.observe_relay(&registry, &status, Arc::new(EPOCH));
+    metrics.observe_lookups(&ConnStates::default());
 
     // before the first pass there is no age
     let start = [
         ("semaffore.log.lines.dropped ", 7),
+        ("semaffore.segment.inline.lists ", 0),
+        ("semaffore.segment.members.held dynamic", 0),
+        ("semaffore.segment.members.held static", 0),
+        ("semaffore.segment.snapshot.sets ", 0),
         ("semaffore.flagsets.refused ", 0),
         ("semaffore.flagsets.served ", 0),
+        ("semaffore.flagsource.lanes ", 0),
+        ("semaffore.flagsource.lanes.started ", 0),
         ("semaffore.reloads.rejected ", 0),
     ];
-    let start = with_usage(&start, [[0, 0, 0, 0, 0], [0, 0, 0, 0, 0]]);
+    let start = with_usage(&start, [[0; 8], [0; 8]]);
     assert_eq!(exported(&metrics, &exporter), start);
 
     let mut report = two_places();
@@ -226,9 +321,15 @@ async fn the_state_of_the_relay_is_exported() {
 
     let after = [
         ("semaffore.log.lines.dropped ", 7),
+        ("semaffore.segment.inline.lists ", 0),
+        ("semaffore.segment.members.held dynamic", 0),
+        ("semaffore.segment.members.held static", 0),
+        ("semaffore.segment.snapshot.sets ", 0),
         ("semaffore.flagsets.refused ", 4),
         ("semaffore.flagsets.served ", 1),
         ("semaffore.flagsource.last_pass.age control/flagsets/=90", 0),
+        ("semaffore.flagsource.lanes ", 0),
+        ("semaffore.flagsource.lanes.started ", 0),
         ("semaffore.flagsource.passes $bootstrap/,failed", 1),
         ("semaffore.flagsource.passes control/flagsets/,failed", 2),
         ("semaffore.flagsource.passes $bootstrap/,ok", 0),
@@ -236,23 +337,9 @@ async fn the_state_of_the_relay_is_exported() {
         ("semaffore.reloads.rejected ", 1),
         ("semaffore.rules.failures banner,main", 2),
     ];
-    let after = with_usage(&after, [[1, 1, 0, 1, 0], [0, 0, 0, 0, 2]]);
+    let after = with_usage(&after, [[1, 1, 0, 1, 0, 0, 1, 1], [0, 0, 0, 0, 2, 1, 1, 0]]);
     assert_eq!(exported(&metrics, &exporter), after);
-    let named = [
-        "semaffore.flagsets.refused ",
-        "semaffore.flagsets.served ",
-        "semaffore.flagsource.last_pass.age semaphore.flagsource.source",
-        "semaffore.flagsource.passes semaphore.flagsource.result,semaphore.flagsource.source",
-        "semaffore.log.lines.dropped ",
-        "semaffore.reloads.rejected ",
-        "semaffore.rules.failures semaphore.flag.name,semaphore.flagset.name",
-        "semaffore.usage.dropped semaphore.exporter.kind,semaphore.exporter.name",
-        "semaffore.usage.flush_failures semaphore.exporter.kind,semaphore.exporter.name",
-        "semaffore.usage.lost semaphore.exporter.kind,semaphore.exporter.name",
-        "semaffore.usage.queued semaphore.exporter.kind,semaphore.exporter.name",
-        "semaffore.usage.sent semaphore.exporter.kind,semaphore.exporter.name",
-    ];
-    assert_eq!(names(&exporter), named.map(str::to_owned).into());
+    assert_eq!(names(&exporter), owned(RELAY_NAMES));
 
     // at the cap: the flags over it share one series
     for flag in 0..=MAX_FLAG_SERIES {
@@ -377,47 +464,29 @@ async fn the_segment_counts_are_exported_by_connection() {
     });
     registry.store(snapshot_of(flag_sets.into()));
     metrics.observe_relay(&registry, &Arc::new(Status::new()), Arc::new(EPOCH));
+    metrics.observe_lookups(&ConnStates::default());
     let of_segments = || {
         let mut found = exported(&metrics, &exporter);
         found.retain(|name, _| name.starts_with("semaffore.segment."));
         found
     };
-    let rows = |lookups, hits, errors, closed, open| {
-        want(&[
-            ("semaffore.segment.lookups main-valkey", lookups),
-            ("semaffore.segment.cache_hits main-valkey", hits),
-            ("semaffore.segment.store_errors main-valkey", errors),
-            ("semaffore.segment.breakers closed,main-valkey", closed),
-            ("semaffore.segment.breakers half_open,main-valkey", 0),
-            ("semaffore.segment.breakers main-valkey,open", open),
-            ("semaffore.segment.unsupported_format main-valkey", 0),
-        ])
-    };
-
-    assert_eq!(of_segments(), rows(0, 0, 0, 1, 0));
-    let named = [
-        "semaffore.segment.breakers semaphore.segment.breaker.state,semaphore.segment.connection",
-        "semaffore.segment.cache_hits semaphore.segment.connection",
-        "semaffore.segment.lookups semaphore.segment.connection",
-        "semaffore.segment.store_errors semaphore.segment.connection",
-        "semaffore.segment.unsupported_format semaphore.segment.connection",
-    ];
+    assert_eq!(of_segments(), segment_rows([0, 0, 0], [1, 0], (0, 0)));
     let mut found = names(&exporter);
     found.retain(|name| name.starts_with("semaffore.segment."));
-    assert_eq!(found, named.map(str::to_owned).into());
+    assert_eq!(found, owned(SEGMENT_NAMES));
     for _ in 0..3 {
         segments
             .prefetch_traced(&[("held", "alice")], &Trace::off())
             .await;
     }
-    assert_eq!(of_segments(), rows(3, 2, 0, 1, 0));
+    assert_eq!(of_segments(), segment_rows([3, 2, 0], [1, 0], (1, 1)));
     store.set_down(true);
     for id in ["b", "c", "d", "e", "f"] {
         segments
             .prefetch_traced(&[("held", id)], &Trace::off())
             .await;
     }
-    let mut after = rows(8, 2, 5, 0, 1);
+    let mut after = segment_rows([8, 2, 5], [0, 1], (6, 1));
     after.extend(want(&[
         ("semaffore.segment.breaker.transitions main-valkey,open", 1),
         ("semaffore.segment.unknown main-valkey,store", 5),
@@ -697,4 +766,223 @@ fn assert_event_names(exporter: &InMemoryMetricExporter) {
         "semaffore.segment.unknown semaphore.segment.connection,semaphore.segment.reason",
     ];
     assert_eq!(found, named.map(str::to_owned).into());
+}
+
+fn a_refused_request(metrics: &RuntimeMetrics) {
+    let limit = Arc::new(Limit::new(1, Arc::new(Monotonic::start())));
+    let taken = [limit.take().is_ok(), limit.take().is_ok()];
+    assert_eq!(taken, [true, false], "one request a second");
+    let status = Arc::new(Status::new());
+    status.set_request_limits(vec![RequestLimit {
+        connection: "bucket".to_owned(),
+        max_per_second: 1,
+        limit,
+    }]);
+    metrics.observe_relay(&Arc::new(Registry::default()), &status, Arc::new(EPOCH));
+}
+
+fn a_loaded_flag_set(metrics: &RuntimeMetrics) {
+    let ledger = Arc::new(UsageLedger::new());
+    let held = ledger.retain("main", ["first", "second"].into_iter());
+    metrics.observe_usage_ledger(&ledger);
+    // the counters stay while the flag set does; the ledger keeps them after the test drops its handle
+    drop(held);
+}
+
+fn a_busy_collector(metrics: &RuntimeMetrics) {
+    metrics.observe_collector(|| CollectorCounts {
+        refused: 1,
+        waited: 2,
+        free_bytes: 3,
+        shares: 4,
+        share_writes: 5,
+    });
+}
+
+fn two_listeners(metrics: &RuntimeMetrics) {
+    metrics.observe_listeners(Arc::new(|| {
+        [("api", 7, Some(3)), ("ops", 1, None)]
+            .map(|(listener, no_delay, handshake_failures)| ListenerCounts {
+                listener,
+                no_delay,
+                handshake_failures,
+            })
+            .to_vec()
+    }));
+}
+
+#[rstest]
+#[case::the_request_limit(
+    a_refused_request,
+    "semaffore.flagsource.requests.",
+    &[("semaffore.flagsource.requests.refused bucket", 1)]
+)]
+#[case::the_usage_ledger(
+    a_loaded_flag_set,
+    "semaffore.usage.ledger.",
+    &[
+        ("semaffore.usage.ledger.flags ", 2),
+        ("semaffore.usage.ledger.registrations ", 1),
+        ("semaffore.usage.ledger.sets ", 1),
+    ]
+)]
+#[case::the_data_collector(
+    a_busy_collector,
+    "semaffore.collector.",
+    &[
+        ("semaffore.collector.budget.free ", 3),
+        ("semaffore.collector.budget.share_writes ", 5),
+        ("semaffore.collector.budget.shares ", 4),
+        ("semaffore.collector.refused ", 1),
+        ("semaffore.collector.waited ", 2),
+    ]
+)]
+#[case::the_listeners(
+    two_listeners,
+    "semaffore.http.server.",
+    &[
+        ("semaffore.http.server.connections.no_delay api", 7),
+        ("semaffore.http.server.connections.no_delay ops", 1),
+        ("semaffore.http.server.tls.handshake_failures api", 3),
+    ]
+)]
+#[tokio::test(flavor = "multi_thread")]
+async fn the_counts_of_the_other_parts_are_exported(
+    #[case] observe: fn(&RuntimeMetrics),
+    #[case] prefix: &str,
+    #[case] rows: &[(&str, u64)],
+) {
+    let exporter = InMemoryMetricExporter::default();
+    let metrics = RuntimeMetrics::with_exporter(
+        &crate::common::settings(),
+        exporter.clone(),
+        None,
+        &tokio::runtime::Handle::current(),
+    )
+    .unwrap();
+    observe(&metrics);
+    let mut found = exported(&metrics, &exporter);
+    found.retain(|name, _| name.starts_with(prefix));
+    assert_eq!(found, want(rows));
+}
+
+/// A store that says only whether its lookups run in a transaction.
+#[derive(Debug)]
+struct Transacting(Option<bool>);
+
+impl Store for Transacting {
+    fn transaction_enabled(&self) -> Option<bool> {
+        self.0
+    }
+
+    fn round_trip<'a>(
+        &'a self,
+        _commands: &'a [Command],
+    ) -> BoxFuture<'a, Result<Vec<Result<Reply, StoreError>>, StoreError>> {
+        Box::pin(async { Err(StoreError::Unavailable) })
+    }
+
+    fn members<'a>(&'a self, _key: &'a str) -> BoxFuture<'a, Result<Option<Members>, StoreError>> {
+        Box::pin(async { Err(StoreError::Unavailable) })
+    }
+
+    fn version<'a>(&'a self, _key: &'a str) -> BoxFuture<'a, Result<Option<String>, StoreError>> {
+        Box::pin(async { Err(StoreError::Unavailable) })
+    }
+}
+
+/// `semaffore.segment.transaction.enabled` has no series for a connection that asks for no transaction, so an alert on
+/// `0` means a refusal only.
+#[rstest]
+#[case::in_use(Arc::new(Transacting(Some(true))), Some(1))]
+#[case::refused(Arc::new(Transacting(Some(false))), Some(0))]
+#[case::not_asked_for(Arc::new(Transacting(None)), None)]
+#[case::a_store_that_does_not_say(Arc::new(crate::segments::Refused(0)), None)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_transaction_that_is_not_asked_for_has_no_series(
+    #[case] store: Arc<dyn Store>,
+    #[case] series: Option<u64>,
+) {
+    let settings = crate::common::settings();
+    let exporter = InMemoryMetricExporter::default();
+    let metrics = RuntimeMetrics::with_exporter(
+        &settings,
+        exporter.clone(),
+        None,
+        &tokio::runtime::Handle::current(),
+    )
+    .unwrap();
+    metrics.observe_segment_stores(Stores(BTreeMap::from([("main".to_owned(), store)])));
+    let found = exported(&metrics, &exporter);
+    assert_eq!(
+        found
+            .get("semaffore.segment.transaction.enabled main")
+            .copied(),
+        series
+    );
+}
+
+/// Member lists are counted since the start of the relay: a reload that leaves no served flag set with segments does not
+/// take the count down.
+#[rstest]
+#[tokio::test(flavor = "multi_thread")]
+async fn the_member_lists_stay_counted_after_a_reload_without_segments() {
+    let settings = crate::common::settings();
+    let exporter = InMemoryMetricExporter::default();
+    let metrics = RuntimeMetrics::with_exporter(
+        &settings,
+        exporter.clone(),
+        None,
+        &tokio::runtime::Handle::current(),
+    )
+    .unwrap();
+    let states = ConnStates::default();
+    let setup = SegmentSetup {
+        states: states.clone(),
+        call: CallBound::default(),
+        stores: BTreeMap::new(),
+        prefixes: BTreeMap::new(),
+        clock: Arc::new(ManualTicker::default()),
+        lru: None,
+        max_id: 0,
+        normalize: Normalize::None,
+    };
+    let body =
+        semaffore_testhelpers::segments_file("segments:\n  - {name: staff, members: [alice]}\n");
+    let document = semaffore_testhelpers::segments_document(&body).unwrap();
+    let segments = Arc::new(setup.build(&document.segments));
+    let flags = semaffore_testhelpers::flags(
+        "flag:\n  variations: {on: true, off: false}\n  targeting: [{query: 'targetingKey in segment(\"staff\")', variation: on}]\n  defaultRule: {variation: off}\n",
+    )
+    .unwrap()
+    .0;
+    let queries = Queries::for_flags(flags.values());
+    let terms: BTreeMap<_, _> = flags
+        .iter()
+        .map(|(key, flag)| (key.clone(), queries.segment_terms(flag)))
+        .collect();
+    let flag_set = semaffore_testhelpers::flag_set(
+        "main".to_owned(),
+        // a public flag set has no member written into its rules
+        vec![ApiKey::from(["plain", "key"].join("-"))],
+        (flags, queries),
+        "v".to_owned(),
+        Arc::default(),
+    )
+    .with_segments(terms, Some(SegmentsHandle(segments)));
+    let configuration = flag_set.flag_configuration(&InProcess::default()).unwrap();
+    let body = String::from_utf8(configuration.body(&[]).0.to_vec()).unwrap();
+    assert!(body.contains(r#"[\"alice\"]"#), "{body}");
+    let registry = Arc::new(Registry::default());
+    metrics.observe_relay(&registry, &Arc::new(Status::new()), Arc::new(EPOCH));
+    metrics.observe_lookups(&states);
+    let lists = || {
+        exported(&metrics, &exporter)
+            .get("semaffore.segment.inline.lists ")
+            .copied()
+    };
+    registry.store(snapshot_of(vec![flag_set]));
+    assert_eq!(lists(), Some(1));
+    registry.store(snapshot_of(Vec::new()));
+    assert_eq!(lists(), Some(1));
 }

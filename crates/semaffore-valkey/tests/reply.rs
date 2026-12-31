@@ -1267,7 +1267,7 @@ async fn a_lost_batch_given_up_leaves_no_attempt_in_the_sink(
     flusher.flush(&waiter).await;
     assert_eq!(
         (
-            flusher.stats().dropped(),
+            flusher.state().usage_dropped,
             flusher.owed_count(),
             sink.open_attempts()
         ),
@@ -1308,7 +1308,11 @@ async fn the_close_waits_for_the_try_of_a_refused_transaction() {
     // the try reads a key that the loader tells of
     segments.declare_uses();
     ask(&segments, &[("beta", "alice")]).await;
-    assert!(!store.transaction_enabled(), "the transaction was refused");
+    assert_eq!(
+        store.transaction_enabled(),
+        Some(false),
+        "the transaction was refused"
+    );
     // the next call starts the try and does not wait for it
     ask(&segments, &[("beta", "bob")]).await;
     assert_eq!(store.transaction_tries(), 0, "the try has no answer");
@@ -2413,4 +2417,32 @@ fn a_hash_that_cannot_be_used_is_told_by_its_fields(
         panic!("the hash is used");
     };
     assert_eq!(read.to_string(), fault);
+}
+
+/// What the store says of the transaction of its lookups: in use, refused by the server, or not asked for by
+/// configuration.
+#[rstest]
+#[case::default_atomic("", None, Some(true))]
+#[case::atomic_true(", atomic: true", None, Some(true))]
+#[case::atomic_false(", atomic: false", None, None)]
+#[case::refused(
+    "",
+    Some("-NOPERM this user has no permissions to run the 'exec' command\r\n"),
+    Some(false)
+)]
+#[tokio::test]
+async fn the_store_tells_whether_a_transaction_is_asked_for_and_allowed(
+    #[case] extra: &str,
+    #[case] exec: Option<&str>,
+    #[case] want: Option<bool>,
+) {
+    let fake = Fake::start().await;
+    fake.set(Script {
+        exec: exec.map(str::to_owned),
+        ..Script::default()
+    });
+    let store = connected(store(fake.port, extra).await).await;
+    let segments = segments(Arc::clone(&store));
+    ask(&segments, &[("beta", "alice")]).await;
+    assert_eq!(store.transaction_enabled(), want);
 }
