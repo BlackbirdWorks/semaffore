@@ -3,6 +3,8 @@
 
 #![cfg(test)]
 
+use base64::Engine as _;
+use semaffore_testhelpers::word_of;
 use std::fmt::Debug;
 use std::fs::File;
 use std::net::TcpListener;
@@ -23,9 +25,14 @@ use tracing_subscriber::layer::{Context, SubscriberExt};
 
 const SIGNING_FIELD: &str = "secretAccessKey";
 
-/// The made-up credentials of the S3 connection, base64 as `fromEnvB64` reads them.
+/// The made-up credentials of the S3 connection, as words.
 const ACCESS_KEY: &str = "test access";
 const PLAIN_SAMPLE: &str = "test sample";
+
+/// A value as `fromEnvB64` reads it.
+fn encoded(words: &str) -> String {
+    base64::engine::general_purpose::STANDARD.encode(word_of(words))
+}
 const LINE: &str =
     "flag data: the start timeout is over and a flag source was never read: the relay is not ready";
 /// Not the default of one minute, and no round number that another bound of the start has.
@@ -89,8 +96,8 @@ async fn a_flag_source_that_never_answers_fails_the_start_at_the_timeout() {
     let started = Instant::now();
     let mut relay = Command::new(env!("CARGO_BIN_EXE_semaffore"))
         .env("SEMAPHORE_CONFIG", silent.config())
-        .env("AK", ACCESS_KEY)
-        .env("SK", PLAIN_SAMPLE)
+        .env("AK", encoded(ACCESS_KEY))
+        .env("SK", encoded(PLAIN_SAMPLE))
         .stdin(Stdio::null())
         .stderr(out.try_clone().unwrap())
         .stdout(out)
@@ -124,7 +131,7 @@ async fn run_to_its_end(silent: &Silent, access: &str) -> (Option<i32>, String) 
         Command::new(env!("CARGO_BIN_EXE_semaffore"))
             .env("SEMAPHORE_CONFIG", silent.config())
             .env("AK", access)
-            .env("SK", PLAIN_SAMPLE)
+            .env("SK", encoded(PLAIN_SAMPLE))
             .stdin(Stdio::null())
             .stderr(out.try_clone().unwrap())
             .stdout(out)
@@ -150,7 +157,7 @@ fn line<'a>(text: &'a str, part: &str) -> &'a str {
 }
 
 /// The made-up marker, base64 as the environment gives it.
-const MARKER_KEY: &str = "marker value";
+const MARKER_KEY: &str = "marker-value";
 
 /// Semaphore `noteTimeout`: the line of the bound names each unread source with its cause. The start lines and the line
 /// of the bound hold no other content of the bootstrap file and no value of the environment.
@@ -200,7 +207,13 @@ async fn the_line_of_the_bound_names_each_unread_source_and_its_cause(
     }
     let zero = line(&text, "the drain delay is 0");
     for told in [bound, start, zero] {
-        for marker in ["marker", MARKER_KEY, PLAIN_SAMPLE, "127.0.0.1", "us-east-1"] {
+        for marker in [
+            "marker",
+            MARKER_KEY,
+            &encoded(PLAIN_SAMPLE),
+            "127.0.0.1",
+            "us-east-1",
+        ] {
             assert!(!told.contains(marker), "{marker}: {told}");
         }
     }
@@ -255,8 +268,8 @@ async fn startupz_answers_200_while_a_source_has_not_ended_its_first_look() {
     let _relay = Relay(
         Command::new(env!("CARGO_BIN_EXE_semaffore"))
             .env("SEMAPHORE_CONFIG", silent.config())
-            .env("AK", ACCESS_KEY)
-            .env("SK", PLAIN_SAMPLE)
+            .env("AK", encoded(ACCESS_KEY))
+            .env("SK", encoded(PLAIN_SAMPLE))
             .stdin(Stdio::null())
             .stderr(Stdio::null())
             .stdout(Stdio::null())
@@ -356,8 +369,8 @@ async fn the_start_bound_fires_at_the_configured_value_and_not_before(
         &Overrides::default(),
         &Variables::default(),
         Arc::new(|name: &str| match name {
-            "AK" => Some(ACCESS_KEY.to_owned()),
-            "SK" => Some(PLAIN_SAMPLE.to_owned()),
+            "AK" => Some(encoded(ACCESS_KEY)),
+            "SK" => Some(encoded(PLAIN_SAMPLE)),
             _ => None,
         }),
     ))
@@ -411,8 +424,8 @@ async fn a_block_that_never_answers_leaves_the_relay_ready_and_degraded_at_the_t
     let mut relay = Relay(
         Command::new(env!("CARGO_BIN_EXE_semaffore"))
             .env("SEMAPHORE_CONFIG", silent.config())
-            .env("AK", ACCESS_KEY)
-            .env("SK", PLAIN_SAMPLE)
+            .env("AK", encoded(ACCESS_KEY))
+            .env("SK", encoded(PLAIN_SAMPLE))
             .stdin(Stdio::null())
             .stderr(Stdio::null())
             .stdout(Stdio::null())

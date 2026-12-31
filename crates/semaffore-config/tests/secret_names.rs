@@ -29,7 +29,7 @@ fn there_is_one_wording(#[case] told: Told<'_>, #[case] want: &str) {
 /// A key that is written twice is told by the line of the second one, and the keys after it by theirs.
 #[test]
 fn places_are_those_of_the_file_when_a_key_is_written_twice() {
-    let (first, after) = (decoded(SPACED), decoded(USER_AT_HOST));
+    let (first, after) = (SPACED.to_owned(), decoded(USER_AT_HOST));
     let yaml = format!(
         "version: 2\nflags:\n  sources: []\n  \"{first}\": 1\n  \"{first}\": 2\n  \"{after}\": 3\n"
     );
@@ -45,7 +45,7 @@ fn places_are_those_of_the_file_when_a_key_is_written_twice() {
 /// What is not read is listed under the name as it is told, which the rules are built with too.
 #[test]
 fn what_is_not_read_is_listed_under_the_name_as_told() {
-    let name = decoded(SPACED);
+    let name = SPACED.to_owned();
     let yaml = format!(
         "version: 2\nconnections:\n  \"{name}\": {{type: valkey, sentinel: {{addresses: ['h:1']}}, database: x}}\n"
     );
@@ -134,7 +134,7 @@ fn an_unknown_key_without_a_mark_has_a_line_only_when_it_is_certain(
 /// An element that was taken out of a list moves the ones after it up: each is still told by its own line.
 #[test]
 fn a_set_file_entry_after_one_taken_out_is_told_by_its_own_line() {
-    let name = decoded(SPACED);
+    let name = SPACED.to_owned();
     let text = format!(
         "name: a\nflags:\n  - {{key: a.yaml, connection: \"{name}\"}}\n  - [1]\n  - {{key: b.yaml, connection: \"{name}\"}}\n"
     );
@@ -163,7 +163,7 @@ fn no_name_is_read_of_a_document_refused_for_its_aliases() {
     let ten = |name: char| vec![format!("*{name}"); 10].join(", ");
     let text = format!(
         "version: 2\nconnections:\n  \"{}\": {{type: file, path: .}}\nflags:\n  sources: [{{key: a.yaml, connection: c}}]\nspare: [&a [{}], &b [{}], &c [{}], &d [{}], &e [{}]]\n",
-        decoded(SPACED),
+        SPACED.to_owned(),
         "x",
         ten('a'),
         ten('b'),

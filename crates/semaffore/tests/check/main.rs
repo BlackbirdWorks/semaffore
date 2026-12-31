@@ -52,11 +52,11 @@ const BOOTSTRAP: &str = "version: 2\nconnections:\n  control: {type: file, path:
 const PUBLIC: &str = "public: true\n";
 const FLAG: &str = "f:\n  variations: {a: 1, b: 2}\n  defaultRule: {variation: a}\n";
 /// The marker API key that no output may hold, as words.
-const MARKER_WORDS: &str = "marker zq81";
+const MARKER_WORDS: &str = "marker one zq81";
 /// The API key of set a, as words.
-const KEY_A_WORDS: &str = "word of a";
+const KEY_A_WORDS: &str = "one of a";
 /// The API key of set b, as words.
-const KEY_B_WORDS: &str = "word of b";
+const KEY_B_WORDS: &str = "one of b";
 /// The words the start logs, which a check must say too.
 const DEFINED_TWICE: &str = "a segment name is defined twice";
 const UNDEFINED_SEGMENT: &str = "the rule uses a segment that is not defined: it matches nobody";

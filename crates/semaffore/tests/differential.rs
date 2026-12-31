@@ -11,6 +11,7 @@ mod random_differential;
 #[path = "common/sdkwriter.rs"]
 pub mod sdkwriter;
 
+use base64::Engine as _;
 use rstest::rstest;
 use semaffore_testhelpers::word_of;
 use std::collections::BTreeMap;
@@ -73,6 +74,11 @@ const KNOWN_DIFFERENCES: &[(&[&str], &[&str], &str)] = &[
         "a context nested deeper than about 125 levels: Go's JSON reader takes 10000 and answers 200; semaffore keeps the limit of its JSON library, which protects the stack, and answers 400 INVALID_CONTEXT",
     ),
 ];
+
+/// The word of the emulator as `fromEnvB64` reads it.
+fn encoded_word() -> String {
+    base64::engine::general_purpose::STANDARD.encode(word_of(WORD_WORDS))
+}
 
 fn docker(args: &[&str]) -> String {
     let out = Command::new("docker").args(args).output().unwrap();
@@ -1993,8 +1999,8 @@ fn start_go(rig: &mut Rig, dir: &std::path::Path, go_port: u16) -> String {
             "--listen",
             &go_listen,
         ])
-        .env("DIFF_AK", WORD_WORDS)
-        .env("DIFF_SK", WORD_WORDS)
+        .env("DIFF_AK", encoded_word())
+        .env("DIFF_SK", encoded_word())
         .output()
         .unwrap();
     let go_id = String::from_utf8_lossy(&out.stdout).trim().to_owned();
@@ -2009,8 +2015,8 @@ fn start_ours(rig: &mut Rig, file: &std::path::Path, log: &std::path::Path) {
     rig.child = Some(
         Command::new(env!("CARGO_BIN_EXE_semaffore"))
             .env("SEMAPHORE_CONFIG", file)
-            .env("DIFF_AK", WORD_WORDS)
-            .env("DIFF_SK", WORD_WORDS)
+            .env("DIFF_AK", encoded_word())
+            .env("DIFF_SK", encoded_word())
             .stdout(Stdio::from(log.try_clone().unwrap()))
             .stderr(Stdio::from(log))
             .spawn()
@@ -2609,9 +2615,9 @@ async fn block_only_answers(read: BlockRead) -> [(u16, String, Value); 2] {
         "--network",
         "host",
         "-e",
-        &format!("DIFF_AK={WORD_WORDS}"),
+        &format!("DIFF_AK={}", encoded_word()),
         "-e",
-        &format!("DIFF_SK={WORD_WORDS}"),
+        &format!("DIFF_SK={}", encoded_word()),
         "-v",
         &format!("{}:/cfg:ro", dir.path().display()),
         pulled(GO_RELAY_IMAGE).as_str(),
@@ -2624,8 +2630,8 @@ async fn block_only_answers(read: BlockRead) -> [(u16, String, Value); 2] {
     rig.child = Some(
         Command::new(env!("CARGO_BIN_EXE_semaffore"))
             .env("SEMAPHORE_CONFIG", dir.path().join("semaffore.yaml"))
-            .env("DIFF_AK", WORD_WORDS)
-            .env("DIFF_SK", WORD_WORDS)
+            .env("DIFF_AK", encoded_word())
+            .env("DIFF_SK", encoded_word())
             .stdout(Stdio::from(log.try_clone().unwrap()))
             .stderr(Stdio::from(log))
             .spawn()
@@ -3670,9 +3676,9 @@ impl Behind {
                 "--user",
                 String::from_utf8_lossy(&user).trim(),
                 "-e",
-                &format!("DIFF_AK={WORD_WORDS}"),
+                &format!("DIFF_AK={}", encoded_word()),
                 "-e",
-                &format!("DIFF_SK={WORD_WORDS}"),
+                &format!("DIFF_SK={}", encoded_word()),
                 "-v",
                 &format!("{}:/cfg", dir.display()),
                 pulled(GO_RELAY_IMAGE).as_str(),
@@ -3700,8 +3706,8 @@ impl Behind {
         self.rig.child = Some(
             Command::new(env!("CARGO_BIN_EXE_semaffore"))
                 .env("SEMAPHORE_CONFIG", side.dir.join("semaffore.yaml"))
-                .env("DIFF_AK", WORD_WORDS)
-                .env("DIFF_SK", WORD_WORDS)
+                .env("DIFF_AK", encoded_word())
+                .env("DIFF_SK", encoded_word())
                 .stdout(Stdio::from(log.try_clone().unwrap()))
                 .stderr(Stdio::from(log))
                 .spawn()

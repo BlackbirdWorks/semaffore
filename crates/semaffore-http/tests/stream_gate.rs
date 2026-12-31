@@ -187,7 +187,13 @@ mod rows {
                 Self::Key(key) => ("x-api-key", decoded(key)),
                 Self::Bearer(key) => ("authorization", format!("Bearer {}", decoded(key))),
                 Self::MalformedKey => ("x-api-key", format!("{}\tx", "x".repeat(64))),
-                Self::Basic => ("authorization", format!("Basic {BASIC}")),
+                Self::Basic => (
+                    "authorization",
+                    format!(
+                        "Basic {}",
+                        base64::Engine::encode(&base64::engine::general_purpose::STANDARD, BASIC)
+                    ),
+                ),
             }
         }
     }
