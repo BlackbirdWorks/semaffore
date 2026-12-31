@@ -189,8 +189,8 @@ async fn check_tells_what_it_cannot_check() {
     let dir = tempfile::tempdir().unwrap();
     let missing = dir.path().join("none").display().to_string();
     let bootstrap = include_str!("fixtures/bootstrap_01.txt")
-        .replace("@missing@", &missing.to_string())
-        .replace("@PLACES@", &PLACES.to_string());
+        .replace("@missing@", &missing)
+        .replace("@PLACES@", PLACES);
     write_file(dir.path(), "bootstrap.yaml", &bootstrap);
     let file = dir.path().join("bootstrap.yaml");
     let ran = run_with_variables(

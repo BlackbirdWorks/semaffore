@@ -15,7 +15,7 @@ async fn refused(extra: &str) -> usize {
     let port = semaffore_testhelpers::free_port();
     let yaml = include_str!("../fixtures/file_limit_01.txt")
         .replacen("@_@", &(dir.path().display()).to_string(), 1)
-        .replace("@extra@", &extra.to_string())
+        .replace("@extra@", extra)
         .replace("@port@", &port.to_string());
     let parts = from_bootstrap(&semaffore_testhelpers::bootstrap(&yaml).unwrap(), &|_| None)
         .await

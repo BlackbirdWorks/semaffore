@@ -259,7 +259,7 @@ fn an_otlp_export_logs_no_header_value() {
         &config,
         include_str!("../fixtures/log_credentials_01.txt")
             .replacen("@_@", &(dir.path().display()).to_string(), 1)
-            .replace("@address@", &address.to_string())
+            .replace("@address@", &address)
             .replace("@api_port@", &api_port.to_string()),
     )
     .unwrap();
@@ -306,8 +306,8 @@ fn a_refused_assume_role_logs_no_role_and_no_external_id() {
     std::fs::write(
         &config,
         include_str!("../fixtures/log_credentials_02.txt")
-            .replace("@address@", &address.to_string())
-            .replacen("@_@", &(decode(ROLE_ARN)).to_string(), 1)
+            .replace("@address@", &address)
+            .replacen("@_@", &decode(ROLE_ARN), 1)
             .replacen("@_@", &(external_id.path().display()).to_string(), 1)
             .replace("@api_port@", &api_port.to_string()),
     )

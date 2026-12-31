@@ -275,7 +275,7 @@ async fn a_segment_term_behind_a_value_that_is_not_an_object_is_not_a_member(
     let segments = "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: staff, members: [carol]}\n  - {name: beta, connection: mem, mode: lookup}\n  - {name: snap, connection: mem}\n";
     let flags = ["staff", "beta", "snap"]
         .into_iter()
-        .map(|name| include_str!("fixtures/segments_01.txt").replace("@name@", &name.to_string()))
+        .map(|name| include_str!("fixtures/segments_01.txt").replace("@name@", name))
         .collect::<Vec<_>>()
         .concat();
     let store = Arc::new(MemoryStore::new());

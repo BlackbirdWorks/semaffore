@@ -29,8 +29,8 @@ fn in_flags_block(name: &str) -> String {
 
 fn in_client_block(name: &str) -> String {
     include_str!("../fixtures/secret_names_01.txt")
-        .replace("@name@", &name.to_string())
-        .replace("@SOURCES@", &SOURCES.to_string())
+        .replace("@name@", name)
+        .replace("@SOURCES@", SOURCES)
 }
 
 fn as_connection_name(name: &str) -> String {

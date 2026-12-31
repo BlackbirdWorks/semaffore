@@ -158,13 +158,13 @@ impl Relay {
             format!(", keyPrefix: \"{}\"", setup.prefix)
         };
         let text = include_str!("fixtures/sdk_data_01.txt")
-            .replace("@dir@", &(dir.display()).to_string())
+            .replace("@dir@", &dir.display().to_string())
             .replace("@valkey@", &valkey.to_string())
             .replace("@prefix@", &prefix.to_string())
-            .replace("@normalize@", &(setup.normalize).to_string())
-            .replace("@usage@", &(self.usage_prefix()).to_string())
-            .replace("@api@", &(self.api).to_string())
-            .replace("@ops@", &(self.ops).to_string());
+            .replace("@normalize@", &setup.normalize.to_string())
+            .replace("@usage@", &self.usage_prefix().to_string())
+            .replace("@api@", &self.api.to_string())
+            .replace("@ops@", &self.ops.to_string());
         let path = dir.join(format!("config/{}.yaml", self.name));
         write(&path, &text);
         path

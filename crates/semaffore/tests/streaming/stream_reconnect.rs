@@ -91,7 +91,7 @@ async fn relay(dir: &Path, name: &str) -> Relay {
     std::fs::write(
         &file,
         include_str!("../fixtures/stream_reconnect_01.txt")
-            .replacen("@_@", &(dir.display()).to_string(), 1)
+            .replacen("@_@", &dir.display().to_string(), 1)
             .replace("@port@", &port.to_string()),
     )
     .expect("written");

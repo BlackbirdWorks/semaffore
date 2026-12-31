@@ -65,9 +65,9 @@ async fn the_first_pass_exports_a_listing_span_and_the_pass_attributes() {
     std::fs::write(
         &config,
         include_str!("../fixtures/s3_spans_01.txt")
-            .replace("@store@", &store.to_string())
+            .replace("@store@", &store)
             .replace("@secret@", &secret.to_string())
-            .replace("@collector@", &collector.to_string())
+            .replace("@collector@", &collector)
             .replace("@port@", &port.to_string()),
     )
     .unwrap();

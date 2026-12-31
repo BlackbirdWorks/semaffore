@@ -59,8 +59,8 @@ impl Relay {
             include_str!("../fixtures/rolling_deploy_01.txt")
                 .replacen("@_@", &(dir.path().display()).to_string(), 1)
                 .replace("@port@", &port.to_string())
-                .replace("@protocols@", &protocols.to_string())
-                .replacen("@_@", &(drain.as_secs()).to_string(), 1)
+                .replace("@protocols@", protocols)
+                .replacen("@_@", &drain.as_secs().to_string(), 1)
                 .replacen(
                     "{}",
                     &format!(

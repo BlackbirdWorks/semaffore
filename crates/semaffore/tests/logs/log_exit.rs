@@ -499,7 +499,7 @@ async fn run_with_child(case: &str, drain_delay: &str, second: bool) -> (bool, O
         &config,
         include_str!("../fixtures/log_exit_04.txt")
             .replacen("@_@", &(dir.path().display()).to_string(), 1)
-            .replace("@drain_delay@", &drain_delay.to_string())
+            .replace("@drain_delay@", drain_delay)
             .replace("@port@", &port.to_string()),
     )
     .unwrap();

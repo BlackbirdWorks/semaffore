@@ -248,10 +248,10 @@ async fn holds_nothing(dial: Dial, timeouts: &str, top: &str) {
     let dir = files();
     let (port, held) = down_store(&dial);
     let yaml = include_str!("../fixtures/valkey_down_start_01.txt")
-        .replace("@top@", &top.to_string())
+        .replace("@top@", top)
         .replacen("@_@", &(dir.path().display()).to_string(), 1)
         .replace("@port@", &port.to_string())
-        .replace("@timeouts@", &timeouts.to_string());
+        .replace("@timeouts@", timeouts);
     let relay = Served::start(first_pass(&yaml).await).await;
     // the pass has ended: with `startup: skip` the relay gets ready without the store. A refused dial ends on its own
     // task, so the probe is asked until it says so

@@ -387,7 +387,7 @@ fn bootstrap(s3_port: u16, valkey_port: u16, api_port: u16) -> String {
         .replace("@s3_port@", &s3_port.to_string())
         .replace("@valkey_port@", &valkey_port.to_string())
         .replace("@api_port@", &api_port.to_string())
-        .replace("@admin@", &(decode(ADMIN_B64)).to_string())
+        .replace("@admin@", &decode(ADMIN_B64))
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -3561,7 +3561,7 @@ impl Behind {
         let text = include_str!("fixtures/differential_07.txt")
             .replace("@settings@", &settings.to_string())
             .replace("@cache@", &cache.to_string())
-            .replacen("@_@", &(self.proxy.port()).to_string(), 1)
+            .replacen("@_@", &self.proxy.port().to_string(), 1)
             .replace("@api@", &api.to_string())
             .replace("@ops@", &ops.to_string());
         std::fs::write(dir.join(format!("{name}.yaml")), text).unwrap();

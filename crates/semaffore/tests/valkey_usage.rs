@@ -1058,8 +1058,8 @@ async fn info_tells_of_segments_exporters_and_unknown_fields_as_semaphore_does(
     let (otlp, exported) = collector();
     let valkey = |port: u16| format!("{{type: valkey, addresses: [\"127.0.0.1:{port}\"]}}");
     let yaml = include_str!("fixtures/valkey_usage_02.txt")
-        .replace("@v@", &(valkey(server.port)).to_string())
-        .replace("@other@", &(valkey(gone)).to_string())
+        .replace("@v@", &valkey(server.port))
+        .replace("@other@", &valkey(gone))
         .replace("@path@", &(dir.path().display()).to_string())
         .replace("@api@", &api.to_string())
         .replace("@ops@", &ops.to_string())

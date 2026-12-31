@@ -51,7 +51,7 @@ async fn with_sse_and_websocket_off_no_route_and_no_task_exists(
     #[case] websocket: bool,
 ) {
     let bootstrap = semaffore_testhelpers::bootstrap(
-        &include_str!("../fixtures/streams_off_01.txt").replace("@streams@", &streams.to_string()),
+        &include_str!("../fixtures/streams_off_01.txt").replace("@streams@", streams),
     )
     .expect("bootstrap");
     let mut settings = Settings::default();
@@ -195,7 +195,7 @@ async fn of_both_seen(
 /// The settings of a relay of the `server` block `server`.
 async fn wired(server: &str) -> (semaffore_config::Bootstrap, Settings) {
     let bootstrap = semaffore_testhelpers::bootstrap(
-        &include_str!("../fixtures/streams_off_02.txt").replace("@server@", &server.to_string()),
+        &include_str!("../fixtures/streams_off_02.txt").replace("@server@", server),
     )
     .expect("bootstrap");
     let settings = from_bootstrap(&bootstrap, &|_| None, None)

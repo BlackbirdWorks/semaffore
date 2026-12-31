@@ -94,9 +94,9 @@ impl Relay {
             dir.path().join("bootstrap.yaml"),
             include_str!("../fixtures/access_log_01.txt")
                 .replace("@root@", &root.to_string())
-                .replace("@logging@", &logging.to_string())
+                .replace("@logging@", logging)
                 .replace("@port@", &port.to_string())
-                .replace("@ops_listener@", &ops_listener.to_string()),
+                .replace("@ops_listener@", &ops_listener),
         )
         .unwrap();
         let log = std::fs::File::create(dir.path().join("stderr.log")).unwrap();
@@ -561,7 +561,7 @@ fn with_documents(enabled: bool) -> AppState {
 
 fn with_streams(streams: &str) -> AppState {
     let bootstrap = semaffore_testhelpers::bootstrap(
-        &include_str!("../fixtures/access_log_02.txt").replace("@streams@", &streams.to_string()),
+        &include_str!("../fixtures/access_log_02.txt").replace("@streams@", streams),
     )
     .unwrap();
     let mut settings = Settings::default();

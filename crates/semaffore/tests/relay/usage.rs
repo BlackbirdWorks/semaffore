@@ -237,9 +237,9 @@ async fn a_count_made_across_a_reload_is_not_lost() {
     let mut socket = TcpStream::connect(&address).await.unwrap();
     let head = include_str!("fixtures/usage_01.txt")
         .replace('\n', "\r\n")
-        .replace("@address@", &address.to_string())
-        .replacen("@_@", &(decode(TENANT)).to_string(), 1)
-        .replacen("@_@", &(CONTEXT.len()).to_string(), 1);
+        .replace("@address@", &address)
+        .replacen("@_@", &decode(TENANT), 1)
+        .replacen("@_@", &CONTEXT.len().to_string(), 1);
     socket.write_all(head.as_bytes()).await.unwrap();
     let mut read = [0_u8; 25];
     socket.read_exact(&mut read).await.unwrap();

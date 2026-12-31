@@ -214,7 +214,7 @@ impl Relay {
         std::fs::write(
             &config,
             include_str!("../fixtures/s3_polls_01.txt")
-                .replace("@endpoint@", &endpoint.to_string())
+                .replace("@endpoint@", &endpoint)
                 .replace("@secret@", &secret.to_string())
                 .replace("@port@", &port.to_string())
                 .replace("@ops@", &ops.to_string()),

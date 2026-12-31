@@ -78,7 +78,7 @@ fn site(port: u16, collector: &str, key: &str) -> tempfile::TempDir {
         dir.path().join("bootstrap.yaml"),
         include_str!("../fixtures/metric_attributes_01.txt")
             .replacen("@_@", &(dir.path().display()).to_string(), 1)
-            .replace("@collector@", &collector.to_string())
+            .replace("@collector@", collector)
             .replace("@port@", &port.to_string()),
     )
     .unwrap();

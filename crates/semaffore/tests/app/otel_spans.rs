@@ -883,7 +883,7 @@ async fn one_set_parts(dir: &std::path::Path) -> semaffore::wire::Parts {
     .unwrap();
     let port = semaffore_testhelpers::free_port();
     let yaml = include_str!("../fixtures/otel_spans_01.txt")
-        .replacen("@_@", &(dir.display()).to_string(), 1)
+        .replacen("@_@", &dir.display().to_string(), 1)
         .replace("@port@", &port.to_string());
     crate::from_bootstrap::from_bootstrap(
         &semaffore_testhelpers::bootstrap(&yaml).unwrap(),

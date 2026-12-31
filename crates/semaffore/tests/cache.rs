@@ -74,8 +74,8 @@ impl Site {
         let more = &self.more;
         let text = include_str!("fixtures/cache_01.txt")
             .replace("@root@", &(self.dir.path().display()).to_string())
-            .replace("@apart@", &apart.to_string())
-            .replace("@sources@", &sources.to_string())
+            .replace("@apart@", &apart)
+            .replace("@sources@", &sources)
             .replace("@more@", &more.to_string())
             .replace("@port@", &port.to_string());
         std::fs::write(self.path("bootstrap.yaml"), text).unwrap();

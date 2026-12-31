@@ -92,7 +92,7 @@ fn write_flag_set(dir: &Path) {
 fn bootstrap(dir: &Path, port: u16, settings: &str) -> String {
     let api_port = free_port();
     include_str!("fixtures/valkey_start_refused_01.txt")
-        .replacen("@_@", &(dir.display()).to_string(), 1)
+        .replacen("@_@", &dir.display().to_string(), 1)
         .replace("@port@", &port.to_string())
         .replace("@settings@", &settings.to_string())
         .replace("@api_port@", &api_port.to_string())

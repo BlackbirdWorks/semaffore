@@ -2042,8 +2042,8 @@ fn a_missing_root_keeps_the_flag_sets_and_stops_the_next_start() {
     let cache = site.dir.path().join("cache");
     site.write(
         &include_str!("../fixtures/process_02.txt")
-            .replacen("@_@", &(root.display()).to_string(), 1)
-            .replacen("@_@", &(cache.display()).to_string(), 1)
+            .replacen("@_@", &root.display().to_string(), 1)
+            .replacen("@_@", &cache.display().to_string(), 1)
             .replace("@port@", &port.to_string()),
     );
     let config = site.config();
@@ -2800,9 +2800,9 @@ fn an_s3_call_is_in_the_exported_client_duration_metric() {
     std::fs::write(
         &config,
         include_str!("../fixtures/process_03.txt")
-            .replace("@s3@", &s3.to_string())
+            .replace("@s3@", &s3)
             .replacen("@_@", &(dir.path().join("cache").display()).to_string(), 1)
-            .replacen("@_@", &(free_port()).to_string(), 1)
+            .replacen("@_@", &free_port().to_string(), 1)
             .replace("@endpoint@", &endpoint.to_string()),
     )
     .unwrap();

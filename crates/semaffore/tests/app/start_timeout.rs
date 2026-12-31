@@ -58,10 +58,10 @@ impl Silent {
         std::fs::write(
             silent.config(),
             include_str!("../fixtures/start_timeout_01.txt")
-                .replace("@start_timeout@", &start_timeout.to_string())
+                .replace("@start_timeout@", start_timeout)
                 .replace("@port@", &port.to_string())
                 .replace("@named@", &named.to_string())
-                .replace("@api@", &api.to_string()),
+                .replace("@api@", api),
         )
         .unwrap();
         silent

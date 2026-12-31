@@ -53,9 +53,9 @@ mod rows {
             &config,
             include_str!("../fixtures/listen_backlog_01.txt")
                 .replacen("@_@", &(dir.path().display()).to_string(), 1)
-                .replace("@main_host@", &main_host.to_string())
+                .replace("@main_host@", main_host)
                 .replace("@main@", &main.to_string())
-                .replace("@ops_host@", &ops_host.to_string())
+                .replace("@ops_host@", ops_host)
                 .replace("@ops@", &ops.to_string()),
         )
         .expect("bootstrap");

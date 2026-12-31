@@ -91,7 +91,7 @@ async fn a_line_logged_while_the_relay_runs_waits_for_no_reader() {
         &file,
         include_str!("../fixtures/run_with_log_02.txt")
             .replacen("@_@", &(dir.path().display()).to_string(), 1)
-            .replacen("@_@", &(semaffore_testhelpers::free_port()).to_string(), 1),
+            .replacen("@_@", &semaffore_testhelpers::free_port().to_string(), 1),
     )
     .unwrap();
     let mut child = std::process::Command::new(std::env::current_exe().unwrap())

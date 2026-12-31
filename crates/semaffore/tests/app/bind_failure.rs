@@ -46,8 +46,8 @@ async fn a_bind_failure_ends_through_the_bounded_telemetry_shutdown() {
         &config,
         include_str!("../fixtures/bind_failure_01.txt")
             .replacen("@_@", &(dir.path().display()).to_string(), 1)
-            .replace("@endpoint@", &endpoint.to_string())
-            .replace("@busy@", &busy.to_string()),
+            .replace("@endpoint@", &endpoint)
+            .replace("@busy@", &busy),
     )
     .unwrap();
     let Err(error) = Box::pin(run_relay(&config, std::sync::Arc::new(|_: &str| None))).await else {

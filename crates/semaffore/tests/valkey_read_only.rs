@@ -77,7 +77,7 @@ async fn the_whole_relay_serves_segments_from_a_replica_only_endpoint() {
     let api_port = free_port();
     let yaml = include_str!("fixtures/valkey_read_only_01.txt")
         .replacen("@_@", &(dir.path().display()).to_string(), 1)
-        .replacen("@_@", &(replica.port).to_string(), 1)
+        .replacen("@_@", &replica.port.to_string(), 1)
         .replace("@api_port@", &api_port.to_string());
     let bootstrap = semaffore_testhelpers::bootstrap(&yaml).unwrap();
     let parts = Box::pin(from_bootstrap(&bootstrap, &|_| None))

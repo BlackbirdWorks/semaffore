@@ -12,8 +12,7 @@ use semaffore_testhelpers::MemoryStore;
 
 /// The segments that a relay started from this bootstrap file makes, with `store` in place of the Valkey client.
 async fn segments(resolver: &str, store: &Arc<MemoryStore>) -> Segments {
-    let yaml = include_str!("../fixtures/segment_normalize_01.txt")
-        .replace("@resolver@", &resolver.to_string());
+    let yaml = include_str!("../fixtures/segment_normalize_01.txt").replace("@resolver@", resolver);
     let bootstrap = semaffore_testhelpers::bootstrap(&yaml).unwrap();
     let mut setup = from_bootstrap(&bootstrap, &|_| None)
         .await

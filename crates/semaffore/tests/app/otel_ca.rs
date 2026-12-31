@@ -29,8 +29,8 @@ async fn started(dir: &Path, tracing: &str, env: &[(&str, String)]) -> String {
     std::fs::write(
         &config,
         include_str!("../fixtures/otel_ca_01.txt")
-            .replacen("@_@", &(dir.display()).to_string(), 1)
-            .replace("@tracing@", &tracing.to_string())
+            .replacen("@_@", &dir.display().to_string(), 1)
+            .replace("@tracing@", tracing)
             .replace("@busy@", &busy.to_string()),
     )
     .unwrap();
