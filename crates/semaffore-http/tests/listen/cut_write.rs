@@ -30,7 +30,6 @@ fn cut_write_signal(#[case] count: usize) {
         counter.fetch_add(1, Ordering::SeqCst);
         std::future::ready(())
     });
-    let signals: Vec<_> = (0..count).map(|_| cut.signal()).collect();
-    assert_eq!(signals.len(), count);
+    (0..count).for_each(|_| drop(cut.signal()));
     assert_eq!(made.load(Ordering::SeqCst), count);
 }

@@ -526,7 +526,9 @@ mod rows {
 
     /// The change messages that `client` holds now.
     fn taken(client: &mut Client) -> u64 {
-        std::iter::from_fn(|| client.texts.try_recv().ok()).fold(0, |count, _| count + 1)
+        std::iter::from_fn(|| client.texts.try_recv().ok())
+            .map(|_| 1)
+            .sum()
     }
 
     /// The change of the row, then one of the client's own flag set behind it.

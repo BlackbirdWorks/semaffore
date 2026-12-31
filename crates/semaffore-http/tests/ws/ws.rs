@@ -879,7 +879,7 @@ mod rows {
     }
 
     /// `{"key":body}`, or `{}` for no key.
-    fn member(flag: Option<&str>, body: String) -> String {
+    fn member(flag: Option<&str>, body: &str) -> String {
         flag.map_or_else(|| "{}".to_owned(), |flag| format!("{{\"{flag}\":{body}}}"))
     }
 
@@ -897,7 +897,7 @@ mod rows {
         let side = |told: Option<(&str, u8)>| {
             member(
                 told.map(|(flag, _)| flag),
-                told.map(|(_, value)| definition(value)).unwrap_or_default(),
+                &told.map_or_else(String::new, |(_, value)| definition(value)),
             )
         };
         let sides = updated.map(|(_, before, after)| {
@@ -911,7 +911,7 @@ mod rows {
             "{{\"deleted\":{},\"added\":{},\"updated\":{}}}\n",
             side(deleted),
             side(added),
-            member(updated.map(|(flag, ..)| flag), sides.unwrap_or_default())
+            member(updated.map(|(flag, ..)| flag), &sides.unwrap_or_default())
         );
         let got = semaffore_http::full_message(&difference(after, value), &InProcess::default());
         assert_eq!(got.expect("text"), want);

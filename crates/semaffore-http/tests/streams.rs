@@ -394,10 +394,10 @@ mod rows {
         // the transports take turns
         let ask = |path: &str, key: &str| {
             // no name is no key
-            let value = Some(key)
-                .filter(|name| !name.is_empty())
-                .map(sample_value)
-                .unwrap_or_default();
+            let value = match key {
+                "" => String::new(),
+                name => sample_value(name),
+            };
             request(&format!("{path}?apiKey={value}"), &[])
         };
         let mut held = Vec::new();
