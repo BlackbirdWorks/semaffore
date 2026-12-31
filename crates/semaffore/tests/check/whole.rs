@@ -7,7 +7,7 @@ use semaffore_config::Bootstrap;
 use semaffore_config::Flags;
 use semaffore_config::Overrides;
 use semaffore_config::SegmentsDocument;
-use semaffore_config::SetFile;
+use semaffore_testhelpers::set_file_from_yaml;
 
 /// Each file has several faults that once hid each other, of one class or of several: all of the output is compared, so
 /// a fault that is not told, and a line that no fault gives, both fail the case.
@@ -39,7 +39,7 @@ fn load_fault(name: &str, text: &str) -> Option<String> {
         return refused.map(|refused| refused.to_string());
     }
     if name.starts_with("flagsets/") {
-        return SetFile::from_yaml(text)
+        return set_file_from_yaml(text)
             .err()
             .map(|error| error.to_string());
     }

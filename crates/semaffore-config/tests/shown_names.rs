@@ -2,6 +2,7 @@
 
 use rstest::rstest;
 use semaffore_config::{Bootstrap, Overrides, SetFile, printable, shown_name};
+use semaffore_testhelpers::set_file_from_yaml;
 
 // used by the library of this package
 use jiff as _;
@@ -78,7 +79,7 @@ fn a_merged_connection_is_told_by_its_line(#[case] merged: &str) {
     let text = format!(
         "segments:\n  - &base\n    connection: elsewhere\n    key: s.yaml\nflags:\n  - {{<<: {merged}, key: a.yaml}}\n"
     );
-    let mut set = SetFile::from_yaml(&text).unwrap();
+    let mut set = set_file_from_yaml(&text).unwrap();
     let entries = set.flags.iter_mut().enumerate();
     let entries = entries.map(|(at, entry)| ("flags", at, entry));
     SetFile::tell_undeclared(&text, entries, |name| name == "files");

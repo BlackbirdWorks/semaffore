@@ -1,6 +1,7 @@
 //! The bulk answers that are 304 by the tag of their inputs (semaphore `handler/ofrep/bulk_tag_test.go`, issue 464).
 //! Every relay derives the same tag, so a 304 with an `in-` tag is one that no flag was evaluated for.
 
+use semaffore_testhelpers::snapshot_of;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -114,7 +115,7 @@ fn over(name: &str, keys: &[&str], yaml: &str, segments: Segments) -> FlagSetSta
 }
 
 fn served(yaml: &str, members: &str) -> Snapshot {
-    Snapshot::new(vec![
+    snapshot_of(vec![
         set("tenant", &[KEY_ONE, KEY_TWO], yaml, members),
         set("other", &[KEY_THREE], yaml, members),
     ])
@@ -250,7 +251,7 @@ async fn a_tag_is_not_confirmed_for_another_flag_set_or_context(
         set("tenant", &[KEY_ONE, KEY_TWO], FLAGS, "user-9"),
         set("other", &[KEY_THREE], SECOND, "user-9"),
     ];
-    relay.state.registry.store(Snapshot::new(content));
+    relay.state.registry.store(snapshot_of(content));
     let issued = relay.send(ask(VIP), None).await;
     // twice: nothing is remembered between them
     for _ in 0..2 {
@@ -301,7 +302,7 @@ async fn the_answers_of_the_segment_store_are_part_of_the_key(
     );
     let relay = relay();
     let held = over("tenant", &[KEY_ONE], AUDIENCE, segments);
-    relay.state.registry.store(Snapshot::new(vec![held]));
+    relay.state.registry.store(snapshot_of(vec![held]));
     let first = relay.send(ask(body), None).await;
     match then {
         Then::Holds(members) => store.put_set(&name, members),
@@ -374,7 +375,7 @@ async fn another_relay_confirms_the_tag(#[case] body: &str) {
         segments.add_static("beta", members.iter().map(|&id| id.to_owned()));
         let relay = relay();
         let held = over("tenant", &[KEY_ONE], FLAGS, segments);
-        relay.state.registry.store(Snapshot::new(vec![held]));
+        relay.state.registry.store(snapshot_of(vec![held]));
         relay
     };
     let first = relay(&["u1", "u2", "u3", "u4"]).send(ask(body), None).await;
@@ -487,7 +488,7 @@ async fn the_binding_of_a_segment_is_part_of_the_tag(
         segments.add_static("beta", [member.to_owned()]);
     }
     let held = over(name, &[KEY_ONE], FLAGS, segments);
-    relay.state.registry.store(Snapshot::new(vec![held]));
+    relay.state.registry.store(snapshot_of(vec![held]));
     let got = relay.send(ask(VIP), Some(&issued.tag)).await;
     assert_eq!((got.status, got.remembered), want);
 }
@@ -1099,7 +1100,7 @@ fn relay_that(asks: Asks) -> Relay {
             );
             let relay = relay();
             let held = over("tenant", &[KEY_ONE], AUDIENCE, segments);
-            relay.state.registry.store(Snapshot::new(vec![held]));
+            relay.state.registry.store(snapshot_of(vec![held]));
             relay
         }
     }
@@ -1200,7 +1201,7 @@ async fn a_stale_snapshot_changes_the_tag() {
     assert_eq!(segments.refresh().await, 0);
     let relay = relay();
     let held = over("tenant", &[KEY_ONE], AUDIENCE, segments);
-    relay.state.registry.store(Snapshot::new(vec![held]));
+    relay.state.registry.store(snapshot_of(vec![held]));
     let first = relay.send(ask(VIP), None).await;
     let fresh = relay.send(ask(VIP), Some(&first.tag)).await;
     assert_eq!((fresh.status, fresh.remembered), HIT);
@@ -1254,7 +1255,7 @@ async fn a_snapshot_answer_is_per_context(#[case] user: &str, #[case] want: (Sta
     assert_eq!(segments.refresh().await, 0);
     let relay = relay();
     let held = over("tenant", &[KEY_ONE], AUDIENCE, segments);
-    relay.state.registry.store(Snapshot::new(vec![held]));
+    relay.state.registry.store(snapshot_of(vec![held]));
     let body = format!(r#"{{"context":{{"targetingKey":"{user}"}}}}"#);
     let issued = relay.send(ask(&body), None).await;
 
@@ -1276,7 +1277,7 @@ async fn a_segment_that_turns_dynamic_changes_the_tag() {
         &store,
     );
     let held = over("tenant", &[KEY_ONE], FLAGS, segments);
-    relay.state.registry.store(Snapshot::new(vec![held]));
+    relay.state.registry.store(snapshot_of(vec![held]));
     let got = relay.send(ask(VIP), Some(&issued.tag)).await;
     assert_eq!((got.status, got.remembered), ANEW);
 }
@@ -1297,7 +1298,7 @@ async fn each_kind_of_flag_set_has_its_own_tag(#[case] first: Held, #[case] seco
     for (name, keys, yaml) in [first, second] {
         let relay = relay();
         let held = set(name, keys, yaml, "user-9");
-        relay.state.registry.store(Snapshot::new(vec![held]));
+        relay.state.registry.store(snapshot_of(vec![held]));
         let api_key = keys.first().copied().unwrap_or_default();
         tags.push(relay.send(ask_with(VIP, api_key), None).await.tag);
     }
@@ -1369,11 +1370,11 @@ async fn a_segment_that_no_file_defined_and_is_now_looked_up_changes_the_tag() {
     let relay = relay();
     let unresolved = Segments::new(Arc::new(ManualTicker::default()), 0);
     let held = over("tenant", &[KEY_ONE], FLAGS, unresolved);
-    relay.state.registry.store(Snapshot::new(vec![held]));
+    relay.state.registry.store(snapshot_of(vec![held]));
     let issued = relay.send(ask(VIP), None).await;
     let (segments, _clock) = segments_on(LOOKUP_BETA, &Arc::new(MemoryStore::new()));
     let held = over("tenant", &[KEY_ONE], FLAGS, segments);
-    relay.state.registry.store(Snapshot::new(vec![held]));
+    relay.state.registry.store(snapshot_of(vec![held]));
     let got = relay.send(ask(VIP), Some(&issued.tag)).await;
     assert_eq!((got.status, got.remembered), ANEW);
 }
@@ -1399,7 +1400,7 @@ async fn a_recovery_gives_the_first_tag_again(
     );
     let relay = relay();
     let held = over("tenant", &[KEY_ONE], AUDIENCE, segments);
-    relay.state.registry.store(Snapshot::new(vec![held]));
+    relay.state.registry.store(snapshot_of(vec![held]));
     let first = relay.send(ask(VIP), None).await;
     store.set_down(true);
     let failed = relay.send(ask(VIP), Some(&first.tag)).await;
@@ -1426,12 +1427,12 @@ async fn an_empty_flag_set_has_a_tag_and_no_flag_set_confirms_none() {
         Arc::default(),
     );
     let relay = relay();
-    relay.state.registry.store(Snapshot::new(vec![empty]));
+    relay.state.registry.store(snapshot_of(vec![empty]));
     let first = relay.send(ask(VIP), None).await;
     assert_eq!(first.status, StatusCode::OK, "{}", first.body);
     let again = relay.send(ask(VIP), Some(&first.tag)).await;
     assert_eq!((again.status, again.remembered), HIT);
-    relay.state.registry.store(Snapshot::new(Vec::new()));
+    relay.state.registry.store(snapshot_of(Vec::new()));
     let none = relay.send(ask(VIP), Some(&first.tag)).await;
     assert_eq!(
         (none.status, none.tag),

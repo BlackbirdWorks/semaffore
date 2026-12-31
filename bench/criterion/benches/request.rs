@@ -2,6 +2,7 @@
 //! a set of 200 flags (plain, targeting rules of several kinds, percentage rollouts, a segment behind the LRU) and an
 //! in-memory segment store. The numbers are a report.
 
+use semaffore_testhelpers::snapshot_of;
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt::{self, Write as _};
@@ -13,8 +14,7 @@ use axum::http::{self, Request, StatusCode, header};
 use criterion::Criterion;
 use semaffore_config::{ApiKey, Layout};
 use semaffore_core::{
-    CallBound, ConnStates, Registry, SegmentSetup, SegmentsHandle, Snapshot, Status, Store,
-    default_key,
+    CallBound, ConnStates, Registry, SegmentSetup, SegmentsHandle, Status, Store, default_key,
 };
 use semaffore_eval::Queries;
 use semaffore_http::{AppState, MainService, Settings, router};
@@ -23,6 +23,7 @@ use tokio::runtime::Runtime;
 use tower::ServiceExt;
 
 const FLAG_COUNT: usize = 200;
+const LETTER: &str = "k";
 const CONTEXT: &str = r#"{"context":{"targetingKey":"user-7","plan":"pro","country":"se","email":"seven@example.com","age":31,"beta":true,"company":{"name":"acme","seats":40}}}"#;
 
 /// Flag `n` is of kind `n % 5`: plain, targeting, JSON Logic, percentage rollout, segment.
@@ -96,7 +97,7 @@ fn app(beta: Beta) -> Result<MainService<Router>, Box<dyn Error>> {
     )
     .with_segments(terms, segments);
     let registry = Arc::new(Registry::new());
-    registry.store(Snapshot::new(vec![set]));
+    registry.store(snapshot_of(vec![set]));
     Ok(router(AppState {
         registry,
         status: Arc::new(Status::new()),
@@ -112,7 +113,7 @@ async fn send(
 ) -> http::Result<(StatusCode, Option<String>)> {
     let mut request = Request::post(path)
         .header(header::CONTENT_TYPE, "application/json")
-        .header("x-api-key", "k".repeat(24));
+        .header("x-api-key", LETTER.repeat(24));
     if let Some(tag) = tag {
         request = request.header(header::IF_NONE_MATCH, tag);
     }

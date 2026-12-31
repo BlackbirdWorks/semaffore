@@ -29,6 +29,7 @@ use arc_swap::{ArcSwap, ArcSwapOption};
 pub use glide::ValkeyValue;
 pub use glide::{BackoffStrategy, GlideError, ReadFrom};
 use glide::{GlideClient, GlideClusterClient, pipe};
+use semaffore_breaker::Recovery;
 use semaffore_core::{Class, PassTrace, StoreError, Waiter};
 use tokio::time::Instant;
 
@@ -50,9 +51,7 @@ pub use dial::{Dial, Roots, SystemRoots};
 pub use errors::{
     NO_PRIMARY, WriteError, classify, classify_check, classify_write, is_no_primary, reply_code,
 };
-pub use recovery::{
-    Claim, Lifeline, LoadGate, Probed, REVIVE_GAP, Recovery, Told, no_primary, probes,
-};
+pub use recovery::{LoadGate, no_primary, probed, probes};
 pub use reply::{
     MAX_SCAN_PAGES, META_FIELDS, Scan, Step, decode_meta, decode_replies, decode_version,
     slot_ranges,
@@ -235,7 +234,7 @@ pub struct ValkeyStore {
     /// The bound of one reconnect (`timeouts.connect`).
     connect_timeout: Duration,
     /// What the reconnect after a lost connection keeps.
-    revival: Arc<Recovery>,
+    revival: Arc<Recovery<semaffore_core::Command>>,
     /// The task of the last reconnect; ended with the store.
     revive: Owned,
     /// Makes the client again when its calls are not answered; its task is ended with the store.

@@ -57,29 +57,7 @@ impl FlagSetState {
         bounds.get(first).is_some_and(|date| *date <= to)
     }
 
-    /// The text of the latest date of the flag set that is not after `at`; none when no date has passed (semaphore
-    /// `FlagSet.Stamp`). It depends on the content and the time alone, so every replica gives the same.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use semaffore_core::{FlagSetState, Snapshot};
-    ///
-    /// let set = FlagSetState::shared(
-    ///     "a".to_owned(),
-    ///     Vec::new(),
-    ///     Default::default(),
-    ///     "1".to_owned(),
-    ///     Default::default(),
-    /// );
-    /// assert_eq!(set.stamp(jiff::Timestamp::MAX), None);
-    /// ```
-    #[must_use]
-    pub fn stamp(&self, at: Timestamp) -> Option<String> {
-        self.last_date(at).map(stamp_of)
-    }
-
-    /// The date of [`Self::stamp`] in nanoseconds since the epoch, which orders two stamps of one publication.
+    /// The date whose text [`stamp_of`](crate::stamp_of) writes, in nanoseconds since the epoch, which orders two stamps of one publication.
     ///
     /// # Examples
     ///

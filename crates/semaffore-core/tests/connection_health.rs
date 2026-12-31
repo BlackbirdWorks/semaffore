@@ -3,6 +3,7 @@
 
 #![cfg(test)]
 
+use semaffore_testhelpers::snapshot_of;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
@@ -11,7 +12,7 @@ use std::time::Duration;
 use rstest::rstest;
 use semaffore_core::{
     BoxFuture, Command, ConnStates, Members, MetaRead, MetaWatch, Registry, Reply, SegmentSetup,
-    Segments, SegmentsHandle, Snapshot, Store, StoreError, Trace, default_key, run_meta_watch,
+    Segments, SegmentsHandle, Store, StoreError, Trace, default_key, run_meta_watch,
 };
 use semaffore_eval::Queries;
 use semaffore_testhelpers::{
@@ -129,7 +130,7 @@ async fn the_state_of_a_connection_over_shared_files(
         })
         .collect();
     let registry = Arc::new(Registry::new());
-    registry.store(Snapshot::new(sets));
+    registry.store(snapshot_of(sets));
     let waiter = Arc::new(ManualWaiter::new());
     let passes = Arc::new(Passes::default());
     let (stop, stopped) = watch::channel(false);

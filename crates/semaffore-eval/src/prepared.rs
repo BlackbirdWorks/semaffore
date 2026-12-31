@@ -33,7 +33,7 @@ const AHEAD: usize = 3;
 ///
 /// let flags = Flags::from_yaml_noting("f: {variations: {a: 1}, defaultRule: {variation: a}}")?.0;
 /// let queries = Queries::for_flags(flags.0.values());
-/// let flag = PreparedFlag::new(flags.0["f"].clone(), &queries);
+/// let flag = PreparedFlag::new_at(flags.0["f"].clone(), &queries, i128::MIN);
 /// assert!(flag.variations().is_some());
 /// assert_eq!(flag.prepared_stages(), 0);
 /// # Ok::<(), semaffore_config::ConfigError>(())
@@ -69,14 +69,8 @@ impl PartialEq for ContentHash {
 }
 
 impl PreparedFlag {
-    /// Make `flag` ready from its first scheduled date on. `queries` holds the parsed queries of its rules
-    /// ([`Queries::for_flags`]).
-    #[must_use]
-    pub fn new(flag: Flag, queries: &Queries) -> Self {
-        Self::new_at(flag, queries, i128::MIN)
-    }
-
-    /// Make `flag` ready for evaluations at `now` (nanoseconds since the epoch) and after.
+    /// Make `flag` ready for evaluations at `now` (nanoseconds since the epoch) and after; `i128::MIN` is the time
+    /// before every scheduled date. `queries` holds the parsed queries of its rules ([`Queries::for_flags`]).
     #[must_use]
     pub fn new_at(flag: Flag, queries: &Queries, now: i128) -> Self {
         let mut dates: Vec<i128> = dated_steps(&flag).map(|(date, _)| date).collect();
@@ -142,7 +136,7 @@ impl PreparedFlag {
     /// use semaffore_eval::{PreparedFlag, Queries};
     ///
     /// let flags = Flags::from_yaml_noting("f: {disable: true, version: a}\ng: {version: a, disable: true} # g")?.0;
-    /// let hash = |key: &str| PreparedFlag::new(flags.0[key].clone(), &Queries::default()).content_hash();
+    /// let hash = |key: &str| PreparedFlag::new_at(flags.0[key].clone(), &Queries::default(), i128::MIN).content_hash();
     /// assert!(hash("f").is_some());
     /// assert_eq!(hash("f"), hash("g"));
     /// # Ok::<(), semaffore_config::ConfigError>(())
@@ -167,7 +161,7 @@ impl PreparedFlag {
     /// let flags = semaffore_testhelpers::flags(
     ///     r#"f: {variations: {a: 1}, targeting: [{query: 'user in segment("s")', variation: a}], defaultRule: {variation: a}}"#,
     /// )?.0;
-    /// let flag = PreparedFlag::new(flags["f"].clone(), &Queries::for_flags(flags.values()));
+    /// let flag = PreparedFlag::new_at(flags["f"].clone(), &Queries::for_flags(flags.values()), i128::MIN);
     /// assert_eq!(flag.segment_terms().len(), 1);
     /// # Ok::<(), semaffore_config::ConfigError>(())
     /// ```

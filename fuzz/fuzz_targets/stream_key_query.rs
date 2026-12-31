@@ -26,7 +26,7 @@ fuzz_target!(|data: &[u8]| {
         }
     }
     // the first value wins
-    let first = format!("apiKey=first&{raw}");
+    let first = format!("{KEY}=first&{raw}");
     if raw.matches('&').count() < 9_999 {
         assert_eq!(
             query_value(&first, "apiKey").as_deref(),

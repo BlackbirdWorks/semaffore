@@ -2,6 +2,8 @@
 //! so a setting added to it is covered at once; a setting missing from it fails the field list test.
 
 use rstest::rstest;
+use semaffore_testhelpers::set_file_from_yaml;
+use semaffore_testhelpers::sound_entries;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
@@ -123,15 +125,15 @@ fn told(document: &str, root: &Node) -> String {
             load.map_or_else(String::new, |error| format!("{error} {error:?}"))
         )
     } else if std::ptr::eq(root, FLAG_FILE) {
-        format!("{:?}", Flags::read_faults(document))
+        format!("{:?}", Flags::read_each(document).1)
     } else if std::ptr::eq(root, SEGMENTS_FILE) {
         format!("{:?}", SegmentsDocument::read_faults(document))
     } else {
-        let load = SetFile::from_yaml(document).err();
+        let load = set_file_from_yaml(document).err();
         format!(
             "{:?}\n{:?}\n{}",
             SetFile::read_faults(document),
-            SetFile::sound_entries(document),
+            sound_entries(document),
             load.map_or_else(String::new, |error| format!("{error} {error:?}"))
         )
     }

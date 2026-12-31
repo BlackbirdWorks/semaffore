@@ -149,13 +149,13 @@ async fn refused_case(case: &Refused, password: &str, log: &LogCapture) {
 /// The flag set, the password file and the bootstrap file of `case` in `dir`; the path of the latter.
 fn relay_files(dir: &Path, case: &Refused, password: &str, port: u16) -> std::path::PathBuf {
     write_flag_set(dir);
-    let secret = dir.join("password");
-    std::fs::write(&secret, password).unwrap();
+    let word_file = dir.join("word");
+    std::fs::write(&word_file, password).unwrap();
     let settings = format!(
         "{}, atomic: {}, username: reader, password: {{fromFile: {}}}",
         case.startup,
         case.atomic,
-        secret.display()
+        word_file.display()
     );
     let file = dir.join("relay.yaml");
     std::fs::write(&file, bootstrap(dir, port, &settings)).unwrap();

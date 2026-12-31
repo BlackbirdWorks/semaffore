@@ -679,7 +679,7 @@ enum Place {
 }
 
 const CLUSTERDOWN: &str = "-CLUSTERDOWN The cluster is down\r\n";
-const NOAUTH: &str = "-NOAUTH Authentication required.\r\n";
+const UNAUTHENTICATED: &str = "-NOAUTH Authentication required.\r\n";
 const LOADING: &str = "-LOADING Valkey is loading the dataset in memory\r\n";
 const ERR: &str = "-ERR something broke\r\n";
 const READONLY: &str = "-READONLY You can't write against a read only replica.\r\n";
@@ -703,9 +703,9 @@ const MOVED_REPLY: &str = "-MOVED 3999 127.0.0.1:6381\r\n";
 #[case::clusterdown_alone(CLUSTERDOWN, Place::Alone)]
 #[case::clusterdown_queued(CLUSTERDOWN, Place::Queued)]
 #[case::clusterdown_at_exec(CLUSTERDOWN, Place::Exec)]
-#[case::noauth_alone(NOAUTH, Place::Alone)]
-#[case::noauth_queued(NOAUTH, Place::Queued)]
-#[case::noauth_at_exec(NOAUTH, Place::Exec)]
+#[case::noauth_alone(UNAUTHENTICATED, Place::Alone)]
+#[case::noauth_queued(UNAUTHENTICATED, Place::Queued)]
+#[case::noauth_at_exec(UNAUTHENTICATED, Place::Exec)]
 #[case::wrongtype_alone(WRONG_TYPE, Place::Alone)]
 #[case::wrongtype_queued(WRONG_TYPE, Place::Queued)]
 #[case::wrongtype_at_exec(WRONG_TYPE, Place::Exec)]
@@ -1443,16 +1443,16 @@ async fn versions_are_compared_without_loss() {
     ];
     let fake = Fake::start().await;
     let client = connected(store(fake.port, "").await).await;
-    let mut tokens = HashSet::new();
+    let mut versions = HashSet::new();
     for value in values {
         fake.set(Script {
             raw: Some(("GET", value.to_vec())),
             ..Script::default()
         });
-        let token = client.version("ver").await.unwrap().unwrap();
-        tokens.insert(token);
+        let version = client.version("ver").await.unwrap().unwrap();
+        versions.insert(version);
     }
-    assert_eq!(tokens.len(), values.len(), "{tokens:?}");
+    assert_eq!(versions.len(), values.len(), "{versions:?}");
 }
 
 /// Go `time.Parse(time.RFC3339Nano)` on the time of the metadata: no second 60, and no time without colons.

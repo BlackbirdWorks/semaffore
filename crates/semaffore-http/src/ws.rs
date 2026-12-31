@@ -132,7 +132,7 @@ impl Broadcaster {
     ///     "1".to_owned(),
     ///     Default::default(),
     /// );
-    /// let snapshot = Snapshot::new(vec![set]);
+    /// let snapshot = Snapshot::after(&Snapshot::default(), vec![set]);
     /// let identity: ConfigIdentity = snapshot.identity(&snapshot.public().expect("public"));
     /// let broadcaster = Broadcaster::default();
     /// broadcaster.publish(&Change {

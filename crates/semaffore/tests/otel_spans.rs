@@ -8,6 +8,7 @@ use semaffore_testhelpers::begin_place;
 use semaffore_testhelpers::end_place;
 use semaffore_testhelpers::probe_store;
 use semaffore_testhelpers::refresh_held;
+use semaffore_testhelpers::snapshot_of;
 use semaffore_testhelpers::watch_pass;
 use std::sync::Arc;
 
@@ -24,7 +25,7 @@ use rstest::{fixture, rstest};
 use semaffore::streaming::tick_once;
 use semaffore_core::{
     BoxFuture, ChangeFeed, Command, Component, Members, MetaRead, Object, ObjectInfo, Registry,
-    Reply, ScheduleTicks, SharedTracer, Snapshot, SourceError, SpanEnd, StoreError, Transport,
+    Reply, ScheduleTicks, SharedTracer, SourceError, SpanEnd, StoreError, Transport,
 };
 use semaffore_http::Traced;
 use semaffore_http::{DEFAULT_DRAIN, ListenLimits, serve_any};
@@ -227,23 +228,23 @@ async fn no_key_targeting_key_or_query_is_exported() {
         )
         .unwrap()
     };
-    let api_key = decode("c2tfdGVzdF9rZXlfdmFsdWU=");
+    let sample = decode("c2tfdGVzdF9rZXlfdmFsdWU=");
     let targeting = decode("dGFyZ2V0aW5nLXVzZXItNDI=");
     let (app, exporter, _tracer) = app(true, &[]);
-    let uri = format!("/ofrep/v1/evaluate/flags/k?apikey={api_key}&targetingKey={targeting}");
+    let uri = format!("/ofrep/v1/evaluate/flags/k?apikey={sample}&targetingKey={targeting}");
     call(
         &app,
         "POST",
         &uri,
         &[
-            ("x-api-key", &api_key),
-            ("authorization", &format!("Bearer {api_key}")),
+            ("x-api-key", &sample),
+            ("authorization", &format!("Bearer {sample}")),
             ("baggage", &format!("user={targeting}")),
         ],
     )
     .await;
     let everything = format!("{:?}", exporter.get_finished_spans().unwrap());
-    assert!(!everything.contains(&api_key));
+    assert!(!everything.contains(&sample));
     assert!(!everything.contains(&targeting));
 }
 
@@ -284,15 +285,15 @@ async fn a_panicking_route_is_a_500_and_its_span_ends_with_an_error() {
         exporter.clone(),
     ));
     // the service checks the key of a keyed route before the inner service: give it one that is accepted
-    let api_key = base64::engine::general_purpose::STANDARD
+    let sample = base64::engine::general_purpose::STANDARD
         .decode(PANIC_ROUTE_KEY)
         .ok()
         .and_then(|bytes| String::from_utf8(bytes).ok())
         .unwrap();
     let registry = Arc::new(Registry::new());
-    registry.store(Snapshot::new(vec![semaffore_testhelpers::flag_set(
+    registry.store(snapshot_of(vec![semaffore_testhelpers::flag_set(
         "set0".to_owned(),
-        vec![semaffore_config::ApiKey::from(api_key.clone())],
+        vec![semaffore_config::ApiKey::from(sample.clone())],
         Default::default(),
         "v".to_owned(),
         Arc::default(),
@@ -324,7 +325,7 @@ async fn a_panicking_route_is_a_500_and_its_span_ends_with_an_error() {
                 .method("POST")
                 .uri("/ofrep/v1/evaluate/flags/abc")
                 .header("host", "relay.local")
-                .header("x-api-key", api_key)
+                .header("x-api-key", sample)
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -650,8 +651,8 @@ async fn run_one_meta_pass(registry: Arc<Registry>, tracer: SharedTracer) {
 /// a root span with exact attributes, no segment name or member ID, and error status only on store failure.
 #[tokio::test]
 async fn segment_background_spans_are_roots_with_connection_attribute() {
+    use semaffore_core::SegmentsHandle;
     use semaffore_core::{Due, Store};
-    use semaffore_core::{SegmentsHandle, Snapshot};
     use semaffore_eval::Queries;
     use semaffore_testhelpers::{ManualTicker, MemoryStore};
     use std::collections::BTreeMap;
@@ -689,7 +690,7 @@ async fn segment_background_spans_are_roots_with_connection_attribute() {
     )
     .with_segments(BTreeMap::new(), Some(SegmentsHandle(Arc::clone(&segments))));
     let registry = Arc::new(Registry::new());
-    registry.store(Snapshot::new(vec![set_state]));
+    registry.store(snapshot_of(vec![set_state]));
 
     run_one_meta_pass(registry, Arc::clone(&shared_tracer)).await;
     assert_eq!(refresh_held(&segments, Some(&shared_tracer)).await, 0);
@@ -1453,7 +1454,7 @@ async fn a_schedule_tick_has_a_root_span_only_when_it_found_a_change() {
     let registry = Registry::new();
     let feed = Arc::new(ChangeFeed::new());
     registry.tell_changes(Arc::<ChangeFeed>::clone(&feed));
-    registry.store(Snapshot::new(vec![set]));
+    registry.store(snapshot_of(vec![set]));
     let _lane = feed.subscribe(Transport::Sse);
     let mut schedule = ScheduleTicks::default();
     let mut tick = |at: &str| {

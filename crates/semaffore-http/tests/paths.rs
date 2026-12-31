@@ -4,6 +4,7 @@
 #![cfg(test)]
 
 use semaffore_testhelpers::NoSpan;
+use semaffore_testhelpers::snapshot_of;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
@@ -16,7 +17,7 @@ use base64::engine::general_purpose::STANDARD;
 use http_body_util::BodyExt as _;
 use rstest::rstest;
 use semaffore_config::ApiKey;
-use semaffore_core::{Component, Registry, ServerStart, Snapshot, Span, Status, Tracer};
+use semaffore_core::{Component, Registry, ServerStart, Span, Status, Tracer};
 use semaffore_eval::Queries;
 use semaffore_http::{AppState, Settings, Traced, ops_router, ops_service, router};
 use semaffore_testhelpers::FixedClock;
@@ -45,7 +46,7 @@ fn state() -> AppState {
         Arc::default(),
     );
     let registry = Arc::new(Registry::new());
-    registry.store(Snapshot::new(vec![set]));
+    registry.store(snapshot_of(vec![set]));
     let status = Arc::new(Status::new());
     status.bootstrapped();
     AppState {

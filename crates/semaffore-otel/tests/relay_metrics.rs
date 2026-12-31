@@ -5,6 +5,7 @@
 pub mod common;
 
 use semaffore_testhelpers::FixedClock;
+use semaffore_testhelpers::snapshot_of;
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
 use std::sync::Arc;
@@ -17,8 +18,8 @@ use semaffore_config::{Layout, MissingKey, SegmentOnError};
 use semaffore_core::{
     CallBound, ConnStates, Due, FlagSetState, FlushSettings, Flusher, LineDrops, LoadReport,
     LookupSpec, MAX_FLAG_SERIES, MetaRead, Normalize, PassLines, Registry, SegmentSetup, Segments,
-    SegmentsHandle, SetReport, Snapshot, SourceReport, Status, Store, Stores, TimedCall, Trace,
-    UsageError, UsageLedger,
+    SegmentsHandle, SetReport, SourceReport, Status, Store, Stores, TimedCall, Trace, UsageError,
+    UsageLedger,
 };
 use semaffore_eval::RuleFailure;
 use semaffore_otel::RuntimeMetrics;
@@ -374,7 +375,7 @@ async fn the_segment_counts_are_exported_by_connection() {
         )
         .with_segments(BTreeMap::new(), Some(SegmentsHandle(Arc::clone(&segments))))
     });
-    registry.store(Snapshot::new(flag_sets.into()));
+    registry.store(snapshot_of(flag_sets.into()));
     metrics.observe_relay(&registry, &Arc::new(Status::new()), Arc::new(EPOCH));
     let of_segments = || {
         let mut found = exported(&metrics, &exporter);
@@ -495,7 +496,7 @@ async fn the_segments_in_an_unsupported_format_are_counted_by_connection() {
         )
         .with_segments(BTreeMap::new(), Some(SegmentsHandle(Arc::clone(&segments))))
     });
-    registry.store(Snapshot::new(flag_sets.into()));
+    registry.store(snapshot_of(flag_sets.into()));
     metrics.observe_relay(&registry, &Arc::new(Status::new()), Arc::new(EPOCH));
     for (round, meta, count) in [
         (
@@ -577,7 +578,7 @@ fn rig_with(call: CallBound) -> Rig {
         registry.rule_failure_log(),
     )
     .with_segments(BTreeMap::new(), Some(SegmentsHandle(Arc::clone(&segments))));
-    registry.store(Snapshot::new(vec![flag_set]));
+    registry.store(snapshot_of(vec![flag_set]));
     metrics.observe_relay(&registry, &Arc::new(Status::new()), Arc::new(EPOCH));
     Rig {
         metrics,

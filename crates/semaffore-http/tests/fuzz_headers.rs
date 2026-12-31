@@ -4,6 +4,7 @@
 
 #[cfg(test)]
 mod rows {
+    use semaffore_testhelpers::snapshot_of;
     use std::collections::BTreeMap;
     use std::fmt::Write as _;
     use std::sync::Arc;
@@ -18,7 +19,7 @@ mod rows {
         Just, ProptestConfig, Strategy, any, prop, prop_assert, prop_assert_eq, prop_oneof,
         proptest,
     };
-    use semaffore_core::{Registry, Snapshot, Status};
+    use semaffore_core::{Registry, Status};
     use semaffore_eval::Queries;
     use semaffore_http::Target;
     use semaffore_http::{AppState, Settings, router};
@@ -40,7 +41,7 @@ mod rows {
 
     fn state() -> AppState {
         let registry = Arc::new(Registry::new());
-        registry.store(Snapshot::new(vec![semaffore_testhelpers::flag_set(
+        registry.store(snapshot_of(vec![semaffore_testhelpers::flag_set(
             "open".to_owned(),
             Vec::new(),
             (BTreeMap::new(), Queries::default()),

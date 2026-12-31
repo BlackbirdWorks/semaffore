@@ -3,6 +3,7 @@
 
 #![cfg(test)]
 
+use semaffore_testhelpers::snapshot_of;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
@@ -154,7 +155,7 @@ async fn the_watcher_refreshes_a_shared_snapshot_once_at_each_due_time() {
         })
         .collect();
     let registry = Arc::new(Registry::new());
-    registry.store(Snapshot::new(flag_sets));
+    registry.store(snapshot_of(flag_sets));
     let waiter = Arc::new(ManualWaiter::default());
     let passes = Arc::new(Passes::default());
     let (stop, stopped) = watch::channel(false);
@@ -290,7 +291,7 @@ async fn served(sets: &[Arc<Segments>]) {
         })
         .collect();
     let registry = Arc::new(Registry::new());
-    registry.store(Snapshot::new(flag_sets));
+    registry.store(snapshot_of(flag_sets));
     let waiter = Arc::new(ManualWaiter::default());
     let passes = Arc::new(Passes::default());
     let (stop, stopped) = watch::channel(false);
@@ -650,7 +651,7 @@ fn serving(sets: &[&Arc<Segments>]) -> Snapshot {
             .with_segments(BTreeMap::new(), Some(SegmentsHandle(Arc::clone(set))))
         })
         .collect();
-    Snapshot::new(flag_sets)
+    snapshot_of(flag_sets)
 }
 
 #[tokio::test]

@@ -1,6 +1,8 @@
 //! A bulk over many different segments: the whole set asks the terms collected at load, a flag list its own, and both
 //! in one round trip.
 
+use semaffore_testhelpers::evaluate_many_in;
+use semaffore_testhelpers::snapshot_of;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -8,7 +10,7 @@ use std::sync::atomic::AtomicU64;
 
 use rstest::rstest;
 use semaffore_config::Layout;
-use semaffore_core::{Child, Segments, SegmentsHandle, Snapshot, default_key, evaluate_many_in};
+use semaffore_core::{Child, Segments, SegmentsHandle, Snapshot, default_key};
 use semaffore_eval::{Clock, Context, Queries, Reason};
 use semaffore_testhelpers::{ManualTicker, MemoryStore, lookup_spec};
 
@@ -57,7 +59,7 @@ fn set_of(yaml: &str, segments: &Arc<Segments>) -> Snapshot {
         Arc::new(AtomicU64::new(0)),
     )
     .with_segments(terms, Some(SegmentsHandle(Arc::clone(segments))));
-    Snapshot::new(vec![set])
+    snapshot_of(vec![set])
 }
 
 /// One bulk and what it must cost.

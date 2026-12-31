@@ -10,6 +10,7 @@ use crate::{Rig, decode};
 
 const UNAUTHORIZED: &str = include_str!("../../fixtures/unauthorized.jsonl");
 const WRONG: &str = "d3Jvbmc=";
+const AS_GIVEN: &[u8] = b"raw";
 const SINGLE: &str = "/ofrep/v1/evaluate/flags/f";
 
 #[derive(Deserialize)]
@@ -53,7 +54,7 @@ async fn refusals_carry_the_headers_of_the_go_relay() {
                 "none" => vec![],
                 "wrong" => vec![("X-API-Key", decode(WRONG).into_bytes())],
                 "bearer" => vec![("Authorization", bearer.into_bytes())],
-                "raw" => vec![("Authorization", b"raw".to_vec())],
+                "raw" => vec![("Authorization", AS_GIVEN.to_vec())],
                 "key" => vec![("X-API-Key", decode(KEY).into_bytes())],
                 other => panic!("no request named {other}"),
             };
