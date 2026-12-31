@@ -2,7 +2,7 @@
 // against each context, read as the relay reads a request body (jsonkit, then whole numbers become ints). Run it from this
 // directory:
 //
-//	go run . > ../../../crates/semaffore-rules/tests/go_number_rows.json
+//	go run . > ../../../crates/semaffore-rules/tests/fixtures/go_number_rows.json
 package main
 
 import (

@@ -60,50 +60,77 @@ proptest! {
     }
 }
 
-/// The seeds of the structured fuzz targets hold here too, without the nightly toolchain.
+/// The seeds of the structured fuzz targets hold here too, without the nightly toolchain: one case per corpus file,
+/// embedded when the test is built.
 #[rstest]
-// `check` says whether the rule was read: of one that was not, nothing is checked
-#[case::rule_compile("rule_compile", |seed: &[u8]| {
+#[cfg_attr(miri, ignore = "thousands of seeds, too slow under Miri")]
+fn the_seeds_of_the_rule_compile_target_hold(
+    #[files("../../fuzz/corpus/rule_compile/*")]
+    #[mode = bytes]
+    seed: &[u8],
+) {
     // any text is a seed here, a refused one too
     compiled::check(&compiled::text(seed));
-    true
-})]
-#[case::jsonlogic_structured("jsonlogic_structured", |seed: &[u8]| {
+}
+
+// A structured seed that is not read as written would go through the grammar as noise. The golden seeds are the rules
+// of the golden files, those that are refused among them: of one that was not read, nothing is checked.
+#[rstest]
+#[cfg_attr(miri, ignore = "thousands of seeds, too slow under Miri")]
+fn the_written_seeds_of_jsonlogic_structured_hold(
+    #[files("../../fuzz/corpus/jsonlogic_structured/*")]
+    #[exclude("/golden-")]
+    #[mode = bytes]
+    seed: &[u8],
+) {
+    let document: Value = serde_json::from_slice(seed).unwrap();
+    assert_ne!(document["rule"], Value::Null);
     let case = jsonlogic::Case::from_bytes(seed).unwrap();
     case.check();
-    case.compiles()
-})]
-#[case::query_structured("query_structured", |seed: &[u8]| {
+    assert!(case.compiles(), "the seed is not read");
+}
+
+#[rstest]
+#[cfg_attr(miri, ignore = "thousands of seeds, too slow under Miri")]
+fn the_golden_seeds_of_jsonlogic_structured_hold(
+    #[files("../../fuzz/corpus/jsonlogic_structured/golden-*")]
+    #[mode = bytes]
+    seed: &[u8],
+) {
+    let document: Value = serde_json::from_slice(seed).unwrap();
+    assert_ne!(document["rule"], Value::Null);
+    let case = jsonlogic::Case::from_bytes(seed).unwrap();
+    case.check();
+    let _compiled = case.compiles();
+}
+
+#[rstest]
+#[cfg_attr(miri, ignore = "thousands of seeds, too slow under Miri")]
+fn the_written_seeds_of_query_structured_hold(
+    #[files("../../fuzz/corpus/query_structured/*")]
+    #[exclude("/golden-")]
+    #[mode = bytes]
+    seed: &[u8],
+) {
+    let document: Value = serde_json::from_slice(seed).unwrap();
+    assert_ne!(document["rule"], Value::Null);
     let case = query::Case::from_bytes(seed).unwrap();
     case.check();
-    case.compiles()
-})]
-#[cfg_attr(miri, ignore = "reads a directory, which Miri isolation refuses")]
-fn the_seeds_of_the_structured_targets_hold(
-    #[case] target: &str,
-    #[case] check: fn(&[u8]) -> bool,
+    assert!(case.compiles(), "the seed is not read");
+}
+
+#[rstest]
+#[cfg_attr(miri, ignore = "thousands of seeds, too slow under Miri")]
+fn the_golden_seeds_of_query_structured_hold(
+    #[files("../../fuzz/corpus/query_structured/golden-*")]
+    #[mode = bytes]
+    seed: &[u8],
 ) {
-    let corpus = format!("{}/../../fuzz/corpus/{target}", env!("CARGO_MANIFEST_DIR"));
-    let mut seen = false;
-    for entry in std::fs::read_dir(corpus).unwrap() {
-        let entry = entry.unwrap();
-        let bytes = std::fs::read(entry.path()).unwrap();
-        // a structured seed that is not read as written would go through the grammar as noise
-        assert!(
-            target == "rule_compile"
-                || serde_json::from_slice::<Value>(&bytes).unwrap()["rule"] != Value::Null,
-            "{target}"
-        );
-        // the golden seeds are the rules of the golden files, those that are refused among them
-        let golden = entry.file_name().to_string_lossy().starts_with("golden-");
-        assert!(
-            check(&bytes) || golden,
-            "{target}: {:?} is not read",
-            entry.file_name()
-        );
-        seen = true;
-    }
-    assert!(seen, "{target} has seeds");
+    let document: Value = serde_json::from_slice(seed).unwrap();
+    assert_ne!(document["rule"], Value::Null);
+    let case = query::Case::from_bytes(seed).unwrap();
+    case.check();
+    let _compiled = case.compiles();
 }
 
 fn current() -> Value {

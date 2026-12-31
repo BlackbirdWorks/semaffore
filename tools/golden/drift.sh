@@ -117,12 +117,14 @@ tree_tool() {
   (cd "$tree" && go run "./zz_golden/$tool" "$@") || { fail "tools/golden/$tool did not run"; return 1; }
 }
 
-config="$root/crates/semaffore-config/tests/golden"
-rules="$root/crates/semaffore-rules/tests"
+config="$root/crates/semaffore-config/tests/fixtures/golden"
+rules="$root/crates/semaffore-rules/tests/fixtures"
 relay="$root/crates/semaffore/tests/fixtures"
-http="$root/crates/semaffore-http/tests"
-eval_rows="$root/crates/semaffore-eval/tests/golden"
-segment_rows="$root/crates/semaffore-core/tests/golden_segments"
+http="$root/crates/semaffore-http/tests/fixtures"
+eval_rows="$root/crates/semaffore-eval/tests/fixtures/golden"
+# the golden evaluation files, which tests of two crates read
+shared_rows="$root/crates/semaffore-testhelpers/fixtures/golden/eval"
+segment_rows="$root/crates/semaffore-core/tests/fixtures/golden_segments"
 
 files_tool segment_ids
 for file in ids.jsonl code_points.jsonl; do
@@ -132,13 +134,13 @@ files_tool urls
 compare "$config/urls.jsonl" "$new/urls.jsonl"
 files_tool data_contract
 for file in segments.jsonl metadata.jsonl usage.jsonl; do
-  compare "$root/crates/semaffore-valkey/tests/golden/data_contract/$file" "$new/$file"
+  compare "$root/crates/semaffore-valkey/tests/fixtures/golden/data_contract/$file" "$new/$file"
 done
 
 # semaphore's own contract vectors, copied beside the rows
 vectors="$tree/sdk/v1/segments/testdata/contract/v1"
 for file in ids.jsonl keys.jsonl meta.jsonl usage.jsonl; do
-  compare "$root/crates/semaffore-valkey/tests/golden/contract/v1/$file" "$vectors/$file"
+  compare "$root/crates/semaffore-valkey/tests/fixtures/golden/contract/v1/$file" "$vectors/$file"
 done
 
 into "$new/numbers" module_tool numbers
@@ -189,10 +191,10 @@ compare "$segment_rows/contexts.jsonl" "$new/segment_contexts.jsonl"
 compare "$segment_rows/eval.jsonl" "$new/segment_eval.jsonl"
 mkdir -p "$tree/zz_golden/eval"
 cp "$tools/main.go" "$tree/zz_golden/eval/"
-(cd "$tree" && go run ./zz_golden/eval "$eval_rows/flags.yaml" "$new/contexts.jsonl" >"$new/eval.jsonl") ||
+(cd "$tree" && go run ./zz_golden/eval "$shared_rows/flags.yaml" "$new/contexts.jsonl" >"$new/eval.jsonl") ||
   { fail "tools/golden/main.go did not run"; rm -f "$new/eval.jsonl" "$new/contexts.jsonl"; }
-compare "$eval_rows/contexts.jsonl" "$new/contexts.jsonl"
-compare "$eval_rows/eval.jsonl" "$new/eval.jsonl"
+compare "$shared_rows/contexts.jsonl" "$new/contexts.jsonl"
+compare "$shared_rows/eval.jsonl" "$new/eval.jsonl"
 mkdir -p "$tree/internal/relay/bootstrap/zz_golden"
 cp "$tools/bootstrap/main.go" "$tree/internal/relay/bootstrap/zz_golden/"
 base64 -d "$tools/bootstrap/literals.json.b64" >"$work/literals.json" || fail "literals.json.b64 is not base64"
@@ -232,7 +234,7 @@ for rows in go_evaluate_rows.json: jsonlogic_rows.json:" "; do
   compare "$rules/$file" "$new/$file"
 done
 into "$new/info_model.json" tree_tool info_model "$tree/internal/relay/api/testdata/fixtures/openapi.json"
-compare "$http/golden/info_model.json" "$new/info_model.json"
+compare "$root/crates/semaffore-http/tests/golden/info_model.json" "$new/info_model.json"
 # the collector rows: a test that uses the test types and the recorded bodies of semaphore
 collector="$tree/internal/relay/handler/semaphore"
 cp "$tools/collector/record_test.go" "$collector/zz_record_test.go"

@@ -29,7 +29,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
 
-const VECTORS: &str = include_str!("../flag_routes_vectors/inprocess_segments.jsonl");
+const VECTORS: &str = include_str!("../fixtures/flag_routes_vectors/inprocess_segments.jsonl");
 /// The key of the flag set.
 const KEY: &str = "segments";
 const START: Duration = Duration::from_secs(30);

@@ -12,7 +12,7 @@ use semaffore_config::schema::{BOOTSTRAP, Node};
 use serde::Deserialize;
 use serde_json::Value;
 
-const BASE: &str = include_str!("../golden/bootstrap_base.json");
+const BASE: &str = include_str!("../fixtures/golden/bootstrap_base.json");
 const EXTRA: &str = include_str!("../../../../tools/golden/bootstrap/extra_rows.json");
 
 /// The keys of a secret reference.

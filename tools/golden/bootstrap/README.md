@@ -3,7 +3,7 @@
 `main.go` runs semaphore's own bootstrap loader (`bootstrap.Parse` plus the flag source check of `Load`) over a corpus
 and writes one JSON line for each document: `accept` or `refuse` and the key paths of the errors. The corpus is
 literal documents (`literals.json`, stored as `literals.json.b64`: `[{"name","doc"}]`, taken from every document that semaphore's own bootstrap tests
-pass to `Parse`) and one-key mutations of `crates/semaffore-config/tests/golden/bootstrap_base.json` (each key
+pass to `Parse`) and one-key mutations of `crates/semaffore-config/tests/fixtures/golden/bootstrap_base.json` (each key
 deleted, set to 29 values of other types and sizes, and given an unknown sibling).
 
 The loader package is internal to semaphore, so the program runs in a throw-away copy of semaphore (`git archive`;

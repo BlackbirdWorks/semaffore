@@ -1,6 +1,6 @@
 // Command set_file records, for each way an API key, public and a few other fields of a flag set file can be written,
 // whether a built Go relay of semaphore serves the set without a key and which candidate keys open it: the rows of
-// crates/semaffore-config/tests/golden/set_file_rows.jsonl.b64.
+// crates/semaffore-config/tests/fixtures/golden/set_file_rows.jsonl.b64.
 //
 //	go run ./set_file <go-relay-binary> <work-dir> <rows-out.jsonl[.b64]>
 //

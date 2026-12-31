@@ -15,7 +15,7 @@ struct Row {
 }
 
 #[rstest]
-#[case::after_document_rows(include_str!("../golden/after_document_rows.jsonl"))]
+#[case::after_document_rows(include_str!("../fixtures/golden/after_document_rows.jsonl"))]
 fn what_stands_behind_the_first_document_is_taken_as_in_semaphore(#[case] rows_text: &str) {
     let mut read = 0_usize;
     let mut differing = Vec::new();

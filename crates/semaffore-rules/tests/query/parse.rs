@@ -5,7 +5,7 @@ use semaffore_rules::{EvalContext, Query};
 use serde_json::{Map, Value};
 
 #[rstest]
-#[case::rule_text_rows(include_str!("../rule_text_rows.json"))]
+#[case::rule_text_rows(include_str!("../fixtures/rule_text_rows.json"))]
 fn parse_the_parser_refuses_a_line_break_that_does_not_follow_a_space(#[case] text: &str) {
     let rows: Vec<Value> = serde_json::from_str(text).unwrap();
     let mut failures = Vec::new();
@@ -21,7 +21,7 @@ fn parse_the_parser_refuses_a_line_break_that_does_not_follow_a_space(#[case] te
 }
 
 #[rstest]
-#[case::rule_text_rows(include_str!("../rule_text_rows.json"))]
+#[case::rule_text_rows(include_str!("../fixtures/rule_text_rows.json"))]
 fn parse_rule_a_flag_rule_is_joined_before_it_is_parsed_and_answers_as_semaphore_does(
     #[case] text: &str,
 ) {

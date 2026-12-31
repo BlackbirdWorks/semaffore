@@ -40,7 +40,7 @@ fn definition(seg: &SegmentDefinition) -> Value {
 const DEFINED_TWICE: [&str; 2] = ["definitions aliased", "duplicate name"];
 
 #[rstest]
-#[case::segments_reader(include_str!("../golden/segments_reader.jsonl"))]
+#[case::segments_reader(include_str!("../fixtures/golden/segments_reader.jsonl"))]
 fn the_segments_reader_answers_as_the_go_reader(#[case] text: &str) {
     let mut wrong = Vec::new();
     // Miri reads YAML thousands of times slower: a spread sample of the rows

@@ -1,4 +1,4 @@
-// The recorder of crates/semaffore-http/tests/golden/collector_rows.jsonl. drift.sh copies it into
+// The recorder of crates/semaffore-http/tests/fixtures/golden/collector_rows.jsonl. drift.sh copies it into
 // internal/relay/handler/semaphore of semaphore, whose test types and recorded bodies it uses, and runs it with ROWS
 // naming the file to write.
 package semaphore_test

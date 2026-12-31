@@ -1,4 +1,4 @@
-//! Golden parity: every line of `golden/eval.jsonl` was produced by semaphore's engine (`tools/golden`); the Rust engine
+//! Golden parity: every line of `semaffore-testhelpers/fixtures/golden/eval/eval.jsonl` was produced by semaphore's engine (`tools/golden`); the Rust engine
 //! must give the same answer in every field.
 
 use semaffore_testhelpers::FixedClock;
@@ -61,9 +61,9 @@ fn written_metadata(got: &Outcome<'_>) -> Value {
 
 #[rstest]
 #[case::golden(
-    include_str!("../golden/flags.yaml"),
-    include_str!("../golden/contexts.jsonl"),
-    include_str!("../golden/eval.jsonl")
+    semaffore_testhelpers::fixtures::golden_eval_flags(),
+    semaffore_testhelpers::fixtures::golden_eval_contexts(),
+    semaffore_testhelpers::fixtures::golden_eval_rows()
 )]
 fn golden_agrees_with_semaphore(
     #[case] flags_yaml: &str,

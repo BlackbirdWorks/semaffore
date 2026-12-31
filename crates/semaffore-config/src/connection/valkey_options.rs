@@ -1,6 +1,6 @@
 //! The keys that a Valkey `client` block may name: the fields of valkey-go's `ClientOption` (v1.0.81) under the two
 //! spellings that semaphore takes (`optyaml.Decode`). None of them is applied here, but a name that is none of them or
-//! a value of another kind is a mistake, and semaphore refuses it at the start. `tests/golden/valkey_client.jsonl` holds
+//! a value of another kind is a mistake, and semaphore refuses it at the start. `tests/fixtures/golden/valkey_client.jsonl` holds
 //! what semaphore says of every one of them.
 
 use crate::Place;
@@ -327,7 +327,7 @@ mod tests {
     use super::{CLIENT, Field, Kind};
     use rstest::rstest;
 
-    const ROWS: &str = include_str!("../../tests/golden/valkey_client.jsonl");
+    const ROWS: &str = include_str!("../../tests/fixtures/golden/valkey_client.jsonl");
 
     /// The start of every recorded row, up to the end of its first text. Read once: a search of the whole file for each
     /// name does not finish under Miri.

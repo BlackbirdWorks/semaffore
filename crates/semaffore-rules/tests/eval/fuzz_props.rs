@@ -206,13 +206,14 @@ proptest! {
 
 #[rstest]
 fn the_go_corpus_and_the_go_rows_never_panic() {
-    let seed = include_str!("../fuzz_seeds/FuzzNewEvaluator-4ec6141365b8462e");
+    let seed = include_str!("../fixtures/fuzz_seeds/FuzzNewEvaluator-4ec6141365b8462e");
     let mut texts: Vec<String> = gofuzz::bytes(seed)
         .into_iter()
         .map(|b| String::from_utf8_lossy(&b).into_owned())
         .collect();
     assert_eq!(texts.len(), 1, "the Go corpus entry has one value");
-    let rows: Vec<Value> = serde_json::from_str(include_str!("../go_evaluate_rows.json")).unwrap();
+    let rows: Vec<Value> =
+        serde_json::from_str(include_str!("../fixtures/go_evaluate_rows.json")).unwrap();
     texts.extend(
         rows.iter()
             .filter_map(|r| r["query"].as_str().map(str::to_owned)),
@@ -228,38 +229,35 @@ fn the_go_corpus_and_the_go_rows_never_panic() {
     }
 }
 
+fn parsed_as_the_target_reads(data: &[u8]) -> Result<(), semaffore_rules::ParseError> {
+    let head = data.split(|b| *b == 0).next().unwrap_or_default();
+    Query::parse(&String::from_utf8_lossy(head)).map(|_| ())
+}
+
 /// Every seed of the `rule_expression` fuzz target, read as the target reads it (the text before the first NUL), is a
-/// rule that the parser accepts, so a run starts past it. The one that is refused is named with its reason.
+/// rule that the parser accepts, so a run starts past it. The one that is refused has its own test. One case per corpus
+/// file, embedded when the test is built.
 #[rstest]
-#[cfg_attr(miri, ignore = "reads a directory, which Miri isolation refuses")]
-fn the_text_seeds_of_the_fuzz_target_parse() {
-    // the Go corpus entry of `FuzzNewEvaluator` as written: a text that the parser must refuse without a panic
-    const REFUSED: &str = "go_new_evaluator";
-    let dir = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../fuzz/corpus/rule_expression"
-    );
+#[cfg_attr(miri, ignore = "fuzz seeds are replayed natively")]
+fn the_text_seeds_of_the_fuzz_target_parse(
+    #[files("../../fuzz/corpus/rule_expression/*")]
+    #[exclude("go_new_evaluator$")]
+    // libFuzzer names what a local run finds by its SHA-1: not a seed of the repository
+    #[exclude("/[0-9a-f]{40}$")]
+    #[mode = bytes]
+    data: &[u8],
+) {
+    assert_eq!(parsed_as_the_target_reads(data), Ok(()));
+}
+
+/// The Go corpus entry of `FuzzNewEvaluator` as written: a text that the parser must refuse without a panic.
+#[rstest]
+#[cfg_attr(miri, ignore = "fuzz seeds are replayed natively")]
+fn the_go_seed_of_the_fuzz_target_is_refused() {
     let go = gofuzz::bytes(include_str!(
-        "../fuzz_seeds/FuzzNewEvaluator-4ec6141365b8462e"
+        "../fixtures/fuzz_seeds/FuzzNewEvaluator-4ec6141365b8462e"
     ));
-    let mut seen = 0_usize;
-    for entry in std::fs::read_dir(dir).unwrap() {
-        let entry = entry.unwrap();
-        let name = entry.file_name().into_string().unwrap();
-        // libFuzzer names what a local run finds by its SHA-1: not a seed of the repository
-        if name.len() == 40 && name.bytes().all(|b| b.is_ascii_hexdigit()) {
-            continue;
-        }
-        let data = std::fs::read(entry.path()).unwrap();
-        let head = data.split(|b| *b == 0).next().unwrap_or_default();
-        let parsed = Query::parse(&String::from_utf8_lossy(head)).map(|_| ());
-        if name == REFUSED {
-            assert_eq!(go, [data], "{name} is the Go entry");
-            assert!(parsed.is_err(), "{name}");
-        } else {
-            assert_eq!(parsed, Ok(()), "{name}");
-        }
-        seen = seen.saturating_add(1);
-    }
-    assert_eq!(seen, 10, "a new seed is read by this row: update the count");
+    let data: &[u8] = include_bytes!("../../../../fuzz/corpus/rule_expression/go_new_evaluator");
+    assert_eq!(go, [data], "go_new_evaluator is the Go entry");
+    assert!(parsed_as_the_target_reads(data).is_err());
 }
