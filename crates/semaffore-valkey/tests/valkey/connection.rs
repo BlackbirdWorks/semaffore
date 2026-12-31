@@ -708,10 +708,19 @@ async fn a_lost_connection_is_read_again_until_the_deadline() {
         (SegmentState::NotMember, false)
     );
     let before = store.lookup_sends();
+    assert_eq!(store.lookup_retries(), 0);
     drop(server);
     assert_eq!(
         state(&segments, "s", "bob").await,
         (SegmentState::Unknown, true)
+    );
+    // every send of the one call after its first is a retry
+    assert_eq!(
+        store.lookup_retries(),
+        store
+            .lookup_sends()
+            .saturating_sub(before)
+            .saturating_sub(1)
     );
     assert!(
         store.lookup_sends() > before.saturating_add(1),

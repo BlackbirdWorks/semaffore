@@ -2,12 +2,11 @@
 //! `flagruntime/segcatalog.go`, `captureSnapshots` and `inlineFlag`).
 
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 
 use semaffore_config::SegmentOnError;
 use semaffore_rules::MemberList;
 
-use super::{DialState, Members, Normalize, Segments, bump, lock};
+use super::{DialState, Members, Normalize, Segments};
 use crate::{HeldMembers, NoList, inprocess::InlineLimits};
 
 impl Segments {
@@ -22,48 +21,6 @@ impl Segments {
             .get(name)
             .and_then(|snap| self.stores.get(&snap.spec.connection))
             .is_some_and(|store| store.dial_state() != DialState::Failed)
-    }
-
-    /// How many times the members of a segment were written as the list of a rule, for the in-process providers. It
-    /// stays 0 while `server.inProcessEvaluation` is off.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use std::sync::Arc;
-    /// use semaffore_core::{Segments, SystemTicker};
-    ///
-    /// let segments = Segments::new(Arc::new(SystemTicker::start()), 256);
-    /// assert_eq!(segments.member_lists(), 0);
-    /// ```
-    #[must_use]
-    pub fn member_lists(&self) -> u64 {
-        self.stats.member_lists.load(Ordering::Relaxed)
-    }
-
-    /// How many sets of snapshot segments are in memory: one for each loaded segment, more while something keeps a set
-    /// that a newer one replaced.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use std::sync::Arc;
-    /// use semaffore_core::{Segments, SystemTicker};
-    ///
-    /// let segments = Segments::new(Arc::new(SystemTicker::start()), 256);
-    /// assert_eq!(segments.member_generations(), 0);
-    /// ```
-    #[must_use]
-    pub fn member_generations(&self) -> usize {
-        self.snapshots
-            .values()
-            .map(|snap| {
-                lock(&snap.generations)
-                    .iter()
-                    .filter(|set| set.strong_count() > 0)
-                    .count()
-            })
-            .sum()
     }
 
     /// Whether the set of a snapshot segment may go into a rule, whatever it holds.
@@ -107,7 +64,7 @@ impl Segments {
                 bound: limits.segment_bytes,
             });
         }
-        bump(&self.stats.member_lists, 1);
+        self.states.count_member_list();
         MemberList::new(members.iter()).map_err(NoList::Member)
     }
 }

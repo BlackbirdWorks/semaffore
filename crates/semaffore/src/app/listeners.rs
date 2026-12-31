@@ -1,6 +1,6 @@
 //! The listeners: the bind of the addresses and the servers on them.
 
-use semaffore_core::{SharedTracer, TimerWaiter};
+use semaffore_core::TimerWaiter;
 use semaffore_http::Identity;
 use semaffore_http::Traced;
 use semaffore_http::{AppState, Settings, ops_router, router};
@@ -15,6 +15,7 @@ use tokio::net::TcpListener;
 use tokio::sync::watch;
 
 use super::RunError;
+use super::Telemetry;
 use crate::wire::lone_cap_warning;
 
 /// The limits of the main and the ops listener; `h2c` is in the same order.
@@ -174,7 +175,7 @@ pub(super) async fn serve_listeners(
     listeners: Listeners,
     state: AppState,
     drain: watch::Receiver<bool>,
-    tracer: Option<SharedTracer>,
+    telemetry: &Telemetry,
 ) -> Result<(), RunError> {
     let (halt, halted) = watch::channel(false);
     let stop_on = |mut drain: watch::Receiver<bool>, mut halted: watch::Receiver<bool>| async move {
@@ -195,6 +196,19 @@ pub(super) async fn serve_listeners(
             "The ops listener is not configured: the main listener serves the client APIs, the health and the probes only, the other ops endpoints are not served (define a listener with the role ops to serve them)"
         );
     }
+    let main_tls = main_tls.map(tls_listener);
+    let ops = listeners
+        .ops
+        .map(|(listener, address, tls, limits)| (listener, address, tls.map(tls_listener), limits));
+    telemetry.report_listeners(
+        &connections,
+        [
+            main_tls.as_ref().map(TlsListener::failures),
+            ops.as_ref()
+                .and_then(|(_, _, tls, _)| tls.as_ref().map(TlsListener::failures)),
+        ],
+    );
+    let tracer = telemetry.tracer();
     let main_listener = Counted::new(main_listener, connections.api);
     let server = Box::pin(async {
         // no tracer: the bare service is served, with no wrapper and no span
@@ -205,7 +219,7 @@ pub(super) async fn serve_listeners(
                     Traced::new(router(state.clone()), tracer)
                         .in_process(state.settings.in_process.is_some())
                         .streams(state.settings.sse.is_some(), state.settings.ws.is_some()),
-                    main_tls.map(tls_listener),
+                    main_tls,
                     main_limits,
                     stop_on(drain.clone(), halted.clone()),
                 )
@@ -215,7 +229,7 @@ pub(super) async fn serve_listeners(
                 serve_any(
                     main_listener,
                     router(state.clone()),
-                    main_tls.map(tls_listener),
+                    main_tls,
                     main_limits,
                     stop_on(drain.clone(), halted.clone()),
                 )
@@ -228,14 +242,14 @@ pub(super) async fn serve_listeners(
             source,
         })
     });
-    let Some((ops_listener, ops_address, ops_tls, ops_limits)) = listeners.ops else {
+    let Some((ops_listener, ops_address, ops_tls, ops_limits)) = ops else {
         return server.await;
     };
     let ops = Box::pin(async {
         serve_any(
             Counted::new(ops_listener, connections.ops),
             ops_router(state.clone()),
-            ops_tls.map(tls_listener),
+            ops_tls,
             ops_limits,
             stop_on(drain.clone(), halted.clone()),
         )

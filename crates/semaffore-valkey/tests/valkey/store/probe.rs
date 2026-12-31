@@ -11,6 +11,7 @@ use semaffore_core::{
 };
 use semaffore_rules::SegmentState;
 use semaffore_testhelpers::capture_logs;
+use semaffore_testhelpers::segment_stats;
 use semaffore_testhelpers::{free_port, test_timeout, wait_until};
 use semaffore_valkey::GlideOptions;
 use std::collections::BTreeMap;
@@ -268,8 +269,9 @@ async fn the_transaction_probe_runs_only_with_a_lookup_command() {
         store.probe().await,
         Check::Failed(Class::Other, _)
     ));
-    assert!(
+    assert_eq!(
         store.transaction_enabled(),
+        Some(true),
         "an explicit atomic never falls back"
     );
 }
@@ -285,7 +287,7 @@ async fn the_start_check_turns_the_transaction_off_with_one_warning_when_atomic_
     store.declare(&ProbePlan::of(&[seg("lookup", "k:lookup", false, None)]));
     assert_eq!(store.probe().await, Check::Passed);
     assert_eq!(store.probe().await, Check::Passed);
-    assert!(!store.transaction_enabled());
+    assert_eq!(store.transaction_enabled(), Some(false));
     assert_eq!(
         log.lines_with("MULTI or EXEC permission"),
         1,
@@ -584,7 +586,7 @@ async fn the_start_check_of_the_metadata(
     assert_eq!(server.calls("hmget").saturating_sub(before), hmget);
     assert_eq!(segments.follow_meta().await, 0);
     // a denial known at the check: no read of the metadata was sent, and none followed
-    assert_eq!(segments.stats().meta_reads, u64::from(followed));
+    assert_eq!(segment_stats(&segments).meta_reads, u64::from(followed));
     assert_eq!(segments.meta_of("a").is_some(), followed);
     assert_eq!(segments.refresh().await, 0);
     assert_eq!(state(&segments, "a", "alice").await.0, SegmentState::Member);

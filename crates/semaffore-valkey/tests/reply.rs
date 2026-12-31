@@ -1267,7 +1267,7 @@ async fn open_attempts(
     flusher.flush(&waiter).await;
     assert_eq!(
         (
-            flusher.stats().dropped(),
+            flusher.state().usage_dropped,
             flusher.owed_count(),
             sink.open_attempts()
         ),
@@ -1308,7 +1308,11 @@ async fn the_close_waits_for_the_try_of_a_refused_transaction() {
     // the try reads a key that the loader tells of
     segments.declare_uses();
     ask(&segments, &[("beta", "alice")]).await;
-    assert!(!store.transaction_enabled(), "the transaction was refused");
+    assert_eq!(
+        store.transaction_enabled(),
+        Some(false),
+        "the transaction was refused"
+    );
     // the next call starts the try and does not wait for it
     ask(&segments, &[("beta", "bob")]).await;
     assert_eq!(store.transaction_tries(), 0, "the try has no answer");

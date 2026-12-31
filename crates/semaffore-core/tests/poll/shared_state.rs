@@ -1,6 +1,7 @@
 //! One state for each segment, shared by every flag set that lists its segments file (semaphore keeps it on the file
 //! object: connection, key and content). Store commands are counted at the store.
 
+use semaffore_testhelpers::segment_stats;
 use semaffore_testhelpers::snapshot_of;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -101,7 +102,7 @@ async fn the_first_load_reads_the_store_once_however_many_flag_sets_list_the_fil
         members_held: bindings.held_members(),
         generations: sets
             .iter()
-            .map(|set| set.member_generations())
+            .map(|set| segment_stats(set).snapshot_sets)
             .max()
             .unwrap(),
     };

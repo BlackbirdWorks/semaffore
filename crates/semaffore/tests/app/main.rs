@@ -27,6 +27,7 @@ mod listen_backlog;
 mod listener_failure;
 mod listener_tls;
 mod metric_attributes;
+mod operator_metrics;
 mod otel_ca;
 mod otel_spans;
 mod places;

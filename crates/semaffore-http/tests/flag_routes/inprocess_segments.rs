@@ -2,6 +2,7 @@
 //! semaphore (`tools/golden/inprocess_segments`), and what follows a snapshot segment while the relay runs (semaphore
 //! `snapshot_inline_test.go`, `segments_await_test.go`, `inprocess_compat_test.go`).
 
+use semaffore_testhelpers::segment_stats;
 use semaffore_testhelpers::snapshot_of;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, mpsc};
@@ -267,14 +268,14 @@ async fn both_answers_follow_the_members_of_a_snapshot() {
     assert_eq!(relay.query().await, json!(r#"(targetingKey in ["alice"])"#));
     relay.store.put_version("ver", "2");
     assert_eq!(relay.poll().await, 0);
-    assert_eq!(relay.segments.stats().snapshot_loads, 2);
+    assert_eq!(segment_stats(&relay.segments).snapshot_loads, 2);
     assert_eq!(
         relay.answers(false).await,
         first,
         "the same members, read again"
     );
     assert_eq!(
-        relay.segments.member_lists(),
+        relay.states.member_lists(),
         1,
         "written once for the same members"
     );
@@ -313,7 +314,7 @@ async fn requests_at_once_share_one_build_of_the_newest_members() {
             relay.answers(false)
         );
         assert!(a == b && b == c, "{name}: one answer for all");
-        assert_eq!(relay.segments.member_lists(), lists, "{name}: lists");
+        assert_eq!(relay.states.member_lists(), lists, "{name}: lists");
     }
     assert_eq!(
         relay.query().await,
@@ -741,9 +742,9 @@ async fn the_readiness_probe_builds_nothing(#[case] segments: &str) {
     relay.load().await;
     let both = tokio::join!(relay.unready(), relay.unready());
     assert_eq!(both, (None, None), "two probes at once");
-    assert_eq!(relay.segments.member_lists(), 0, "after the probes");
+    assert_eq!(relay.states.member_lists(), 0, "after the probes");
     let _ = relay.answers(false).await;
-    assert_eq!(relay.segments.member_lists(), 1, "after a client");
+    assert_eq!(relay.states.member_lists(), 1, "after a client");
 }
 
 /// What was made for an earlier answer does not keep the set that a newer one replaced.
@@ -763,7 +764,7 @@ async fn a_replaced_set_of_members_is_not_kept(#[case] asked: bool) {
     relay.put("s", &["alice", "bob"]);
     relay.store.put_version("ver", "2");
     assert_eq!(relay.poll().await, 0);
-    assert_eq!(relay.segments.member_generations(), 1);
+    assert_eq!(segment_stats(&relay.segments).snapshot_sets, 1);
 }
 
 /// Changing snapshot segments with clients reading the lists: each answer holds the members of now, none of the set
@@ -786,7 +787,7 @@ async fn many_changes_of_a_snapshot_leave_one_set_of_members_alive() {
             (
                 listed(&now),
                 listed(&before),
-                relay.segments.member_generations()
+                segment_stats(&relay.segments).snapshot_sets
             ),
             (true, false, 1),
             "change {n}: {query}"
@@ -816,7 +817,7 @@ async fn nothing_is_written_while_in_process_evaluation_is_off(
         .header(header::CONTENT_TYPE, "application/json");
     let (status, _, _) = relay.send(request).await;
     assert_ne!(status, StatusCode::NOT_FOUND, "the evaluation route");
-    assert_eq!(relay.segments.member_lists(), lists);
+    assert_eq!(relay.states.member_lists(), lists);
 }
 
 #[rstest]
@@ -934,7 +935,11 @@ async fn new_members_of_a_snapshot_are_told_to_the_streams() {
     assert!(installed.await.is_err(), "not woken");
     assert!(!registry.retell_members(), "nothing to tell");
     assert_eq!(lanes.each_ref().map(ChangeLane::waiting), [0, 0]);
-    assert_eq!(relay.segments.member_generations(), 1, "one copy held");
+    assert_eq!(
+        segment_stats(&relay.segments).snapshot_sets,
+        1,
+        "one copy held"
+    );
 }
 
 /// A set in a metadata format that is not read is not written for the in-process clients: the streams are told nothing
@@ -1031,7 +1036,7 @@ async fn an_unchanged_re_read_of_a_snapshot_with_no_version_publishes_nothing() 
             publications,
             "{step}"
         );
-        assert_eq!(relay.segments.member_generations(), 1, "{step}");
+        assert_eq!(segment_stats(&relay.segments).snapshot_sets, 1, "{step}");
     }
 }
 

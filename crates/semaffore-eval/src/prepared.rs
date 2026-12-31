@@ -35,7 +35,7 @@ const AHEAD: usize = 3;
 /// let queries = Queries::for_flags(flags.0.values());
 /// let flag = PreparedFlag::new_at(flags.0["f"].clone(), &queries, i128::MIN);
 /// assert!(flag.variations().is_some());
-/// assert_eq!(flag.prepared_stages(), 0);
+/// assert!(flag.is_prepared(0));
 /// # Ok::<(), semaffore_config::ConfigError>(())
 /// ```
 #[derive(Debug, Clone, PartialEq)]
@@ -48,7 +48,6 @@ pub struct PreparedFlag {
     /// The place in `dates` of the date of the first of `stages`.
     first: usize,
     stages: Box<[Arc<Stage>]>,
-    steps_applied: usize,
     requires_bucketing: bool,
     /// Every `segment()` term of the flag, scheduled steps included: a request does not collect them.
     segment_terms: Arc<[SegmentTerm]>,
@@ -109,7 +108,6 @@ impl PreparedFlag {
             queries: Arc::new(own_queries),
             first: 0,
             stages: Box::default(),
-            steps_applied: 0,
             requires_bucketing,
             segment_terms,
             reads_date,
@@ -180,18 +178,6 @@ impl PreparedFlag {
         self.reads_date
     }
 
-    /// How many stages of scheduled dates are held.
-    #[must_use]
-    pub const fn prepared_stages(&self) -> usize {
-        self.stages.len()
-    }
-
-    /// How many scheduled steps were applied to build the stages.
-    #[must_use]
-    pub const fn steps_applied(&self) -> usize {
-        self.steps_applied
-    }
-
     /// Whether an evaluation at `now` borrows a ready stage, or applies the steps itself.
     #[must_use]
     pub fn is_prepared(&self, now: i128) -> bool {
@@ -257,7 +243,6 @@ impl PreparedFlag {
         for (at, date) in self.dates.iter().enumerate().take(end).skip(from) {
             while let Some((_, step)) = steps.next_if(|(due, _)| due <= date) {
                 schedule::apply_step(&mut current, step);
-                self.steps_applied = self.steps_applied.saturating_add(1);
             }
             if at >= first {
                 stages.push(Arc::new(Stage::new(

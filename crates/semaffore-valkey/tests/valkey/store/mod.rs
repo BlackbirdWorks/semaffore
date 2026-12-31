@@ -56,18 +56,25 @@ async fn get(#[case] key: &str, #[case] want: Result<Option<&str>, &str>) {
     );
 }
 
-/// The reply code of each command, or that nothing was sent.
+/// The reply code of each command, or that nothing was sent; a replica refuses a write as read-only.
 #[rstest]
-#[case::applied(&["SET a 1", "INCR a"], Ok(vec![None, None]))]
-#[case::a_command_refused_alone(&["SET b x", "INCR b"], Ok(vec![None, Some("ERR")]))]
-#[case::a_command_with_no_word(&[""], Err(WriteError::Owed))]
+#[case::applied(false, &["SET a 1", "INCR a"], Ok(vec![None, None]))]
+#[case::a_command_refused_alone(false, &["SET b x", "INCR b"], Ok(vec![None, Some("ERR")]))]
+#[case::a_command_with_no_word(false, &[""], Err(WriteError::Owed))]
+#[case::writes_to_the_primary(false, &["SET a 1"], Ok(vec![None]))]
+#[case::writes_to_a_replica(true, &["SET a 1"], Err(WriteError::ReadOnly))]
 #[tokio::test]
 async fn transaction_by(
+    #[case] replica: bool,
     #[case] lines: &[&str],
     #[case] want: Result<Vec<Option<&str>>, WriteError>,
 ) {
-    let server = Server::start("transaction-by").await;
-    let store = server.store().await;
+    let (primary, second) = primary_and_replica("transaction-by").await;
+    let store = if replica {
+        read_only(&second).await
+    } else {
+        primary.store().await
+    };
     up(&store).await;
     let commands: Vec<Vec<String>> = lines.iter().map(|line| words(line)).collect();
     let got = store.transaction_by(&commands, None).await;
@@ -97,13 +104,20 @@ async fn lookup_sends(#[case] evaluations: u64) {
     assert_eq!(store.lookup_sends(), evaluations);
 }
 
-/// Whether lookups run in a transaction after one lookup.
+/// What the store says of the transaction of its lookups after one lookup: in use, refused by the server, or not
+/// asked for by configuration.
 #[rstest]
-#[case::unset("", &[], true)]
-#[case::atomic_false(", atomic: false", &[], false)]
-#[case::refused_to_the_user("", &["-multi", "-exec"], false)]
+#[case::default_atomic("", &[], Some(true))]
+#[case::atomic_true(", atomic: true", &[], Some(true))]
+#[case::atomic_false(", atomic: false", &[], None)]
+#[case::refused("", &["-exec"], Some(false))]
+#[case::refused_to_the_user("", &["-multi", "-exec"], Some(false))]
 #[tokio::test]
-async fn transaction_enabled(#[case] extra: &str, #[case] denied: &[&str], #[case] want: bool) {
+async fn transaction_enabled(
+    #[case] extra: &str,
+    #[case] denied: &[&str],
+    #[case] want: Option<bool>,
+) {
     let server = Server::start("enabled").await;
     for command in denied {
         server.cli(&["ACL", "SETUSER", "default", command]);
@@ -167,24 +181,6 @@ async fn read_only_endpoint(#[case] replica: bool) {
     };
     up(&store).await;
     assert_eq!(store.read_only_endpoint(), replica);
-}
-
-#[rstest]
-#[case::writes_to_the_primary(false, 0)]
-#[case::writes_to_a_replica(true, 2)]
-#[tokio::test]
-async fn read_only_refusals(#[case] replica: bool, #[case] want: u64) {
-    let (primary, second) = primary_and_replica("refusals").await;
-    let store = if replica {
-        read_only(&second).await
-    } else {
-        primary.store().await
-    };
-    up(&store).await;
-    for _ in 0..2 {
-        drop(store.transaction_by(&[words("SET a 1")], None).await);
-    }
-    assert_eq!(store.read_only_refusals(), want);
 }
 
 /// A standalone server has no node clients to make again.
