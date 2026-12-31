@@ -217,8 +217,14 @@ jobs:
           manifest: .github/tools.yaml
           tools: cargo-llvm-cov
           dest: /home/runner/.cargo/bin
+      - name: Install toolkit
+        uses: BlackbirdWorks/toolkit/actions/setup@d4fee7ed9ea09d4e47a0f6ae90217ce846c06b0214781ca65d26ad86035d4b51 # v0.3.1
+        with:
+          version: ${{ env.TOOLKIT_VERSION }}
+          checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
+          require-checksum: "true"
       - name: Test (golden, corpus, replay)
-        run: .github/ci-scripts/coverage.sh test "$RUNNER_TEMP/lcov.info"
+        run: toolkit rust coverage test test --config .github/coverage-jobs.yaml --out "$RUNNER_TEMP/lcov.info"
       # the instrumented run has no doc tests (they need nightly there), so they run here
       - name: Test the examples of the docs
         run: cargo test --locked --workspace --doc
@@ -278,7 +284,7 @@ jobs:
       - name: emulator - test against the emulators
         run: |
           mkdir -p "$RUNNER_TEMP/emulator"
-          .github/ci-scripts/coverage.sh emulator "$RUNNER_TEMP/emulator/lcov.info"
+          toolkit rust coverage test emulator --config .github/coverage-jobs.yaml --out "$RUNNER_TEMP/emulator/lcov.info"
       - name: emulator - keep the line coverage for the job `ci-ok`
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -297,7 +303,7 @@ jobs:
       - name: provider-tests - run the provider suites
         run: |
           mkdir -p "$RUNNER_TEMP/provider-tests"
-          .github/ci-scripts/coverage.sh provider-tests "$RUNNER_TEMP/provider-tests/lcov.info"
+          toolkit rust coverage test provider-tests --config .github/coverage-jobs.yaml --out "$RUNNER_TEMP/provider-tests/lcov.info"
       - name: provider-tests - keep the line coverage for the job `ci-ok`
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -357,7 +363,7 @@ jobs:
             ghcr.io/blackbirdworks/gopherstack@sha256:2c7909f91f62c66a4440c3299067a81621ee6d42c85bb1c1b28591273664b302 \
             docker.io/valkey/valkey@sha256:92ba8a0e8a8830667bf251bf1784f154bbe9ac3087d80d2c65463ac079f4397e
       - name: Compare the two relays
-        run: .github/ci-scripts/coverage.sh differential "$RUNNER_TEMP/lcov.info"
+        run: toolkit rust coverage test differential --config .github/coverage-jobs.yaml --out "$RUNNER_TEMP/lcov.info"
       - name: Keep the line coverage for the job `ci-ok`
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

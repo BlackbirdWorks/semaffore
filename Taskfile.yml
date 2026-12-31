@@ -51,10 +51,10 @@ tasks:
       # the differential and SDK data tests skip themselves without the image of the Go relay (the digest of `GO_RELAY_IMAGE` in
       # crates/semaffore-testhelpers, semaphore v1.17.0; `tests/pins.rs` compares the two)
       - docker pull "${IMAGE_REGISTRY:+${IMAGE_REGISTRY%/}/}ghcr.io/blackbirdworks/semaphore@sha256:b138285c7e7df24190dba45616275a5dbec38499be6f103b764d56aa868b65b4"
-      - .github/ci-scripts/coverage.sh test target/coverage/test.info
-      - .github/ci-scripts/coverage.sh emulator target/coverage/emulator.info
-      - .github/ci-scripts/coverage.sh differential target/coverage/differential.info
-      - .github/ci-scripts/coverage.sh provider-tests target/coverage/provider-tests.info
+      - toolkit rust coverage test test --config .github/coverage-jobs.yaml --out target/coverage/test.info
+      - toolkit rust coverage test emulator --config .github/coverage-jobs.yaml --out target/coverage/emulator.info
+      - toolkit rust coverage test differential --config .github/coverage-jobs.yaml --out target/coverage/differential.info
+      - toolkit rust coverage test provider-tests --config .github/coverage-jobs.yaml --out target/coverage/provider-tests.info
       - toolkit coverage merge --output lcov.info target/coverage/*.info
       - >-
         toolkit coverage report lcov.info --include 'crates/**' --exclude 'crates/semaffore-testhelpers/**'
