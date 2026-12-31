@@ -644,7 +644,7 @@ fn a_command_is_whole_only_with_its_last_terminator(
 )]
 #[case::another_error("-ERR something broke\r\n", Class::Other, "")]
 #[tokio::test]
-async fn the_check_reads_an_unknown_command_or_subcommand_as_denied(
+async fn probe_unknown_command(
     #[case] reply: &str,
     #[case] class: Class,
     #[case] command: &'static str,
@@ -1236,7 +1236,7 @@ async fn a_lost_transaction_is_settled_by_the_reply_to_the_marker_read(
 #[case::drop(OnExhausted::Drop, (1, 0, 0))]
 #[case::keep(OnExhausted::Keep, (0, 1, 1))]
 #[tokio::test]
-async fn a_lost_batch_given_up_leaves_no_attempt_in_the_sink(
+async fn open_attempts(
     #[case] on_exhausted: OnExhausted,
     // dropped, owed, open attempts
     #[case] want: (i64, i64, usize),
@@ -1437,7 +1437,7 @@ async fn a_refused_scan_page_keeps_the_last_good_members(
 #[case::a_simple_string("*2\r\n+0\r\n*1\r\n$3\r\nada\r\n")]
 #[case::leading_zeros("*2\r\n$2\r\n00\r\n*1\r\n$3\r\nada\r\n")]
 #[tokio::test]
-async fn a_cursor_is_the_number_it_spells(#[case] reply: &str) {
+async fn members_of_a_spelled_cursor(#[case] reply: &str) {
     let fake = Fake::start().await;
     fake.set(Script {
         scan: Some(reply.as_bytes().to_vec()),
@@ -1480,7 +1480,7 @@ async fn versions_are_compared_without_loss() {
 #[case::second_60_with_an_offset("2026-12-31T23:59:60.5+01:00", None)]
 #[case::no_colons("2026-12-31T235959+00:00", None)]
 #[tokio::test]
-async fn a_metadata_time_is_read_as_go_reads_it(
+async fn metadata_time(
     #[case] time: &str,
     // the time as it is read; `None` for a hash that is bad
     #[case] read: Option<&str>,
@@ -1520,7 +1520,7 @@ async fn a_metadata_time_is_read_as_go_reads_it(
 #[rstest]
 #[case::a_scan_stops_at_the_page_limit(1.., (MAX_SCAN_PAGES, StoreError::Protocol))]
 #[case::a_longer_cursor_loop_fails_at_the_first_cursor_that_returns([7, 8, 9, 7], (4, StoreError::CursorLoop))]
-fn a_scan_stops_at_a_cursor_it_must_not_follow(
+fn page_cursors_it_must_not_follow(
     #[case] cursors: impl IntoIterator<Item = u64>,
     #[case] want: (usize, StoreError),
 ) {
@@ -1668,7 +1668,7 @@ async fn plain_lookups_are_one_request_for_each_node_and_a_redirect_retries_its_
     assert_eq!(arrived(&on_second), owned(false), "second");
 }
 
-fn page(cursor: &str, member: &str) -> String {
+fn scan_reply(cursor: &str, member: &str) -> String {
     format!(
         "*2\r\n${}\r\n{cursor}\r\n*1\r\n${}\r\n{member}\r\n",
         cursor.len(),
@@ -1729,25 +1729,25 @@ fn both(
 
 fn moved_once() -> Vec<String> {
     vec![
-        page("5", "ada"),
+        scan_reply("5", "ada"),
         MOVED.to_owned(),
-        page("5", "bob"),
-        page("0", "cyd"),
+        scan_reply("5", "bob"),
+        scan_reply("0", "cyd"),
     ]
 }
 
 /// The second page of a scan that another server or connection answers.
 fn lost_then_again() -> Vec<String> {
     vec![
-        page("5", "ada"),
-        page("0", "lost"),
-        page("5", "bob"),
-        page("0", "cyd"),
+        scan_reply("5", "ada"),
+        scan_reply("0", "lost"),
+        scan_reply("5", "bob"),
+        scan_reply("0", "cyd"),
     ]
 }
 
 fn two_pages() -> Vec<String> {
-    vec![page("5", "ada"), page("0", "bob")]
+    vec![scan_reply("5", "ada"), scan_reply("0", "bob")]
 }
 
 /// A cursor means something only to the server that gave it: a scan that meets another one starts again from the first
@@ -1771,7 +1771,7 @@ fn two_pages() -> Vec<String> {
 ))]
 #[case::a_refusal_at_the_second_page(scan_of(
     SAME_ID,
-    vec![page("5", "ada"), "-WRONGTYPE no\r\n".to_owned()],
+    vec![scan_reply("5", "ada"), "-WRONGTYPE no\r\n".to_owned()],
     (Err(StoreError::WrongType), &["0", "5"])
 ))]
 #[case::a_user_that_may_not_ask_the_connection_id(ScanRow {
@@ -1796,7 +1796,7 @@ fn two_pages() -> Vec<String> {
     runs: &['a', 'a', 'a'],
     ..scan_of(
         SAME_ID,
-        vec![ASK.to_owned(), page("5", "ada"), page("0", "bob")],
+        vec![ASK.to_owned(), scan_reply("5", "ada"), scan_reply("0", "bob")],
         both(&["0", "0", "5"])
     )
 })]
@@ -1805,10 +1805,10 @@ fn two_pages() -> Vec<String> {
     ..scan_of(
         SAME_ID,
         vec![
-            page("5", "lost"),
+            scan_reply("5", "lost"),
             ASK.to_owned(),
-            page("5", "bob"),
-            page("0", "cyd"),
+            scan_reply("5", "bob"),
+            scan_reply("0", "cyd"),
         ],
         started_again()
     )
@@ -1934,7 +1934,7 @@ async fn a_user_that_nothing_names_the_server_to_reads_and_is_told_once(
     let pages = if several {
         two_pages()
     } else {
-        vec![page("0", "ada")]
+        vec![scan_reply("0", "ada")]
     };
     let script = |pages: &[String]| Script {
         slots: matches!(by, Unnamed::ClusterClient).then(|| slots.clone()),
@@ -2068,9 +2068,9 @@ async fn a_refused_probe_command_is_no_failed_call(
                 .map(|n| {
                     if n.saturating_add(2) < pages {
                         // a cursor of its own: it must not be followed
-                        page("9", "lost")
+                        scan_reply("9", "lost")
                     } else {
-                        page("0", "ada")
+                        scan_reply("0", "ada")
                     }
                 })
                 .collect(),
@@ -2409,40 +2409,144 @@ fn meta_reply(fields: &[(&str, &str)]) -> ValkeyValue {
     &[("version", "1"), ("updatedAt", "2026-01-01T00:00:00Z"), ("layout", "set"), ("mode", "snapshot"), ("members", "x")],
     "members cannot be read"
 )]
-fn a_hash_that_cannot_be_used_is_told_by_its_fields(
-    #[case] fields: &[(&str, &str)],
-    #[case] fault: &str,
-) {
+fn decode_meta_faults(#[case] fields: &[(&str, &str)], #[case] fault: &str) {
     let MetaRead::Bad(read) = semaffore_valkey::decode_meta(&meta_reply(fields)) else {
         panic!("the hash is used");
     };
     assert_eq!(read.to_string(), fault);
 }
 
-/// What the store says of the transaction of its lookups: in use, refused by the server, or not asked for by
-/// configuration.
+fn text(value: &str) -> ValkeyValue {
+    ValkeyValue::SimpleString(value.to_owned())
+}
+
+/// A page of `SSCAN`: its cursor and one string for each member.
+fn page_of(cursor: &str, members: &[&str]) -> ValkeyValue {
+    let members = members.iter().map(|member| text(member)).collect();
+    ValkeyValue::Array(vec![text(cursor), ValkeyValue::Array(members)])
+}
+
 #[rstest]
-#[case::default_atomic("", None, Some(true))]
-#[case::atomic_true(", atomic: true", None, Some(true))]
-#[case::atomic_false(", atomic: false", None, None)]
-#[case::refused(
-    "",
-    Some("-NOPERM this user has no permissions to run the 'exec' command\r\n"),
-    Some(false)
-)]
-#[tokio::test]
-async fn the_store_tells_whether_a_transaction_is_asked_for_and_allowed(
-    #[case] extra: &str,
-    #[case] exec: Option<&str>,
-    #[case] want: Option<bool>,
-) {
-    let fake = Fake::start().await;
-    fake.set(Script {
-        exec: exec.map(str::to_owned),
-        ..Script::default()
+#[case::a_new_scan(&[], 0)]
+#[case::after_a_page(&["7"], 7)]
+#[case::after_two(&["7", "9"], 9)]
+fn cursor(#[case] pages: &[&str], #[case] want: u64) {
+    let scan = pages.iter().fold(Scan::default(), |scan, cursor| {
+        let Ok(Step::More(next)) = scan.page(page_of(cursor, &[])) else {
+            panic!("no further page");
+        };
+        next
     });
-    let store = connected(store(fake.port, extra).await).await;
-    let segments = segments(Arc::clone(&store));
-    ask(&segments, &[("beta", "alice")]).await;
-    assert_eq!(store.transaction_enabled(), want);
+    assert_eq!(scan.cursor(), want);
+}
+
+/// Whether the reply ends the scan, or the error of it.
+#[rstest]
+#[case::no_such_set(page_of("0", &[]), Ok((true, false)))]
+#[case::the_last_page(page_of("0", &["ada"]), Ok((true, true)))]
+#[case::a_further_page(page_of("5", &["ada"]), Ok((false, false)))]
+#[case::no_array(ValkeyValue::Okay, Err(StoreError::Protocol))]
+#[case::a_cursor_alone(ValkeyValue::Array(vec![text("0")]), Err(StoreError::Protocol))]
+#[case::a_signed_cursor(page_of("-1", &[]), Err(StoreError::Protocol))]
+#[case::no_list_of_members(ValkeyValue::Array(vec![text("0"), ValkeyValue::Nil]), Err(StoreError::Protocol))]
+#[case::a_member_that_is_no_string(ValkeyValue::Array(vec![text("0"), ValkeyValue::Array(vec![ValkeyValue::Int(1)])]), Err(StoreError::Protocol))]
+fn page(#[case] reply: ValkeyValue, #[case] want: Result<(bool, bool), StoreError>) {
+    let got = Scan::default().page(reply).map(|step| match step {
+        Step::More(_) => (false, false),
+        Step::Done(members) => (true, members.is_some()),
+    });
+    assert_eq!(got, want);
+}
+
+/// One `Exists` and one `Members` of two ids, or the fault of the whole call.
+#[rstest]
+#[case::flags(
+    vec![Ok(ValkeyValue::Int(1)), Ok(ValkeyValue::Array(vec![ValkeyValue::Boolean(true), ValkeyValue::Int(0)]))],
+    Ok(vec![Ok(Reply::Exists(true)), Ok(Reply::Flags(vec![true, false]))])
+)]
+#[case::an_error_stays_with_its_command(
+    vec![Err(StoreError::WrongType), Ok(ValkeyValue::Set(vec![ValkeyValue::Int(0), ValkeyValue::Int(0)]))],
+    Ok(vec![Err(StoreError::WrongType), Ok(Reply::Flags(vec![false, false]))])
+)]
+#[case::a_reply_missing(vec![Ok(ValkeyValue::Int(1))], Err(StoreError::Protocol))]
+#[case::a_flag_too_few(
+    vec![Ok(ValkeyValue::Int(1)), Ok(ValkeyValue::Array(vec![ValkeyValue::Int(1)]))],
+    Err(StoreError::Protocol)
+)]
+#[case::a_number_that_is_no_flag(
+    vec![Ok(ValkeyValue::Int(2)), Ok(ValkeyValue::Array(vec![ValkeyValue::Int(1), ValkeyValue::Int(1)]))],
+    Err(StoreError::Protocol)
+)]
+fn decode_replies(
+    #[case] values: Vec<Result<ValkeyValue, StoreError>>,
+    #[case] want: Result<Vec<Result<Reply, StoreError>>, StoreError>,
+) {
+    let commands = [
+        Command::Exists {
+            key: "a".to_owned(),
+        },
+        Command::Members {
+            key: "b".to_owned(),
+            ids: vec!["ada".to_owned(), "bob".to_owned()],
+        },
+    ];
+    assert_eq!(semaffore_valkey::decode_replies(&commands, values), want);
+}
+
+#[rstest]
+#[case::no_key(ValkeyValue::Nil, Ok(None))]
+#[case::text(ValkeyValue::BulkString(b"7".to_vec().into()), Ok(Some("v:7")))]
+#[case::bytes_that_are_no_text(ValkeyValue::BulkString(vec![0xff].into()), Ok(Some("b:\\xff")))]
+#[case::no_string(ValkeyValue::Int(7), Err(StoreError::Protocol))]
+fn decode_version(#[case] value: ValkeyValue, #[case] want: Result<Option<&str>, StoreError>) {
+    let got = semaffore_valkey::decode_version(&value);
+    assert_eq!(got, want.map(|token| token.map(str::to_owned)));
+}
+
+/// A hash of no fields but the format.
+fn formatted(format: &str) -> ValkeyValue {
+    let mut items = vec![ValkeyValue::Nil; semaffore_valkey::META_FIELDS.len()];
+    for (item, field) in items.iter_mut().zip(semaffore_valkey::META_FIELDS) {
+        if field == "format" {
+            *item = ValkeyValue::BulkString(format.as_bytes().to_vec().into());
+        }
+    }
+    ValkeyValue::Array(items)
+}
+
+#[rstest]
+#[case::no_field(ValkeyValue::Array(vec![ValkeyValue::Nil; 10]), MetaRead::Absent)]
+#[case::too_few_fields(ValkeyValue::Array(vec![ValkeyValue::Nil; 9]), MetaRead::Bad(MetaFault::NotAHash))]
+#[case::no_array(ValkeyValue::Okay, MetaRead::Bad(MetaFault::NotAHash))]
+#[case::a_later_format(formatted("2"), MetaRead::Unsupported(Some(2), false))]
+#[case::a_format_that_is_no_number(formatted("two"), MetaRead::Unsupported(None, false))]
+fn decode_meta(#[case] value: ValkeyValue, #[case] want: MetaRead) {
+    assert_eq!(semaffore_valkey::decode_meta(&value), want);
+}
+
+/// One entry of `CLUSTER SLOTS`.
+fn slots_entry(host: &str, port: i64) -> ValkeyValue {
+    let primary = vec![
+        ValkeyValue::BulkString(host.as_bytes().to_vec().into()),
+        ValkeyValue::Int(port),
+    ];
+    ValkeyValue::Array(vec![
+        ValkeyValue::Int(0),
+        ValkeyValue::Int(5),
+        ValkeyValue::Array(primary),
+    ])
+}
+
+#[rstest]
+#[case::a_range(ValkeyValue::Array(vec![slots_entry("node", 7000)]), Some(7000))]
+#[case::a_node_with_no_address(ValkeyValue::Array(vec![slots_entry("?", 7000)]), None)]
+#[case::an_empty_host(ValkeyValue::Array(vec![slots_entry("", 7000)]), None)]
+#[case::a_port_out_of_range(ValkeyValue::Array(vec![slots_entry("node", 70_000)]), None)]
+#[case::no_array(ValkeyValue::Okay, None)]
+fn slot_ranges(#[case] reply: ValkeyValue, #[case] port: Option<u16>) {
+    let want: Vec<_> = port
+        .map(|port| (0, 5, ("node".to_owned(), port)))
+        .into_iter()
+        .collect();
+    assert_eq!(semaffore_valkey::slot_ranges(&reply), want);
 }

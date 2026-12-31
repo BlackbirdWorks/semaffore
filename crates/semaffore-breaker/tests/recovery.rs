@@ -48,28 +48,24 @@ fn claims(recovery: &Arc<Recovery<Key>>, call: Told, cluster: bool) -> Option<Cl
 
 /// When the calls, in order, start the reconnect: the index of the one that does.
 #[rstest]
-#[case::one_unanswered_on_a_cluster(true, &[LOST], Some(0))]
-#[case::two_unanswered_on_one_server(false, &[LOST, LOST], Some(1))]
-#[case::an_answer_between_them_starts_again(false, &[LOST, FINE, LOST], None)]
-#[case::another_failure_between_them_says_nothing(false, &[LOST, OTHER_FAILURE, LOST], Some(2))]
-#[case::a_slot_without_primary_at_once(false, &[NO_PRIMARY], Some(0))]
-#[case::an_answer(true, &[FINE], None)]
-fn a_call_starts_the_reconnect(
+#[case::one_unanswered_on_a_cluster(true, true, &[LOST], Some(0))]
+#[case::two_unanswered_on_one_server(false, true, &[LOST, LOST], Some(1))]
+#[case::an_answer_between_them_starts_again(false, true, &[LOST, FINE, LOST], None)]
+#[case::another_failure_between_them_says_nothing(false, true, &[LOST, OTHER_FAILURE, LOST], Some(2))]
+#[case::a_slot_without_primary_at_once(false, true, &[NO_PRIMARY], Some(0))]
+#[case::an_answer(true, true, &[FINE], None)]
+#[case::no_reconnect_before_the_connection_was_made(true, false, &[LOST], None)]
+fn claim(
     #[case] cluster: bool,
+    #[case] up: bool,
     #[case] calls: &[Told],
     #[case] at: Option<usize>,
 ) {
-    let recovery = Arc::default();
+    let recovery = Arc::<Recovery<Key>>::default();
     let started = calls
         .iter()
-        .position(|call| claims(&recovery, *call, cluster).is_some());
+        .position(|call| recovery.claim(*call, cluster, up).is_some());
     assert_eq!(started, at);
-}
-
-#[rstest]
-fn no_reconnect_before_the_connection_was_made() {
-    let recovery = Arc::new(Recovery::<Key>::default());
-    assert!(recovery.claim(LOST, true, false).is_none());
 }
 
 /// A failure that arrives after the last round began and before the claim is given back keeps the claim.
@@ -78,7 +74,7 @@ fn no_reconnect_before_the_connection_was_made() {
 #[case::a_lost_call(Some(LOST), false)]
 #[case::a_slot_without_primary(Some(NO_PRIMARY), false)]
 #[case::an_answer(Some(FINE), true)]
-fn a_claim_is_not_given_back_past_a_failure(#[case] late: Option<Told>, #[case] leaves: bool) {
+fn leave(#[case] late: Option<Told>, #[case] leaves: bool) {
     let recovery = Arc::default();
     let claim = claims(&recovery, LOST, true).unwrap();
     claim.begin();
@@ -91,7 +87,7 @@ fn a_claim_is_not_given_back_past_a_failure(#[case] late: Option<Told>, #[case] 
 #[rstest]
 #[case::given_back(true)]
 #[case::dropped(false)]
-fn a_failure_after_the_reconnect_ended_starts_the_next(#[case] leave: bool) {
+fn claim_after_the_last(#[case] leave: bool) {
     let recovery = Arc::default();
     let claim = claims(&recovery, LOST, true).unwrap();
     claim.begin();
@@ -107,8 +103,8 @@ fn a_failure_after_the_reconnect_ended_starts_the_next(#[case] leave: bool) {
 #[case::silent(Probed::Silent, false)]
 #[case::a_redirect_or_no_primary(Probed::NoPrimary, false)]
 #[case::any_other_reply(Probed::Answered, true)]
-fn what_counts_as_the_store_answers(#[case] probed: Probed, #[case] answers: bool) {
-    assert_eq!(probed.answers(), answers);
+fn answers(#[case] probed: Probed, #[case] want: bool) {
+    assert_eq!(probed.answers(), want);
 }
 
 fn one_node(_: Key) -> usize {
@@ -214,7 +210,7 @@ impl Lifeline<Key> for Script {
 #[case::one_server_gives_up((false, 1, false), vec![Some(Probed::Silent), None], "probe wait probe wait", 0)]
 #[case::a_failure_as_it_ends_gets_a_round((true, 0, true), vec![Some(Probed::Answered), Some(Probed::Answered), Some(Probed::Answered)], "probe reload wait probe wait wait wait probe reload wait", 2)]
 #[tokio::test]
-async fn the_reconnect_runs(
+async fn run(
     #[case] (cluster, late_rounds, late_failure): (bool, usize, bool),
     #[case] probed: Vec<Option<Probed>>,
     #[case] asked: &str,
@@ -247,10 +243,7 @@ async fn the_reconnect_runs(
 #[case::still_a_node(false, 1)]
 #[case::dropped_by_the_slot_read(true, 0)]
 #[tokio::test]
-async fn a_served_lookup_looks_only_while_a_node_is_noted(
-    #[case] gone: bool,
-    #[case] looked: usize,
-) {
+async fn served(#[case] gone: bool, #[case] looked: usize) {
     let recovery = Arc::new(Recovery::default());
     recovery.heard(["a"], one_node, Some);
     let script = Script {
@@ -575,7 +568,7 @@ async fn a_count_that_did_not_help_is_followed_by_a_longer_wait(
 #[case::no_primary((true, false, true), &[("a", Looked::NoPrimary)], (true, false))]
 #[case::one_unanswered_on_one_server((false, false, true), &[("a", Looked::Unanswered)], (false, false))]
 #[case::never_connected((false, true, false), &[("a", Looked::Unanswered)], (false, false))]
-fn a_call_is_told_lookup_by_lookup(
+fn looked_up(
     #[case] (replied, cluster, up): (bool, bool, bool),
     #[case] lookups: &[(Key, Looked)],
     #[case] claimed_idle: (bool, bool),
@@ -594,7 +587,9 @@ fn a_call_is_told_lookup_by_lookup(
 
 /// A reconnect asked for outside the lookups takes what to ask from the next call, served as it was.
 #[rstest]
-fn a_slot_lost_outside_the_lookups_is_asked_about_by_the_next_call() {
+#[case::the_next_call_is_asked_about(true, (true, false))]
+#[case::nothing_lost(false, (false, true))]
+fn slot_lost(#[case] lost: bool, #[case] claimed_idle: (bool, bool)) {
     let recovery = Arc::<Recovery<Key>>::default();
     let wire = Wire {
         replied: true,
@@ -603,9 +598,78 @@ fn a_slot_lost_outside_the_lookups_is_asked_about_by_the_next_call() {
         node: one_node,
         ask: Some,
     };
-    recovery.slot_lost();
+    if lost {
+        recovery.slot_lost();
+    }
     let claim = recovery.looked_up(&wire, std::iter::once(("a", Looked::Served)));
-    assert_eq!((claim.is_some(), recovery.idle()), (true, false));
+    assert_eq!((claim.is_some(), recovery.idle()), claimed_idle);
+}
+
+/// The reconnects that are counted after one run against one server.
+#[rstest]
+#[case::answered(Probed::Answered, 1)]
+#[case::silent(Probed::Silent, 0)]
+#[case::no_primary(Probed::NoPrimary, 0)]
+#[tokio::test]
+async fn succeeded(#[case] probed: Probed, #[case] counted: u64) {
+    let recovery = Arc::new(Recovery::default());
+    recovery.heard(["a"], one_node, Some);
+    let script = Script {
+        probed: Mutex::new([Some(probed)].into()),
+        ..Script::default()
+    };
+    let _ = claims(&recovery, NO_PRIMARY, false)
+        .unwrap()
+        .run(&script)
+        .now_or_never();
+    assert_eq!(recovery.succeeded(), counted);
+}
+
+/// The probes one round sends for the failed lookups, each lookup of the node of its number.
+#[rstest]
+#[case::one_node_twice(vec![1, 1], true, 1)]
+#[case::two_nodes(vec![1, 2], true, 2)]
+#[case::nothing_to_ask(vec![1], false, 0)]
+#[case::no_more_than_are_asked_at_once((0..65).collect(), true, 64)]
+fn heard(#[case] failed: Vec<usize>, #[case] asks: bool, #[case] probes: usize) {
+    let recovery = Arc::new(Recovery::<Key>::default());
+    recovery.heard(failed, |node| node, |_| asks.then_some("a"));
+    let script = Script {
+        probed: Mutex::new(vec![Some(Probed::Answered); probes].into()),
+        ..Script::default()
+    };
+    let _ = claims(&recovery, NO_PRIMARY, false)
+        .unwrap()
+        .run(&script)
+        .now_or_never();
+    let asked = std::mem::take(&mut *script.asked.lock().unwrap_or_else(PoisonError::into_inner));
+    let sent = asked.iter().filter(|what| **what == "probe").count();
+    assert_eq!(sent, probes);
+}
+
+#[rstest]
+#[case::nothing_noted(&[], &[], true)]
+#[case::a_failed_lookup(&["a"], &[], false)]
+#[case::served_again(&["a"], &["a"], true)]
+#[case::another_key_of_the_node_served(&["a"], &["b"], true)]
+fn idle(#[case] failed: &[Key], #[case] served: &[Key], #[case] want: bool) {
+    let recovery = Recovery::<Key>::default();
+    recovery.heard(failed.iter().copied(), one_node, Some);
+    recovery.served(served.iter().copied(), one_node);
+    assert_eq!(recovery.idle(), want);
+}
+
+/// A round that has begun answers for what was owed, so its claim can be given back.
+#[rstest]
+#[case::begun(true, true)]
+#[case::not_begun(false, false)]
+fn begin(#[case] begun: bool, #[case] leaves: bool) {
+    let recovery = Arc::default();
+    let claim = claims(&recovery, LOST, true).unwrap();
+    if begun {
+        claim.begin();
+    }
+    assert_eq!(claim.leave().is_ok(), leaves);
 }
 
 /// The answer of one node is counted when it arrives, whether the try of another ends or the round does first.
@@ -815,7 +879,7 @@ async fn a_count_holds_back_no_try() {
 
 /// A reconnect sends what `ask` made of a failed lookup, never the lookup itself.
 #[rstest]
-fn a_probe_is_what_ask_gave_and_never_the_lookup() {
+fn looked_up_probe() {
     struct Sent(Mutex<Vec<Key>>);
     impl Lifeline<Key> for Sent {
         fn cluster(&self) -> bool {
