@@ -1043,7 +1043,12 @@ async fn run_sequence(sequence: &Sequence, file: &SequenceFile) -> (Ran, Vec<Str
         match step.r#do {
             Do::Publish => run.publish(&at, step),
             Do::Connect | Do::Event => run.stream_step(&at, step),
-            Do::Request => run.request(&at, step).await,
+            Do::Request => {
+                // the steps after it would wait out the whole guard too, before the failures are printed
+                if !run.request(&at, step).await {
+                    break;
+                }
+            }
         }
     }
     run.finish().await
@@ -1116,7 +1121,8 @@ impl<'a> SequenceRun<'a> {
         self.ran.stream = self.ran.stream.saturating_add(1);
     }
 
-    async fn request(&mut self, at: &str, step: &Step) {
+    /// Whether to go on: `false` when an `eventually` step did not converge within the guard.
+    async fn request(&mut self, at: &str, step: &Step) -> bool {
         let streams = match step.expect.event_streams {
             Some(Streams::Url) if self.not_served => Some(Streams::Absent),
             other => other,
@@ -1139,14 +1145,13 @@ impl<'a> SequenceRun<'a> {
                 .collect(),
         };
         let client = &self.client;
-        if step.eventually {
-            // what it still lacks at the bound is reported by the request below
-            let _ = wait_until(TICK, async || {
+        // what it still lacks at the bound is reported by the request below
+        let converged = !step.eventually
+            || wait_until(TICK, async || {
                 let answer = call.send(client).await;
                 step_failures(&answer, step, streams, vars).is_empty()
             })
             .await;
-        }
         let answer = call.send(client).await;
         let wrong = step_failures(&answer, step, streams, vars);
         self.failures
@@ -1157,11 +1162,12 @@ impl<'a> SequenceRun<'a> {
                 .insert(name.clone(), BTreeMap::from([("etag", tag)]));
         }
         self.ran.requests = self.ran.requests.saturating_add(1);
+        converged
     }
 
     async fn finish(mut self) -> (Ran, Vec<String>) {
         assert!(
-            !self.not_served || self.ran.stream > 0,
+            !self.failures.is_empty() || !self.not_served || self.ran.stream > 0,
             "{} needs no stream: take it out of NOT_SERVED",
             self.name
         );

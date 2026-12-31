@@ -1016,8 +1016,6 @@ mod rows {
             .expect("task");
     }
 
-    /// A stop does not wait out its bound for a connection that has sent no request: semaphore's `net/http` closes one
-    /// that is 5 seconds old (`closeIdleConns`, Go issue 22682), and lets a younger one finish its handshake and ask.
     #[derive(Clone, Copy)]
     enum Client {
         /// Sends nothing.
@@ -1028,6 +1026,8 @@ mod rows {
         Late,
     }
 
+    /// A stop does not wait out its bound for a connection that has sent no request: semaphore's `net/http` closes one
+    /// that is 5 seconds old (`closeIdleConns`, Go issue 22682), and lets a younger one finish its handshake and ask.
     #[rstest]
     #[case::silent(Client::Silent)]
     #[case::silent_after_the_handshake(Client::SilentAfterHandshake)]
@@ -1449,16 +1449,21 @@ mod rows {
 
     /// A client with this offer, in this order. It sends a key share for its first group (for a hybrid, also for
     /// the classical part when the client offers that group too).
+    fn roots(ca_pem: &str) -> rustls::RootCertStore {
+        let mut roots = rustls::RootCertStore::empty();
+        for cert in CertificateDer::pem_slice_iter(ca_pem.as_bytes()) {
+            roots.add(cert.expect("ca")).expect("root");
+        }
+        roots
+    }
+
     fn offering(
         ca_pem: &str,
         version: &'static SupportedProtocolVersion,
         suites: Vec<SupportedCipherSuite>,
         groups: Vec<&'static dyn SupportedKxGroup>,
     ) -> rustls::ClientConfig {
-        let mut roots = rustls::RootCertStore::empty();
-        for cert in CertificateDer::pem_slice_iter(ca_pem.as_bytes()) {
-            roots.add(cert.expect("ca")).expect("root");
-        }
+        let roots = roots(ca_pem);
         let provider = CryptoProvider {
             cipher_suites: suites,
             kx_groups: groups,
@@ -1491,6 +1496,20 @@ mod rows {
                 .map_or(NamedGroup::Unknown(0), SupportedKxGroup::name),
             kind: session.handshake_kind().expect("kind"),
         }
+    }
+
+    /// What the listener asks of the processor before it prefers AES.
+    fn aes_instructions() -> bool {
+        #[cfg(target_arch = "x86_64")]
+        return std::arch::is_x86_feature_detected!("aes")
+            && std::arch::is_x86_feature_detected!("pclmulqdq")
+            && std::arch::is_x86_feature_detected!("sse4.1")
+            && std::arch::is_x86_feature_detected!("ssse3");
+        #[cfg(target_arch = "aarch64")]
+        return std::arch::is_aarch64_feature_detected!("aes")
+            && std::arch::is_aarch64_feature_detected!("pmull");
+        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+        return false;
     }
 
     const AES_FIRST_13: &[SupportedCipherSuite] = &[
@@ -1546,6 +1565,12 @@ mod rows {
         );
         let got = negotiated(running.address, client).await;
         let (suite, group) = want;
+        // without AES instructions the listener, as Go, puts ChaCha20 first
+        let suite = match suite {
+            AES_13 if !aes_instructions() => CHACHA_13,
+            AES_12 if !aes_instructions() => CHACHA_12,
+            suite => suite,
+        };
         let want = Negotiated {
             suite,
             group,
@@ -1556,11 +1581,13 @@ mod rows {
     }
 
     #[rstest]
-    #[case::tls13(&TLS13)]
-    #[case::tls12(&TLS12)]
+    #[case::tls13(&TLS13, NamedGroup::secp384r1)]
+    // a resumed TLS 1.2 handshake exchanges no key, so it names no group
+    #[case::tls12(&TLS12, NamedGroup::Unknown(0))]
     #[tokio::test]
     async fn a_client_that_comes_back_resumes_its_session(
         #[case] version: &'static SupportedProtocolVersion,
+        #[case] group_again: NamedGroup,
     ) {
         let pki = pki();
         let running = started(pki.files.source(), false).await;
@@ -1570,11 +1597,39 @@ mod rows {
             aws_lc_rs::ALL_CIPHER_SUITES.to_vec(),
             vec![group::X25519, group::SECP384R1],
         );
-        let first = negotiated(running.address, client.clone()).await;
-        let second = negotiated(running.address, client).await;
+        // the same client with another first classical group, so another of the listener's configurations answers. It
+        // offers its session only under the verifier, the client credentials and the store it got it with
+        let mut client = client;
+        let mut again = offering(
+            &pki.authority.pem,
+            version,
+            aws_lc_rs::ALL_CIPHER_SUITES.to_vec(),
+            vec![group::SECP384R1, group::X25519],
+        );
+        let verifier: Arc<dyn rustls::client::danger::ServerCertVerifier> =
+            rustls::client::WebPkiServerVerifier::builder_with_provider(
+                Arc::new(roots(&pki.authority.pem)),
+                Arc::new(aws_lc_rs::default_provider()),
+            )
+            .build()
+            .expect("verifier");
+        for config in [&mut client, &mut again] {
+            config
+                .dangerous()
+                .set_certificate_verifier(Arc::clone(&verifier));
+        }
+        again.client_auth_cert_resolver = Arc::clone(&client.client_auth_cert_resolver);
+        again.resumption = client.resumption.clone();
+        let first = negotiated(running.address, client).await;
+        let second = negotiated(running.address, again).await;
         assert_eq!(
-            (first.kind, second.kind),
-            (HandshakeKind::Full, HandshakeKind::Resumed)
+            (first.kind, first.group, second.kind, second.group),
+            (
+                HandshakeKind::Full,
+                NamedGroup::X25519,
+                HandshakeKind::Resumed,
+                group_again
+            )
         );
         running.stop().await;
     }

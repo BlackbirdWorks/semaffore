@@ -294,6 +294,17 @@ listener of each role, and one of them must be `api`.
 | `server.ops.swagger.enabled` | boolean | `false` | Serves the [OpenAPI document and Swagger page](../relay-proxy/probes-and-observability.md#openapi-document) on the `ops` listener, which it needs. |
 | `server.ops.swagger.publicUrl` | URL | none | Where clients reach the main listener. Needs `enabled: true`. |
 
+### HTTP/2 limits
+
+These are fixed. One connection may have 250 requests open at once.
+
+A client that gives up a request resets its stream, and the relay cancels it. A relay that stood still for a moment (CPU
+throttling, a busy node) can read requests together with their resets. The connection stays with up to 250 such requests
+waiting to be taken: as many as a client can have open. One more ends the connection with `GOAWAY`
+(`ENHANCE_YOUR_CALM`), and every request on it is cut. This is the bound against a flood of opened and reset streams.
+The log then has two `warn` lines: one names the limit, the other is `an HTTP/2 connection was ended with
+ENHANCE_YOUR_CALM, for too many reset streams or header frames`, with `in_flight_requests`.
+
 ### Requests and shutdown
 
 | Key | Type | Default | Meaning |
