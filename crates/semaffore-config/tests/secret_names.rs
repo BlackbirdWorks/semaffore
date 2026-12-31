@@ -68,6 +68,8 @@ fn what_is_not_read_is_listed_under_the_name_as_told() {
 }
 
 proptest! {
+    #![proptest_config(semaffore_testhelpers::proptest_config!(256))]
+
     #[test]
     fn no_piece_of_an_unknown_or_refused_name_is_told(
         name in "([a-zA-Z0-9]{8}[=@ :/+][a-zA-Z0-9]{8,30})|([0-9a-f]{32,40})|(q[qxzj]{8,16})",
