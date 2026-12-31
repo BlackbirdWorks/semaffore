@@ -68,16 +68,13 @@ async fn fail_lists(#[case] prefix: &str) {
 }
 
 #[rstest]
-#[case::none(0, [false, false])]
-#[case::one(1, [true, false])]
+#[case::none(0, [None, None])]
+#[case::one(1, [Some(SourceError::Throttled), None])]
 #[tokio::test]
-async fn fail_next_lists(#[case] count: u32, #[case] want: [bool; 2]) {
+async fn fail_next_lists(#[case] count: u32, #[case] want: [Option<SourceError>; 2]) {
     let source = source();
     source.fail_next_lists(count, SourceError::Throttled);
-    let got = [
-        keys(&source, "").await.is_err(),
-        keys(&source, "").await.is_err(),
-    ];
+    let got = [keys(&source, "").await.err(), keys(&source, "").await.err()];
     assert_eq!(got, want);
 }
 

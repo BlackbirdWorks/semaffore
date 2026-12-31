@@ -35,8 +35,9 @@ tracing-subscriber = { version = "0.3", default-features = false, features = ["f
 
 [dev-dependencies]
 # the paused clock of the rows of the doubles
-tokio = { workspace = true, features = ["macros", "rt", "time", "test-util"] }
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "time", "test-util"] }
 rstest.workspace = true
+tempfile = "3"
 
 [lints]
 workspace = true

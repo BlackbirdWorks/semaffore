@@ -1,6 +1,7 @@
 //! The scripted segment store: one table for each public function.
 
 use std::sync::Arc;
+use std::task::{Context, Waker};
 use std::time::Duration;
 
 use rstest::rstest;
@@ -35,16 +36,16 @@ async fn fail(#[case] call: StoreCall) {
 }
 
 #[rstest]
-#[case::none(0, [false, false, false])]
-#[case::one(1, [true, false, false])]
-#[case::two(2, [true, true, false])]
+#[case::none(0, [None, None, None])]
+#[case::one(1, [Some(StoreError::Timeout), None, None])]
+#[case::two(2, [Some(StoreError::Timeout), Some(StoreError::Timeout), None])]
 #[tokio::test]
-async fn fail_next(#[case] count: u32, #[case] want: [bool; 3]) {
+async fn fail_next(#[case] count: u32, #[case] want: [Option<StoreError>; 3]) {
     let store = ScriptedStore::new();
     store.fail_next(StoreCall::Version, count, StoreError::Timeout);
-    let mut got = [false; 3];
+    let mut got = [None, None, None];
     for failed in &mut got {
-        *failed = made(&store, StoreCall::Version).await.is_some();
+        *failed = made(&store, StoreCall::Version).await;
     }
     assert_eq!(got, want);
 }
@@ -79,8 +80,8 @@ async fn fail_key(#[case] failing: Option<&str>, #[case] want: &str) {
     store.data().put_set("s", &["ann"]);
     if let Some(key) = failing {
         store.fail_key(key, StoreError::Timeout);
-        assert!(store.members(key).await.is_err());
-        assert!(store.version(key).await.is_err());
+        assert_eq!(store.members(key).await.err(), Some(StoreError::Timeout));
+        assert_eq!(store.version(key).await.err(), Some(StoreError::Timeout));
     }
     assert_eq!(flags_of(&store).await, want);
 }
@@ -96,10 +97,10 @@ async fn recover(#[case] of_key: bool) {
     } else {
         store.fail(StoreCall::Members, StoreError::Timeout);
     }
-    let before = made(&store, StoreCall::Members).await.is_some();
+    let before = made(&store, StoreCall::Members).await;
     store.recover();
-    let after = made(&store, StoreCall::Members).await.is_some();
-    assert_eq!((before, after), (true, false));
+    let after = made(&store, StoreCall::Members).await;
+    assert_eq!((before, after), (Some(StoreError::Timeout), None));
 }
 
 #[rstest]
@@ -126,6 +127,51 @@ async fn hold(#[case] all: bool) {
     assert!(
         matches!(got, Ok(Some(members)) if members == std::iter::once(&"ann").collect::<Members>())
     );
+}
+
+/// Calls made at the same time on several threads are all counted.
+#[rstest]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn calls_made_at_the_same_time_are_all_counted() {
+    let store = Arc::new(ScriptedStore::new());
+    let tasks: Vec<_> = (0..64)
+        .map(|_| {
+            let asked = Arc::clone(&store);
+            tokio::spawn(async move {
+                for _ in 0..500 {
+                    made(&asked, StoreCall::Metadata).await;
+                }
+            })
+        })
+        .collect();
+    for task in tasks {
+        within_test_timeout("the calls of a task", task)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    assert_eq!(store.calls(StoreCall::Metadata), 32_000);
+}
+
+/// A call of a kind that is not held, or whose hold was let go before it arrived, as a row sets it up.
+#[rstest]
+#[case::no_hold(None, false)]
+#[case::a_hold_let_go_for_all(Some(true), true)]
+#[case::a_hold_with_a_call_let_go_before(Some(false), true)]
+#[tokio::test]
+async fn answers_at_once(#[case] let_go: Option<bool>, #[case] want: bool) {
+    let store = ScriptedStore::new();
+    if let Some(all) = let_go {
+        let hold = store.hold(StoreCall::RoundTrip);
+        if all {
+            hold.release_all();
+        } else {
+            hold.release(1);
+        }
+    }
+    let mut call = store.round_trip(&[]);
+    let first = call.as_mut().poll(&mut Context::from_waker(Waker::noop()));
+    assert_eq!(first.is_ready(), want);
 }
 
 /// The guard of the test ends the wait for a call that is never let go; the clock is paused.

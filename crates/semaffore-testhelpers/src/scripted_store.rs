@@ -23,8 +23,9 @@ pub enum StoreCall {
 
 /// A [`MemoryStore`] behind a script: a call is counted, waits while it is held, and fails as the test has set it.
 ///
-/// Who is a member is what [`ScriptedStore::data`] holds. Every call lets the other tasks run before it answers, as a
-/// store across a network does. The other methods of the port keep their defaults.
+/// Who is a member is what [`ScriptedStore::data`] holds. A call of a kind that was never held lets the other tasks
+/// run before it answers, as a store across a network does. A call of a held kind waits for its [`Hold`] alone: once
+/// let go, before it arrived too, it answers without that step. The other methods of the port keep their defaults.
 ///
 /// ```
 /// use semaffore_core::{Store, StoreError};
@@ -139,8 +140,10 @@ impl ScriptedStore {
 
     /// Counts the call, waits while it is held, and gives the fault set on it.
     async fn scripted(&self, call: StoreCall) -> Result<(), StoreError> {
-        let count = self.calls(call).saturating_add(1);
-        lock(&self.calls).insert(call, count);
+        lock(&self.calls)
+            .entry(call)
+            .and_modify(|count| *count = count.saturating_add(1))
+            .or_insert(1);
         let hold = lock(&self.holds).get(&call).cloned();
         match hold {
             Some(hold) => hold.pass().await,
