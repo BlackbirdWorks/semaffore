@@ -208,7 +208,7 @@ impl Server {
     /// ```
     /// use semaffore_config::{Bootstrap, Role};
     ///
-    /// let text = "version: 2\nserver: {listeners: [{address: ':1'}, {role: ops, address: ':2'}]}\nconnections: {fs: {type: file, path: .}}\nflags: {sources: [{connection: fs, key: a.json}]}\n";
+    /// let text = "version: 2\nserver: {listeners: [{name: main, address: ':1'}, {name: admin, role: ops, address: ':2'}]}\nconnections: {fs: {type: file, path: .}}\nflags: {sources: [{connection: fs, key: a.json}]}\n";
     /// let bootstrap = Bootstrap::from_yaml_with(text, &Default::default())?;
     /// assert_eq!(bootstrap.server.listener(Role::Ops).map(|(index, _)| index), Some(1));
     /// # Ok::<(), semaffore_config::ConfigError>(())
@@ -272,7 +272,7 @@ impl Listener {
     /// ```
     /// use semaffore_config::{Bootstrap, Role};
     ///
-    /// let text = "version: 2\nserver: {listeners: [{address: ':1', protocols: [h2]}]}\nconnections: {fs: {type: file, path: .}}\nflags: {sources: [{connection: fs, key: a.json}]}\n";
+    /// let text = "version: 2\nserver: {listeners: [{name: main, address: ':1', protocols: [h2]}]}\nconnections: {fs: {type: file, path: .}}\nflags: {sources: [{connection: fs, key: a.json}]}\n";
     /// let bootstrap = Bootstrap::from_yaml_with(text, &Default::default())?;
     /// let listener = bootstrap.server.listener(Role::Api).map(|(_, listener)| listener);
     /// assert!(listener.and_then(|l| l.tls_block()).is_some());
@@ -298,7 +298,7 @@ impl Listener {
     /// ```
     /// use semaffore_config::{Bootstrap, Role};
     ///
-    /// let text = "version: 2\nserver: {listeners: [{address: ':1', protocols: [h2]}]}\nconnections: {fs: {type: file, path: .}}\nflags: {sources: [{connection: fs, key: a.json}]}\n";
+    /// let text = "version: 2\nserver: {listeners: [{name: main, address: ':1', protocols: [h2]}]}\nconnections: {fs: {type: file, path: .}}\nflags: {sources: [{connection: fs, key: a.json}]}\n";
     /// let bootstrap = Bootstrap::from_yaml_with(text, &Default::default())?;
     /// let listener = bootstrap.server.listener(Role::Api).map(|(_, listener)| listener);
     /// assert!(listener.is_some_and(|l| l.generates_certificate()));
