@@ -1,5 +1,5 @@
-//! A flag written as JSON is byte for byte the text of semaphore. `golden/flag_json.jsonl` is recorded from semaphore
-//! (commit 2ec9cb5020fecb51b1e3546ccf307bb02b3a58c9) with `tools/golden/flag_json` over `golden/flag_json.yaml`.
+//! A flag written as JSON is byte for byte the text of semaphore. `fixtures/golden/flag_json.jsonl` is recorded from semaphore
+//! (commit 2ec9cb5020fecb51b1e3546ccf307bb02b3a58c9) with `tools/golden/flag_json` over `fixtures/golden/flag_json.yaml`.
 
 use std::collections::BTreeMap;
 
@@ -15,8 +15,8 @@ struct Row {
 
 #[rstest]
 #[case::flag_json(
-    include_str!("../golden/flag_json.yaml"),
-    include_str!("../golden/flag_json.jsonl")
+    include_str!("../fixtures/golden/flag_json.yaml"),
+    include_str!("../fixtures/golden/flag_json.jsonl")
 )]
 fn every_field_of_a_flag_is_written_as_semaphore_writes_it(
     #[case] yaml_text: &str,
@@ -44,7 +44,7 @@ fn every_field_of_a_flag_is_written_as_semaphore_writes_it(
 }
 
 #[rstest]
-#[case::flag_json(include_str!("../golden/flag_json.yaml"))]
+#[case::flag_json(include_str!("../fixtures/golden/flag_json.yaml"))]
 fn a_written_flag_reads_back_and_writes_the_same_text(#[case] yaml_text: &str) {
     let (flags, _) = Flags::from_yaml_noting(yaml_text).unwrap();
     for (key, flag) in &flags.0 {

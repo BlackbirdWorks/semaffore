@@ -117,7 +117,7 @@ tree_tool() {
   (cd "$tree" && go run "./zz_golden/$tool" "$@") || { fail "tools/golden/$tool did not run"; return 1; }
 }
 
-config="$root/crates/semaffore-config/tests/golden"
+config="$root/crates/semaffore-config/tests/fixtures/golden"
 rules="$root/crates/semaffore-rules/tests"
 relay="$root/crates/semaffore/tests/fixtures"
 http="$root/crates/semaffore-http/tests"

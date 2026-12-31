@@ -80,7 +80,7 @@ of sending a key) and `auth_states.jsonl` (the rows of the recorded file, answer
 `segments_reader/main.go` builds segments documents (every field in every written form: valid, wrong type, null, absent,
 duplicate, tagged, aliased, merged, and whole documents) and writes one row for each: its text, whether semaphore's
 reader and validation (`flagspec.UnmarshalSegments`, `ValidateSegments`) accept it, and for an accepted one its
-definitions. Run it like `text/main.go`, into `crates/semaffore-config/tests/golden/segments_reader.jsonl`.
+definitions. Run it like `text/main.go`, into `crates/semaffore-config/tests/fixtures/golden/segments_reader.jsonl`.
 `cargo test -p semaffore-config --test segments segments_golden::` asserts the same answers; the rows that differ because of the
 YAML event parser are listed by name in its `PARSER_LEVEL` table.
 
@@ -92,7 +92,7 @@ base64. The recorded file is stored as base64 as a whole (the recorder writes th
 `.b64`; `base64 -d` shows the rows), and `set_file_golden` pins the SHA-256 of the decoded file. Usage, from
 `tools/golden/live`:
 
-    GOWORK=off go run ./set_file <go-relay-binary> <work-dir> <semaffore>/crates/semaffore-config/tests/golden/set_file_rows.jsonl.b64
+    GOWORK=off go run ./set_file <go-relay-binary> <work-dir> <semaffore>/crates/semaffore-config/tests/fixtures/golden/set_file_rows.jsonl.b64
 
 `cargo test -p semaffore-config --test setfile set_file_golden::` asserts that the same keys open each file here.
 
@@ -113,15 +113,15 @@ differences.
 
 ## Flag JSON
 
-`flag_json/main.go` reads `crates/semaffore-config/tests/golden/flag_json.yaml` as the relay of semaphore does
+`flag_json/main.go` reads `crates/semaffore-config/tests/fixtures/golden/flag_json.yaml` as the relay of semaphore does
 (`dto.ConvertToFlagStruct`, then the engine flag) and prints, for each flag, the JSON that semaphore hashes and serves
 (`jsonkit.Wire`). Run it from a scratch copy whose `go.mod` replaces the semaphore module with the semaphore tree, which
 is only read:
 
     cd <scratch copy> && go mod edit -require=github.com/blackbirdworks/semaphore@v0.0.0 \
         -replace=github.com/blackbirdworks/semaphore=<semaphore>
-    GOWORK=off GOFLAGS=-mod=mod go run . <semaffore>/crates/semaffore-config/tests/golden/flag_json.yaml \
-        > <semaffore>/crates/semaffore-config/tests/golden/flag_json.jsonl
+    GOWORK=off GOFLAGS=-mod=mod go run . <semaffore>/crates/semaffore-config/tests/fixtures/golden/flag_json.yaml \
+        > <semaffore>/crates/semaffore-config/tests/fixtures/golden/flag_json.jsonl
 
 Recorded from semaphore commit `2ec9cb5020fecb51b1e3546ccf307bb02b3a58c9`; `v1.15.0` records the same rows. `cargo test -p semaffore-config --test
 flag_json` compares the bytes.
@@ -198,7 +198,7 @@ module path lies under semaphore's so that the reader, an internal package, can 
 `net/url` of the Go toolchain: the `go` line of its `go.mod` must name the version the Go relay is built with. Usage, from
 `tools/golden/urls`:
 
-    GOWORK=off go run . ../../../crates/semaffore-config/tests/golden
+    GOWORK=off go run . ../../../crates/semaffore-config/tests/fixtures/golden
 
 `cargo test -p semaffore-config --test connection url_golden::` asserts every row. This relay takes the verdict of the `url` library, so
 the test lists each row that it judges unlike semaphore under a named reason.
@@ -264,7 +264,7 @@ what semaphore says of a connection with that `client` block (`bootstrap.Parse`,
 `cargo test -p semaffore-config --test connection valkey_client_golden::` replays the rows. Usage, inside a semaphore tree with the
 tool copied to `zz_golden/valkey_client`:
 
-    GOWORK=off go run ./zz_golden/valkey_client <commit of the tree> > <semaffore>/crates/semaffore-config/tests/golden/valkey_client.jsonl
+    GOWORK=off go run ./zz_golden/valkey_client <commit of the tree> > <semaffore>/crates/semaffore-config/tests/fixtures/golden/valkey_client.jsonl
 
 ## Shared scenario files
 

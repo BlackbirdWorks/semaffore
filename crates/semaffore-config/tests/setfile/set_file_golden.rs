@@ -48,7 +48,7 @@ fn served(text: &str) -> Option<Vec<String>> {
 
 #[cfg(not(miri))]
 #[rstest]
-#[case::set_file_rows(include_str!("../golden/set_file_rows.jsonl.b64"))]
+#[case::set_file_rows(include_str!("../fixtures/golden/set_file_rows.jsonl.b64"))]
 fn the_encoded_corpus_holds_the_recorded_bytes(#[case] rows_text: &str) {
     // the SHA-256 of the plain file; a refresh that changes the corpus changes it here
     let plain = semaffore_testhelpers::decoded_corpus(rows_text).unwrap();
@@ -59,7 +59,7 @@ fn the_encoded_corpus_holds_the_recorded_bytes(#[case] rows_text: &str) {
 }
 
 #[rstest]
-#[case::set_file_rows(include_str!("../golden/set_file_rows.jsonl.b64"))]
+#[case::set_file_rows(include_str!("../fixtures/golden/set_file_rows.jsonl.b64"))]
 fn the_same_keys_open_a_set_file_as_in_semaphore(#[case] rows_text: &str) {
     let mut differing = Vec::new();
     let rows = semaffore_testhelpers::decoded_corpus(rows_text).unwrap();

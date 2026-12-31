@@ -1,6 +1,6 @@
 //! The keys that a Valkey `client` block may name: the fields of valkey-go's `ClientOption` (v1.0.81) under the two
 //! spellings that semaphore takes (`optyaml.Decode`). None of them is applied here, but a name that is none of them or
-//! a value of another kind is a mistake, and semaphore refuses it at the start. `tests/golden/valkey_client.jsonl` holds
+//! a value of another kind is a mistake, and semaphore refuses it at the start. `tests/fixtures/golden/valkey_client.jsonl` holds
 //! what semaphore says of every one of them.
 
 use crate::Place;
@@ -325,7 +325,7 @@ mod tests {
     use super::{CLIENT, Field, Kind};
     use rstest::rstest;
 
-    const ROWS: &str = include_str!("../../tests/golden/valkey_client.jsonl");
+    const ROWS: &str = include_str!("../../tests/fixtures/golden/valkey_client.jsonl");
 
     /// Is there a row of this client block? A row whose block names a password holds it as base64.
     fn recorded(block: &str) -> bool {

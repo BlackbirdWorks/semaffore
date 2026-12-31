@@ -31,7 +31,7 @@ fn seeds() -> Vec<String> {
         include_str!("../fixtures/segments-valkey-lookup.yaml").to_owned(),
         include_str!("../fixtures/invalid-segments-keys-snapshot.yaml").to_owned(),
     ];
-    let go = include_str!("../fuzz_seeds/FuzzSegmentsDocument-empty-static-members");
+    let go = include_str!("../fixtures/fuzz_seeds/FuzzSegmentsDocument-empty-static-members");
     out.extend(
         gofuzz::bytes(go)
             .into_iter()
