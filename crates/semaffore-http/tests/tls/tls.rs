@@ -425,7 +425,7 @@ mod rows {
                 assert_eq!(got, (version, 200));
                 assert_eq!(response.text().await.expect("body"), "pong");
             }
-            (Err(_), None) => {}
+            (Err(error), None) if error.is_connect() => {}
             (got, want) => panic!("{got:?}, want {want:?}"),
         }
         running.stop().await;
@@ -1791,34 +1791,61 @@ mod rows {
         running.stop().await;
     }
 
-    /// `speaks`: a client that does its handshake, or one that says nothing.
+    /// What the one client of a listener does, and what becomes of it.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Asker {
+        Served,
+        Cut,
+        /// Says nothing while longer than the default limit passes.
+        Kept,
+    }
+
     #[rstest]
-    #[case::a_client_with_time_to_finish(test_timeout(), true)]
-    #[case::a_silent_client_with_no_time_at_all(Duration::ZERO, false)]
-    #[case::a_silent_client_past_a_short_limit(Duration::from_millis(50), false)]
+    #[case::a_client_with_time_to_finish(test_timeout(), Asker::Served)]
+    #[case::a_silent_client_with_no_time_at_all(Duration::ZERO, Asker::Cut)]
+    #[case::a_silent_client_past_a_short_limit(Duration::from_millis(50), Asker::Cut)]
+    #[case::a_silent_client_within_a_long_limit(Duration::from_hours(1), Asker::Kept)]
     #[tokio::test]
-    async fn tls_listener_with_handshake_timeout(#[case] limit: Duration, #[case] speaks: bool) {
+    async fn tls_listener_with_handshake_timeout(#[case] limit: Duration, #[case] asker: Asker) {
         let pki = pki();
         let running = shaped(pki.files.source(), true, |tls| {
             tls.with_handshake_timeout(limit)
         })
         .await;
-        if speaks {
+        let served = async || {
             let client = client(&pki.authority.pem, running.address, false);
             let answer = client.get(url(running.address, "/ping")).send().await;
             assert_eq!(answer.expect("answer").status(), reqwest::StatusCode::OK);
-        } else {
-            let mut silent = TcpStream::connect(running.address).await.expect("connect");
-            let mut rest = Vec::new();
-            let read = within_test_timeout(
-                "the server closes the connection",
-                silent.read_to_end(&mut rest),
-            )
-            .await
-            .unwrap();
-            assert!(matches!(read, Ok(0)), "{read:?}");
+        };
+        match asker {
+            Asker::Served => served().await,
+            Asker::Cut => {
+                let mut silent = TcpStream::connect(running.address).await.expect("connect");
+                let mut rest = Vec::new();
+                let read = within_test_timeout(
+                    "the server closes the connection",
+                    silent.read_to_end(&mut rest),
+                )
+                .await
+                .unwrap();
+                assert!(matches!(read, Ok(0)), "{read:?}");
+            }
+            Asker::Kept => {
+                let silent = TcpStream::connect(running.address).await.expect("connect");
+                // accepted after the silent one, whose time therefore runs
+                served().await;
+                let held = hold_clock();
+                tokio::time::advance(Duration::from_secs(60)).await;
+                // the listener has had its turn since
+                served().await;
+                let kept = silent
+                    .try_read(&mut [0_u8; 1])
+                    .map_err(|error| error.kind());
+                assert_eq!(kept, Err(std::io::ErrorKind::WouldBlock));
+                drop(held);
+            }
         }
-        let cut = u64::from(!speaks);
+        let cut = u64::from(asker == Asker::Cut);
         until("the failures are counted", || {
             running.failures.load(Ordering::SeqCst) == cut
         })
@@ -1826,25 +1853,55 @@ mod rows {
         running.stop().await;
     }
 
+    /// `silent`: connections made first that never speak; `closed`: how many handshakes the listener gives up so that
+    /// the clients are served.
     #[rstest]
-    #[case::one_client_at_a_bound_of_one(1, 1)]
-    #[case::more_clients_than_the_bound_wait_their_turn(1, 8)]
-    #[case::fewer_clients_than_the_bound(1024, 8)]
+    #[case::one_client_at_a_bound_of_one(1, 1, 0, 0)]
+    #[case::more_clients_than_the_bound_wait_their_turn(1, 8, 0, 0)]
+    #[case::fewer_clients_than_the_bound(1024, 8, 0, 0)]
+    #[case::a_silent_handshake_that_fills_the_bound_gives_way(1, 1, 1, 1)]
+    #[case::a_silent_handshake_within_the_bound_is_left(2, 1, 1, 0)]
     #[tokio::test]
-    async fn tls_listener_with_max_pending_handshakes(#[case] bound: usize, #[case] count: usize) {
+    async fn tls_listener_with_max_pending_handshakes(
+        #[case] bound: usize,
+        #[case] count: usize,
+        #[case] silent: usize,
+        #[case] closed: u64,
+    ) {
         let pki = pki();
         let running = shaped(pki.files.source(), true, |tls| {
-            tls.with_max_pending_handshakes(NonZeroUsize::new(bound).expect("a count"))
+            // far off: only the bound ends a silent handshake
+            tls.with_handshake_timeout(Duration::from_hours(24))
+                .with_max_pending_handshakes(NonZeroUsize::new(bound).expect("a count"))
         })
         .await;
+        // the clock moves only where a silent handshake has to grow old enough to give way
+        let held = (silent > 0).then(hold_clock);
+        let mut quiet = Vec::new();
+        for _ in 0..silent {
+            quiet.push(TcpStream::connect(running.address).await.expect("connect"));
+        }
         let asks = (0..count).map(|_| {
             let client = client(&pki.authority.pem, running.address, false);
             let url = url(running.address, "/ping");
             async move { client.get(url).send().await.map(|answer| answer.status()) }
         });
-        for status in futures_util::future::join_all(asks).await {
+        let answers = tokio::spawn(futures_util::future::join_all(asks));
+        let mut passed = 0;
+        while silent > 0 && running.failures.load(Ordering::Relaxed) == 0 && !answers.is_finished()
+        {
+            // far past the grace age of a handshake, far short of its time limit
+            if passed < 60 {
+                tokio::time::advance(Duration::from_secs(1)).await;
+                passed += 1;
+            }
+            tokio::task::yield_now().await;
+        }
+        for status in answers.await.expect("task") {
             assert_eq!(status.expect("answer"), reqwest::StatusCode::OK);
         }
+        assert_eq!(running.failures.load(Ordering::Relaxed), closed);
+        drop(held);
         running.stop().await;
     }
 

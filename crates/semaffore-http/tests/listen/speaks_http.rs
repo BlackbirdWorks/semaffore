@@ -17,5 +17,9 @@ async fn speaks_http(#[case] sent: &[u8], #[case] want: bool) {
     let mut stream = sent;
     let (got, read) = semaffore_http::speaks_http(&mut stream).await.unwrap();
     assert_eq!(got, want);
-    assert!(sent.starts_with(&read), "the bytes read are given back");
+    assert_eq!(
+        read,
+        sent[..sent.len().min(5)],
+        "the bytes read are given back"
+    );
 }
