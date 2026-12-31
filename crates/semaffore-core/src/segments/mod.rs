@@ -15,16 +15,13 @@ mod build;
 mod call;
 mod flight;
 mod gate;
-mod holder;
 mod info;
 mod inline;
 use crate::inprocess::{Definition, HeldMembers};
 mod lru;
 mod meta;
 mod request;
-mod served;
 mod snapshots;
-mod watch;
 
 use crate::{TimerWaiter, Waiter, report::ContentDigest, trace::SharedTracer};
 use arc_swap::ArcSwap;
@@ -52,7 +49,6 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 pub use build::{CallBound, DEFAULT_CALL_TIMEOUT, SegmentSetup, SystemTicker};
-pub use holder::run_holder_traced;
 pub use info::{
     Bindings, ConnectionCounts, HeldSets, LookupEntries, SegmentStates, SnapshotState,
     VersionSource, connection_counts,
@@ -62,7 +58,6 @@ pub(crate) use meta::PassShare;
 pub use meta::{ConnState, ConnStates, Due, LookupOutcome, LookupTimer, Plan, StoreCalls};
 pub use semaffore_breaker::{Breaker, BreakerState, BreakerTuning, CallOutcome};
 use semaffore_breaker::{Refusal, Turn};
-pub use watch::{MetaWatch, run_meta_watch};
 
 /// The class of the failure of the refresh of one snapshot segment (semaphore `snapshot.Class`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

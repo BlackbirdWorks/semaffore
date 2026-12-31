@@ -86,7 +86,7 @@ flowchart TB
 | `src/lanes.rs`, `src/lanes/`, `src/poll/`, `src/supervisor.rs`, `src/guard.rs` | Source lanes, claim tracking, polling loops, supervision, panic catching |
 | `src/state.rs`, `src/state/` | `Registry`, `Snapshot`, `FlagSetState`, readiness status, `withdrawn` list |
 | `src/store.rs`, `src/store/` | The `Store` port, its argument types, `Members`, `ProbePlan`, the client spans and `Stores` |
-| `src/segments/` | Resolver, `lru`, `hold`, `flight`, `gate`, `meta`, `snapshots`, `info`, the watcher (`watch`) and the holder (`holder`) |
+| `src/segments/` | Resolver, `lru`, `hold`, `flight`, `gate`, `meta`, `snapshots`, `info` |
 | `src/inprocess/` | Bounded snapshot/static segment inlining (`inline.rs`, `held.rs`) |
 | `src/refresh.rs`, `src/ledger.rs`, `src/flush.rs`, `src/ratelimit.rs`, `src/rulefail.rs`, `src/scheduled.rs`, `src/pretag.rs` | Config sync, usage flushing, request rate limits, rule-failure log budget, scheduled ticks, bulk pre-tagging helpers |
 
