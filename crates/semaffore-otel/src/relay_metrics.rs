@@ -17,7 +17,7 @@ use semaffore_eval::Clock;
 use crate::RuntimeMetrics;
 
 const FLAG_SET: &str = "semaphore.flagset.name";
-const CONNECTION: &str = "semaphore.segment.connection";
+pub(crate) const CONNECTION: &str = "semaphore.segment.connection";
 const SOURCE: &str = "semaphore.flagsource.source";
 
 /// The buckets of the lookup duration, in seconds: semaphore `resolver.DurationBounds`.
@@ -103,6 +103,8 @@ impl RuntimeMetrics {
         rules(&meter, registry);
         usage(&meter, status);
         segments(&meter, registry);
+        crate::store_metrics::segments(&meter, registry);
+        crate::store_metrics::usage(&meter, status);
         log_lines(&meter, status);
     }
 }
@@ -443,7 +445,7 @@ fn usage(meter: &Meter, status: &Arc<Status>) {
 }
 
 /// The segment counts by connection, read from the flag sets that are served. No request waits for it.
-fn segment_counts(registry: &Registry) -> BTreeMap<String, ConnectionCounts> {
+pub(crate) fn segment_counts(registry: &Registry) -> BTreeMap<String, ConnectionCounts> {
     let snapshot = registry.load();
     connection_counts(
         snapshot

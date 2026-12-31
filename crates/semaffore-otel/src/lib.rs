@@ -10,6 +10,7 @@ mod propagator;
 mod relay_metrics;
 mod resource;
 mod sampler;
+mod store_metrics;
 mod tracer;
 mod variables;
 

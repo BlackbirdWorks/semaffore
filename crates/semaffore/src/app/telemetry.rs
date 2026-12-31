@@ -1,7 +1,7 @@
 //! Telemetry: the log subscriber, the span and metric exporters and the panic log.
 
 use semaffore_config::{Bootstrap, LogFormat, LogLevel, Tracing};
-use semaffore_core::{Monotonic, Registry, SharedTracer, Status, TimerWaiter};
+use semaffore_core::{Monotonic, Registry, SharedTracer, Status, Stores, TimerWaiter};
 use semaffore_http::OpenTelemetryInfo;
 use semaffore_http::Settings;
 use semaffore_otel::{OtelError, OtelTracer, RuntimeMetrics, Variables};
@@ -184,7 +184,7 @@ pub(super) fn report_to(
     if let Some(metrics) = &telemetry.metrics
         && !parts.segment_setup.stores.is_empty()
     {
-        metrics.observe_segment_stores(parts.segment_setup.stores.values().cloned().collect());
+        metrics.observe_segment_stores(Stores(parts.segment_setup.stores.clone()));
     }
 }
 

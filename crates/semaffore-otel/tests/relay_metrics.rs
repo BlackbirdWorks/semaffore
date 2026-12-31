@@ -27,6 +27,48 @@ use semaffore_testhelpers::{ManualTicker, ManualWaiter, MemoryStore, MemoryUsage
 
 const EPOCH: FixedClock = FixedClock::epoch();
 
+const RELAY_NAMES: &[&str] = &[
+    "semaffore.flagsets.refused ",
+    "semaffore.flagsets.served ",
+    "semaffore.flagsource.last_pass.age semaphore.flagsource.source",
+    "semaffore.flagsource.passes semaphore.flagsource.result,semaphore.flagsource.source",
+    "semaffore.log.lines.dropped ",
+    "semaffore.reloads.rejected ",
+    "semaffore.rules.failures semaphore.flag.name,semaphore.flagset.name",
+    "semaffore.segment.inline.lists ",
+    "semaffore.segment.members.held semaphore.segment.kind",
+    "semaffore.segment.snapshot.sets ",
+    "semaffore.usage.chunks semaphore.exporter.kind,semaphore.exporter.name",
+    "semaffore.usage.dropped semaphore.exporter.kind,semaphore.exporter.name",
+    "semaffore.usage.flush_failures semaphore.exporter.kind,semaphore.exporter.name",
+    "semaffore.usage.flushes semaphore.exporter.kind,semaphore.exporter.name",
+    "semaffore.usage.lost semaphore.exporter.kind,semaphore.exporter.name",
+    "semaffore.usage.open_attempts semaphore.exporter.kind,semaphore.exporter.name",
+    "semaffore.usage.queued semaphore.exporter.kind,semaphore.exporter.name",
+    "semaffore.usage.refused_read_only semaphore.exporter.kind,semaphore.exporter.name",
+    "semaffore.usage.sent semaphore.exporter.kind,semaphore.exporter.name",
+];
+
+const SEGMENT_NAMES: &[&str] = &[
+    "semaffore.segment.breakers semaphore.segment.breaker.state,semaphore.segment.connection",
+    "semaffore.segment.cache.entries semaphore.segment.connection",
+    "semaffore.segment.cache_hits semaphore.segment.connection",
+    "semaffore.segment.commands semaphore.segment.command,semaphore.segment.connection",
+    "semaffore.segment.inline.lists ",
+    "semaffore.segment.lookups semaphore.segment.connection",
+    "semaffore.segment.members.held semaphore.segment.kind",
+    "semaffore.segment.metadata.reads semaphore.segment.connection",
+    "semaffore.segment.round_trips semaphore.segment.connection",
+    "semaffore.segment.snapshot.loads semaphore.segment.connection",
+    "semaffore.segment.snapshot.sets ",
+    "semaffore.segment.store_errors semaphore.segment.connection",
+    "semaffore.segment.unsupported_format semaphore.segment.connection",
+];
+
+fn owned(names: &[&str]) -> BTreeSet<String> {
+    names.iter().map(|name| (*name).to_owned()).collect()
+}
+
 fn labels<'a>(attributes: impl Iterator<Item = &'a opentelemetry::KeyValue>) -> String {
     let mut labels: Vec<String> = attributes.map(|label| label.value.to_string()).collect();
     labels.sort();
@@ -69,6 +111,35 @@ fn exported(metrics: &RuntimeMetrics, exporter: &InMemoryMetricExporter) -> BTre
     }
     found.retain(|name, _| name.starts_with("semaffore."));
     found
+}
+
+/// The series of the segments of one connection: `calls` are the store calls, each with one `SMISMEMBER`, and the
+/// answers held.
+fn segment_rows(
+    [lookups, hits, errors]: [u64; 3],
+    [closed, open]: [u64; 2],
+    calls: (u64, u64),
+) -> BTreeMap<String, u64> {
+    let (trips, entries) = calls;
+    want(&[
+        ("semaffore.segment.round_trips main-valkey", trips),
+        ("semaffore.segment.commands main-valkey,smismember", trips),
+        ("semaffore.segment.commands exists,main-valkey", 0),
+        ("semaffore.segment.cache.entries main-valkey", entries),
+        ("semaffore.segment.snapshot.loads main-valkey", 0),
+        ("semaffore.segment.metadata.reads main-valkey", 0),
+        ("semaffore.segment.inline.lists ", 0),
+        ("semaffore.segment.members.held dynamic", 0),
+        ("semaffore.segment.members.held static", 0),
+        ("semaffore.segment.snapshot.sets ", 0),
+        ("semaffore.segment.lookups main-valkey", lookups),
+        ("semaffore.segment.cache_hits main-valkey", hits),
+        ("semaffore.segment.store_errors main-valkey", errors),
+        ("semaffore.segment.breakers closed,main-valkey", closed),
+        ("semaffore.segment.breakers half_open,main-valkey", 0),
+        ("semaffore.segment.breakers main-valkey,open", open),
+        ("semaffore.segment.unsupported_format main-valkey", 0),
+    ])
 }
 
 /// The attribute names of each metric of the last export, as `metric key,key`.
@@ -137,14 +208,28 @@ fn two_flushers(ledger: &Arc<UsageLedger>) -> [Arc<Flusher>; 2] {
     [flusher, second]
 }
 
-/// `rows` and the series of the two exporters: dropped, flush failures, lost, queued and sent of each.
-fn with_usage(rows: &[(&str, u64)], usage: [[u64; 5]; 2]) -> BTreeMap<String, u64> {
+/// `rows` and the series of the two exporters: dropped, flush failures, lost, queued and sent of each, then the chunks,
+/// flushes and read-only refusals.
+fn with_usage(rows: &[(&str, u64)], usage: [[u64; 8]; 2]) -> BTreeMap<String, u64> {
     let mut all = want(rows);
-    let names = ["dropped", "flush_failures", "lost", "queued", "sent"];
+    let names = [
+        "dropped",
+        "flush_failures",
+        "lost",
+        "queued",
+        "sent",
+        "chunks",
+        "flushes",
+        "refused_read_only",
+    ];
     for (exporter, values) in ["usage", "other"].into_iter().zip(usage) {
         for (name, value) in names.into_iter().zip(values) {
             all.insert(format!("semaffore.usage.{name} {exporter},valkey"), value);
         }
+        all.insert(
+            format!("semaffore.usage.open_attempts {exporter},valkey"),
+            0,
+        );
     }
     all
 }
@@ -195,11 +280,15 @@ async fn the_state_of_the_relay_is_exported() {
     // before the first pass there is no age
     let start = [
         ("semaffore.log.lines.dropped ", 7),
+        ("semaffore.segment.inline.lists ", 0),
+        ("semaffore.segment.members.held dynamic", 0),
+        ("semaffore.segment.members.held static", 0),
+        ("semaffore.segment.snapshot.sets ", 0),
         ("semaffore.flagsets.refused ", 0),
         ("semaffore.flagsets.served ", 0),
         ("semaffore.reloads.rejected ", 0),
     ];
-    let start = with_usage(&start, [[0, 0, 0, 0, 0], [0, 0, 0, 0, 0]]);
+    let start = with_usage(&start, [[0; 8], [0; 8]]);
     assert_eq!(exported(&metrics, &exporter), start);
 
     let mut report = two_places();
@@ -228,6 +317,10 @@ async fn the_state_of_the_relay_is_exported() {
 
     let after = [
         ("semaffore.log.lines.dropped ", 7),
+        ("semaffore.segment.inline.lists ", 0),
+        ("semaffore.segment.members.held dynamic", 0),
+        ("semaffore.segment.members.held static", 0),
+        ("semaffore.segment.snapshot.sets ", 0),
         ("semaffore.flagsets.refused ", 4),
         ("semaffore.flagsets.served ", 1),
         ("semaffore.flagsource.last_pass.age control/flagsets/=90", 0),
@@ -238,23 +331,9 @@ async fn the_state_of_the_relay_is_exported() {
         ("semaffore.reloads.rejected ", 1),
         ("semaffore.rules.failures banner,main", 2),
     ];
-    let after = with_usage(&after, [[1, 1, 0, 1, 0], [0, 0, 0, 0, 2]]);
+    let after = with_usage(&after, [[1, 1, 0, 1, 0, 0, 1, 1], [0, 0, 0, 0, 2, 1, 1, 0]]);
     assert_eq!(exported(&metrics, &exporter), after);
-    let named = [
-        "semaffore.flagsets.refused ",
-        "semaffore.flagsets.served ",
-        "semaffore.flagsource.last_pass.age semaphore.flagsource.source",
-        "semaffore.flagsource.passes semaphore.flagsource.result,semaphore.flagsource.source",
-        "semaffore.log.lines.dropped ",
-        "semaffore.reloads.rejected ",
-        "semaffore.rules.failures semaphore.flag.name,semaphore.flagset.name",
-        "semaffore.usage.dropped semaphore.exporter.kind,semaphore.exporter.name",
-        "semaffore.usage.flush_failures semaphore.exporter.kind,semaphore.exporter.name",
-        "semaffore.usage.lost semaphore.exporter.kind,semaphore.exporter.name",
-        "semaffore.usage.queued semaphore.exporter.kind,semaphore.exporter.name",
-        "semaffore.usage.sent semaphore.exporter.kind,semaphore.exporter.name",
-    ];
-    assert_eq!(names(&exporter), named.map(str::to_owned).into());
+    assert_eq!(names(&exporter), owned(RELAY_NAMES));
 
     // at the cap: the flags over it share one series
     for flag in 0..=MAX_FLAG_SERIES {
@@ -382,42 +461,23 @@ async fn the_segment_counts_are_exported_by_connection() {
         found.retain(|name, _| name.starts_with("semaffore.segment."));
         found
     };
-    let rows = |lookups, hits, errors, closed, open| {
-        want(&[
-            ("semaffore.segment.lookups main-valkey", lookups),
-            ("semaffore.segment.cache_hits main-valkey", hits),
-            ("semaffore.segment.store_errors main-valkey", errors),
-            ("semaffore.segment.breakers closed,main-valkey", closed),
-            ("semaffore.segment.breakers half_open,main-valkey", 0),
-            ("semaffore.segment.breakers main-valkey,open", open),
-            ("semaffore.segment.unsupported_format main-valkey", 0),
-        ])
-    };
-
-    assert_eq!(of_segments(), rows(0, 0, 0, 1, 0));
-    let named = [
-        "semaffore.segment.breakers semaphore.segment.breaker.state,semaphore.segment.connection",
-        "semaffore.segment.cache_hits semaphore.segment.connection",
-        "semaffore.segment.lookups semaphore.segment.connection",
-        "semaffore.segment.store_errors semaphore.segment.connection",
-        "semaffore.segment.unsupported_format semaphore.segment.connection",
-    ];
+    assert_eq!(of_segments(), segment_rows([0, 0, 0], [1, 0], (0, 0)));
     let mut found = names(&exporter);
     found.retain(|name| name.starts_with("semaffore.segment."));
-    assert_eq!(found, named.map(str::to_owned).into());
+    assert_eq!(found, owned(SEGMENT_NAMES));
     for _ in 0..3 {
         segments
             .prefetch_traced(&[("held", "alice")], &Trace::off())
             .await;
     }
-    assert_eq!(of_segments(), rows(3, 2, 0, 1, 0));
+    assert_eq!(of_segments(), segment_rows([3, 2, 0], [1, 0], (1, 1)));
     store.set_down(true);
     for id in ["b", "c", "d", "e", "f"] {
         segments
             .prefetch_traced(&[("held", id)], &Trace::off())
             .await;
     }
-    let mut after = rows(8, 2, 5, 0, 1);
+    let mut after = segment_rows([8, 2, 5], [0, 1], (6, 1));
     after.extend(want(&[
         ("semaffore.segment.breaker.transitions main-valkey,open", 1),
         ("semaffore.segment.unknown main-valkey,store", 5),

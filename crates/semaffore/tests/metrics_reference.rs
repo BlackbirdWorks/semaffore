@@ -36,6 +36,8 @@ const CLOSED: &[&str] = &[
     "semaphore.exporter.kind",
     "semaphore.flagsource.result",
     "semaphore.segment.breaker.state",
+    "semaphore.segment.command",
+    "semaphore.segment.kind",
     "semaphore.segment.lookup.outcome",
     "semaphore.segment.reason",
     "transport",
@@ -244,7 +246,7 @@ async fn exported() -> (Metrics, Words) {
     streams(&metrics);
     calls(&metrics);
     metrics.observe_events(Arc::new(EventIntake::default()));
-    metrics.observe_segment_stores(vec![store]);
+    metrics.observe_segment_stores(Stores(BTreeMap::from([("one".to_owned(), store)])));
     metrics.meter_provider().force_flush().unwrap();
     let (mut found, mut named) = (Metrics::new(), Words::new());
     for batch in exporter.get_finished_metrics().unwrap() {

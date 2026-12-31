@@ -2,8 +2,10 @@
 
 use crate::{DEFS, Server, connect, segments, state};
 use rstest::rstest;
+use semaffore_core::Store;
 use semaffore_core::{StoreError, Trace, default_key};
 use semaffore_rules::{SegmentLookup, SegmentState};
+use semaffore_testhelpers::segment_stats;
 use semaffore_testhelpers::wait_until;
 use semaffore_valkey::{GlideError, GlideOptions, WriteError, classify};
 use serde_json::Value;
@@ -32,7 +34,7 @@ async fn one_round_trip_for_three_mixed_segments_and_the_server_agrees() {
     assert_eq!(got.state("s", Some(&subject)), SegmentState::Member);
     assert_eq!(got.state("k", Some(&subject)), SegmentState::Member);
     assert_eq!(got.state("gone", Some(&subject)), SegmentState::Unknown);
-    let stats = segments.stats();
+    let stats = segment_stats(&segments);
     assert_eq!(stats.round_trips, 1);
     let after = (server.calls("smismember"), server.calls("exists"));
     // client: SMISMEMBER for `s` and `gone`; EXISTS for `k` and for the key of `gone`
@@ -177,7 +179,7 @@ async fn a_refused_transaction_falls_back_to_one_plain_call_and_is_tried_again()
     assert!(!store.transaction_enabled());
     // from now on ONE plain call per evaluation: one SMISMEMBER on the server, no MULTI
     let (smis, multi) = (server.calls("smismember"), server.calls("multi"));
-    let trips = segments.stats().round_trips;
+    let trips = segment_stats(&segments).round_trips;
     assert_eq!(
         state(&segments, "s", "bob").await,
         (SegmentState::Member, false)
@@ -186,7 +188,7 @@ async fn a_refused_transaction_falls_back_to_one_plain_call_and_is_tried_again()
         state(&segments, "s", "zed").await,
         (SegmentState::NotMember, false)
     );
-    assert_eq!(segments.stats().round_trips, trips + 2);
+    assert_eq!(segment_stats(&segments).round_trips, trips + 2);
     // the two evaluations, and any try of the transaction in the background (its lookup command runs plain when
     // MULTI is refused): never one inside a MULTI
     assert!(server.calls("smismember") - smis >= 2);

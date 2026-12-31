@@ -11,6 +11,7 @@ use semaffore_core::{
 };
 use semaffore_rules::SegmentState;
 use semaffore_testhelpers::capture_logs;
+use semaffore_testhelpers::segment_stats;
 use semaffore_testhelpers::{free_port, test_timeout, wait_until};
 use semaffore_valkey::{GlideError, GlideOptions, slot_of};
 use std::collections::BTreeMap;
@@ -651,7 +652,7 @@ async fn the_start_check_of_the_metadata(
     assert_eq!(server.calls("hmget").saturating_sub(before), hmget);
     assert_eq!(segments.follow_meta().await, 0);
     // a denial known at the check: no read of the metadata was sent, and none followed
-    assert_eq!(segments.stats().meta_reads, u64::from(followed));
+    assert_eq!(segment_stats(&segments).meta_reads, u64::from(followed));
     assert_eq!(segments.meta_of("a").is_some(), followed);
     assert_eq!(segments.refresh().await, 0);
     assert_eq!(state(&segments, "a", "alice").await.0, SegmentState::Member);

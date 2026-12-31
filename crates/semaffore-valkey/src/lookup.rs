@@ -1201,6 +1201,22 @@ impl Store for ValkeyStore {
         self.refused_while_dialing.load(Ordering::Relaxed)
     }
 
+    fn lookup_sends(&self) -> u64 {
+        self.sends.load(Ordering::Relaxed)
+    }
+
+    fn transaction_enabled(&self) -> bool {
+        self.tx.on.load(Ordering::Relaxed)
+    }
+
+    fn transaction_tries(&self) -> u64 {
+        self.tx.tries.load(Ordering::Relaxed)
+    }
+
+    fn node_remakes_running(&self) -> usize {
+        self.endpoint.node_remakes.load(Ordering::Relaxed)
+    }
+
     fn round_trip<'a>(
         &'a self,
         commands: &'a [Command],

@@ -12,12 +12,13 @@ pub mod from_bootstrap;
 pub mod valkey_docker;
 
 use semaffore_testhelpers::free_port;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
 use common_serve::serve;
 use from_bootstrap::from_bootstrap;
-use semaffore_core::{Loader, Registry, Status, default_key};
+use semaffore_core::{Loader, Registry, Status, Stores, default_key};
 use semaffore_http::{AppState, router};
 use semaffore_testhelpers::{FixedClock, wait_until};
 use tokio::net::TcpListener;
@@ -140,7 +141,7 @@ async fn the_whole_relay_serves_segments_from_a_replica_only_endpoint() {
 }
 
 /// The state of a relay whose flag set holds a lookup segment on the Valkey at `port`.
-async fn lookup_state(port: u16) -> (AppState, tempfile::TempDir) {
+async fn lookup_state(port: u16) -> (AppState, tempfile::TempDir, Stores) {
     let dir = tempfile::tempdir().unwrap();
     for (path, text) in [
         (
@@ -169,6 +170,7 @@ async fn lookup_state(port: u16) -> (AppState, tempfile::TempDir) {
     ))
     .await
     .unwrap();
+    let stores = Stores(parts.segment_setup.stores.clone());
     let registry = Arc::new(Registry::default());
     let status = Arc::new(Status::new());
     let mut loader = semaffore_testhelpers::Steps::new(
@@ -187,7 +189,7 @@ async fn lookup_state(port: u16) -> (AppState, tempfile::TempDir) {
         clock: Arc::new(FixedClock("2025-06-15T12:00:00Z".parse().unwrap())),
         settings: Arc::new(parts.settings),
     };
-    (state, dir)
+    (state, dir, stores)
 }
 
 /// The tree of one single and one bulk evaluation over the real Valkey adapter: the client span of the call is a child
@@ -206,7 +208,7 @@ async fn the_real_valkey_adapter_has_its_client_span_under_the_lookup_span() {
     let server = Server::start("traced", None).await;
     let key = default_key("", "beta", semaffore_config::Layout::Set);
     server.cli(&["SADD", &key, "alice"]);
-    let (state, _dir) = lookup_state(server.port).await;
+    let (state, _dir, _) = lookup_state(server.port).await;
     let exporter = InMemorySpanExporter::default();
     let tracer = Arc::new(OtelTracer::with_simple_exporter(
         &Settings {
@@ -285,4 +287,108 @@ async fn the_real_valkey_adapter_has_its_client_span_under_the_lookup_span() {
         }
     }
     drop(tracer);
+}
+
+/// The points of the segment metrics of one export, as `name value` by the attributes after the connection.
+fn points(
+    metrics: &semaffore_otel::RuntimeMetrics,
+    exporter: &opentelemetry_sdk::metrics::InMemoryMetricExporter,
+) -> BTreeMap<String, u64> {
+    use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData, ScopeMetrics};
+
+    metrics.meter_provider().force_flush().unwrap();
+    let mut found = BTreeMap::new();
+    for batch in exporter.get_finished_metrics().unwrap() {
+        for metric in batch.scope_metrics().flat_map(ScopeMetrics::metrics) {
+            let AggregatedMetrics::U64(data) = metric.data() else {
+                continue;
+            };
+            let values: Vec<(Vec<String>, u64)> = match data {
+                MetricData::Sum(sum) => sum
+                    .data_points()
+                    .map(|point| (words(point.attributes()), point.value()))
+                    .collect(),
+                MetricData::Gauge(gauge) => gauge
+                    .data_points()
+                    .map(|point| (words(point.attributes()), point.value()))
+                    .collect(),
+                _ => continue,
+            };
+            for (words, value) in values {
+                let key = format!("{} {}", metric.name(), words.join(","));
+                found.insert(key, value);
+            }
+        }
+    }
+    found
+}
+
+fn words<'a>(attributes: impl Iterator<Item = &'a opentelemetry::KeyValue>) -> Vec<String> {
+    let mut words: Vec<String> = attributes.map(|one| one.value.to_string()).collect();
+    words.sort_unstable();
+    words
+}
+
+/// What an operator reads after two evaluations of one member over the real Valkey adapter: one store call, one
+/// command, and the second answer from memory.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_published_segment_counts_follow_real_lookups() {
+    use axum::body::Body;
+    use axum::http::Request;
+    use opentelemetry_sdk::metrics::InMemoryMetricExporter;
+    use semaffore_otel::{RuntimeMetrics, Settings};
+    use tower::ServiceExt;
+
+    let server = Server::start("counted", None).await;
+    let key = default_key("", "beta", semaffore_config::Layout::Set);
+    server.cli(&["SADD", &key, "alice"]);
+    let (state, _dir, stores) = lookup_state(server.port).await;
+    let exporter = InMemoryMetricExporter::default();
+    let metrics = RuntimeMetrics::with_exporter(
+        &Settings {
+            endpoint: None,
+            service_name: None,
+            sampler: None,
+            skip_paths: Vec::new(),
+            trusted_caller: false,
+            version: "test".to_owned(),
+            ca_pem: None,
+            variables: semaffore_otel::Variables::default(),
+        },
+        exporter.clone(),
+        None,
+        &tokio::runtime::Handle::current(),
+    )
+    .unwrap();
+    metrics.observe_segment_stores(stores);
+    metrics.observe_relay(&state.registry, &state.status, Arc::clone(&state.clock));
+    let app = router(state);
+    for _ in 0..2 {
+        let request = Request::builder()
+            .method("POST")
+            .uri("/ofrep/v1/evaluate/flags/gated")
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"context":{"userId":"alice"}}"#))
+            .unwrap();
+        let answer = app.clone().oneshot(request).await.unwrap();
+        assert_eq!(answer.status(), 200);
+    }
+    let found = points(&metrics, &exporter);
+    let got: Vec<(&str, Option<u64>)> = [
+        "semaffore.segment.round_trips v",
+        "semaffore.segment.lookup.sends v",
+        "semaffore.segment.commands smismember,v",
+        "semaffore.segment.lookups v",
+        "semaffore.segment.cache_hits v",
+        "semaffore.segment.cache.entries v",
+        "semaffore.segment.transaction.enabled v",
+        "semaffore.segment.transaction.tries v",
+        "semaffore.segment.node_clients.remaking v",
+    ]
+    .into_iter()
+    .map(|name| (name, found.get(name).copied()))
+    .collect();
+    let want = [1, 1, 1, 2, 1, 1, 1, 0, 0];
+    let values: Vec<Option<u64>> = got.iter().map(|(_, value)| *value).collect();
+    assert_eq!(values, want.map(Some), "{got:?}");
 }

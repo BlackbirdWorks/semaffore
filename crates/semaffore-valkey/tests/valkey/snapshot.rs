@@ -6,6 +6,7 @@ use crate::{
 use rstest::rstest;
 use semaffore_core::{Store, StoreError, default_key};
 use semaffore_rules::SegmentState;
+use semaffore_testhelpers::segment_stats;
 use semaffore_testhelpers::test_timeout;
 use semaffore_valkey::GlideOptions;
 
@@ -40,7 +41,7 @@ async fn snapshot_loads_and_a_version_bump_reloads() {
         state(&segments, "snap", "bob").await.0,
         SegmentState::Member
     );
-    assert_eq!(segments.stats().snapshot_loads, 2);
+    assert_eq!(segment_stats(&segments).snapshot_loads, 2);
 }
 
 /// A declared `version.key` is read by the watcher in one pipelined call with the metadata, for a snapshot (the set is
@@ -97,7 +98,7 @@ async fn declared_version_keys_are_followed_through_the_watcher_call() {
         state(&segments, "look", "alice").await.0,
         SegmentState::NotMember
     );
-    assert_eq!(segments.stats().snapshot_loads, 2);
+    assert_eq!(segment_stats(&segments).snapshot_loads, 2);
     // the version key is deleted: a change, once
     server.cli(&["SADD", &look, "alice"]);
     server.cli(&["DEL", "look-version"]);
@@ -127,10 +128,10 @@ async fn the_metadata_of_all_segments_is_one_pipelined_call_and_a_new_version_pu
     assert_eq!(segments.refresh().await, 0);
     assert_eq!(tick(&segments, 0).await, 0);
     // three keys, ONE call of the relay for each read, two reads (the build, the first poll); no transaction around them
-    assert_eq!(segments.stats().meta_reads, 2);
+    assert_eq!(segment_stats(&segments).meta_reads, 2);
     assert_eq!(server.calls("hmget") - hmget, 6);
     assert_eq!(server.calls("multi"), multi);
-    assert_eq!(segments.stats().snapshot_loads, 2);
+    assert_eq!(segment_stats(&segments).snapshot_loads, 2);
     let status = segments.meta_of("a").unwrap();
     assert_eq!(
         (status.meta.version, status.meta.members),
@@ -144,11 +145,11 @@ async fn the_metadata_of_all_segments_is_one_pipelined_call_and_a_new_version_pu
         "bob",
     ]);
     assert_eq!(state(&segments, "l", "alice").await.0, SegmentState::Member);
-    let trips = segments.stats().round_trips;
+    let trips = segment_stats(&segments).round_trips;
     pass(&segments).await;
-    assert_eq!(segments.stats().snapshot_loads, 2);
+    assert_eq!(segment_stats(&segments).snapshot_loads, 2);
     assert_eq!(state(&segments, "l", "alice").await.0, SegmentState::Member);
-    assert_eq!(segments.stats().round_trips, trips);
+    assert_eq!(segment_stats(&segments).round_trips, trips);
     assert_eq!(
         state(&segments, "a", "bob").await.0,
         SegmentState::NotMember
@@ -162,20 +163,20 @@ async fn the_metadata_of_all_segments_is_one_pipelined_call_and_a_new_version_pu
     ]);
     announce(&server, "l", "2");
     pass(&segments).await;
-    assert_eq!(segments.stats().snapshot_loads, 3);
+    assert_eq!(segment_stats(&segments).snapshot_loads, 3);
     assert_eq!(state(&segments, "a", "bob").await.0, SegmentState::Member);
     assert_eq!(
         state(&segments, "l", "alice").await.0,
         SegmentState::NotMember
     );
-    assert_eq!(segments.stats().round_trips, trips + 1);
+    assert_eq!(segment_stats(&segments).round_trips, trips + 1);
     // a key of another kind is read as no metadata; the snapshot is then read at every refresh
     server.cli(&["DEL", &meta_key_of("b")]);
     server.cli(&["SET", &meta_key_of("b"), "x"]);
-    let loads = segments.stats().snapshot_loads;
+    let loads = segment_stats(&segments).snapshot_loads;
     assert_eq!(pass(&segments).await, 0);
     assert_eq!(pass(&segments).await, 0);
-    assert_eq!(segments.stats().snapshot_loads, loads + 2);
+    assert_eq!(segment_stats(&segments).snapshot_loads, loads + 2);
     assert_eq!(segments.meta_of("b"), None);
 }
 
@@ -188,13 +189,13 @@ async fn a_user_without_hmget_turns_the_following_off() {
     server.cli(&["ACL", "SETUSER", "default", "-hmget"]);
     let segments = segments(server.store().await, META_DEFS);
     assert_eq!(pass(&segments).await, 0);
-    assert_eq!(segments.stats().meta_reads, 1);
+    assert_eq!(segment_stats(&segments).meta_reads, 1);
     // off: no second read; the snapshot is read in full at each refresh
-    let loads = segments.stats().snapshot_loads;
+    let loads = segment_stats(&segments).snapshot_loads;
     assert_eq!(pass(&segments).await, 0);
-    assert_eq!(segments.stats().meta_reads, 1);
+    assert_eq!(segment_stats(&segments).meta_reads, 1);
     // both snapshots (`a` and `b`) are read again
-    assert_eq!(segments.stats().snapshot_loads, loads + 2);
+    assert_eq!(segment_stats(&segments).snapshot_loads, loads + 2);
     assert_eq!(segments.meta_of("a"), None);
     assert_eq!(state(&segments, "a", "alice").await.0, SegmentState::Member);
 }

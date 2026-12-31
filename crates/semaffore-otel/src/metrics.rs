@@ -11,7 +11,7 @@ use opentelemetry_otlp::{MetricExporter, WithExportConfig, WithHttpConfig};
 use opentelemetry_sdk::metrics::exporter::PushMetricExporter;
 use opentelemetry_sdk::metrics::{PeriodicReader, SdkMeterProvider};
 use semaffore_config::Tracing;
-use semaffore_core::{CallTimer, EventIntake, Store, SystemTicker, Ticker, TimedCall};
+use semaffore_core::{CallTimer, EventIntake, Stores, SystemTicker, Ticker, TimedCall};
 use semaffore_stream::limiter::{Limiter, Reason, Transport};
 
 use crate::{BUILD_FAILED, OtelError, ShutdownError, Variables, resource, tracer::Settings};
@@ -390,11 +390,12 @@ impl RuntimeMetrics {
     /// };
     /// let exporter = InMemoryMetricExporter::default();
     /// let metrics = RuntimeMetrics::with_exporter(&settings, exporter, None, rt.handle()).unwrap();
-    /// metrics.observe_segment_stores(Vec::new());
+    /// metrics.observe_segment_stores(semaffore_core::Stores::default());
     /// ```
-    pub fn observe_segment_stores(&self, stores: Vec<Arc<dyn Store>>) {
-        self.provider
-            .meter("semaffore.segments")
+    pub fn observe_segment_stores(&self, stores: Stores) {
+        let meter = self.provider.meter("semaffore.segments");
+        crate::store_metrics::observe(&meter, &stores);
+        meter
             .u64_observable_counter("semaffore.segment.refused_while_dialing")
             .with_unit("{lookup}")
             .with_description(
@@ -402,7 +403,8 @@ impl RuntimeMetrics {
             )
             .with_callback(move |observer| {
                 let refused = stores
-                    .iter()
+                    .0
+                    .values()
                     .map(|store| store.refused_while_dialing())
                     .fold(0_u64, u64::saturating_add);
                 observer.observe(refused, &[]);

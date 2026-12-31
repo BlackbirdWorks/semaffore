@@ -2,7 +2,6 @@
 
 use glide::{ValkeyValue, pipe};
 use semaffore_core::StoreError;
-use std::sync::atomic::Ordering;
 
 use super::{
     ValkeyStore, Via,
@@ -110,11 +109,5 @@ impl ValkeyStore {
             self.refusal(StoreError::ReadOnly);
         }
         err
-    }
-
-    /// How many writes the server has refused with `READONLY` (a counter for the operator, never a key or value).
-    #[must_use]
-    pub fn read_only_refusals(&self) -> u64 {
-        self.read_only_refusals.load(Ordering::Relaxed)
     }
 }

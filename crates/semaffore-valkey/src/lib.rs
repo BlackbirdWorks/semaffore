@@ -249,7 +249,6 @@ pub struct ValkeyStore {
     target: semaffore_core::Target,
     up: AtomicBool,
     refused_logged: AtomicBool,
-    read_only_refusals: AtomicU64,
     refused_while_dialing: AtomicU64,
     sends: AtomicU64,
 }
@@ -464,33 +463,16 @@ impl ValkeyStore {
         self.reconnect.as_ref()
     }
 
-    /// How many sends the lookup calls made so far: each try of a batch counts, a retry and the plain send after a
-    /// refused transaction included.
-    #[must_use]
-    pub fn lookup_sends(&self) -> u64 {
-        self.sends.load(Ordering::Relaxed)
-    }
-
-    /// How many node clients of a cluster are being made again.
-    #[cfg(feature = "emulator")]
-    #[must_use]
-    pub fn node_remakes_running(&self) -> usize {
-        self.endpoint.node_remakes.load(Ordering::Relaxed)
-    }
-
     /// Is the connection a read-only endpoint (no primary at the address, served in the static way)?
     #[must_use]
     pub fn read_only_endpoint(&self) -> bool {
         self.endpoint.read_only.load(Ordering::Relaxed)
     }
 
-    /// Counts a `READONLY` refusal and logs the first one: the endpoint is a replica, which is a configuration fault.
+    /// Logs the first `READONLY` refusal: the endpoint is a replica, which is a configuration fault.
     fn refusal(&self, err: StoreError) -> StoreError {
-        if err == StoreError::ReadOnly {
-            self.read_only_refusals.fetch_add(1, Ordering::Relaxed);
-            if !self.refused_logged.swap(true, Ordering::Relaxed) {
-                tracing::error!(connection = %self.name, "the valkey endpoint is read-only (a replica): writes need the endpoint of the primary; not retried");
-            }
+        if err == StoreError::ReadOnly && !self.refused_logged.swap(true, Ordering::Relaxed) {
+            tracing::error!(connection = %self.name, "the valkey endpoint is read-only (a replica): writes need the endpoint of the primary; not retried");
         }
         err
     }

@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use opentelemetry_sdk::metrics::InMemoryMetricExporter;
 use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData};
-use semaffore_core::{BoxFuture, Command, Members, Reply, Store, StoreError};
+use semaffore_core::{BoxFuture, Command, Members, Reply, Store, StoreError, Stores};
 use semaffore_otel::RuntimeMetrics;
 
 /// A store that has refused this many lookups.
@@ -45,7 +45,14 @@ async fn the_lookups_refused_while_dialing_are_exported_as_one_sum() {
         &tokio::runtime::Handle::current(),
     )
     .unwrap();
-    metrics.observe_segment_stores(vec![Arc::new(Refused(2)), Arc::new(Refused(3))]);
+    let stores: [(&str, Arc<dyn Store>); 2] =
+        [("a", Arc::new(Refused(2))), ("b", Arc::new(Refused(3)))];
+    metrics.observe_segment_stores(Stores(
+        stores
+            .into_iter()
+            .map(|(name, store)| (name.to_owned(), store))
+            .collect(),
+    ));
     metrics.meter_provider().force_flush().unwrap();
     let mut points = Vec::new();
     for resource in exporter.get_finished_metrics().unwrap() {

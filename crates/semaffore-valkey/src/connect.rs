@@ -592,7 +592,6 @@ impl ValkeyStore {
             target: target_of(conn, connect_timeout),
             up: AtomicBool::new(true),
             refused_logged: AtomicBool::new(false),
-            read_only_refusals: AtomicU64::new(0),
             refused_while_dialing: AtomicU64::new(0),
             sends: AtomicU64::new(0),
         })
