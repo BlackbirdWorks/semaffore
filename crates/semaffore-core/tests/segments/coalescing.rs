@@ -8,14 +8,14 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use rstest::rstest;
+use semaffore_config::Layout;
 use semaffore_core::{
-    BoxFuture, CallBound, Class, Command, Members, Prefetched, Reply, SegmentSetup, Segments,
-    Store, StoreError, TimerWaiter, Trace,
+    CallBound, Class, Prefetched, SegmentSetup, Segments, Store, StoreError, TimerWaiter, Trace,
+    default_key,
 };
 use semaffore_rules::SegmentLookup;
 use semaffore_rules::SegmentState::{self, Member, NotMember};
-use semaffore_testhelpers::SwitchStore;
-use tokio::sync::Semaphore;
+use semaffore_testhelpers::{ScriptedStore, StoreCall, SwitchStore};
 
 /// No span: the calls of these rows are not traced.
 static OFF: Trace = Trace::off();
@@ -98,45 +98,19 @@ async fn concurrent_lookups_of_one_id_share_the_call(
     assert_eq!((store.calls.load(Ordering::SeqCst), got), (calls, want));
 }
 
-/// What a store tells when one node of its cluster is silent: the commands of segment `t` end at the deadline, the
-/// others are answered. The answer is told when the test lets it.
-struct HalfAnswering(Semaphore);
-
-impl Store for HalfAnswering {
-    fn round_trip<'a>(
-        &'a self,
-        commands: &'a [Command],
-    ) -> BoxFuture<'a, Result<Vec<Result<Reply, StoreError>>, StoreError>> {
-        Box::pin(async move {
-            let _open = self.0.acquire().await;
-            Ok(commands
-                .iter()
-                .map(|command| match command {
-                    Command::Members { key, ids } if !key.contains("{t}") => {
-                        Ok(Reply::Flags(vec![true; ids.len()]))
-                    }
-                    _ => Err(StoreError::Timeout),
-                })
-                .collect())
-        })
-    }
-
-    fn members<'a>(&'a self, _key: &'a str) -> BoxFuture<'a, Result<Option<Members>, StoreError>> {
-        Box::pin(async { Ok(None) })
-    }
-
-    fn version<'a>(&'a self, _key: &'a str) -> BoxFuture<'a, Result<Option<String>, StoreError>> {
-        Box::pin(async { Ok(None) })
-    }
-}
-
 /// The part of an answer that the store gave reaches the caller and the waiters, and the segment that was answered is
 /// not counted as failed by its breaker.
 #[rstest]
 #[tokio::test]
 async fn a_partial_answer_reaches_every_waiter_and_fails_only_its_unanswered_segment() {
-    let gate = Arc::new(HalfAnswering(Semaphore::new(0)));
-    let dynamic: Arc<dyn Store> = Arc::<HalfAnswering>::clone(&gate);
+    // one node of its cluster is silent: the commands of segment `t` end at the deadline, the others are answered, and
+    // the answer is told when the test lets it
+    let node = ScriptedStore::new();
+    let key = |name: &str| default_key("", name, Layout::Set);
+    node.data().put_set(&key("s"), &["u"]);
+    node.fail_key(&key("t"), StoreError::Timeout);
+    let gate = node.hold(StoreCall::RoundTrip);
+    let dynamic: Arc<dyn Store> = Arc::new(node);
     let setup = SegmentSetup {
         stores: BTreeMap::from([("c".to_owned(), dynamic)]),
         call: CallBound::new(None, Arc::new(TimerWaiter)),
@@ -157,7 +131,7 @@ async fn a_partial_answer_reaches_every_waiter_and_fails_only_its_unanswered_seg
     let mut second = pin!(segments.prefetch_traced(&ids, &OFF));
     start(first.as_mut()).await;
     start(second.as_mut()).await;
-    gate.0.add_permits(100);
+    gate.release(100);
     assert_eq!(states(&first.await), (Member, Member), "the caller");
     assert_eq!(states(&second.await), (Member, Member), "the waiter");
 

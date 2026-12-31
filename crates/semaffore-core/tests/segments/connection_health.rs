@@ -9,50 +9,14 @@ use std::time::Duration;
 
 use rstest::rstest;
 use semaffore_core::{
-    BoxFuture, Command, ConnStates, Members, MetaRead, MetaWatch, Registry, Reply, SegmentSetup,
-    Segments, SegmentsHandle, Store, StoreError, Trace, default_key, run_meta_watch,
+    ConnStates, MetaWatch, Registry, SegmentSetup, Segments, SegmentsHandle, Store, StoreError,
+    Trace, default_key, run_meta_watch,
 };
 use semaffore_eval::Queries;
 use semaffore_testhelpers::{
-    ManualTicker, ManualWaiter, MemoryStore, Passes, capture_logs, within_test_timeout,
+    ManualTicker, ManualWaiter, Passes, ScriptedStore, StoreCall, capture_logs, within_test_timeout,
 };
 use tokio::sync::watch;
-
-/// A store that cannot be asked about the sets of these segments: not for their members, nor for a lookup.
-struct Fails {
-    held: MemoryStore,
-    keys: Vec<String>,
-}
-
-impl Store for Fails {
-    fn round_trip<'a>(
-        &'a self,
-        commands: &'a [Command],
-    ) -> BoxFuture<'a, Result<Vec<Result<Reply, StoreError>>, StoreError>> {
-        if self.keys.is_empty() {
-            return self.held.round_trip(commands);
-        }
-        Box::pin(async { Err(StoreError::Unavailable) })
-    }
-
-    fn members<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<Members>, StoreError>> {
-        if self.keys.iter().any(|failing| failing == key) {
-            return Box::pin(async { Err(StoreError::Unavailable) });
-        }
-        self.held.members(key)
-    }
-
-    fn metadata<'a>(
-        &'a self,
-        keys: &'a [String],
-    ) -> BoxFuture<'a, Result<Vec<MetaRead>, StoreError>> {
-        self.held.metadata(keys)
-    }
-
-    fn version<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<String>, StoreError>> {
-        self.held.version(key)
-    }
-}
 
 const TWO_SETS: &str = "  - {name: sa, connection: a, mode: snapshot}\n  - {name: sb, connection: a, mode: snapshot}\n";
 const WITH_A_LOOKUP: &str = "  - {name: sa, connection: a, mode: snapshot}\n  - {name: look, connection: a, mode: lookup, lru: {enabled: false, hold: false}}\n";
@@ -61,15 +25,19 @@ const FILE_B: &str = "  - {name: sb, connection: a, mode: snapshot}\n";
 
 /// One binding for each file, its sets loaded or failed, and its lookups asked once.
 async fn built(files: &[&str], failing: &[&str]) -> Vec<Arc<Segments>> {
-    let held = MemoryStore::new();
+    let held = ScriptedStore::new();
     let key = |name: &&str| default_key("", name, semaffore_config::Layout::Set);
     for name in ["sa", "sb", "look"] {
-        held.put_set(&key(&name), &["alice"]);
+        held.data().put_set(&key(&name), &["alice"]);
     }
-    let store: Arc<dyn Store> = Arc::new(Fails {
-        held,
-        keys: failing.iter().map(key).collect(),
-    });
+    // a store that cannot be asked about the sets of these segments: not for their members, nor for a lookup
+    if !failing.is_empty() {
+        held.fail(StoreCall::RoundTrip, StoreError::Unavailable);
+    }
+    for name in failing {
+        held.fail_key(&key(name), StoreError::Unavailable);
+    }
+    let store: Arc<dyn Store> = Arc::new(held);
     let setup = SegmentSetup {
         states: ConnStates::default(),
         call: semaffore_core::CallBound::default(),

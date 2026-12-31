@@ -22,7 +22,7 @@ axum = { workspace = true, features = ["tokio", "http1"] }
 semaffore-config = { path = "../semaffore-config" }
 jiff.workspace = true
 reqwest.workspace = true
-rustix = { version = "1", default-features = false, features = ["process", "std"] }
+rustix = { version = "1", default-features = false, features = ["fs", "process", "std"] }
 serde.workspace = true
 serde_json.workspace = true
 yaml_serde.workspace = true
@@ -34,7 +34,10 @@ tracing.workspace = true
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
 
 [dev-dependencies]
+# the paused clock of the rows of the doubles
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "time", "test-util"] }
 rstest.workspace = true
+tempfile = "3"
 
 [lints]
 workspace = true

@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use rstest::rstest;
 use semaffore_core::{Source as _, SourceError};
 use semaffore_file::FileSource;
+use semaffore_testhelpers::{make_fifo, make_socket};
 
 fn mode(path: &Path, mode: u32) {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
@@ -35,17 +36,6 @@ fn bounded<T>(name: &str, work: impl Future<Output = T>) -> T {
     runtime.shutdown_background();
     assert!(done.is_ok(), "{name}: it waited past the bound");
     done.unwrap()
-}
-
-/// Whether one was made. No `mkfifo` command: a child of this process holds a copy of every open lock until its exec,
-/// and the rows that run at once open and drop the lock of a cache directory.
-fn fifo(path: &Path) -> bool {
-    use rustix::fs::{CWD, FileType, Mode, mknodat};
-    mknodat(CWD, path, FileType::Fifo, Mode::RUSR | Mode::WUSR, 0).is_ok()
-}
-
-fn socket(path: &Path) -> bool {
-    std::os::unix::net::UnixListener::bind(path).is_ok()
 }
 
 /// Makes something at the path; false when the machine can not.
@@ -283,9 +273,9 @@ async fn head(#[case] key: &str, #[case] want: &[&str]) {
 #[rstest]
 #[case::a_relative_link_inside(Make(|path| link_to(path, "in.yaml")), Ok("in"))]
 #[case::a_relative_link_out(Make(|path| link_to(path, "../out.yaml")), Err(SourceError::Denied))]
-#[case::a_fifo(Make(fifo), Err(SourceError::Denied))]
+#[case::a_fifo(Make(make_fifo), Err(SourceError::Denied))]
 #[case::a_directory(Make(|path| std::fs::create_dir(path).is_ok()), Err(SourceError::Denied))]
-#[case::a_socket(Make(socket), Err(SourceError::Denied))]
+#[case::a_socket(Make(make_socket), Err(SourceError::Denied))]
 #[case::a_link_to_a_device(Make(|path| link_to(path, "/dev/zero")), Err(SourceError::Denied))]
 fn read(#[case] Make(make): Make, #[case] want: Result<&str, SourceError>) {
     let base = tempfile::tempdir().unwrap();
@@ -330,7 +320,7 @@ fn a_flag_file_swapped_with_a_fifo_while_it_is_read_never_hangs_the_read() {
     let root = tempfile::tempdir().unwrap();
     let (path, next) = (root.path().join("a.yaml"), root.path().join("next"));
     std::fs::write(&path, "a").unwrap();
-    if !fifo(&root.path().join("pipe")) {
+    if !make_fifo(&root.path().join("pipe")) {
         return;
     }
     let done = Arc::new(AtomicBool::new(false));

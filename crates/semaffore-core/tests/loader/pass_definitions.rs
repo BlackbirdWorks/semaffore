@@ -1,65 +1,14 @@
 //! A pass serves the segment definitions of the files as they are, to every flag set, whether the set changed or not.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
 use rstest::rstest;
 use semaffore_core::{
-    BoxFuture, BulkEvaluation, Child, Loader, LoaderConfig, Object, ObjectInfo, Registry,
-    SetSource, Source, SourceError, Status, Version,
+    BulkEvaluation, Child, Loader, LoaderConfig, Registry, SetSource, Source, Status,
 };
 use semaffore_eval::Context;
-use semaffore_testhelpers::{FixedClock, Steps};
-
-/// Files by key; the version of one is its body.
-#[derive(Default)]
-struct Files(Mutex<BTreeMap<String, String>>);
-
-impl Files {
-    fn put(&self, key: &str, body: &str) {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(key.to_owned(), body.to_owned());
-    }
-
-    fn held(&self) -> BTreeMap<String, String> {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-    }
-}
-
-struct Shared(Arc<Files>);
-
-impl Source for Shared {
-    fn list<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
-        let found: Vec<ObjectInfo> = self
-            .0
-            .held()
-            .into_iter()
-            .filter(|(key, _)| key.starts_with(prefix))
-            .map(|(key, body)| ObjectInfo {
-                key,
-                version: Version::new(body),
-                size: None,
-                modified: None,
-            })
-            .collect();
-        Box::pin(async move { Ok(found) })
-    }
-
-    fn read<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Object, SourceError>> {
-        let found = self.0.held().remove(key).map(|body| Object {
-            key: key.to_owned(),
-            version: Version::new(body.clone()),
-            body: body.into_bytes(),
-            modified: None,
-        });
-        Box::pin(async move { found.ok_or(SourceError::NotFound) })
-    }
-}
+use semaffore_testhelpers::{FixedClock, ScriptedSource, Steps};
 
 fn audience(member: &str) -> String {
     semaffore_testhelpers::segments_file(&format!(
@@ -116,7 +65,7 @@ fn row(on: &str, member: &str) -> [String; 3] {
 #[case::forty_sets(40)]
 #[tokio::test]
 async fn changed_and_unchanged_sets_serve_the_definitions_of_the_files(#[case] sets: usize) {
-    let files = Arc::new(Files::default());
+    let files = Arc::new(ScriptedSource::default());
     files.put("segments/shared.yaml", &audience("ann"));
     files.put("segments/second.yaml", &audience("cid"));
     let names: Vec<String> = (0..sets).map(|at| format!("t{at:02}")).collect();
@@ -142,7 +91,7 @@ async fn changed_and_unchanged_sets_serve_the_definitions_of_the_files(#[case] s
         }],
         default_set: None,
     };
-    let source: Arc<dyn Source> = Arc::new(Shared(Arc::clone(&files)));
+    let source: Arc<dyn Source> = Arc::<ScriptedSource>::clone(&files);
     let registry = Arc::new(Registry::default());
     let loader = Loader::new(
         config,
