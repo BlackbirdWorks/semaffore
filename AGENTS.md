@@ -11,8 +11,10 @@ Working rules of this repository.
   no adapter, Sentinel, a unix socket, `tls.serverName`, an S3 `caBundleFile`); a flag set file or a segment definition
   that names such a connection keeps its flag set from being served, with an `error` line.
 - UTC everywhere: a zone-less time is UTC, internal times and output are UTC.
-- No secrets, not even fake ones, in code, tests or docs. A test keeps a secret-looking value base64-encoded and
-  decodes it; logs never carry keys, ids or user data.
+- No secret-shaped literal in code, tests, fixtures or docs, real or fake. A test builds its sample values at run time
+  from plain words with `semaffore_testhelpers::word_of` and `joined`; a fixture holds placeholders that the test fills
+  with `fill`; docs use obvious placeholders. `crates/semaffore/tests/repository_keys.rs` enforces this. Logs never
+  carry keys, ids or user data.
 - Conventional Commits, signed commits. Every change is a pull request; `ci-ok` must be green; no direct push to `main`.
 - Gates before a commit: see "Tools and before committing" at the end; its `cargo clippy` line is the full one, with
   `--all-targets --all-features`.
@@ -142,7 +144,9 @@ data (flag variations, metadata, evaluation context) and free-form `client` bloc
     `Instant::now()` or `sleep`. Check: grep `std::thread::sleep`, `SystemTime::now`.
 23. Secrets and logs: no secret, key, id, targeting key, user data or key fragment in a log line, error text or span. The
     bootstrap names where a secret lives (`Secret`: environment variable, base64 variable or file); the value is not kept
-    in a type that prints. Fake secrets in tests and docs stay base64 and are decoded in the test. One opt-in exception on
+    in a type that prints. No secret-shaped literal, real or fake, in code, tests, fixtures or docs: tests build sample
+    values at run time from plain words (`word_of`, `joined`), fixtures hold placeholders that the test fills (`fill`),
+    docs use obvious placeholders; `crates/semaffore/tests/repository_keys.rs` enforces it. One opt-in exception on
     spans: `spanAttributes`, see Tracing. Check: review; `task secrets-check`.
 
 ## Tracing
