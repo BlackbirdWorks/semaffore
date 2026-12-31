@@ -98,3 +98,42 @@ fn held_values_keep_no_spare_room(#[case] value: &str) {
         }
     }
 }
+
+/// Entries named as the letters of `names`, each with its place of writing as its value.
+fn entries(names: &str) -> Metadata {
+    let entries = names.chars().zip(0_i64..);
+    Metadata::from(
+        entries
+            .map(|(name, value)| (name.to_string(), value.into()))
+            .collect::<std::collections::BTreeMap<_, _>>(),
+    )
+}
+
+#[rstest]
+#[case::in_the_order_of_the_names("cab", "abc")]
+#[case::of_none("", "")]
+fn iter(#[case] held: &str, #[case] want: &str) {
+    let held = entries(held);
+    let got: String = held.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(got, want);
+}
+
+#[rstest]
+#[case::in_the_order_of_the_names("cab", &[1, 2, 0])]
+#[case::of_none("", &[])]
+fn values(#[case] held: &str, #[case] want: &[i64]) {
+    let held = entries(held);
+    let got: Vec<i64> = held.values().filter_map(Value::as_i64).collect();
+    assert_eq!(got, want);
+}
+
+#[rstest]
+#[case::into_none("", "z", r#"{"z":true}"#)]
+#[case::before_the_others("b", "a", r#"{"a":true,"b":0}"#)]
+#[case::over_a_held_one("ab", "a", r#"{"a":true,"b":1}"#)]
+fn insert(#[case] held: &str, #[case] name: &str, #[case] want: &str) {
+    let mut held = entries(held);
+    held.insert(name.to_owned(), true.into());
+    let got = gojson::to_vec(&held).map(String::from_utf8);
+    assert_eq!(got.ok(), Some(Ok(want.to_owned())));
+}
