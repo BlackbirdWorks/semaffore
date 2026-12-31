@@ -33,11 +33,11 @@ struct Told {
 #[case::a_newline_splits_no_id(&["a\nb"], "b", &["a\nb"], false)]
 #[case::separators_join_no_ids(&["a", "b"], "a,b", &["a", "b"], false)]
 #[case::ids_of_separators_alone(&["\0", "\n", ",", "\t"], "\0", &["\0", "\t", "\n", ","], true)]
-fn members(
+fn contains(
     #[case] ids: &[&str],
     #[case] asked: &str,
     #[case] want: &[&str],
-    #[case] contains: bool,
+    #[case] found: bool,
     #[values(false, true)] fitted: bool,
 ) {
     let built: Members = ids.iter().collect();
@@ -53,9 +53,61 @@ fn members(
         ids: want.iter().map(|id| (*id).to_owned()).collect(),
         len: want.len(),
         is_empty: want.is_empty(),
-        contains,
+        contains: found,
     };
     assert_eq!(told, want);
+}
+
+// `added`: inserted one by one into a set of `a`.
+#[rstest]
+#[case::a_new_id("b", &["a", "b"])]
+#[case::a_held_id("a", &["a"])]
+#[case::the_empty_id("", &["", "a"])]
+fn insert(#[case] added: &str, #[case] want: &[&str]) {
+    let mut held: Members = std::iter::once("a").collect();
+
+    held.insert(added);
+
+    assert_eq!(sorted(&held), want);
+}
+
+#[rstest]
+#[case::no_id(&[], 0)]
+#[case::each_once(&["a", "b", "a"], 2)]
+fn len(#[case] ids: &[&str], #[case] want: usize) {
+    assert_eq!(ids.iter().collect::<Members>().len(), want);
+}
+
+#[rstest]
+#[case::no_id(&[], true)]
+#[case::the_empty_id_is_an_id(&[""], false)]
+fn is_empty(#[case] ids: &[&str], #[case] want: bool) {
+    assert_eq!(ids.iter().collect::<Members>().is_empty(), want);
+}
+
+#[rstest]
+#[case::no_id(&[])]
+#[case::each_id_once(&["a", "a", "b"])]
+fn iter(#[case] ids: &[&str]) {
+    let held: Members = ids.iter().collect();
+    let mut told: Vec<&str> = held.iter().collect();
+    told.sort_unstable();
+    let mut want = ids.to_vec();
+    want.dedup();
+
+    assert_eq!(told, want);
+}
+
+// A fitted set takes further ids as before.
+#[rstest]
+#[case::nothing_more(&[], &["a", "b"])]
+#[case::one_more(&["c"], &["a", "b", "c"])]
+fn fitted(#[case] more: &[&str], #[case] want: &[&str]) {
+    let mut held = ["a", "b"].iter().collect::<Members>().fitted();
+
+    held.extend(more);
+
+    assert_eq!(sorted(&held), want);
 }
 
 #[rstest]
