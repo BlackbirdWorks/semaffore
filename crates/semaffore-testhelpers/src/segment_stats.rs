@@ -36,12 +36,9 @@ pub struct SegmentStats {
 /// ```
 #[must_use]
 pub fn segment_stats(segments: &Segments) -> SegmentStats {
-    let mut bindings = Bindings::default();
-    bindings.add(segments);
-    let entries = bindings
-        .cache_entries()
-        .values()
-        .map(|count| u64::try_from(*count).unwrap_or(u64::MAX))
+    let entries = Bindings::cache_entries([segments])
+        .into_values()
+        .map(|count| u64::try_from(count).unwrap_or(u64::MAX))
         .fold(0, u64::saturating_add);
     let mut found = SegmentStats {
         round_trips: 0,
@@ -52,7 +49,7 @@ pub fn segment_stats(segments: &Segments) -> SegmentStats {
         snapshot_loads: 0,
         meta_reads: 0,
         entries,
-        snapshot_sets: bindings.snapshot_sets(),
+        snapshot_sets: Bindings::snapshot_sets([segments]),
     };
     for one in connection_counts([segments]).into_values() {
         let calls = one.calls;
