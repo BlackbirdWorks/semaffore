@@ -4,6 +4,7 @@ manifest: tools/golden/manifest.yaml
 recorders: tools/golden
 files:
   - crates/*/tests/**
+  - crates/semaffore-testhelpers/fixtures/golden/**
 exclude:
   - "**.rs"
 refFile: tools/golden/semaphore.pin

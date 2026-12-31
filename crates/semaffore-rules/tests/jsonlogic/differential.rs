@@ -2,8 +2,9 @@
 //! known differences.
 //!
 //! `jsonlogic_fuzz_rows.jsonl` holds the library's answer for every checked-in input of
-//! `fuzz/corpus/jsonlogic_differential`. `tools/golden/differential.sh` records it, and compares more inputs, through
-//! the variables read here. Without them the test reads only what was embedded at compile time.
+//! `fuzz/corpus/jsonlogic_differential`, and no other: a case without its row fails, and without
+//! `SEMAFFORE_FUZZ_CORPUS` so does a row without its input. `tools/golden/differential.sh` records it, and compares
+//! more inputs, through the variables read here. Without them the test reads only what was embedded at compile time.
 //!
 //! - `SEMAFFORE_FUZZ_CORPUS`: directories of inputs, separated by `:`; the checked-in one when left out.
 //! - `SEMAFFORE_FUZZ_INPUTS`: a file to write their cases to, sorted, for the recording. Nothing is compared then.
@@ -107,6 +108,18 @@ fn fuzz_inputs_answer_as_the_library() {
         cases.len(),
         failures.join("\n")
     );
+
+    // other directories may hold only a part of the recorded cases
+    if std::env::var_os("SEMAFFORE_FUZZ_CORPUS").is_none() {
+        let unused: Vec<&String> = rows
+            .keys()
+            .filter(|name| !cases.contains_key(*name))
+            .collect();
+        assert!(
+            unused.is_empty(),
+            "recorded answers without an input: {unused:?}"
+        );
+    }
 }
 
 /// One row for each known difference: what the library answers and what the engine answers today. A fix makes the row
