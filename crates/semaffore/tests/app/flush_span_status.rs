@@ -2,7 +2,7 @@
 //! a panic of the sink, is an error status (Go `flushSpan.end`); a flush that wrote is not.
 
 use semaffore_testhelpers::count;
-use semaffore_testhelpers::{NoWait, ScriptedSink};
+use semaffore_testhelpers::{MemoryUsageSink, NoWait};
 use std::sync::Arc;
 
 use opentelemetry::trace::Status;
@@ -26,7 +26,7 @@ enum Sink {
     Hangs,
 }
 
-/// The one behaviour the scripted sink has not: a write that panics.
+/// The one behaviour the shared sink has not: a write that panics.
 struct Panics;
 
 impl UsageSink for Panics {
@@ -44,7 +44,7 @@ impl UsageSink for Panics {
 }
 
 fn double(sink: Sink) -> Arc<dyn UsageSink> {
-    let scripted = ScriptedSink::new();
+    let scripted = MemoryUsageSink::new();
     match sink {
         Sink::Writes => {}
         Sink::ReadOnly => scripted.fail(UsageError::ReadOnly),

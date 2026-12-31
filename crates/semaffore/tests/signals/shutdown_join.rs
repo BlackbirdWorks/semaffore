@@ -17,7 +17,7 @@ use semaffore_core::{
     Reply, SegmentSetup, Store, StoreError, Target, TimerWaiter, Trace, UsageError, UsageLedger,
     UsageRecord, UsageSink, Waiter,
 };
-use semaffore_testhelpers::{ManualTicker, ManualWaiter, ScriptedSink};
+use semaffore_testhelpers::{ManualTicker, ManualWaiter, MemoryUsageSink};
 use tokio::sync::{Notify, Semaphore, watch};
 
 const BOUND: Duration = Duration::from_millis(200);
@@ -243,12 +243,12 @@ async fn the_exporter_window_is_its_own_and_the_rest_keeps_the_timeout(
     #[case] stuck_task: bool,
     #[case] want: (usize, bool, Duration),
 ) {
-    let slow = Arc::new(ScriptedSink::new());
+    let slow = Arc::new(MemoryUsageSink::new());
     let sink: Arc<dyn UsageSink> = match delay {
         Some(delay) => {
             // the time of a write is the thing under test: shorter or longer than the drain time
             slow.takes(delay);
-            Arc::<ScriptedSink>::clone(&slow)
+            Arc::<MemoryUsageSink>::clone(&slow)
         }
         None => stuck.sink(),
     };
