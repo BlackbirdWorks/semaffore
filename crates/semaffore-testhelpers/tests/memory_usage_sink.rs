@@ -157,6 +157,25 @@ async fn settles(#[case] set: Option<Settlement>, #[case] want: Settlement, #[ca
 }
 
 #[rstest]
+#[case::none(0, [false, false, false])]
+#[case::one(1, [true, false, false])]
+#[case::every(u32::MAX, [true, true, true])]
+#[tokio::test]
+async fn panic_next(#[case] count: u32, #[case] want: [bool; 3]) {
+    let sink = Arc::new(MemoryUsageSink::new());
+    sink.panic_next(count);
+    let mut got = [false; 3];
+    for panicked in &mut got {
+        let sink = Arc::clone(&sink);
+        let export = tokio::spawn(async move { answer(&sink, "s", 0).await });
+        *panicked = export.await.is_err_and(|error| error.is_panic());
+    }
+    assert_eq!(got, want);
+    let kept = want.iter().filter(|panicked| !**panicked).count();
+    assert_eq!((sink.written().len(), sink.chunks().len()), (kept, 3));
+}
+
+#[rstest]
 #[tokio::test]
 async fn written() {
     let sink = MemoryUsageSink::new();

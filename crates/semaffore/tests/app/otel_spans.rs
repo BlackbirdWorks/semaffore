@@ -8,6 +8,7 @@ use semaffore_testhelpers::refresh_held;
 use semaffore_testhelpers::snapshot_of;
 use semaffore_testhelpers::watch_pass;
 use semaffore_testhelpers::word_of;
+use semaffore_testhelpers::{ScriptedSource, ScriptedStore, StoreCall};
 use std::sync::Arc;
 
 use axum::Router;
@@ -21,8 +22,7 @@ use opentelemetry_sdk::trace::{InMemorySpanExporter, SpanData};
 use rstest::{fixture, rstest};
 use semaffore::streaming::tick_once;
 use semaffore_core::{
-    BoxFuture, ChangeFeed, Command, Component, Members, MetaRead, Object, ObjectInfo, Registry,
-    Reply, ScheduleTicks, SharedTracer, SourceError, SpanEnd, StoreError, Transport,
+    BoxFuture, ChangeFeed, Component, Registry, ScheduleTicks, SharedTracer, SpanEnd, Transport,
 };
 use semaffore_http::Traced;
 use semaffore_http::{DEFAULT_DRAIN, ListenLimits, serve_any};
@@ -533,27 +533,18 @@ async fn the_host_header_is_split_without_brackets(
     assert_eq!(attr(&spans[0], "server.port").as_deref(), port);
 }
 
-struct HangingSegmentStore;
-
-impl semaffore_core::Store for HangingSegmentStore {
-    fn round_trip<'a>(
-        &'a self,
-        _: &'a [Command],
-    ) -> BoxFuture<'a, Result<Vec<Result<Reply, StoreError>>, StoreError>> {
-        Box::pin(std::future::pending())
+/// A segment store none of whose calls ever answers: every kind of call is held and never let go.
+fn silent_store() -> Arc<dyn semaffore_core::Store> {
+    let store = ScriptedStore::new();
+    for call in [
+        StoreCall::RoundTrip,
+        StoreCall::Members,
+        StoreCall::Metadata,
+        StoreCall::Version,
+    ] {
+        drop(store.hold(call));
     }
-
-    fn members<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Option<Members>, StoreError>> {
-        Box::pin(std::future::pending())
-    }
-
-    fn metadata<'a>(&'a self, _: &'a [String]) -> BoxFuture<'a, Result<Vec<MetaRead>, StoreError>> {
-        Box::pin(std::future::pending())
-    }
-
-    fn version<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Option<String>, StoreError>> {
-        Box::pin(std::future::pending())
-    }
+    Arc::new(store)
 }
 
 fn seg_attrs(span: &SpanData) -> std::collections::BTreeMap<String, String> {
@@ -708,7 +699,7 @@ async fn segment_background_span_cut_by_shutdown_is_no_error(
     use semaffore_core::{Due, Store};
 
     let (exporter, tracer) = traced;
-    let hung: Arc<dyn Store> = Arc::new(HangingSegmentStore);
+    let hung: Arc<dyn Store> = silent_store();
     let setup = on_audiences(hung);
     let doc = semaffore_testhelpers::segments_document(&semaffore_testhelpers::segments_file("segments:\n  - {name: secret-seg, connection: audiences, mode: snapshot, version: {key: ver, interval: 1s}}\n"))
     .unwrap();
@@ -772,38 +763,6 @@ fn on_audiences(store: Arc<dyn semaffore_core::Store>) -> semaffore_core::Segmen
     }
 }
 
-/// A segment store whose lookups never answer.
-struct SilentStore;
-
-#[cfg(test)]
-impl semaffore_core::Store for SilentStore {
-    fn round_trip<'a>(
-        &'a self,
-        _commands: &'a [Command],
-    ) -> BoxFuture<'a, Result<Vec<Result<Reply, StoreError>>, StoreError>> {
-        Box::pin(std::future::pending())
-    }
-
-    fn members<'a>(&'a self, _key: &'a str) -> BoxFuture<'a, Result<Option<Members>, StoreError>> {
-        Box::pin(std::future::pending())
-    }
-
-    fn size<'a>(&'a self, _key: &'a str) -> BoxFuture<'a, Result<Option<usize>, StoreError>> {
-        Box::pin(std::future::pending())
-    }
-
-    fn metadata<'a>(
-        &'a self,
-        _keys: &'a [String],
-    ) -> BoxFuture<'a, Result<Vec<MetaRead>, StoreError>> {
-        Box::pin(std::future::pending())
-    }
-
-    fn version<'a>(&'a self, _key: &'a str) -> BoxFuture<'a, Result<Option<String>, StoreError>> {
-        Box::pin(std::future::pending())
-    }
-}
-
 /// A timer whose every wait is over at once.
 struct Elapsed;
 
@@ -821,7 +780,7 @@ async fn the_lookup_span_of_a_call_over_its_bound_says_timeout_as_in_semaphore()
 
     let (_app, exporter, tracer) = app(false, &[]);
     let tracer: SharedTracer = tracer;
-    let store: Arc<dyn Store> = Arc::new(SilentStore);
+    let store: Arc<dyn Store> = silent_store();
     let setup = semaffore_core::SegmentSetup {
         call: CallBound::new(None, Arc::new(Elapsed)),
         ..on_audiences(store)
@@ -909,18 +868,11 @@ async fn the_poll_span_counts_what_was_listed_and_what_changed() {
     assert_eq!(got, want);
 }
 
-/// A source whose listing never answers; it says when it was asked.
-struct Hanging(Arc<tokio::sync::Notify>);
-
-impl semaffore_core::Source for Hanging {
-    fn list<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
-        self.0.notify_one();
-        Box::pin(std::future::pending())
-    }
-
-    fn read<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Object, SourceError>> {
-        Box::pin(std::future::pending())
-    }
+/// A source whose listing never answers; [`ScriptedSource::listed`] says when it was asked.
+fn hanging_source() -> Arc<ScriptedSource> {
+    let source = Arc::new(ScriptedSource::default());
+    drop(source.hold_lists());
+    source
 }
 
 /// Semaphore `lane.endPass`: a pass that the stop of the relay cuts is `cancelled`, which is not an error.
@@ -928,12 +880,12 @@ impl semaffore_core::Source for Hanging {
 #[tokio::test]
 async fn a_pass_that_is_cut_has_the_cancelled_result() {
     let dir = tempfile::tempdir().unwrap();
-    let asked = Arc::new(tokio::sync::Notify::new());
+    let asked = hanging_source();
     let exporter = InMemorySpanExporter::default();
     let mut parts = one_set_parts(dir.path()).await;
     parts
         .sources
-        .insert("one".to_owned(), Arc::new(Hanging(Arc::clone(&asked))));
+        .insert("one".to_owned(), Arc::<ScriptedSource>::clone(&asked));
     let mut loader = semaffore_testhelpers::Steps::new(
         semaffore_core::Loader::new(
             parts.loader,
@@ -949,7 +901,7 @@ async fn a_pass_that_is_cut_has_the_cancelled_result() {
     tokio::select! {
         biased;
         _ = loader.pass() => unreachable!("the listing never answers"),
-        () = asked.notified() => {}
+        _ = asked.listed(1) => {}
     }
     let spans = exporter.get_finished_spans().unwrap();
     let poll = spans
@@ -969,12 +921,12 @@ async fn a_pass_abandoned_at_its_bound_is_a_failed_pass() {
     use std::time::Duration;
 
     let dir = tempfile::tempdir().unwrap();
-    let asked = Arc::new(tokio::sync::Notify::new());
+    let asked = hanging_source();
     let exporter = InMemorySpanExporter::default();
     let mut parts = one_set_parts(dir.path()).await;
     parts
         .sources
-        .insert("one".to_owned(), Arc::new(Hanging(Arc::clone(&asked))));
+        .insert("one".to_owned(), Arc::<ScriptedSource>::clone(&asked));
     let loader = semaffore_core::Loader::new(
         parts.loader,
         parts.sources,
@@ -999,7 +951,7 @@ async fn a_pass_abandoned_at_its_bound_is_a_failed_pass() {
         None,
         None,
     ));
-    asked.notified().await;
+    asked.listed(1).await;
     bound.tick();
     let ended = || {
         exporter
