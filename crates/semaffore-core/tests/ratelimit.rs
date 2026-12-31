@@ -5,9 +5,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use rstest::rstest;
-use semaffore_core::{
-    BoxFuture, Elapsed, Limit, Limited, Monotonic, Object, ObjectInfo, Source, SourceError,
-};
+use semaffore_core::{Elapsed, Limit, Limited, Monotonic, ObjectInfo, Source, SourceError};
+use semaffore_testhelpers::ScriptedSource;
 
 /// A clock that the test moves, in milliseconds.
 #[derive(Default)]
@@ -16,18 +15,6 @@ struct Hand(AtomicU64);
 impl Elapsed for Hand {
     fn elapsed(&self) -> Duration {
         Duration::from_millis(self.0.load(Ordering::SeqCst))
-    }
-}
-
-struct Nothing;
-
-impl Source for Nothing {
-    fn list<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
-        Box::pin(async { Ok(Vec::new()) })
-    }
-
-    fn read<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Object, SourceError>> {
-        Box::pin(async { Err(SourceError::NotFound) })
     }
 }
 
@@ -98,7 +85,7 @@ fn take(#[case] then: u64, #[case] want: usize) {
 #[case::the_next_is_not(0, Err(SourceError::Throttled))]
 #[tokio::test]
 async fn behind(#[case] left: u32, #[case] want: Result<Vec<ObjectInfo>, SourceError>) {
-    let source = Limited::behind(Nothing, limit(left).0);
+    let source = Limited::behind(ScriptedSource::default(), limit(left).0);
     assert_eq!(source.list("").await, want);
     assert_eq!(source.request_limit(), Some(left));
 }
@@ -109,7 +96,7 @@ async fn behind(#[case] left: u32, #[case] want: Result<Vec<ObjectInfo>, SourceE
 #[tokio::test]
 async fn limited_refused(#[case] reads: usize, #[case] want: u64) {
     let (limit, _) = limit(1);
-    let source = Limited::behind(Nothing, Arc::clone(&limit));
+    let source = Limited::behind(ScriptedSource::default(), Arc::clone(&limit));
     for _ in 0..reads {
         let _ = source.read("a").await;
     }
