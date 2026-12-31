@@ -4,6 +4,7 @@
 
 mod breaker;
 mod breaker_override;
+mod call_bound;
 mod check_reads;
 mod coalescing;
 mod conflicts;
@@ -17,6 +18,7 @@ mod lookup_cap_lines;
 mod members;
 mod new_adapter;
 mod normalize_id;
+mod prefetch;
 mod pretag;
 mod refused_schedule;
 mod schedule;
