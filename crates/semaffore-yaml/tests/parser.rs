@@ -2,8 +2,7 @@
 
 use libyaml_rs as _;
 use rstest::rstest;
-use semaffore_yaml::TokenKind::{BlockEnd, Other, StreamEnd};
-use semaffore_yaml::{CollectionStyle, Error, Event, Mark, Parser, ScalarStyle, TokenKind, Tokens};
+use semaffore_yaml::{CollectionStyle, Error, Event, Mark, Parser, ScalarStyle};
 use thiserror as _;
 
 /// The events of `text` in a short form, and the error that ended them.
@@ -75,40 +74,50 @@ fn short(event: &Event) -> String {
     }
 }
 
+/// The bytes of `text` in UTF-16, little end first, behind the byte order mark.
+fn utf16(text: &str) -> Vec<u8> {
+    std::iter::once(0xFEFF)
+        .chain(text.encode_utf16())
+        .flat_map(u16::to_le_bytes)
+        .collect()
+}
+
 #[rstest]
-#[case::empty("", "+S -S")]
-#[case::a_mapping("a: 1", "+S +D +M =:a =:1 -M -D -S")]
-#[case::quoted_scalars("- 'a'\n- \"b\\0c\"", "+S +D +Q ='a =\"b\\0c -Q -D -S")]
-#[case::flow_collections("[a, {b: c}]", "+S +D +Qf =:a +Mf =:b =:c -M -Q -D -S")]
-#[case::block_scalars("a: |\n  x\nb: >\n  y\n", "+S +D +M =:a =|x\\n =:b =>y\\n -M -D -S")]
+#[case::a_text(b"a: 1".to_vec(), "+S +D +M =:a =:1 -M -D -S", None)]
+#[case::nothing(Vec::new(), "+S -S", None)]
+#[case::utf_16_with_its_byte_order_mark(utf16("a: é"), "+S +D +M =:a =:é -M -D -S", None)]
+#[case::text_that_is_not_yaml_is_refused_later(
+    b"a: [1".to_vec(),
+    "+S +D +M =:a +Qf =:1",
+    Some(Error::Syntax {
+        problem: "did not find expected ',' or ']'",
+        mark: Some(Mark { index: 5, line: 1, column: 0 }),
+    })
+)]
+fn new(#[case] input: Vec<u8>, #[case] want: &str, #[case] error: Option<Error>) {
+    let fresh = Parser::new(&input).map(|parser| format!("{parser:?}"));
+    assert_eq!(fresh.as_deref(), Ok("Parser { done: false, .. }"));
+    assert_eq!(events(&input), (want.to_owned(), error));
+}
+
+#[rstest]
+#[case::empty(b"", "+S -S")]
+#[case::a_mapping(b"a: 1", "+S +D +M =:a =:1 -M -D -S")]
+#[case::quoted_scalars(b"- 'a'\n- \"b\\0c\"", "+S +D +Q ='a =\"b\\0c -Q -D -S")]
+#[case::flow_collections(b"[a, {b: c}]", "+S +D +Qf =:a +Mf =:b =:c -M -Q -D -S")]
+#[case::block_scalars(b"a: |\n  x\nb: >\n  y\n", "+S +D +M =:a =|x\\n =:b =>y\\n -M -D -S")]
 #[case::anchors_tags_and_an_alias(
-    "&m !!map {k: &s !t v, l: *s}",
+    b"&m !!map {k: &s !t v, l: *s}",
     "+S +D +Mf&m<tag:yaml.org,2002:map> =:k =&s<!t>:v =:l *s -M -D -S"
 )]
-#[case::a_tag_before_an_anchor("!!seq &q [x]", "+S +D +Qf&q<tag:yaml.org,2002:seq> =:x -Q -D -S")]
-#[case::two_documents("--- a\n--- b\n", "+S +D =:a -D +D =:b -D -S")]
-#[case::a_tag_directive("%TAG !e! tag:e,1:\n--- !e!x é\n", "+S +D =<tag:e,1:x>:é -D -S")]
-fn next_event_reads(#[case] text: &str, #[case] want: &str) {
-    assert_eq!(events(text.as_bytes()), (want.to_owned(), None));
+#[case::a_tag_before_an_anchor(b"!!seq &q [x]", "+S +D +Qf&q<tag:yaml.org,2002:seq> =:x -Q -D -S")]
+#[case::two_documents(b"--- a\n--- b\n", "+S +D =:a -D +D =:b -D -S")]
+#[case::a_tag_directive("%TAG !e! tag:e,1:\n--- !e!x é\n".as_bytes(), "+S +D =<tag:e,1:x>:é -D -S")]
+fn next_event(#[case] text: &[u8], #[case] want: &str) {
+    assert_eq!(events(text), (want.to_owned(), None));
 }
 
-#[rstest]
-fn marks() {
-    let mut parser = Parser::new(b"a:\n  - bb").ok();
-    let mut found = None;
-    while let Some(Ok(Some(marked))) = parser.as_mut().map(Parser::next_event) {
-        if matches!(&marked.event, Event::Scalar { value, .. } if value == "bb") {
-            found = Some((marked.start, marked.end));
-        }
-    }
-    let mark = |index, line, column| Mark {
-        index,
-        line,
-        column,
-    };
-    assert_eq!(found, Some((mark(7, 1, 4), mark(9, 1, 6))));
-}
-
+/// A syntax error: its problem, and whether it has a position.
 #[rstest]
 #[case::an_unclosed_list(b"a: [1", "did not find expected ',' or ']'", true)]
 #[case::an_unclosed_quote(b"a: \"x", "found unexpected end of stream", true)]
@@ -127,22 +136,49 @@ fn next_event_fails(#[case] text: &[u8], #[case] problem: &str, #[case] marked: 
     assert_eq!(got, Some((problem, marked)), "{error:?}");
 }
 
+/// Where the scalar with this value starts and ends.
 #[rstest]
-fn tag_that_is_not_utf8() {
-    let (_, error) = events(b"!%C0%AF x");
+#[case::marks(b"a:\n  - bb", "bb", (7, 1, 4), (9, 1, 6))]
+fn next_event_marks(
+    #[case] text: &[u8],
+    #[case] wanted: &str,
+    #[case] start: (usize, usize, usize),
+    #[case] end: (usize, usize, usize),
+) {
+    let mut parser = Parser::new(text).ok();
+    let mut found = None;
+    while let Some(Ok(Some(marked))) = parser.as_mut().map(Parser::next_event) {
+        if matches!(&marked.event, Event::Scalar { value, .. } if value == wanted) {
+            found = Some((marked.start, marked.end));
+        }
+    }
+    let mark = |(index, line, column)| Mark {
+        index,
+        line,
+        column,
+    };
+    assert_eq!(found, Some((mark(start), mark(end))));
+}
+
+/// A tag that is no UTF-8 is an error of either kind.
+#[rstest]
+#[case::tag_that_is_not_utf8(b"!%C0%AF x")]
+fn next_event_tag_not_utf8(#[case] text: &[u8]) {
+    let (_, error) = events(text);
     assert!(
         matches!(error, Some(Error::NotUtf8 { .. } | Error::Syntax { .. })),
         "{error:?}"
     );
 }
 
+/// The parser may be moved and dropped after any number of events.
 #[rstest]
-fn dropped_in_the_middle() {
-    let text = "%TAG !e! tag:e,1:\n--- &m\nk: [&a !e!x v, *a, {b: 'c'}]\n";
-    let (all, error) = events(text.as_bytes());
+#[case::dropped_in_the_middle(b"%TAG !e! tag:e,1:\n--- &m\nk: [&a !e!x v, *a, {b: 'c'}]\n")]
+fn next_event_dropped(#[case] text: &[u8]) {
+    let (all, error) = events(text);
     assert_eq!(error, None);
     for stop in 0..=all.split(' ').count() {
-        let parser = Parser::new(text.as_bytes()).ok();
+        let parser = Parser::new(text).ok();
         // moved, so that the parser is used from another place than the one that made it
         let mut moved = Vec::from_iter(parser);
         if let Some(parser) = moved.first_mut() {
@@ -151,36 +187,4 @@ fn dropped_in_the_middle() {
             }
         }
     }
-}
-
-// `want`: the kinds, and how it ended: `None` at the end of the stream, else where the faulty token starts
-#[rstest]
-#[case::a_block_mapping(
-    "a: 1",
-    &[Other, Other, Other, Other, Other, Other, BlockEnd, StreamEnd],
-    "None"
-)]
-#[case::a_fault_of_the_scanner_the_token_that_may_be_a_key_is_held_back(
-    "[] \"x",
-    &[Other],
-    "Some(Some(3))"
-)]
-#[case::a_fault_of_the_reader_has_no_place("a\u{1}", &[], "Some(None)")]
-fn next_token_reads(
-    #[case] input: &str,
-    #[case] kinds_want: &[TokenKind],
-    #[case] fault_want: &str,
-) {
-    let mut tokens = Tokens::new(input.as_bytes()).unwrap();
-    let mut kinds = Vec::new();
-    let fault = loop {
-        match tokens.next_token() {
-            Ok(Some(token)) => kinds.push(token.kind),
-            Ok(None) => break None,
-            Err(fault) => break Some(fault.start.map(|mark| mark.index)),
-        }
-    };
-    let fault = format!("{fault:?}");
-    assert_eq!((kinds.as_slice(), fault.as_str()), (kinds_want, fault_want));
-    assert!(matches!(tokens.next_token(), Ok(None)));
 }

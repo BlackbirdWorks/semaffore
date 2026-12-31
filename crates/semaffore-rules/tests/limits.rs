@@ -441,3 +441,14 @@ fn a_rule_at_a_byte_limit_is_accepted_and_one_past_it_refused(
     assert_eq!(Query::parse(&text).is_ok(), accepted);
     compiled::check(&text);
 }
+
+#[rstest]
+#[case::bytes(Limit::Bytes, "length in bytes")]
+#[case::nesting(Limit::Nesting, "nesting depth")]
+#[case::path(Limit::Path, "attribute path depth")]
+#[case::elements(Limit::Elements, "number of list elements")]
+#[case::tokens(Limit::Tokens, "number of tokens")]
+#[case::weight(Limit::Weight, "compiled size")]
+fn name(#[case] limit: Limit, #[case] want: &str) {
+    assert_eq!(limit.name(), want);
+}

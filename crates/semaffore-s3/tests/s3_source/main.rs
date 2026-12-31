@@ -6,9 +6,10 @@
 pub mod common;
 
 mod answers;
-mod checksum;
-mod credentials;
+mod connect;
 mod held;
+mod methods;
 mod refusals;
 mod retry_after;
 mod spans;
+mod stats;
