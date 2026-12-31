@@ -100,6 +100,7 @@ pub struct S3Stats {
     heads: AtomicU64,
     requests: AtomicU64,
     holds: AtomicU64,
+    retries: AtomicU64,
 }
 
 impl S3Stats {
@@ -145,18 +146,22 @@ impl S3Stats {
         self.holds.load(Ordering::Acquire)
     }
 
-    /// Requests sent again by the SDK after a transient failure.
+    /// Requests sent again by the SDK after a transient failure. It never goes down.
     #[must_use]
     pub fn retries(&self) -> u64 {
-        self.requests().saturating_sub(
-            self.lists()
-                .saturating_add(self.gets())
-                .saturating_add(self.heads()),
-        )
+        self.retries.load(Ordering::Acquire)
     }
 }
 
-/// Counts every HTTP attempt of the client.
+/// Marks an operation whose first attempt has started.
+#[derive(Debug)]
+struct Attempted;
+
+impl Storable for Attempted {
+    type Storer = StoreReplace<Self>;
+}
+
+/// Counts every HTTP attempt of the client, and apart those that follow the first of their operation.
 #[derive(Debug)]
 struct CountAttempts(Arc<S3Stats>);
 
@@ -169,9 +174,15 @@ impl Intercept for CountAttempts {
         &self,
         _context: &BeforeTransmitInterceptorContextRef<'_>,
         _runtime_components: &RuntimeComponents,
-        _cfg: &mut ConfigBag,
+        cfg: &mut ConfigBag,
     ) -> Result<(), BoxError> {
         self.0.requests.fetch_add(1, Ordering::AcqRel);
+        if cfg.load::<Attempted>().is_some() {
+            self.0.retries.fetch_add(1, Ordering::AcqRel);
+        } else {
+            // the state of an operation stays for all of its attempts
+            cfg.interceptor_state().store_put(Attempted);
+        }
         Ok(())
     }
 }
