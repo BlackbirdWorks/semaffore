@@ -2,7 +2,7 @@
 
 use std::time::{Duration, SystemTime};
 
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use semaffore_core::Asked;
 
 /// The deadline of the wait, on the elapsed clock of the source.
@@ -57,8 +57,34 @@ pub(crate) fn wait_of(value: &str, now: Timestamp) -> Duration {
         .unwrap_or_default()
 }
 
-/// The time at which a wait of `left` ends, in whole seconds as it is told.
+/// The time at which a wait of `left` ends, in whole seconds as it is told: the end is cut to the second, not the two
+/// parts of it, which would tell an end a second early.
 fn until(now: Timestamp, left: Duration) -> Timestamp {
-    let left = i64::try_from(left.as_secs()).unwrap_or(i64::MAX);
-    Timestamp::from_second(now.as_second().saturating_add(left)).unwrap_or(Timestamp::MAX)
+    SignedDuration::try_from(left)
+        .ok()
+        .and_then(|left| now.checked_add(left).ok())
+        .and_then(|end| Timestamp::from_second(end.as_second()).ok())
+        .unwrap_or(Timestamp::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use jiff::Timestamp;
+    use rstest::rstest;
+
+    use super::{Hold, wait_of};
+
+    /// The end told for a wait that arrives half a second into a minute.
+    #[rstest]
+    #[case::a_date("Thu, 01 Jan 1970 00:01:00 GMT", 60)]
+    #[case::seconds("59", 59)]
+    fn the_end_told_is_cut_once(#[case] retry_after: &str, #[case] want: i64) {
+        let wall = Timestamp::from_millisecond(500).unwrap();
+        let mut hold = Hold::default();
+        hold.extend(Duration::ZERO, wait_of(retry_after, wall), wall);
+        let told = hold.asked(Duration::ZERO).map(|asked| asked.until);
+        assert_eq!(told, Timestamp::from_second(want).ok());
+    }
 }
