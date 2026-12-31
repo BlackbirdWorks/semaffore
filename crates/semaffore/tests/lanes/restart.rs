@@ -648,10 +648,13 @@ async fn the_loader_totals_leave_out_the_lane_of_a_keyed_block_that_became_publi
         set_sources: Vec::new(),
         default_set: Some(block_of_one_file()),
     });
-    rig.tick_until("the new lane has parsed", || {
-        rig.count.started() > lanes && done_by_lanes(&rig)[0] > before[0]
+    // the merges and not the parses: the new lane shares a parse of the same bytes that anything still holds, such as
+    // an answer of the old lane that is waiting to be dropped
+    rig.tick_until("the new lane has built its flags", || {
+        rig.count.started() > lanes && done_by_lanes(&rig)[2] > before[2]
     })
     .await;
+    assert_eq!(rig.serves("default"), Some(1), "the public block is served");
     assert_eq!(held_by_lanes(&rig), (0, 0, 1), "one lane of the block");
     let after = done_by_lanes(&rig);
     assert!(never_down(before, after), "{before:?} then {after:?}");

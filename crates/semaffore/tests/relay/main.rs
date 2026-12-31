@@ -48,9 +48,7 @@ mod usage;
 mod version;
 
 use semaffore_testhelpers::word_of;
-use std::cell::RefCell;
-use std::io::Write;
-use std::sync::{Arc, Mutex, Once};
+use std::sync::Arc;
 
 use common_serve::serve;
 use from_bootstrap::from_bootstrap;
@@ -62,7 +60,6 @@ use tempfile::TempDir;
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
-use tracing_subscriber::fmt::MakeWriter;
 
 #[cfg(test)]
 const FLAGS_A: &str = include_str!("../fixtures/flags-a.yaml");
@@ -212,77 +209,3 @@ async fn standard() -> Rig {
 
 #[cfg(test)]
 const TOLD: &str = "is not usable";
-
-#[cfg(test)]
-thread_local! {
-    static SINK: RefCell<Option<Sink>> = const { RefCell::new(None) };
-}
-
-#[cfg(test)]
-/// The lines of the test thread. One subscriber serves the whole test binary (a per-thread subscriber would let the
-/// callsite cache of another test decide what is seen) and hands each line to the sink of the thread that logged it.
-#[derive(Clone, Default)]
-struct Sink(Arc<Mutex<Vec<u8>>>);
-
-#[cfg(test)]
-struct ToSink;
-
-#[cfg(test)]
-impl Write for ToSink {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        SINK.with(|sink| {
-            if let Some(sink) = sink.borrow().as_ref() {
-                sink.0.lock().unwrap().extend_from_slice(buf);
-            }
-        });
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-#[cfg(test)]
-impl<'a> MakeWriter<'a> for ToSink {
-    type Writer = Self;
-
-    fn make_writer(&'a self) -> Self {
-        Self
-    }
-}
-
-#[cfg(test)]
-impl Sink {
-    /// Everything the test thread logged so far.
-    fn text(&self) -> String {
-        String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
-    }
-
-    #[cfg(test)]
-    fn told(&self) -> usize {
-        self.count(TOLD)
-    }
-
-    fn count(&self, needle: &str) -> usize {
-        String::from_utf8_lossy(&self.0.lock().unwrap())
-            .lines()
-            .filter(|line| line.contains(needle))
-            .count()
-    }
-}
-
-#[cfg(test)]
-fn capture() -> Sink {
-    static INSTALLED: Once = Once::new();
-    INSTALLED.call_once(|| {
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer(ToSink)
-            .with_ansi(false)
-            .finish();
-        tracing::subscriber::set_global_default(subscriber).unwrap();
-    });
-    let sink = Sink::default();
-    SINK.with(|slot| *slot.borrow_mut() = Some(sink.clone()));
-    sink
-}

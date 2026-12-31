@@ -2670,7 +2670,7 @@ async fn first_event(what: &str, mut next: impl AsyncFnMut() -> String) -> Strin
             }
         }
     };
-    tokio::time::timeout(Duration::from_secs(90), event)
+    tokio::time::timeout(semaffore_testhelpers::test_timeout(), event)
         .await
         .unwrap_or_else(|_| panic!("{what}: heartbeats alone"))
 }
@@ -2685,7 +2685,8 @@ async fn a_stream_of_heartbeats_alone_ends_the_wait_for_an_event() {
         beats.tick().await;
         HEARTBEAT.to_owned()
     });
-    tokio::time::timeout(Duration::from_secs(3600), endless)
+    let beyond = semaffore_testhelpers::test_timeout().saturating_mul(2);
+    tokio::time::timeout(beyond, endless)
         .await
         .expect("the wait has no bound");
 }

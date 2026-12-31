@@ -16,7 +16,7 @@ use semaffore_testhelpers::NoWait;
 use semaffore_testhelpers::free_port;
 use semaffore_testhelpers::word_of;
 use std::os::unix::fs::PermissionsExt as _;
-use std::process::Command as Process;
+use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::time::Duration;
@@ -32,8 +32,6 @@ use semaffore_testhelpers::{
 use semaffore_usage::Flusher;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-
-static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// The words of the API key of the flag set.
 const TENANT: &str = "tenant caller";
@@ -63,8 +61,7 @@ impl Server {
     async fn start(tag: &str, replica_of: Option<u16>) -> Self {
         // ahead of the logger of the Valkey client, which would take the place of the capture
         install_logs();
-        let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let name = |_| format!("semaffore-us-{}-{n}-{tag}", std::process::id());
+        let name = |port| format!("semaffore-us-{}-{port}-{tag}", std::process::id());
         let (container, port) = valkey_docker::start(name, replica_of).await;
 
         Self { container, port }
@@ -1110,7 +1107,7 @@ async fn info_tells_of_segments_exporters_and_unknown_fields_as_semaphore_does(
     if case.restart {
         // SIGTERM: the copy is written by the time the relay is gone
         let target = signal_target(running.0.id()).unwrap();
-        let stopped = Process::new("kill").arg(target.to_string()).status();
+        let stopped = Command::new("kill").arg(target.to_string()).status();
         assert!(stopped.unwrap().success());
         running.0.wait().unwrap();
         let flagsets = dir.path().join("flagsets");
@@ -1127,7 +1124,7 @@ async fn info_tells_of_segments_exporters_and_unknown_fields_as_semaphore_does(
 }
 
 fn relay_process(config: &std::path::Path) -> std::process::Child {
-    Process::new(env!("CARGO_BIN_EXE_semaffore"))
+    Command::new(env!("CARGO_BIN_EXE_semaffore"))
         .env_remove("SEMAPHORE_CACHE_DIR")
         .env("SEMAPHORE_CONFIG", config)
         .env("OTEL_BSP_SCHEDULE_DELAY", "100")

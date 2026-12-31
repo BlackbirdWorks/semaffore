@@ -268,7 +268,6 @@ const PANIC_ROUTE_KEY: &str = "panic route";
 #[rstest]
 #[tokio::test]
 async fn a_panicking_route_is_a_500_and_its_span_ends_with_an_error() {
-    use semaffore_core::Status as Readiness;
     use semaffore_http::{AppState, MainService, Settings as HttpSettings};
 
     let exporter = InMemorySpanExporter::default();
@@ -288,7 +287,7 @@ async fn a_panicking_route_is_a_500_and_its_span_ends_with_an_error() {
     )]));
     let state = AppState {
         registry,
-        status: Arc::new(Readiness::new()),
+        status: Arc::new(semaffore_core::Status::new()),
         clock: Arc::new(semaffore_testhelpers::FixedClock(
             jiff::Timestamp::UNIX_EPOCH,
         )),

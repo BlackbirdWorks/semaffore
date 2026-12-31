@@ -147,7 +147,7 @@ async fn undefined_segments_are_reported_once_and_the_rule_matches_nobody() {
             normalize: semaffore_core::Normalize::None,
         })
     });
-    let sink = crate::capture();
+    let sink = semaffore_testhelpers::capture_logs();
     prepared.loader.pass().await;
     prepared.loader.pass().await;
     let text = sink.text();
@@ -196,7 +196,7 @@ async fn a_rejected_dynamic_definition_is_told_without_its_name() {
             normalize: semaffore_core::Normalize::None,
         })
     });
-    let sink = crate::capture();
+    let sink = semaffore_testhelpers::capture_logs();
     prepared.loader.pass().await;
     let text = sink.text();
     let lines: Vec<&str> = text

@@ -18,7 +18,7 @@ use semaffore_rules::SegmentState::{self, Member, NotMember};
 use semaffore_testhelpers::{ScriptedStore, StoreCall, SwitchStore};
 
 /// No span: the calls of these rows are not traced.
-static OFF: Trace = Trace::off();
+const OFF: &Trace = &Trace::off();
 
 const DOCUMENT: &str =
     "segments:\n  - {name: s, connection: c, mode: lookup, onError: member, lru: {hold: false}}\n";
@@ -89,8 +89,8 @@ async fn concurrent_lookups_of_one_id_share_the_call(
     store.down.store(down, Ordering::SeqCst);
     let first_ids = [("s", "alice")];
     let second_ids = [("s", second_id)];
-    let mut first = pin!(segments.prefetch_traced(&first_ids, &OFF));
-    let mut second = pin!(segments.prefetch_traced(&second_ids, &OFF));
+    let mut first = pin!(segments.prefetch_traced(&first_ids, OFF));
+    let mut second = pin!(segments.prefetch_traced(&second_ids, OFF));
     start(first.as_mut()).await;
     start(second.as_mut()).await;
     store.gate.add_permits(2);
@@ -127,8 +127,8 @@ async fn a_partial_answer_reaches_every_waiter_and_fails_only_its_unanswered_seg
         (got.state("s", Some(&id)), got.state("t", Some(&id)))
     };
 
-    let mut first = pin!(segments.prefetch_traced(&ids, &OFF));
-    let mut second = pin!(segments.prefetch_traced(&ids, &OFF));
+    let mut first = pin!(segments.prefetch_traced(&ids, OFF));
+    let mut second = pin!(segments.prefetch_traced(&ids, OFF));
     start(first.as_mut()).await;
     start(second.as_mut()).await;
     gate.release(100);
@@ -137,10 +137,10 @@ async fn a_partial_answer_reaches_every_waiter_and_fails_only_its_unanswered_seg
 
     // past the five failures that open a breaker by default
     for n in 0..8 {
-        let got = segments.prefetch_traced(&ids, &OFF).await;
+        let got = segments.prefetch_traced(&ids, OFF).await;
         assert_eq!(states(&got), (Member, Member), "evaluation {n}");
     }
-    let got = segments.prefetch_traced(&[("s", "u")], &OFF).await;
+    let got = segments.prefetch_traced(&[("s", "u")], OFF).await;
     assert_eq!(
         (got.tally().failed, got.tally().store_calls),
         (false, 1),
@@ -170,8 +170,8 @@ async fn a_hung_store_does_not_delay_a_waiter_on_a_healthy_one() {
     let segments = setup.build(&definitions);
     let ids = [("a", "alice"), ("b", "alice")];
     let healthy_ids = [("b", "alice")];
-    let mut first = pin!(segments.prefetch_traced(&ids, &OFF));
-    let mut second = pin!(segments.prefetch_traced(&healthy_ids, &OFF));
+    let mut first = pin!(segments.prefetch_traced(&ids, OFF));
+    let mut second = pin!(segments.prefetch_traced(&healthy_ids, OFF));
     start(first.as_mut()).await;
     start(second.as_mut()).await;
     let calls = |store: &SwitchStore| store.calls.load(Ordering::SeqCst);
