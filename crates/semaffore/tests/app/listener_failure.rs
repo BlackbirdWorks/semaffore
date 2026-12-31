@@ -29,25 +29,29 @@ async fn serves(
     Ok(())
 }
 
-#[rstest]
-#[case::main("main")]
-#[case::ops("ops")]
-#[tokio::test]
-async fn a_failing_listener_drains_the_other_and_names_itself(#[case] failing: &'static str) {
-    let (halt, halted) = watch::channel(false);
-    let drained = Arc::new(Mutex::new(false));
-    let other = serves(halted, Arc::clone(&drained));
-    let result = if failing == "main" {
-        join_listeners(async { Err(failure("main")) }, other, &halt).await
-    } else {
-        join_listeners(other, async { Err(failure("ops")) }, &halt).await
-    };
-    let text = result.map_or_else(|e| e.to_string(), |()| String::new());
-    assert!(
-        text.starts_with(&format!("{failing} listener 127.0.0.1:1")),
-        "{text}"
-    );
-    assert_eq!(drained.lock().map(|d| *d).ok(), Some(true));
+mod join_listeners {
+    use super::{Arc, Mutex, failure, join_listeners, rstest, serves, watch};
+
+    #[rstest]
+    #[case::main("main")]
+    #[case::ops("ops")]
+    #[tokio::test]
+    async fn a_failing_listener_drains_the_other_and_names_itself(#[case] failing: &'static str) {
+        let (halt, halted) = watch::channel(false);
+        let drained = Arc::new(Mutex::new(false));
+        let other = serves(halted, Arc::clone(&drained));
+        let result = if failing == "main" {
+            join_listeners(async { Err(failure("main")) }, other, &halt).await
+        } else {
+            join_listeners(other, async { Err(failure("ops")) }, &halt).await
+        };
+        let text = result.map_or_else(|e| e.to_string(), |()| String::new());
+        assert!(
+            text.starts_with(&format!("{failing} listener 127.0.0.1:1")),
+            "{text}"
+        );
+        assert_eq!(drained.lock().map(|d| *d).ok(), Some(true));
+    }
 }
 
 #[rstest]

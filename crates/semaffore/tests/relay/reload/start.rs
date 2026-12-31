@@ -335,7 +335,7 @@ async fn a_segment_store_that_was_down_at_the_first_pass_is_read_by_the_next() {
 #[case::no_signal_and_the_start_fails(false, true)]
 #[case::signal_first_and_the_drain_is_kept(true, false)]
 #[tokio::test]
-async fn start_failure_of_a_store_timeout(#[case] signalled: bool, #[case] want_failure: bool) {
+async fn start_failure(#[case] signalled: bool, #[case] want_failure: bool) {
     let (failed_tx, failed_rx) = oneshot::channel::<semaffore_core::StartFailed>();
     let (signal_tx, signal_rx) = watch::channel(false);
     if signalled {
@@ -364,7 +364,7 @@ async fn start_failure_of_a_store_timeout(#[case] signalled: bool, #[case] want_
 /// The watchdog and a store that did not answer end the start in one poll: the log names the store.
 #[rstest]
 #[tokio::test]
-async fn a_failed_store_is_named_when_the_watchdog_is_ready_too() {
+async fn first_start_end() {
     let sink = capture();
     let (failed_tx, failed_rx) = oneshot::channel::<semaffore_core::StartFailed>();
     let (_signal_tx, signal_rx) = watch::channel(false);

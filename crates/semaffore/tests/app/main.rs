@@ -39,6 +39,7 @@ mod refused_config;
 mod repeated_file;
 mod rolling_deploy;
 mod route_modes;
+mod run_error;
 mod s3_polls;
 mod s3_spans;
 mod s3_start_check;
