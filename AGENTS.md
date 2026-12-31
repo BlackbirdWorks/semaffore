@@ -139,8 +139,10 @@ data (flag variations, metadata, evaluation context) and free-form `client` bloc
 19. Panics: the HTTP layer catches a handler panic and logs it; every background task catches and logs a panic, so
     the relay keeps serving. A flag source lane keeps its state and carries on; the usage flusher is run again after one
     flush interval, and the counts it had in hand at the panic are counted as dropped and are not sent again
-    (`app/tasks.rs`, `flush.rs`). Check: `crates/semaffore-http/src/server.rs`, `crates/semaffore-loader/src/poll/`,
-    `crates/semaffore-core/src/guard.rs`, `panic_catch.rs`.
+    (`app/tasks.rs`, `flush.rs`). Check: `crates/semaffore-core/src/guard.rs`, and every place where a background task is
+    guarded or joined, in `crates/semaffore-core/src/`, `crates/semaffore-file/src/`, `crates/semaffore-http/src/`,
+    `crates/semaffore-loader/src/`, `crates/semaffore-segments/src/`, `crates/semaffore-valkey/src/` and
+    `crates/semaffore/src/`; `crates/semaffore-http/tests/server/panic_catch.rs`.
 20. Axum: handlers are `async` and return a `Result` with one central error type that renders the response; shared state
     is a state struct, not a global; CPU-bound or blocking work goes through `tokio::task::spawn_blocking`; tower layers
     carry timeouts and panic catching. Check: review.
