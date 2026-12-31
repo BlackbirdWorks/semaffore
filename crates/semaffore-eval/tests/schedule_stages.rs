@@ -17,7 +17,6 @@ use semaffore_eval::{Context, EvalInputs, PreparedFlag, Queries, evaluate};
 // past the ready stages and the steps applied for one request
 const STEPS: usize = if cfg!(miri) { 20 } else { 2000 };
 const HALF: usize = STEPS / 2;
-const LOADED_HALFWAY: usize = HALF + 4;
 const FIRST: i64 = 1_900_000_000;
 
 fn second(of: i64) -> i128 {
@@ -94,33 +93,39 @@ fn per_date(flag: &Flag, at: i128, role: &str) -> String {
     answer(&prepare_flag(stepped, &queries), at, role)
 }
 
-// `want`: stages held and steps applied to build them
+// `want`: the steps whose date needs no work at evaluation
 #[rstest]
-#[case::before_the_first_date_the_next_three(|flag: Flag, queries: &Queries| prepare_flag(flag, queries), (3, 3))]
+#[case::before_the_first_date_the_next_three(
+    |flag: Flag, queries: &Queries| prepare_flag(flag, queries),
+    0..3
+)]
 #[case::loaded_halfway_the_current_date_and_the_next_three(
     |flag: Flag, queries: &Queries| PreparedFlag::new_at(flag, queries, second(date_of(HALF))),
-    (4, LOADED_HALFWAY)
+    HALF..HALF + 4
 )]
-#[case::advanced_halfway_the_steps_already_applied_are_not_applied_again(
+#[case::advanced_halfway(
     |flag: Flag, queries: &Queries| {
         prepare_flag(flag, queries)
             .advanced(second(date_of(HALF)))
             .unwrap()
     },
-    (4, LOADED_HALFWAY)
+    HALF..HALF + 4
 )]
 #[case::loaded_after_the_last_date_the_current_one(
     |flag: Flag, queries: &Queries| PreparedFlag::new_at(flag, queries, second(date_of(STEPS))),
-    (1, STEPS)
+    STEPS - 1..STEPS
 )]
-fn stages_are_bounded_and_each_step_is_applied_once(
+fn only_the_stages_near_the_date_are_ready(
     #[case] prepare: fn(Flag, &Queries) -> PreparedFlag,
-    #[case] want: (usize, usize),
+    #[case] want: std::ops::Range<usize>,
 ) {
     let flag = scheduled();
     let queries = Queries::for_flags([&flag]);
     let flag = prepare(flag, &queries);
-    assert_eq!((flag.prepared_stages(), flag.steps_applied()), want);
+    let ready: Vec<usize> = (0..STEPS)
+        .filter(|step| flag.is_prepared(second(date_of(*step))))
+        .collect();
+    assert_eq!(ready, want.collect::<Vec<_>>());
 }
 
 #[test]
