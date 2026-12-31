@@ -2971,7 +2971,6 @@ dependencies = [
  "semaffore-config",
  "semaffore-core",
  "semaffore-eval",
- "semaffore-loader",
  "semaffore-rules",
  "semaffore-stream",
  "semaffore-usage",
