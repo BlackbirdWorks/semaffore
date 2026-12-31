@@ -17,6 +17,7 @@ mod enrichment_numbers;
 mod exporter_bounds;
 mod fixtures;
 mod fuzz_bootstrap;
+mod items;
 mod listener_connections;
 mod listener_tls;
 mod names;
