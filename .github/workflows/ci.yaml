@@ -421,8 +421,9 @@ jobs:
       - name: Cache fuzz build
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          workspaces: "fuzz -> fuzz/target"
-          shared-key: fuzz
+          # the target directory is relative to the workspace: this is fuzz/target
+          workspaces: "fuzz -> target"
+          shared-key: fuzz-target
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Check fuzz formatting
         run: cargo fmt --manifest-path fuzz/Cargo.toml --all --check
@@ -454,10 +455,27 @@ jobs:
           version: ${{ env.TOOLKIT_VERSION }}
           checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
           require-checksum: "true"
+      - name: Build every fuzz target
+        run: cargo fuzz build
+      # Every target replays its corpus, then fuzzes for 10 seconds, one target on each core. A target's log is printed
+      # whole when it ends (flock keeps two apart). A failed target does not stop the others and fails the step.
       - name: Run fuzz smoke
-        run: >-
-          toolkit fuzz run --lang rust --config fuzz/targets.yaml
-          --keep-dir fuzz/kept --seconds 10
+        run: |
+          toolkit fuzz list --lang rust > "$RUNNER_TEMP/fuzz-targets"
+          test -s "$RUNNER_TEMP/fuzz-targets"
+          xargs -P "$(nproc)" -I '{}' bash -c '
+            log="$RUNNER_TEMP/fuzz-$1.log"
+            status=0
+            toolkit fuzz run --lang rust --config fuzz/targets.yaml --target "$1" \
+              --keep-dir fuzz/kept --seconds 10 > "$log" 2>&1 || status=1
+            exec 9> "$RUNNER_TEMP/fuzz-print.lock"
+            flock 9
+            echo "::group::$1"
+            cat "$log"
+            echo "::endgroup::"
+            if ((status)); then echo "::error::fuzz target $1 failed (its log is in the group above)"; fi
+            exit "$status"
+          ' fuzz '{}' < "$RUNNER_TEMP/fuzz-targets"
       - name: Upload crashing inputs
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
