@@ -3,9 +3,15 @@
 //! `strconv.ParseInt`, `time.Parse(time.RFC3339)`, `Target.Behind`) answered. The served flag set has the tag `abc` and
 //! the date 1000 (unix seconds); each row is the query, whether it names a configuration, and whether it is behind.
 
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
 use jiff::Timestamp;
 use rstest::rstest;
+use semaffore_core::Snapshot;
+use semaffore_eval::Queries;
 use semaffore_http::Target;
+use semaffore_testhelpers::{flag_set, snapshot_of};
 
 /// Each row is a case of its own; `ROWS` lists their names, so that the table cannot shrink unseen.
 macro_rules! rows {
@@ -14,7 +20,7 @@ macro_rules! rows {
 
         #[rstest]
         $(#[case::$name($query, $row_named, $row_behind)])*
-        fn queries_name_and_are_behind_as_the_go_relay_reads_them(
+        fn from_query(
             #[case] query: &str,
             #[case] named: bool,
             #[case] behind: bool,
@@ -115,4 +121,52 @@ rows! {
 #[rstest]
 fn the_table_keeps_its_rows() {
     assert_eq!(ROWS.len(), 79);
+}
+
+/// A flag set with no date and the tag it is served with.
+fn served_without_a_date() -> Snapshot {
+    let set = flag_set(
+        "served".to_owned(),
+        Vec::new(),
+        (BTreeMap::new(), Queries::default()),
+        String::new(),
+        Arc::default(),
+    );
+    snapshot_of(vec![set])
+}
+
+#[rstest]
+#[case::the_served_tag_is_named("abc", None, "flagConfigEtag=abc", false)]
+#[case::another_tag_is_named("abc", None, "flagConfigEtag=def", true)]
+#[case::the_tag_decides_over_the_date(
+    "abc",
+    Some(1),
+    "flagConfigEtag=abc&flagConfigLastModified=2000",
+    false
+)]
+#[case::the_named_date_is_later("abc", Some(1000), "flagConfigLastModified=1001", true)]
+#[case::the_named_date_is_the_served_one("abc", Some(1000), "flagConfigLastModified=1000", false)]
+#[case::no_date_is_served("abc", None, "flagConfigLastModified=1001", false)]
+fn target_behind(
+    #[case] tag: &str,
+    #[case] date: Option<i64>,
+    #[case] query: &str,
+    #[case] want: bool,
+) {
+    let date = date.map(|second| Timestamp::from_second(second).unwrap());
+    let target = Target::from_query(query).unwrap();
+    assert_eq!(target.behind(tag, date), want);
+}
+
+#[rstest]
+#[case::no_flag_set_is_not_behind(false, "flagConfigEtag=def", false)]
+#[case::another_tag_is_behind(true, "flagConfigEtag=def", true)]
+#[case::a_set_with_no_date_is_not_compared(true, "flagConfigLastModified=1001", false)]
+fn behind(#[case] with_set: bool, #[case] query: &str, #[case] want: bool) {
+    let snapshot = served_without_a_date();
+    let set = with_set.then(|| snapshot.sets().next()).flatten();
+    assert_eq!(set.is_some(), with_set);
+    let target = Target::from_query(query).unwrap();
+    let got = semaffore_http::behind(&snapshot, set, &target);
+    assert_eq!(got, want);
 }

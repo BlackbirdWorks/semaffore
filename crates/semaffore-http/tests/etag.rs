@@ -1,7 +1,6 @@
 //! The rows of `TestMatches` and `TestMatchesAny` of `huma-middleware` (`middleware/etag/etag_test.go`).
 
 use rstest::rstest;
-use semaffore_http::{etag_matches, etag_matches_any};
 
 const TAG: &str = "\"12-abc\"";
 const TAG_A: &str = "\"a\"";
@@ -40,12 +39,11 @@ const TAG_COMMA: &str = "\"a,b\"";
 #[case::a_million_unterminated_items("\"a".repeat(1 << 19), TAG_V1, false)]
 #[case::a_million_commas(",".repeat(1 << 20) + TAG_V1, TAG_V1, true)]
 #[case::a_million_junk_items("\"a\"x,".repeat(1 << 18) + TAG_V1, TAG_V1, true)]
-fn matches_reads_a_value_as_go_does(
-    #[case] if_none_match: impl AsRef<[u8]>,
-    #[case] tag: &str,
-    #[case] want: bool,
-) {
-    assert_eq!(etag_matches(if_none_match.as_ref(), tag.as_bytes()), want);
+fn etag_matches(#[case] if_none_match: impl AsRef<[u8]>, #[case] tag: &str, #[case] want: bool) {
+    assert_eq!(
+        semaffore_http::etag_matches(if_none_match.as_ref(), tag.as_bytes()),
+        want
+    );
 }
 
 /// 1000 lines of 8 KB, each a list of tags of which none matches; the last line ends with `last`.
@@ -65,7 +63,7 @@ fn huge_lines(last: &str) -> Vec<String> {
 #[case::no_line(Vec::new(), false)]
 #[case::a_thousand_lines_of_8_kb_no_member_matches(huge_lines("\"x\""), false)]
 #[case::a_thousand_lines_of_8_kb_the_last_has_the_tag(huge_lines(TAG), true)]
-fn matches_any_reads_the_lines_as_one_list(#[case] lines: Vec<String>, #[case] want: bool) {
-    let got = etag_matches_any(lines.iter().map(String::as_bytes), TAG.as_bytes());
+fn etag_matches_any(#[case] lines: Vec<String>, #[case] want: bool) {
+    let got = semaffore_http::etag_matches_any(lines.iter().map(String::as_bytes), TAG.as_bytes());
     assert_eq!(got, want);
 }

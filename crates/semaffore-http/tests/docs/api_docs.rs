@@ -12,8 +12,7 @@ use rstest::rstest;
 use semaffore_config::PublicUrl;
 use semaffore_core::{InProcess, Monotonic, Registry, Status};
 use semaffore_http::{
-    ApiDocs, AppState, Broadcaster, Settings, SseSettings, WsSettings, api_document, main_api,
-    ops_api, ops_router, router,
+    ApiDocs, AppState, Broadcaster, Settings, SseSettings, WsSettings, ops_router, router,
 };
 use semaffore_stream::hub::Hub;
 use semaffore_stream::limiter::{Caps, Limiter};
@@ -61,8 +60,11 @@ fn routed(router: &impl std::fmt::Debug) -> BTreeSet<String> {
 
 /// A route added without `#[utoipa::path]` is in the router and not in the document.
 #[rstest]
-fn the_document_lists_every_ops_route_and_nothing_else() {
-    let (routes, document) = ops_api("v1");
+#[case::a_version("v1")]
+#[case::no_version("")]
+fn ops_api(#[case] version: &str) {
+    let (routes, document) = semaffore_http::ops_api(version);
+    assert_eq!(document.info.version, version);
     let documented: BTreeSet<String> = document.paths.paths.keys().cloned().collect();
 
     assert_eq!(routed(&routes), documented);
@@ -89,7 +91,7 @@ async fn the_served_document_is_openapi() {
         api_docs: Some(ApiDocs::default()),
         ..Settings::default()
     };
-    let derived = serde_json::to_value(api_document(&settings)).expect("json");
+    let derived = serde_json::to_value(semaffore_http::api_document(&settings)).expect("json");
     assert_eq!(served, derived);
     let schemas = served["components"]["schemas"]
         .as_object()
@@ -264,12 +266,8 @@ fn set_of(lists: &[&[&str]]) -> BTreeSet<String> {
 #[case::default(false, false, &[])]
 #[case::streams(false, true, &STREAMS)]
 #[case::in_process(true, false, &IN_PROCESS)]
-fn the_document_of_the_main_port_lists_its_routes(
-    #[case] in_process: bool,
-    #[case] streams: bool,
-    #[case] more: &[&str],
-) {
-    let (routes, document) = main_api(in_process, streams, streams);
+fn main_api(#[case] in_process: bool, #[case] streams: bool, #[case] more: &[&str]) {
+    let (routes, document) = semaffore_http::main_api(in_process, streams, streams);
     let documented: BTreeSet<String> = document.paths.paths.keys().cloned().collect();
 
     assert_eq!(routed(&routes), documented);
@@ -280,8 +278,8 @@ fn the_document_of_the_main_port_lists_its_routes(
 #[case::default(Mode::Default, &[])]
 #[case::streams(Mode::Streams, &STREAMS)]
 #[case::in_process(Mode::InProcess, &IN_PROCESS)]
-fn the_ops_document_lists_what_the_configuration_serves(#[case] mode: Mode, #[case] more: &[&str]) {
-    let document = api_document(&settings(mode, Some(ApiDocs::default())));
+fn api_document_ops_routes(#[case] mode: Mode, #[case] more: &[&str]) {
+    let document = semaffore_http::api_document(&settings(mode, Some(ApiDocs::default())));
 
     let documented: BTreeSet<String> = document.paths.paths.keys().cloned().collect();
 
@@ -295,18 +293,17 @@ fn the_ops_document_lists_what_the_configuration_serves(#[case] mode: Mode, #[ca
     false
 )]
 #[case::main_listener(None, "null", true)]
-fn the_client_operations_say_where_they_are_served(
-    #[case] public_url: Option<&str>,
-    #[case] servers: &str,
-    #[case] described: bool,
-) {
+fn api_document(#[case] public_url: Option<&str>, #[case] servers: &str, #[case] described: bool) {
     let docs = ApiDocs {
         public_url: public_url.map(|url| PublicUrl::new(url).expect("a public URL")),
         listener: "port 1031".to_owned(),
     };
 
-    let document =
-        serde_json::to_value(api_document(&settings(Mode::InProcess, Some(docs)))).expect("json");
+    let document = serde_json::to_value(semaffore_http::api_document(&settings(
+        Mode::InProcess,
+        Some(docs),
+    )))
+    .expect("json");
 
     let client = &document["paths"]["/ofrep/v1/evaluate/flags"]["post"];
     assert_eq!(client["servers"].to_string(), servers);
@@ -373,7 +370,7 @@ async fn the_page_loads_the_document_and_no_validator() {
 
 #[rstest]
 fn the_websocket_route_lists_its_statuses() {
-    let (_, document) = main_api(false, false, true);
+    let (_, document) = semaffore_http::main_api(false, false, true);
 
     let document = serde_json::to_value(document).expect("json");
     let answers = &document["paths"]["/stream/v1/ws/flag/change"]["get"]["responses"];

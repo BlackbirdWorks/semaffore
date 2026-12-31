@@ -11,6 +11,7 @@ mod rows {
     use std::sync::Arc;
     use std::time::Duration;
 
+    use crate::common::sample_value;
     use base64::Engine as _;
     use base64::engine::general_purpose::STANDARD;
     use futures_util::future::join_all;
@@ -21,9 +22,7 @@ mod rows {
     use semaffore_core::Monotonic;
     use semaffore_core::{Change, ChangeFeed, ConfigIdentity, Difference, Transport};
     use semaffore_core::{FlagSetState, Registry, Snapshot};
-    use semaffore_http::{
-        Broadcaster, Closed, WS_PATH, WS_QUEUE, WsSettings, origin_allowed, publish_changes,
-    };
+    use semaffore_http::{Broadcaster, Closed, WS_PATH, WS_QUEUE, WsSettings};
     use semaffore_http::{DEFAULT_DRAIN, ListenLimits, serve_any};
     use semaffore_http::{Settings, router};
     use semaffore_stream::limiter::{Caps, Limiter};
@@ -37,18 +36,10 @@ mod rows {
     use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
     use tokio_tungstenite::tungstenite::{Error, Message};
 
-    const KEY_A_B64: &str = "a2V5LW9mLWE=";
-    const KEY_B_B64: &str = "a2V5LW9mLWI=";
+    const KEY_A: &str = "a";
+    const KEY_B: &str = "b";
 
     type Client = WebSocketStream<TcpStream>;
-
-    fn key(b64: &str) -> String {
-        STANDARD
-            .decode(b64)
-            .ok()
-            .and_then(|bytes| String::from_utf8(bytes).ok())
-            .unwrap_or_default()
-    }
 
     /// Wait for `ready`, up to a far bound.
     async fn until(what: &str, ready: impl Fn() -> bool + Send + Sync) {
@@ -62,7 +53,7 @@ mod rows {
     }
 
     /// A flag set with one flag for each name, all serving `value`.
-    fn set(name: &str, key_b64: Option<&str>, flags: &[&str], value: u8) -> FlagSetState {
+    fn set(name: &str, key_name: Option<&str>, flags: &[&str], value: u8) -> FlagSetState {
         let text = flags.iter().fold(String::new(), |mut text, flag| {
             let _ = writeln!(
                 text,
@@ -73,8 +64,8 @@ mod rows {
         let flags = semaffore_testhelpers::flags(&text).expect("flags");
         semaffore_testhelpers::flag_set(
             name.to_owned(),
-            key_b64
-                .map(|b64| ApiKey::from(key(b64)))
+            key_name
+                .map(|name| ApiKey::from(sample_value(name)))
                 .into_iter()
                 .collect(),
             (flags.0, semaffore_eval::Queries::default()),
@@ -104,12 +95,16 @@ mod rows {
             let feed = Arc::new(ChangeFeed::new());
             registry.tell_changes(Arc::<ChangeFeed>::clone(&feed));
             registry.store(snapshot_of(vec![
-                set("a", Some(KEY_A_B64), &["f"], 1),
-                set("b", Some(KEY_B_B64), &["f"], 1),
+                set("a", Some(KEY_A), &["f"], 1),
+                set("b", Some(KEY_B), &["f"], 1),
             ]));
             let broadcaster = Arc::new(Broadcaster::default());
             let lane = feed.subscribe(Transport::WebSocket);
-            tokio::spawn(publish_changes(Arc::clone(&broadcaster), lane, in_process));
+            tokio::spawn(semaffore_http::publish_changes(
+                Arc::clone(&broadcaster),
+                lane,
+                in_process,
+            ));
             let limiter = Arc::new(Limiter::new(
                 Caps::default(),
                 Arc::new(Monotonic::start()),
@@ -153,7 +148,7 @@ mod rows {
         async fn connect(
             &self,
             path: &str,
-            key_b64: Option<&str>,
+            key_name: Option<&str>,
             origin: Option<&str>,
         ) -> Result<Client, (u16, String)> {
             let mut request = format!("ws://{}{path}", self.address)
@@ -161,8 +156,8 @@ mod rows {
                 .expect("request");
             let headers = request.headers_mut();
             let text = |value: &str| HeaderValue::from_str(value).expect("header");
-            if let Some(b64) = key_b64 {
-                headers.insert("x-api-key", text(&key(b64)));
+            if let Some(name) = key_name {
+                headers.insert("x-api-key", text(&sample_value(name)));
             }
             if let Some(origin) = origin {
                 headers.insert("origin", text(origin));
@@ -179,9 +174,9 @@ mod rows {
             }
         }
 
-        async fn client(&self, key_b64: &str) -> Client {
+        async fn client(&self, key_name: &str) -> Client {
             let client = self
-                .connect(WS_PATH, Some(key_b64), None)
+                .connect(WS_PATH, Some(key_name), None)
                 .await
                 .expect("open");
             // the registration is made by the task of the connection
@@ -193,8 +188,8 @@ mod rows {
         fn store(&self, a: &[&str], a_value: u8, b_value: u8) {
             let previous = self.registry.load();
             let sets = vec![
-                set("a", Some(KEY_A_B64), a, a_value),
-                set("b", Some(KEY_B_B64), &["f"], b_value),
+                set("a", Some(KEY_A), a, a_value),
+                set("b", Some(KEY_B), &["f"], b_value),
             ];
             self.registry.store(Snapshot::after(&previous, sets));
         }
@@ -202,7 +197,7 @@ mod rows {
         /// A change of flag set `a` as of the snapshot `number`, naming one added flag.
         fn notice(&self, number: Option<u64>, added: &[&str]) {
             let snapshot = self.registry.load();
-            let set = snapshot.resolve(&key(KEY_A_B64)).expect("a");
+            let set = snapshot.resolve(&sample_value(KEY_A)).expect("a");
             let identity: ConfigIdentity = snapshot.identity(&set);
             let other = Registry::default();
             let feed = Arc::new(ChangeFeed::new());
@@ -267,7 +262,7 @@ mod rows {
     #[tokio::test]
     async fn with_in_process_evaluation_a_message_holds_the_definitions() {
         let rig = Rig::with(Some(Arc::default()));
-        let mut a = rig.client(KEY_A_B64).await;
+        let mut a = rig.client(KEY_A).await;
         rig.store(&["g"], 2, 1);
         let flag = |value| {
             format!("{{\"variations\":{{\"v\":{value}}},\"defaultRule\":{{\"variation\":\"v\"}}}}")
@@ -291,8 +286,8 @@ mod rows {
     #[tokio::test]
     async fn a_stream_sends_the_names_of_the_changed_flags_of_its_own_flag_set() {
         let rig = Rig::new();
-        let mut a = rig.client(KEY_A_B64).await;
-        let mut b = rig.client(KEY_B_B64).await;
+        let mut a = rig.client(KEY_A).await;
+        let mut b = rig.client(KEY_B).await;
         rig.store(&["f", "g<&"], 2, 1);
         let want: Result<String, Ended> = Ok(
             "{\"deleted\":{},\"added\":{\"g\\u003c\\u0026\":{}},\"updated\":{\"f\":{}}}\n"
@@ -316,15 +311,15 @@ mod rows {
 
     #[rstest]
     #[case::no_key(None, None, Some(401))]
-    #[case::another_origin(Some(KEY_A_B64), Some("https://other.test"), Some(403))]
-    #[case::a_listed_origin(Some(KEY_A_B64), Some("https://listed.test"), None)]
+    #[case::another_origin(Some(KEY_A), Some("https://other.test"), Some(403))]
+    #[case::a_listed_origin(Some(KEY_A), Some("https://listed.test"), None)]
     #[tokio::test]
-    async fn a_request_that_may_not_open_the_stream_is_answered_as_by_semaphore(
-        #[case] key_b64: Option<&str>,
+    async fn get_stream_v1_ws_flag_change_refused(
+        #[case] key_name: Option<&str>,
         #[case] origin: Option<&str>,
         #[case] want: Option<u16>,
     ) {
-        let got = Rig::new().connect(WS_PATH, key_b64, origin).await;
+        let got = Rig::new().connect(WS_PATH, key_name, origin).await;
         assert_eq!(got.err().map(|refused| refused.0), want);
     }
 
@@ -333,7 +328,7 @@ mod rows {
     async fn a_request_that_is_no_handshake_is_a_bad_request() {
         let request = format!(
             "GET {WS_PATH} HTTP/1.1\r\nHost: x\r\nX-API-Key: {}\r\nConnection: close\r\n\r\n",
-            key(KEY_A_B64)
+            sample_value(KEY_A)
         );
         let rig = Rig::new();
         let mut plain = sent(&rig, &request).await;
@@ -346,11 +341,15 @@ mod rows {
     /// The Go relay still serves a deprecated path; this relay never did, so it is a path like any unknown one.
     #[rstest]
     #[case::no_key(None)]
-    #[case::a_key(Some(KEY_A_B64))]
+    #[case::a_key(Some(KEY_A))]
     #[tokio::test]
-    async fn the_deprecated_path_of_the_go_relay_is_an_unknown_path(#[case] key_b64: Option<&str>) {
+    async fn the_deprecated_path_of_the_go_relay_is_an_unknown_path(
+        #[case] key_name: Option<&str>,
+    ) {
         let rig = Rig::new();
-        let header = key_b64.map_or_else(String::new, |b64| format!("X-API-Key: {}\r\n", key(b64)));
+        let header = key_name.map_or_else(String::new, |name| {
+            format!("X-API-Key: {}\r\n", sample_value(name))
+        });
         let answer = async |path: &str| {
             let request = format!(
                 "GET {path} HTTP/1.1\r\nHost: x\r\n{header}Connection: Upgrade, close\r\n\
@@ -383,7 +382,7 @@ mod rows {
     #[tokio::test]
     async fn a_change_that_waits_is_sent_ahead_of_what_the_client_sent() {
         let rig = Rig::new();
-        let mut client = rig.client(KEY_A_B64).await;
+        let mut client = rig.client(KEY_A).await;
         let names = huge();
         rig.notice(None, &names.iter().map(String::as_str).collect::<Vec<_>>());
         let mut first = [0_u8; 1];
@@ -409,7 +408,7 @@ mod rows {
     async fn a_client_gets_no_change_older_than_the_state_it_joined_at() {
         let rig = Rig::new();
         rig.store(&["f", "before"], 1, 1);
-        let mut client = rig.client(KEY_A_B64).await;
+        let mut client = rig.client(KEY_A).await;
         rig.notice(Some(0), &["older"]);
         rig.notice(None, &["current"]);
         assert_eq!(next(&mut client).await, Ok(added("current")));
@@ -419,16 +418,16 @@ mod rows {
     #[tokio::test]
     async fn a_client_is_closed_when_its_access_ends_or_the_relay_drains() {
         let rig = Rig::new();
-        let mut client = rig.client(KEY_A_B64).await;
+        let mut client = rig.client(KEY_A).await;
         let previous = rig.registry.load();
-        let revoked = vec![set("b", Some(KEY_B_B64), &["f"], 1)];
+        let revoked = vec![set("b", Some(KEY_B), &["f"], 1)];
         rig.registry.store(Snapshot::after(&previous, revoked));
         assert_eq!(
             next(&mut client).await,
             Err(Ended::Close(Some(CloseCode::Away))),
             "revoked"
         );
-        let mut client = rig.client(KEY_B_B64).await;
+        let mut client = rig.client(KEY_B).await;
         rig.limiter.end_all();
         assert_eq!(
             next(&mut client).await,
@@ -442,7 +441,7 @@ mod rows {
     #[tokio::test]
     async fn the_stop_waits_for_the_connections_and_closes_them_with_1001() {
         let rig = Rig::new();
-        let mut client = rig.client(KEY_A_B64).await;
+        let mut client = rig.client(KEY_A).await;
         assert!(rig.stop.send(()).is_ok());
         let wait = async {
             while TcpStream::connect(rig.address).await.is_ok() {
@@ -475,7 +474,7 @@ mod rows {
     #[tokio::test]
     async fn a_client_that_answers_late_in_the_hold_has_its_writes_taken() {
         let rig = Rig::new();
-        let mut client = rig.client(KEY_A_B64).await;
+        let mut client = rig.client(KEY_A).await;
         tokio::time::pause();
         rig.limiter.end_all();
         // the close frame with 1001, unread: pings may be ahead of it
@@ -508,9 +507,9 @@ mod rows {
     #[case::with_a_code(Some(CloseCode::Normal))]
     #[case::without_one(None)]
     #[tokio::test]
-    async fn a_close_of_the_client_is_answered(#[case] code: Option<CloseCode>) {
+    async fn get_stream_v1_ws_flag_change_close(#[case] code: Option<CloseCode>) {
         let rig = Rig::new();
-        let mut client = rig.client(KEY_A_B64).await;
+        let mut client = rig.client(KEY_A).await;
         let frame = code.map(|code| CloseFrame {
             code,
             reason: "".into(),
@@ -525,7 +524,7 @@ mod rows {
     #[tokio::test]
     async fn a_client_that_leaves_without_a_close_is_let_go() {
         let rig = Rig::new();
-        drop(rig.client(KEY_A_B64).await);
+        drop(rig.client(KEY_A).await);
         rig.gone(0).await;
         assert_eq!(rig.broadcaster.closed(), Closed::default());
     }
@@ -534,7 +533,7 @@ mod rows {
     #[tokio::test]
     async fn a_message_above_the_limit_closes_with_1009() {
         let rig = Rig::new();
-        let mut client = rig.client(KEY_A_B64).await;
+        let mut client = rig.client(KEY_A).await;
         client
             .send(Message::text("x".repeat(513)))
             .await
@@ -550,7 +549,7 @@ mod rows {
     #[tokio::test]
     async fn a_client_with_a_full_queue_is_closed_and_counted() {
         let rig = Rig::new();
-        let mut client = rig.client(KEY_A_B64).await;
+        let mut client = rig.client(KEY_A).await;
         for _ in 0..=WS_QUEUE {
             rig.notice(None, &["g"]);
         }
@@ -585,8 +584,8 @@ mod rows {
     #[tokio::test]
     async fn one_stalled_client_is_closed_and_the_others_get_every_change() {
         let rig = Rig::new();
-        let stalled = rig.client(KEY_A_B64).await;
-        let mut others = [rig.client(KEY_A_B64).await, rig.client(KEY_A_B64).await];
+        let stalled = rig.client(KEY_A).await;
+        let mut others = [rig.client(KEY_A).await, rig.client(KEY_A).await];
         flood(&rig, &mut others).await;
         for name in ["one", "two", "three"] {
             rig.notice(None, &[name]);
@@ -609,7 +608,7 @@ mod rows {
 
     /// The client, with the relay held in the write of a huge change and `names` waiting behind it.
     async fn behind(rig: &Rig, names: &[&str]) -> Client {
-        let client = rig.client(KEY_A_B64).await;
+        let client = rig.client(KEY_A).await;
         let many = huge();
         rig.notice(None, &many.iter().map(String::as_str).collect::<Vec<_>>());
         // the start of a text frame, behind the pings of two bytes that may have gone: the relay is in the write,
@@ -671,11 +670,11 @@ mod rows {
     #[tokio::test]
     async fn a_write_that_waits_is_cut_when_the_access_ends() {
         let rig = Rig::new();
-        let stalled = rig.client(KEY_A_B64).await;
-        let mut healthy = [rig.client(KEY_A_B64).await];
+        let stalled = rig.client(KEY_A).await;
+        let mut healthy = [rig.client(KEY_A).await];
         flood(&rig, &mut healthy).await;
         let previous = rig.registry.load();
-        let revoked = vec![set("b", Some(KEY_B_B64), &["f"], 1)];
+        let revoked = vec![set("b", Some(KEY_B), &["f"], 1)];
         rig.registry.store(Snapshot::after(&previous, revoked));
         rig.gone(0).await;
         assert_eq!(
@@ -691,7 +690,7 @@ mod rows {
     #[tokio::test]
     async fn a_client_that_answers_no_ping_is_closed() {
         let rig = Rig::new();
-        let silent = rig.client(KEY_A_B64).await;
+        let silent = rig.client(KEY_A).await;
         tokio::time::pause();
         tokio::time::advance(Duration::from_secs(61)).await;
         tokio::time::resume();
@@ -749,13 +748,10 @@ mod rows {
     #[case::same_host_with_a_path("http://relay.test:1031/.", NONE, false)]
     #[case::same_host_port_with_a_zero("http://relay.test:01031", NONE, false)]
     #[case::a_short_loopback("http://127.1", LOOPBACK, false)]
-    fn the_origin_rows_of_semaphore(
-        #[case] origin: &str,
-        #[case] allowed: &[&str],
-        #[case] want: bool,
-    ) {
+    fn origin_allowed(#[case] origin: &str, #[case] allowed: &[&str], #[case] want: bool) {
         let allowed: Vec<String> = allowed.iter().map(|&entry| entry.to_owned()).collect();
-        let got = origin_allowed(Some(origin), Some("relay.test:1031"), false, &allowed);
+        let got =
+            semaffore_http::origin_allowed(Some(origin), Some("relay.test:1031"), false, &allowed);
         assert_eq!(got, want);
     }
 
@@ -810,7 +806,7 @@ mod rows {
         BAD
     )]
     #[tokio::test]
-    async fn a_handshake_is_read_as_by_the_upgrader_of_semaphore(
+    async fn get_stream_v1_ws_flag_change(
         #[case] connection: &str,
         #[case] upgrade: &str,
         #[case] version: &str,
@@ -820,7 +816,7 @@ mod rows {
         let request = include_str!("../fixtures/ws_01.txt")
             .replace('\n', "\r\n")
             .replace("@WS_PATH@", WS_PATH)
-            .replacen("@_@", &(key(KEY_A_B64)), 1)
+            .replacen("@_@", &(sample_value(KEY_A)), 1)
             .replace("@connection@", connection)
             .replace("@upgrade@", upgrade)
             .replace("@version@", version)
@@ -845,7 +841,7 @@ mod rows {
         let rig = Rig::new();
         let sets = |keyed: u8, open: u8| {
             vec![
-                set("a", Some(KEY_A_B64), &["f"], keyed),
+                set("a", Some(KEY_A), &["f"], keyed),
                 set("open", None, &["p"], open),
             ]
         };
@@ -861,5 +857,84 @@ mod rows {
             next(&mut anonymous).await,
             Ok("{\"deleted\":{},\"added\":{},\"updated\":{\"p\":{}}}\n".to_owned())
         );
+    }
+
+    /// The difference that a publication of the flags `after`, all serving `value`, makes to a set with the flag `f`.
+    fn difference(after: &[&str], value: u8) -> Difference {
+        let registry = Registry::default();
+        let feed = Arc::new(ChangeFeed::new());
+        registry.tell_changes(Arc::<ChangeFeed>::clone(&feed));
+        registry.store(snapshot_of(vec![set("a", None, &["f"], 1)]));
+        let mut lane = feed.subscribe(Transport::WebSocket);
+        registry.store(snapshot_of(vec![set("a", None, after, value)]));
+        futures_util::FutureExt::now_or_never(lane.next())
+            .flatten()
+            .expect("a change")
+            .difference
+    }
+
+    /// The definition of a flag that serves `value`.
+    fn definition(value: u8) -> String {
+        format!("{{\"variations\":{{\"v\":{value}}},\"defaultRule\":{{\"variation\":\"v\"}}}}")
+    }
+
+    /// `{"key":body}`, or `{}` for no key.
+    fn member(flag: Option<&str>, body: &str) -> String {
+        flag.map_or_else(|| "{}".to_owned(), |flag| format!("{{\"{flag}\":{body}}}"))
+    }
+
+    #[rstest]
+    #[case::an_added_flag(&["f", "g"], 1, None, Some(("g", 1)), None)]
+    #[case::a_deleted_flag(&[], 1, Some(("f", 1)), None, None)]
+    #[case::an_updated_flag(&["f"], 2, None, None, Some(("f", 1, 2)))]
+    fn full_message(
+        #[case] after: &[&str],
+        #[case] value: u8,
+        #[case] deleted: Option<(&str, u8)>,
+        #[case] added: Option<(&str, u8)>,
+        #[case] updated: Option<(&str, u8, u8)>,
+    ) {
+        let side = |told: Option<(&str, u8)>| {
+            member(
+                told.map(|(flag, _)| flag),
+                &told.map_or_else(String::new, |(_, value)| definition(value)),
+            )
+        };
+        let sides = updated.map(|(_, before, after)| {
+            format!(
+                "{{\"old_value\":{},\"new_value\":{}}}",
+                definition(before),
+                definition(after)
+            )
+        });
+        let want = format!(
+            "{{\"deleted\":{},\"added\":{},\"updated\":{}}}\n",
+            side(deleted),
+            side(added),
+            member(updated.map(|(flag, ..)| flag), &sides.unwrap_or_default())
+        );
+        let got = semaffore_http::full_message(&difference(after, value), &InProcess::default());
+        assert_eq!(got.expect("text"), want);
+    }
+
+    #[rstest]
+    #[case::the_names_alone(
+        false,
+        &["f", "g"],
+        "{\"deleted\":{},\"added\":{\"g\":{}},\"updated\":{}}\n"
+    )]
+    #[case::a_deleted_name(false, &[], "{\"deleted\":{\"f\":{}},\"added\":{},\"updated\":{}}\n")]
+    #[case::the_definitions_with_in_process_evaluation(
+        true,
+        &["f", "g"],
+        "{\"deleted\":{},\"added\":{\"g\":{\"variations\":{\"v\":1},\"defaultRule\":{\"variation\":\"v\"}}},\"updated\":{}}\n"
+    )]
+    #[tokio::test]
+    async fn publish_changes(#[case] in_process: bool, #[case] flags: &[&str], #[case] want: &str) {
+        let rig = Rig::with(in_process.then(Arc::default));
+        let mut client = rig.client(KEY_A).await;
+        rig.store(flags, 1, 1);
+        let got = next(&mut client).await.expect("a message");
+        assert_eq!(got, want);
     }
 }
