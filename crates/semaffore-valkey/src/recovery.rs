@@ -237,6 +237,10 @@ impl Lifeline<Command> for Reconnect {
         })
     }
 
+    fn serves(&self, node: usize) -> bool {
+        self.endpoint.shards.serves(node)
+    }
+
     fn report(&self, note: Note) {
         let name = &self.name;
         match note {

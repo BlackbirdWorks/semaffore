@@ -2,7 +2,7 @@
 
 use std::time::{Duration, SystemTime};
 
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use semaffore_core::Asked;
 
 /// The deadline of the wait, on the elapsed clock of the source.
@@ -57,8 +57,12 @@ pub(crate) fn wait_of(value: &str, now: Timestamp) -> Duration {
         .unwrap_or_default()
 }
 
-/// The time at which a wait of `left` ends, in whole seconds as it is told.
+/// The time at which a wait of `left` ends, in whole seconds as it is told: the end is cut to the second, not the two
+/// parts of it, which would tell an end a second early.
 fn until(now: Timestamp, left: Duration) -> Timestamp {
-    let left = i64::try_from(left.as_secs()).unwrap_or(i64::MAX);
-    Timestamp::from_second(now.as_second().saturating_add(left)).unwrap_or(Timestamp::MAX)
+    SignedDuration::try_from(left)
+        .ok()
+        .and_then(|left| now.checked_add(left).ok())
+        .and_then(|end| Timestamp::from_second(end.as_second()).ok())
+        .unwrap_or(Timestamp::MAX)
 }
