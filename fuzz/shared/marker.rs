@@ -79,11 +79,11 @@ impl Marked {
 }
 
 /// Visit every scalar that is a value, not a key, in the order of the document; how many there are.
-fn values(value: &mut Value, secret: bool, visit: &mut impl FnMut(&mut Value, bool)) -> usize {
+fn values(value: &mut Value, named_above: bool, visit: &mut impl FnMut(&mut Value, bool)) -> usize {
     match value {
         Value::Sequence(items) => items
             .iter_mut()
-            .map(|item| values(item, secret, visit))
+            .map(|item| values(item, named_above, visit))
             .sum(),
         Value::Mapping(map) => map
             .iter_mut()
@@ -93,9 +93,9 @@ fn values(value: &mut Value, secret: bool, visit: &mut impl FnMut(&mut Value, bo
                 values(item, named, visit)
             })
             .sum(),
-        Value::Tagged(tagged) => values(&mut tagged.value, secret, visit),
+        Value::Tagged(tagged) => values(&mut tagged.value, named_above, visit),
         Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {
-            visit(value, secret);
+            visit(value, named_above);
             1
         }
     }
