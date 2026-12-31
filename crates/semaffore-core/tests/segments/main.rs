@@ -13,6 +13,7 @@ mod detached_lookup;
 mod golden_segments;
 mod hold;
 mod inflight;
+mod keys;
 mod lookup_cap;
 mod lookup_cap_lines;
 mod members;

@@ -2,7 +2,21 @@
 //! are those of semaphore `resolver.KeyWithin` (`strings.TrimSpace`, `strings.ToLower`).
 
 use rstest::rstest;
-use semaffore_core::{Normalize, TooLong, normalize_id};
+use semaffore_core::{Normalize, TooLong};
+
+// ids as they are (`Normalize::None`)
+#[rstest]
+#[case::as_it_is("  Ab ", 8, Ok("  Ab "))]
+#[case::exactly_the_limit("Ab", 2, Ok("Ab"))]
+#[case::over_the_limit("Abc", 2, Err(TooLong))]
+#[case::the_limit_counts_bytes("é", 1, Err(TooLong))]
+#[case::no_limit("Abc", 0, Ok("Abc"))]
+fn normalize_id(#[case] id: &str, #[case] max: usize, #[case] want: Result<&str, TooLong>) {
+    assert_eq!(
+        semaffore_core::normalize_id(Normalize::None, id, max),
+        want.map(str::to_owned)
+    );
+}
 
 #[rstest]
 #[case::at_the_limit("ABCD", Ok("abcd"))]
@@ -17,12 +31,9 @@ use semaffore_core::{Normalize, TooLong, normalize_id};
 #[case::a_capital_sigma_at_the_end_of_a_word_is_not_the_final_form("ΟΣ", Ok("οσ"))]
 #[case::next_line_and_no_break_space_are_padding("\u{85}\u{a0}ABCD\u{a0}\u{85}", Ok("abcd"))]
 #[case::a_zero_width_space_is_not_padding("\u{200b}A", Ok("\u{200b}a"))]
-fn trim_lower_bounds_the_id_as_it_is_looked_up(
-    #[case] id: &str,
-    #[case] want: Result<&str, TooLong>,
-) {
+fn normalize_id_trim_lower(#[case] id: &str, #[case] want: Result<&str, TooLong>) {
     assert_eq!(
-        normalize_id(Normalize::TrimLower, id, 4),
+        semaffore_core::normalize_id(Normalize::TrimLower, id, 4),
         want.map(str::to_owned)
     );
 }
