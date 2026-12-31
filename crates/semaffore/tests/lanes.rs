@@ -752,7 +752,7 @@ impl Rig {
         // them while the thread of the other does not run
         let reached = tokio::time::timeout(test_timeout(), async {
             while !done() {
-                let before = self.status.passes();
+                let before = *self.status.subscribe().borrow();
                 self.schedule.tick();
                 self.passes(before.saturating_add(1)).await;
             }
@@ -1010,10 +1010,10 @@ async fn a_place_that_served_and_then_fails_every_pass_is_degraded(#[case] case:
         Readiness::Ready("serving"),
         "before the fault"
     );
-    let before = rig.status.passes();
+    let before = *rig.status.subscribe().borrow();
     rig.schedule.tick();
     rig.passes(before.saturating_add(1)).await;
-    let before = rig.status.passes();
+    let before = *rig.status.subscribe().borrow();
     case.fault.hit(&a, &rig, before.saturating_add(1)).await;
     assert_eq!(
         rig.status.readiness(),
@@ -1987,7 +1987,7 @@ async fn a_place_that_takes_over_keeps_what_it_cannot_read_yet(#[case] case: Pla
     rig.passes(1).await;
     assert_eq!(rig.serves("x"), Some(1), "served");
     *a.read_fails.lock().unwrap_or_else(PoisonError::into_inner) = Some(case.error);
-    let before = rig.status.passes();
+    let before = *rig.status.subscribe().borrow();
     // another spelling of the prefix: a new place that covers the flag set file
     rig.sources.send_replace(vec![SetSource {
         connection: "c0".to_owned(),
@@ -2033,7 +2033,7 @@ async fn a_taken_over_flag_set_is_saved_under_the_prefix_of_its_new_place() {
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .push("");
-    let before = rig.status.passes();
+    let before = *rig.status.subscribe().borrow();
     rig.sources.send_replace(vec![SetSource {
         connection: "c0".to_owned(),
         prefix: String::new(),
@@ -2086,7 +2086,7 @@ async fn a_taken_over_flag_set_stands_in_for_its_own_file_only(#[case] case: Tak
         .read_fails
         .lock()
         .unwrap_or_else(PoisonError::into_inner) = Some(|| SourceError::failed("down"));
-    let before = rig.status.passes();
+    let before = *rig.status.subscribe().borrow();
     // another spelling of the prefix: a new place that covers the flag set file
     rig.sources.send_replace(vec![SetSource {
         connection: "c0".to_owned(),
@@ -2203,7 +2203,7 @@ async fn a_taken_over_flag_set_keeps_the_last_good_content_of_each_file(#[case] 
     if case.changed {
         double.put("p/f.yaml", TWO);
     }
-    let before = rig.status.passes();
+    let before = *rig.status.subscribe().borrow();
     rig.respell();
     // one report of the change itself, one of the new place
     rig.passes(before.saturating_add(2)).await;
@@ -2252,7 +2252,7 @@ async fn a_read_flag_set_file_ends_what_was_taken_over_for_it(#[case] case: Read
     assert_eq!(rig.serves("x"), Some(1), "served");
     double.put("sets/x.yaml", &set(case.renamed, SERVED_KEY));
     double.put("sets/a.yaml", &set(case.renamed, OTHER_KEY));
-    let before = rig.status.passes();
+    let before = *rig.status.subscribe().borrow();
     rig.respell();
     rig.passes(before.saturating_add(2)).await;
     rig.schedule.tick();
@@ -2312,7 +2312,7 @@ async fn a_file_that_leaves_a_taken_over_flag_set_is_forgotten(#[case] case: Fil
     let rig = Rig::start(&[Arc::clone(&double)]);
     rig.passes(1).await;
     assert_eq!(rig.serves("x"), Some(2), "served");
-    let before = rig.status.passes();
+    let before = *rig.status.subscribe().borrow();
     rig.respell();
     rig.passes(before.saturating_add(2)).await;
     double.put("sets/x.yaml", &set(left));
@@ -2365,7 +2365,7 @@ async fn a_dropped_file_is_not_handed_over_by_a_flag_set_that_failed_whole() {
         .push("p/g.yaml");
     double.put("p/g.yaml", &ONE.replace("one:", "g-again:"));
     double.put("sets/x.yaml", &set(both, "seg/s.yaml"));
-    let before = rig.status.passes();
+    let before = *rig.status.subscribe().borrow();
     rig.respell();
     rig.passes(before.saturating_add(2)).await;
     assert_eq!(rig.serves("x"), Some(1), "the dropped content is gone");
@@ -2386,12 +2386,12 @@ async fn a_taken_over_flag_set_does_not_hold_back_another_file_of_its_name() {
         "name: x\npublic: true\nflags:\n  - key: g.yaml\nsegments:\n  - prefix: seg/\n",
     );
     *double.denied.lock().unwrap_or_else(PoisonError::into_inner) = Some("seg/");
-    let before = rig.status.passes();
+    let before = *rig.status.subscribe().borrow();
     rig.respell();
     rig.passes(before.saturating_add(2)).await;
     assert_eq!(rig.serves("x"), None, "never without its segments");
     *double.denied.lock().unwrap_or_else(PoisonError::into_inner) = None;
-    let before = rig.status.passes();
+    let before = *rig.status.subscribe().borrow();
     rig.sources.send_replace(vec![SetSource {
         connection: "c0".to_owned(),
         prefix: "sets/".to_owned(),
@@ -2697,7 +2697,7 @@ async fn a_taken_over_flag_set_kept_unread_hands_its_content_on() {
         "name: x\npublic: true\nflags:\n  - key: /f.yaml\n",
     );
     for prefix in ["sets", "sets/"] {
-        let before = rig.status.passes();
+        let before = *rig.status.subscribe().borrow();
         rig.sources.send_replace(vec![SetSource {
             connection: "c0".to_owned(),
             prefix: prefix.to_owned(),
@@ -2772,7 +2772,7 @@ async fn a_taken_over_flag_set_yields_while_its_file_cannot_be_used(#[case] case
             .unwrap_or_else(PoisonError::into_inner)
             .push("sets/x.yaml"),
     }
-    let before = rig.status.passes();
+    let before = *rig.status.subscribe().borrow();
     let sources = (0..doubles.len()).map(|at| SetSource {
         connection: format!("c{at}"),
         prefix: if at == 0 { "sets" } else { "sets/" }.to_owned(),
@@ -2826,7 +2826,7 @@ async fn a_refusal_of_another_set_does_not_hide_the_taken_over_content(
         "name: a\npublic: true\nflags:\n  - key: p/g.yaml\n",
     );
     double.put("p/g.yaml", case.broken);
-    let before = rig.status.passes();
+    let before = *rig.status.subscribe().borrow();
     rig.respell();
     rig.passes(before.saturating_add(2)).await;
     assert_eq!(rig.serves("x"), Some(2), "first");
@@ -2861,7 +2861,7 @@ async fn unknown_fields_go_with_what_is_taken_over(#[case] case: UnknownFieldsCa
     for (key, text) in case.change {
         double.put(key, text);
     }
-    let before = rig.status.passes();
+    let before = *rig.status.subscribe().borrow();
     rig.respell();
     rig.passes(before.saturating_add(2)).await;
     rig.schedule.tick();
@@ -2979,7 +2979,7 @@ async fn a_taken_over_segments_file_stays_listed() {
         before.iter().any(|name| name.starts_with("s-")),
         "{before:?}"
     );
-    let passes = rig.status.passes();
+    let passes = *rig.status.subscribe().borrow();
     rig.respell();
     rig.passes(passes.saturating_add(2)).await;
     rig.schedule.tick();
@@ -3308,7 +3308,7 @@ async fn a_losing_build_is_not_taken_over_by_a_new_place(#[case] case: LosingBui
     doubles[1].put("f.yaml", TWO);
     rig.all_read(&doubles).await;
     doubles[1].put("f.yaml", "{");
-    let before = rig.status.passes();
+    let before = *rig.status.subscribe().borrow();
     rig.sources.send_replace(vec![
         SetSource {
             connection: "c0".to_owned(),
@@ -3374,7 +3374,7 @@ async fn a_build_released_while_its_lane_is_in_a_pass_stays_served() {
     doubles[1].block.store(true, Ordering::SeqCst);
     // tick until it was the later place, which then is inside a pass and has read no flag file
     loop {
-        let before = rig.status.passes();
+        let before = *rig.status.subscribe().borrow();
         rig.schedule.tick();
         tokio::select! {
             () = doubles[1].parked() => break,
@@ -3385,7 +3385,7 @@ async fn a_build_released_while_its_lane_is_in_a_pass_stays_served() {
     rig.tick_until("the key is free", || rig.serves("z").is_some())
         .await;
     assert_eq!(rig.serves("z"), Some(2), "the build that had lost");
-    let before = rig.status.passes();
+    let before = *rig.status.subscribe().borrow();
     doubles[1].let_go();
     rig.passes(before.saturating_add(1)).await;
     assert_eq!(rig.serves("z"), Some(2), "the pass does not take it back");
@@ -3410,7 +3410,7 @@ async fn a_build_released_by_a_pass_without_its_file_is_not_kept() {
     rig.all_read(&doubles).await;
     doubles[1].block.store(true, Ordering::SeqCst);
     loop {
-        let before = rig.status.passes();
+        let before = *rig.status.subscribe().borrow();
         rig.schedule.tick();
         tokio::select! {
             () = doubles[1].parked() => break,
@@ -3421,7 +3421,7 @@ async fn a_build_released_by_a_pass_without_its_file_is_not_kept() {
     rig.tick_until("the key is free", || rig.serves("z") == Some(2))
         .await;
     doubles[1].files().remove("sets/x.yaml");
-    let before = rig.status.passes();
+    let before = *rig.status.subscribe().borrow();
     doubles[1].let_go();
     rig.passes(before.saturating_add(1)).await;
     assert_eq!(rig.serves("z"), None, "its file is gone");
@@ -3570,7 +3570,7 @@ async fn a_build_served_before_an_earlier_place_claims_is_kept() {
     // the earlier place is inside a pass that will find the claim
     doubles[0].block.store(true, Ordering::SeqCst);
     loop {
-        let before = rig.status.passes();
+        let before = *rig.status.subscribe().borrow();
         rig.schedule.tick();
         tokio::select! {
             () = doubles[0].parked() => break,
@@ -3678,7 +3678,7 @@ async fn a_pass_that_overlaps_a_release_puts_no_older_content_back(#[case] case:
         .unwrap_or_else(PoisonError::into_inner) = case.denied;
     doubles[1].block.store(true, Ordering::SeqCst);
     loop {
-        let before = rig.status.passes();
+        let before = *rig.status.subscribe().borrow();
         rig.schedule.tick();
         tokio::select! {
             () = doubles[1].parked() => break,
@@ -3688,7 +3688,7 @@ async fn a_pass_that_overlaps_a_release_puts_no_older_content_back(#[case] case:
     doubles[0].files().remove("sets/x.yaml");
     rig.tick_until("the winner is gone", || (case.is_newer)(&rig))
         .await;
-    let before = rig.status.passes();
+    let before = *rig.status.subscribe().borrow();
     doubles[1].let_go();
     rig.passes(before.saturating_add(1)).await;
     assert!((case.is_newer)(&rig), "the pass that overlapped");
@@ -3907,7 +3907,7 @@ impl Rig {
     async fn hold_pass(&self, double: &Double) {
         double.block.store(true, Ordering::SeqCst);
         loop {
-            let before = self.status.passes();
+            let before = *self.status.subscribe().borrow();
             self.schedule.tick();
             tokio::select! {
                 () = double.parked() => break,
@@ -3918,7 +3918,7 @@ impl Rig {
 
     /// Let the held pass of `double` end.
     async fn end_pass(&self, double: &Double) {
-        let before = self.status.passes();
+        let before = *self.status.subscribe().borrow();
         double.let_go();
         self.passes(before.saturating_add(1)).await;
     }
@@ -4027,7 +4027,7 @@ async fn a_released_build_keeps_its_own_segment_provider() {
         .unwrap_or_else(PoisonError::into_inner) = Some("seg/");
     doubles[1].put("f.yaml", TWO);
     for _ in 0..3 {
-        let next = rig.status.passes().saturating_add(1);
+        let next = rig.status.subscribe().borrow().saturating_add(1);
         rig.schedule.tick();
         rig.passes(next).await;
     }
@@ -4217,7 +4217,7 @@ async fn a_last_read_hands_on_the_current_api_keys() {
     rig.all_read(&doubles[..1]).await;
     // a new place for the second source, which never reads it
     doubles[1].fail.store(true, Ordering::SeqCst);
-    let before = rig.status.passes();
+    let before = *rig.status.subscribe().borrow();
     rig.sources.send_replace(vec![
         SetSource {
             connection: "c0".to_owned(),
@@ -4508,7 +4508,7 @@ async fn the_keys_of_a_reloaded_default_set_do_not_wait_for_its_store(#[case] ca
         }
         parked_lanes(&double, 2).await;
         assert_eq!(held(), case.at_once, "before a pass of it ends");
-        let before = rig.status.passes();
+        let before = *rig.status.subscribe().borrow();
         rig.bound.tick();
         rig.passes(before.saturating_add(1)).await;
         assert_eq!(held(), case.failed, "a failed pass");
@@ -4633,7 +4633,7 @@ async fn a_key_added_with_a_new_flag_file_waits_for_that_file(#[case] case: Move
     let mut seen = double.parked.subscribe();
     let waited = tokio::time::timeout(test_timeout(), seen.wait_for(|n| *n >= 2));
     assert!(waited.await.is_ok_and(|seen| seen.is_ok()), "no new pass");
-    let before = rig.status.passes();
+    let before = *rig.status.subscribe().borrow();
     rig.bound.tick();
     rig.passes(before.saturating_add(1)).await;
     assert_eq!(reach(), case.pending, "a failed pass");
@@ -4811,7 +4811,7 @@ async fn a_key_added_with_new_files_waits_until_all_of_them_are_read(#[case] cas
         faulted && reach()[0] == case.pending
     })
     .await;
-    let before = rig.status.passes();
+    let before = *rig.status.subscribe().borrow();
     rig.schedule.tick();
     rig.passes(before.saturating_add(1)).await;
     assert_eq!(reach(), [case.pending, None]);
@@ -4928,7 +4928,7 @@ async fn a_copy_with_content_of_the_old_default_set_is_not_restored(#[case] case
         !rig.status.report().place.incomplete.is_empty()
     })
     .await;
-    let before = rig.status.passes();
+    let before = *rig.status.subscribe().borrow();
     rig.schedule.tick();
     rig.passes(before.saturating_add(1)).await;
     assert_eq!(seen_by(&rig), [pending, None], "before");
@@ -4941,7 +4941,7 @@ async fn a_copy_with_content_of_the_old_default_set_is_not_restored(#[case] case
         block.default_set,
     );
     rig.passes(1).await;
-    let before = rig.status.passes();
+    let before = *rig.status.subscribe().borrow();
     rig.schedule.tick();
     rig.passes(before.saturating_add(1)).await;
     let want = [case.restarted, case.restarted];
@@ -5004,7 +5004,7 @@ async fn a_pass_made_for_the_old_default_set_does_not_bring_a_removed_key_back()
     // the answer of the old block, with its two flags, was not published
     assert_eq!((flags(SERVED_KEY), flags(OTHER_KEY)), (None, Some(1)));
     // the pass of the new block fails at its bound
-    let before = rig.status.passes();
+    let before = *rig.status.subscribe().borrow();
     rig.bound.tick();
     rig.passes(before.saturating_add(1)).await;
     assert_eq!((flags(SERVED_KEY), flags(OTHER_KEY)), (None, Some(1)));
@@ -5181,7 +5181,7 @@ async fn a_flag_set_taken_over_by_a_reload_is_never_served_without_a_key() {
     rig.tick_until("keyed", keyed).await;
     let settle = async || {
         for _ in 0..3 {
-            let next = rig.status.passes().saturating_add(1);
+            let next = rig.status.subscribe().borrow().saturating_add(1);
             rig.schedule.tick();
             rig.passes(next).await;
         }
@@ -5257,7 +5257,7 @@ async fn a_cut_pass_does_not_serve_what_a_dropped_pass_read() {
         .set_fails
         .lock()
         .unwrap_or_else(PoisonError::into_inner) = Some(|| SourceError::Throttled);
-    let before = rig.status.passes();
+    let before = *rig.status.subscribe().borrow();
     double.gated.store(false, Ordering::SeqCst);
     double.gate.add_permits(8);
     rig.passes(before.saturating_add(1)).await;
@@ -5524,7 +5524,7 @@ async fn a_failed_read_after_a_key_refusal_serves_no_older_keys(
     double.put("sets/x.yaml", &format!("{keyed}# next\n"));
     rig.respell();
     for _ in 0..3 {
-        let next = rig.status.passes().saturating_add(1);
+        let next = rig.status.subscribe().borrow().saturating_add(1);
         rig.schedule.tick();
         rig.passes(next).await;
         assert!(!reached(), "{name}: the older keys");
@@ -5570,7 +5570,7 @@ async fn a_reload_of_the_block_keys_leaves_the_flag_set_files_as_they_are() {
     });
     rig.tick_until("replaced", || reached() == (None, None, Some(1)))
         .await;
-    let before = rig.status.passes();
+    let before = *rig.status.subscribe().borrow();
     rig.schedule.tick();
     rig.passes(before.saturating_add(1)).await;
     assert_eq!(reached(), (None, None, Some(1)), "after a pass");
@@ -7073,7 +7073,7 @@ async fn a_cut_flags_block_does_not_hold_back_the_unknown_fields_of_the_sources(
     block.parked().await;
     rig.passes(1).await;
     assert!(!start_bound_falls(&rig.status));
-    let before = rig.status.passes();
+    let before = *rig.status.subscribe().borrow();
     rig.schedule.tick();
     rig.passes(before.saturating_add(1)).await;
     assert_eq!(rig.status.readiness(), Readiness::Ready("degraded"));
@@ -7712,7 +7712,7 @@ async fn a_read_past_its_bound_is_left_running_and_its_answer_is_applied() {
     );
     assert_eq!(rig.flags_of_x(), Some(1));
 
-    let passes = rig.status.passes();
+    let passes = *rig.status.subscribe().borrow();
     a.slow_gate.add_permits(1);
     rig.passes(passes.saturating_add(1)).await;
     assert_eq!(rig.flags_of_x(), Some(2), "without a tick of the schedule");
@@ -7857,7 +7857,7 @@ async fn one_late_answer_serves_a_keyed_and_a_public_flag_set_in_either_order(
     a.slow_gate.add_permits(1);
     // the woken pass ends, or waits for a second read
     let settled = wait_until(Duration::from_millis(1), async || {
-        rig.status.passes() >= 3 || asked(&a, key) > before.saturating_add(1)
+        *rig.status.subscribe().borrow() >= 3 || asked(&a, key) > before.saturating_add(1)
     })
     .await;
     assert!(settled, "{case}");
@@ -8203,7 +8203,7 @@ async fn a_late_failure_wakes_no_pass_and_is_not_a_read() {
         tokio::task::yield_now().await;
     }
     assert_eq!(
-        (rig.status.passes(), asked(&a, "f.yaml")),
+        (*rig.status.subscribe().borrow(), asked(&a, "f.yaml")),
         (2, 2),
         "no pass of its own"
     );
@@ -8514,7 +8514,7 @@ async fn a_description_of_a_named_key_past_the_bound_does_not_hold_the_pass(
     assert_eq!(slow_of_info(&rig), serde_json::json!([1, [cut]]));
 
     let described = times(&a.headed, "f.yaml");
-    let passes = rig.status.passes();
+    let passes = *rig.status.subscribe().borrow();
     rig.schedule.tick();
     rig.passes(passes.saturating_add(1)).await;
     assert_eq!(times(&a.headed, "f.yaml"), described);
@@ -8606,7 +8606,7 @@ async fn a_late_answer_that_no_pass_asks_for_is_dropped_in_time(
     rig.status.bootstrapped();
     rig.passes(1).await;
     let next = async || {
-        let passes = rig.status.passes();
+        let passes = *rig.status.subscribe().borrow();
         rig.schedule.tick();
         rig.passes(passes.saturating_add(1)).await;
     };
@@ -8624,7 +8624,7 @@ async fn a_late_answer_that_no_pass_asks_for_is_dropped_in_time(
         &format!("{}\n", SET.replace("f.yaml", "g.yaml")),
     );
     next().await;
-    let passes = rig.status.passes();
+    let passes = *rig.status.subscribe().borrow();
     a.slow_gate.add_permits(1);
     // the late answer wakes a pass of its own
     rig.passes(passes.saturating_add(1)).await;
@@ -8856,7 +8856,7 @@ async fn a_revoked_file_of_a_taken_over_flag_set_is_not_reported_as_kept() {
     let rig = Rig::start(&[Arc::clone(&double)]);
     rig.passes(1).await;
     double.put("sets/x.yaml", &format!("{KEYED_SET}apiKeys: []\n"));
-    let before = rig.status.passes();
+    let before = *rig.status.subscribe().borrow();
     rig.sources.send_replace(vec![SetSource {
         connection: "c0".to_owned(),
         prefix: "sets".to_owned(),
@@ -9860,7 +9860,7 @@ async fn one_hung_set_file_among_100_is_waited_for_to_its_bound(#[case] case: On
     assert!(others.await, "{name}: the 99 others answer");
     run_until_idle().await;
     assert_eq!(reads.delays(), [SET_FILE_BOUND], "{name}");
-    assert_eq!(rig.status.passes(), 0, "{name}");
+    assert_eq!(*rig.status.subscribe().borrow(), 0, "{name}");
     assert_eq!(rig.registry.load().sets().count(), 0, "{name}");
 
     let first = if case.answers_in_time {
@@ -9923,7 +9923,7 @@ async fn flag_set_files_that_are_all_slow_are_waited_for(
     assert!(full.await, "{name}: every reader is taken");
     for n in 1..=100 {
         run_until_idle().await;
-        if rig.status.passes() > 0 {
+        if *rig.status.subscribe().borrow() > 0 {
             break;
         }
         double.slow_gate.add_permits(1);
@@ -9992,8 +9992,8 @@ async fn a_name_claimed_twice_is_decided_when_the_hung_file_answers(#[case] case
     });
     assert!(ended.await);
     // the pass that runs now may have begun before the answer: the one after it has it
-    let after = rig.status.passes().saturating_add(2);
-    rig.tick_until(case.name, || rig.status.passes() >= after)
+    let after = rig.status.subscribe().borrow().saturating_add(2);
+    rig.tick_until(case.name, || *rig.status.subscribe().borrow() >= after)
         .await;
     assert_eq!(rig.serves("n"), Some(1));
     rig.stopped().await;
@@ -10331,7 +10331,7 @@ async fn a_first_read_that_the_request_limit_refuses_keeps_the_set_waiting() {
     assert_eq!(rig.serves("x"), None);
     // the next pass cannot ask for the key at all: the file is still one that was never read
     *a.denied.lock().unwrap_or_else(PoisonError::into_inner) = Some("g.yaml");
-    rig.tick_until("the next pass", || rig.status.passes() >= 2)
+    rig.tick_until("the next pass", || *rig.status.subscribe().borrow() >= 2)
         .await;
     assert_eq!(rig.serves("x"), None);
     *a.denied.lock().unwrap_or_else(PoisonError::into_inner) = None;
@@ -10362,7 +10362,7 @@ async fn after_the_start(a: &Arc<Double>, set: &str, reads: &Arc<ManualWaiter>) 
 async fn leave_reads(rig: &Rig, reads: &ManualWaiter, passes: u64) {
     let ended = wait_until(Duration::from_millis(1), async || {
         reads.tick();
-        rig.status.passes() >= passes
+        *rig.status.subscribe().borrow() >= passes
     });
     assert!(ended.await, "pass {passes} ends");
 }
@@ -10390,9 +10390,11 @@ async fn a_left_read_that_the_request_limit_refuses_ends_no_wait() {
     assert!(ended.await, "the left read ends");
     // the next pass cannot ask for the key at all, so what it knows of the file is what the left read gave
     *a.denied.lock().unwrap_or_else(PoisonError::into_inner) = Some("g.yaml");
-    let before = rig.status.passes();
-    rig.tick_until("the next pass", || rig.status.passes() > before)
-        .await;
+    let before = *rig.status.subscribe().borrow();
+    rig.tick_until("the next pass", || {
+        *rig.status.subscribe().borrow() > before
+    })
+    .await;
     assert_eq!(rig.serves("x"), None);
     *a.denied.lock().unwrap_or_else(PoisonError::into_inner) = None;
     *a.refused_read
@@ -10546,7 +10548,7 @@ async fn a_slow_file_that_is_removed_is_not_remembered() {
     a.put("g.yaml", TWO);
     rig.schedule.tick();
     a.parked().await;
-    let passes = rig.status.passes();
+    let passes = *rig.status.subscribe().borrow();
     reads.tick();
     rig.passes(passes.saturating_add(1)).await;
     assert_eq!(
@@ -10560,7 +10562,7 @@ async fn a_slow_file_that_is_removed_is_not_remembered() {
     a.slow_gate.add_permits(1);
     // the answer that no pass asks for is dropped after a few passes, and the pass after that forgets the file
     for _ in 0..8 {
-        let passes = rig.status.passes();
+        let passes = *rig.status.subscribe().borrow();
         rig.schedule.tick();
         rig.passes(passes.saturating_add(1)).await;
     }
@@ -10608,14 +10610,14 @@ async fn slow_files_removed_from_under_a_named_prefix_are_not_remembered() {
         a.put(&key, &text);
         rig.schedule.tick();
         a.parked_at(parked).await;
-        let passes = rig.status.passes();
+        let passes = *rig.status.subscribe().borrow();
         reads.tick();
         rig.passes(passes.saturating_add(1)).await;
         a.files().remove(&key);
         a.slow_gate.add_permits(1);
         // the answer that no pass asks for is dropped after a few passes, and the listing after that forgets the file
         for _ in 0..8 {
-            let passes = rig.status.passes();
+            let passes = *rig.status.subscribe().borrow();
             rig.schedule.tick();
             rig.passes(passes.saturating_add(1)).await;
         }

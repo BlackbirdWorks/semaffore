@@ -11,8 +11,9 @@ use std::time::Duration;
 
 use semaffore_config::{ApiKey, Entry};
 use semaffore_core::{
-    BoxFuture, DefaultSet, Elapsed, Loader, LoaderConfig, Object, ObjectInfo, Readiness, Registry,
-    Round, SetSource, Source, SourceError, Status, TimerWaiter, Version, Waiter, decode_base64,
+    BoxFuture, DefaultSet, Elapsed, Limit, Limited, Loader, LoaderConfig, Object, ObjectInfo,
+    Readiness, Registry, Round, SetSource, Source, SourceError, Status, TimerWaiter, Version,
+    Waiter, decode_base64,
 };
 use semaffore_testhelpers::{LogCapture, ManualWaiter, capture_logs, wait_until};
 use tokio::sync::{Barrier, Semaphore};
@@ -936,11 +937,9 @@ async fn a_round_with_more_refused_requests_than_the_limit_ends(
 #[tokio::test]
 async fn a_paged_listing_over_the_request_limit_is_refused_with_no_page() {
     let files = Arc::new(Files::default());
-    let source = limited(
-        Shared(Arc::clone(&files)),
-        1,
-        TestClock(Arc::new(AtomicU64::new(0))),
-    );
+    let clock = Arc::new(TestClock(Arc::new(AtomicU64::new(0))));
+    let limit = Arc::new(Limit::new(1, clock));
+    let source = Limited::behind(Shared(Arc::clone(&files)), Arc::clone(&limit));
     let (first, _) = source.list_paged("flagsets/").await;
     assert!(first.is_ok(), "within the limit: {first:?}");
     let (second, paged) = source.list_paged("flagsets/").await;
@@ -950,7 +949,7 @@ async fn a_paged_listing_over_the_request_limit_is_refused_with_no_page() {
     );
     assert!(!paged, "over the limit: no page was answered");
     assert_eq!(files.requests.load(Ordering::SeqCst), 1, "over the limit");
-    assert_eq!(source.refused(), 1, "over the limit");
+    assert_eq!(limit.refused(), 1, "over the limit");
 }
 
 struct APrefixThatCannotBeListedCase {

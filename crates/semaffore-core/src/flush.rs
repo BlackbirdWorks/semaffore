@@ -142,12 +142,6 @@ impl FlushStats {
         self.written.load(Ordering::Relaxed)
     }
 
-    /// Uses lost for good (refused, retries over with `drop`, memory bound).
-    #[must_use]
-    pub fn dropped(&self) -> i64 {
-        self.dropped.load(Ordering::Relaxed)
-    }
-
     /// Flushes that failed (Go `FlushFailures`).
     #[must_use]
     pub fn failed_flushes(&self) -> u64 {

@@ -1260,7 +1260,7 @@ async fn a_lost_batch_given_up_leaves_no_attempt_in_the_sink(
     flusher.flush(&waiter).await;
     assert_eq!(
         (
-            flusher.stats().dropped(),
+            flusher.state().usage_dropped,
             flusher.owed_count(),
             sink.open_attempts()
         ),

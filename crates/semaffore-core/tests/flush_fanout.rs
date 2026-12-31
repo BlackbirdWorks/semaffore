@@ -165,7 +165,11 @@ async fn the_bound_and_the_counters_are_per_exporter(
     b.flush(&NoWait).await;
     let got = [&a, &b].map(|one| {
         let stats = one.stats();
-        (stats.written(), stats.dropped(), stats.failed_flushes())
+        (
+            stats.written(),
+            one.state().usage_dropped,
+            stats.failed_flushes(),
+        )
     });
     assert_eq!(got, want);
 }
@@ -186,7 +190,7 @@ async fn an_exporter_that_flushes_rarely_drops_nothing() {
     slow.flush(&NoWait).await;
     let total = |store: &Store| store.applied().iter().map(|(_, n)| n).sum::<i64>();
     assert_eq!(
-        (queued, slow.stats().dropped(), total(&at), total(&bt)),
+        (queued, slow.state().usage_dropped, total(&at), total(&bt)),
         (2, 0, 100, 100)
     );
     assert_eq!(bt.applied(), uses(&[("x", 50), ("y", 50)]));
@@ -220,7 +224,11 @@ async fn a_drop_by_the_drain_of_another_exporter_fails_the_next_flush() {
     let after_loss = (b.stats().failed_flushes(), b.state().last_error);
     b.flush(&NoWait).await;
     assert_eq!(
-        (after_loss, b.stats().failed_flushes(), b.stats().dropped()),
+        (
+            after_loss,
+            b.stats().failed_flushes(),
+            b.state().usage_dropped
+        ),
         ((1, "other"), 1, 1)
     );
 }
@@ -283,7 +291,12 @@ async fn an_exporter_with_a_long_interval_sends_early_at_max_event_in_memory() {
             break;
         }
     }
-    let early = (total(at), total(bt), slow.stats().dropped(), waiter.waits());
+    let early = (
+        total(at),
+        total(bt),
+        slow.state().usage_dropped,
+        waiter.waits(),
+    );
     stop.send(true).unwrap();
     running.await.unwrap();
     assert_eq!(early, (100, 100, 0, 1));

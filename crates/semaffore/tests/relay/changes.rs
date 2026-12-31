@@ -217,7 +217,6 @@ async fn a_reader_that_does_not_read_holds_one_entry_with_the_newest_state() {
         rig.loader.pass().await;
         assert_eq!((sse.waiting(), socket.waiting()), (2, 2));
     }
-    assert_eq!((sse.merged(), socket.merged()), (37, 37));
     let served = rig.registry.load();
     let set = served.resolve(&decode(KEY)).unwrap();
     for lane in [&mut sse, &mut socket] {

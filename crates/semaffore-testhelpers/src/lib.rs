@@ -914,7 +914,7 @@ pub fn checked_by_file<'a>(
 ///     1,
 ///     Monotonic::start(),
 /// );
-/// assert_eq!(limited.refused(), 0);
+/// # let _ = limited;
 /// ```
 #[must_use]
 pub fn limited<S: Source>(inner: S, per_second: u32, clock: impl Elapsed + 'static) -> Limited<S> {
