@@ -1,75 +1,21 @@
 //! How long the loader holds what it knows of a file: a refusal of one use of an object, and the mark of a read that
 //! has not ended.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use rstest::rstest;
 use semaffore_core::{
-    BoxFuture, Loader, LoaderConfig, Object, ObjectInfo, Registry, SegmentSetup, SetSource, Source,
-    SourceError, Status, SystemTicker, Version,
+    Loader, LoaderConfig, Registry, SegmentSetup, SetSource, Source, SourceError, Status,
+    SystemTicker,
 };
-use semaffore_testhelpers::Steps;
+use semaffore_testhelpers::{ScriptedSource, Steps};
 
 const ON: &str = "on:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n";
 const OTHER: &str = "other:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n";
 const THIRD: &str = "third:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n";
 /// A segments file that is not a flag file: `segments` is no flag.
 const SEGMENTS_ONLY: &str = semaffore_testhelpers::fixtures::SEGMENTS_EMPTY;
-
-fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
-    value.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// Files by key, and how the store fails for some of them.
-#[derive(Default)]
-struct Files {
-    held: Mutex<BTreeMap<String, String>>,
-    /// Keys whose reads are not started: they never end.
-    unstarted: Mutex<BTreeSet<String>>,
-    /// Keys that cannot be listed.
-    unlisted: Mutex<BTreeSet<String>>,
-}
-
-impl Files {
-    fn put(&self, key: &str, body: &str) {
-        lock(&self.held).insert(key.to_owned(), body.to_owned());
-    }
-}
-
-struct Shared(Arc<Files>);
-
-impl Source for Shared {
-    fn list<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
-        if lock(&self.0.unlisted).contains(prefix) {
-            return Box::pin(async { Err(SourceError::failed("unreachable")) });
-        }
-        let found: Vec<ObjectInfo> = lock(&self.0.held)
-            .iter()
-            .filter(|(key, _)| key.starts_with(prefix))
-            .map(|(key, body)| ObjectInfo {
-                key: key.clone(),
-                version: Version::new(body.clone()),
-                size: None,
-                modified: None,
-            })
-            .collect();
-        Box::pin(async move { Ok(found) })
-    }
-
-    fn read<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Object, SourceError>> {
-        if lock(&self.0.unstarted).contains(key) {
-            return Box::pin(async { Err(SourceError::NotStarted) });
-        }
-        let found = lock(&self.0.held).get(key).map(|body| Object {
-            key: key.to_owned(),
-            version: Version::new(body.clone()),
-            body: body.clone().into_bytes(),
-            modified: None,
-        });
-        Box::pin(async move { found.ok_or(SourceError::NotFound) })
-    }
-}
 
 /// Segments files are read only by a relay that serves segments.
 fn segments() -> SegmentSetup {
@@ -79,7 +25,7 @@ fn segments() -> SegmentSetup {
     }
 }
 
-fn relay(files: &Arc<Files>) -> (Steps, Arc<Registry>, Arc<Status>) {
+fn relay(files: &Arc<ScriptedSource>) -> (Steps, Arc<Registry>, Arc<Status>) {
     let config = LoaderConfig {
         unusable: BTreeMap::new(),
         set_sources: vec![SetSource {
@@ -88,7 +34,7 @@ fn relay(files: &Arc<Files>) -> (Steps, Arc<Registry>, Arc<Status>) {
         }],
         default_set: None,
     };
-    let source: Arc<dyn Source> = Arc::new(Shared(Arc::clone(files)));
+    let source: Arc<dyn Source> = Arc::<ScriptedSource>::clone(files);
     let registry = Arc::new(Registry::default());
     let status = Arc::new(Status::new());
     let loader = Loader::new(
@@ -117,7 +63,7 @@ fn served(registry: &Registry, set: &str) -> Vec<String> {
 #[rstest]
 #[tokio::test]
 async fn a_segments_use_of_a_file_does_not_end_its_refusal_as_a_flag_file() {
-    let files = Arc::new(Files::default());
+    let files = Arc::new(ScriptedSource::default());
     files.put(
         "sets/a.yaml",
         "public: true\nflags:\n  - {key: flags/shared.yaml}\n  - {key: flags/other.yaml}\n",
@@ -155,7 +101,7 @@ async fn a_segments_use_of_a_file_does_not_end_its_refusal_as_a_flag_file() {
 #[rstest]
 #[tokio::test]
 async fn an_unfinished_read_is_forgotten_when_no_flag_set_names_the_file() {
-    let files = Arc::new(Files::default());
+    let files = Arc::new(ScriptedSource::default());
     files.put(
         "sets/a.yaml",
         "public: true\nflags:\n  - {key: flags/other.yaml}\n  - {key: flags/shared.yaml}\n",
@@ -163,7 +109,7 @@ async fn an_unfinished_read_is_forgotten_when_no_flag_set_names_the_file() {
     files.put("flags/shared.yaml", ON);
     files.put("flags/other.yaml", OTHER);
     files.put("flags/third.yaml", THIRD);
-    lock(&files.unstarted).insert("flags/shared.yaml".to_owned());
+    files.fail_read("flags/shared.yaml", SourceError::NotStarted);
     let (mut relay, registry, _status) = relay(&files);
     relay.pass().await;
     assert_eq!(served(&registry, "a"), Vec::<String>::new());
@@ -175,7 +121,7 @@ async fn an_unfinished_read_is_forgotten_when_no_flag_set_names_the_file() {
     relay.pass().await;
     assert_eq!(served(&registry, "a"), ["other"]);
 
-    lock(&files.unlisted).insert("flags/shared.yaml".to_owned());
+    files.fail_list("flags/shared.yaml", SourceError::failed("unreachable"));
     files.put(
         "sets/b.yaml",
         "public: true\nflags:\n  - {key: flags/third.yaml}\n  - {key: flags/shared.yaml}\n",

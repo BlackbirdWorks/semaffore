@@ -1,50 +1,11 @@
 //! What `check` asks of a source for a refused flag set file: only what a sound entry of it names.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use rstest::rstest;
-use semaffore_core::{
-    BoxFuture, Loader, LoaderConfig, Object, ObjectInfo, Registry, SetSource, Source, SourceError,
-    Status, Version,
-};
-
-struct Counted {
-    files: BTreeMap<&'static str, &'static str>,
-    reads: Mutex<BTreeSet<String>>,
-}
-
-impl Source for Counted {
-    fn list<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
-        Box::pin(async move {
-            let files = self.files.iter().filter(|(key, _)| key.starts_with(prefix));
-            Ok(files
-                .map(|(key, body)| ObjectInfo {
-                    key: (*key).to_owned(),
-                    version: Version::new(*body),
-                    size: None,
-                    modified: None,
-                })
-                .collect())
-        })
-    }
-
-    fn read<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Object, SourceError>> {
-        Box::pin(async move {
-            self.reads
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .insert(key.to_owned());
-            let body = self.files.get(key).ok_or(SourceError::NotFound)?;
-            Ok(Object {
-                key: key.to_owned(),
-                version: Version::new(*body),
-                body: body.as_bytes().to_vec(),
-                modified: None,
-            })
-        })
-    }
-}
+use semaffore_core::{Loader, LoaderConfig, Registry, SetSource, Source, Status};
+use semaffore_testhelpers::ScriptedSource;
 
 #[rstest]
 #[case::a_value_that_does_not_decode_entries_that_name_nothing(
@@ -64,16 +25,13 @@ async fn check_reads_only_what_a_sound_entry_of_a_refused_set_file_names(
     #[case] set_file: &'static str,
     #[case] want: &[&str],
 ) {
-    let source = Arc::new(Counted {
-        files: BTreeMap::from([
-            ("flagsets/b.yaml", set_file),
-            ("a.yaml", "{}\n"),
-            ("deploy/values.yaml", "image: x\n"),
-            ("unrelated.yaml", "image: x\n"),
-        ]),
-        reads: Mutex::default(),
-    });
-    let held: Arc<dyn Source> = Arc::<Counted>::clone(&source);
+    let source = Arc::new(ScriptedSource::new([
+        ("flagsets/b.yaml", set_file),
+        ("a.yaml", "{}\n"),
+        ("deploy/values.yaml", "image: x\n"),
+        ("unrelated.yaml", "image: x\n"),
+    ]));
+    let held: Arc<dyn Source> = Arc::<ScriptedSource>::clone(&source);
     let cfg = LoaderConfig {
         set_sources: vec![SetSource {
             connection: "control".to_owned(),
@@ -85,11 +43,7 @@ async fn check_reads_only_what_a_sound_entry_of_a_refused_set_file_names(
     let status = Arc::new(Status::new());
     let mut loader = Loader::new(cfg, sources, Arc::new(Registry::default()), status);
     assert!(!loader.check().await.is_empty(), "the set file is refused");
-    let reads = source
-        .reads
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone();
+    let reads = source.read_keys();
     let reads: Vec<&str> = reads.iter().map(String::as_str).collect();
     assert_eq!(reads, want);
 }
@@ -142,10 +96,7 @@ async fn check_tells_the_faults_of_every_named_file(
 ) {
     let mut files = BTreeMap::from([("a.yaml", "{}\n")]);
     files.extend(named.iter().copied());
-    let source: Arc<dyn Source> = Arc::new(Counted {
-        files,
-        reads: Mutex::default(),
-    });
+    let source: Arc<dyn Source> = Arc::new(ScriptedSource::new(files));
     let cfg = LoaderConfig {
         set_sources: vec![SetSource {
             connection: "control".to_owned(),
