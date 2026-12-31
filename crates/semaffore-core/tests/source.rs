@@ -43,6 +43,11 @@ const fn held(failing: bool) -> Keys {
     }
 }
 
+fn limited(source: Keys, rate: u32) -> Limited<Keys> {
+    let clock: Arc<dyn Elapsed> = Arc::new(Monotonic::start());
+    Limited::behind(source, Arc::new(Limit::new(rate, clock)))
+}
+
 fn info(key: &str) -> ObjectInfo {
     ObjectInfo {
         key: key.to_owned(),
@@ -60,7 +65,7 @@ fn keys(found: Result<Vec<ObjectInfo>, SourceError>) -> Result<Vec<String>, Sour
 #[case::text("etag")]
 #[case::empty("")]
 fn new(#[case] text: &str) {
-    assert_eq!(Version::new(text), Version::new(text.to_owned()));
+    assert_eq!(Version::new(text.to_owned()).as_str(), text);
 }
 
 #[rstest]
@@ -134,12 +139,13 @@ async fn list_paged(
 }
 
 #[rstest]
-#[case::under_the_bound(9)]
-#[case::over_the_bound_is_still_whole(1)]
+#[case::under_the_bound("a", 9, &["a.yaml", "a.yaml.old"])]
+#[case::over_the_bound_is_still_whole("a", 1, &["a.yaml", "a.yaml.old"])]
+#[case::of_another_prefix("b", 9, &["b.yaml"])]
 #[tokio::test]
-async fn list_bounded(#[case] max_keys: usize) {
-    let (found, paged) = held(false).list_bounded("a", max_keys).await;
-    let want = Ok(vec!["a.yaml".to_owned(), "a.yaml.old".to_owned()]);
+async fn list_bounded(#[case] prefix: &str, #[case] max_keys: usize, #[case] want: &[&str]) {
+    let (found, paged) = held(false).list_bounded(prefix, max_keys).await;
+    let want = Ok(want.iter().map(|&key| key.to_owned()).collect::<Vec<_>>());
     assert_eq!((keys(found), paged), (want, false));
 }
 
@@ -202,17 +208,32 @@ fn lists_folders(#[case] source: Keys) {
 }
 
 #[rstest]
-#[case::the_first_page("", None)]
-#[case::a_next_page("sets/", Some("t"))]
+#[case::the_first_page("", None, None, SourceError::failed("unsupported"))]
+#[case::a_next_page("sets/", Some("t"), None, SourceError::failed("unsupported"))]
+#[case::behind_a_used_up_limit("", None, Some(0), SourceError::Throttled)]
 #[tokio::test]
-async fn list_folder(#[case] folder: &str, #[case] token: Option<&str>) {
-    let page: Result<FolderPage, SourceError> = held(false).list_folder(folder, token).await;
-    assert_eq!(page, Err(SourceError::failed("unsupported")));
+async fn list_folder(
+    #[case] folder: &str,
+    #[case] token: Option<&str>,
+    #[case] limit: Option<u32>,
+    #[case] want: SourceError,
+) {
+    let source: Box<dyn Source> = match limit {
+        Some(rate) => Box::new(limited(held(false), rate)),
+        None => Box::new(held(false)),
+    };
+    let page: Result<FolderPage, SourceError> = source.list_folder(folder, token).await;
+    assert_eq!(page, Err(want));
 }
 
 #[rstest]
-#[case::none_by_default(held(false))]
-#[case::nor_for_a_failing_source(held(true))]
-fn request_limit(#[case] source: Keys) {
-    assert_eq!(source.request_limit(), None);
+#[case::none_by_default(held(false), None)]
+#[case::nor_for_a_failing_source(held(true), None)]
+#[case::a_limit_gives_its_rate(held(false), Some(7))]
+fn request_limit(#[case] source: Keys, #[case] want: Option<u32>) {
+    let got = match want {
+        Some(rate) => limited(source, rate).request_limit(),
+        None => source.request_limit(),
+    };
+    assert_eq!(got, want);
 }
