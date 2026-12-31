@@ -444,9 +444,10 @@ fn a_copy_is_restored_under_a_prefix_that_covers_the_one_it_was_read_under() {
     assert!(value.contains("\"value\":1"), "{value}\n{}", site.log());
 }
 
-/// The words of the test keys: the first key of the flag set `a`, its next key and the key of `b`.
-const OLD_KEY: &str = "caller aaa";
-const NEW_KEY: &str = "caller bbb";
+/// The words of the test keys: the first key of the flag set `a`, its next key and the key of `b`. The first two
+/// built (`key_of`) are those the directories of `cache-go-sets` were recorded with.
+const OLD_KEY: &str = "key aaa";
+const NEW_KEY: &str = "key bbb";
 const OTHER_KEY: &str = "caller ccc";
 
 #[rstest]
@@ -762,7 +763,7 @@ fn modes_are_not_enforced() -> bool {
     listed
 }
 
-/// The test keys of the flag sets `a` and `b` of the recorded directories.
+/// The test keys of the flag sets `a` and `b`, as the recorded directories hold them.
 fn key_of(set: &str) -> String {
     word_of(if set == "a" { OLD_KEY } else { NEW_KEY })
 }
