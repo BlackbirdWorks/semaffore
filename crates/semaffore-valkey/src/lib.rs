@@ -51,7 +51,7 @@ pub use dial::{Dial, Roots, SystemRoots};
 pub use errors::{
     NO_PRIMARY, WriteError, classify, classify_check, classify_write, is_no_primary, reply_code,
 };
-pub use recovery::{LoadGate, no_primary, probed, probes};
+pub use recovery::{LoadGate, no_primary, probe_of, probed};
 pub use reply::{
     MAX_SCAN_PAGES, META_FIELDS, Scan, Step, decode_meta, decode_replies, decode_version,
     slot_ranges,
@@ -293,8 +293,6 @@ struct Endpoint {
     node_remakes: std::sync::atomic::AtomicUsize,
     client: ArcSwap<Client>,
     read_only: AtomicBool,
-    #[cfg(feature = "emulator")]
-    read_only_tx: tokio::sync::watch::Sender<bool>,
     rebuild: tokio::sync::Mutex<()>,
     /// The clients of the primaries of a cluster.
     shards: Shards,
@@ -330,8 +328,6 @@ impl Endpoint {
         };
         self.client.store(Arc::new(Client::Standalone(client)));
         self.read_only.store(true, Ordering::Relaxed);
-        #[cfg(feature = "emulator")]
-        self.read_only_tx.send_replace(true);
         tracing::info!(connection = %name, "the valkey connection is read-only: the endpoint has no primary");
         true
     }

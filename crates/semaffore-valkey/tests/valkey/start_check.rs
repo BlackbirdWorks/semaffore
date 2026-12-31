@@ -197,7 +197,7 @@ async fn a_held_set_the_user_may_not_read_whole_is_refused_once_over_many_check_
             file.display()
         ))
         .await;
-    assert!(store.wait_up(test_timeout()).await);
+    assert!(semaffore_testhelpers::wait_up(test_timeout(), async || store.ping().await).await);
     let mut stores: BTreeMap<String, Arc<dyn Store>> = BTreeMap::new();
     stores.insert("v".to_owned(), store);
     let setup = SegmentSetup {
@@ -803,7 +803,7 @@ async fn the_first_dial_names_an_unread_password_and_the_check_login_has_a_span(
     assert_eq!(log.lines_with(UNREAD), 1, "{}", log.text());
 
     std::fs::write(row.file.path(), &row.old).unwrap();
-    assert!(store.wait_connected(test_timeout()).await);
+    assert!(semaffore_testhelpers::wait_up(test_timeout(), async || store.ping().await).await);
     let set = default_key("", "s", semaffore_config::Layout::Set);
     store.declare(&ProbePlan::of(&[seg("lookup", &set, false, None)]));
     row.acl("resetpass");

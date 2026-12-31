@@ -264,7 +264,7 @@ async fn a_store_that_comes_up_after_a_refused_start_is_answered() {
     assert_eq!(server.cli(&["SADD", &key, "alice"]), "1");
     waiter.tick();
     assert!(
-        store.wait_connected(test_timeout()).await,
+        semaffore_testhelpers::wait_up(test_timeout(), async || store.ping().await).await,
         "the store did not connect"
     );
     assert_eq!(
@@ -417,7 +417,7 @@ async fn a_panic_in_the_dial_task_does_not_end_the_dialing(
     let key = default_key("", "s", semaffore_config::Layout::Set);
     assert_eq!(server.cli(&["SADD", &key, "alice"]), "1");
     ready_tx.send_replace(true);
-    assert!(store.wait_connected(test_timeout()).await);
+    assert!(semaffore_testhelpers::wait_up(test_timeout(), async || store.ping().await).await);
     assert_eq!(
         state(&segments, "s", "alice").await,
         (SegmentState::Member, false)
@@ -674,7 +674,7 @@ async fn a_slow_tls_handshake_does_not_take_the_budget_of_the_client() {
     let store = connect_timed(&[proxy.address()], "20s", &extra, &GlideOptions::default()).await;
     // the dial takes three handshakes, longer than the bound of one lookup call (`segments.resolver.callTimeout`)
     assert!(
-        store.wait_up(Duration::from_secs(30)).await,
+        semaffore_testhelpers::wait_up(Duration::from_secs(30), async || store.ping().await).await,
         "the slow handshake did not leave the client its connect timeout"
     );
     let segments = segments(store, ONE_SET);
@@ -786,7 +786,7 @@ async fn a_reconnect_lets_the_open_breaker_ask_the_store_again() {
         &GlideOptions::default(),
     )
     .await;
-    assert!(store.wait_connected(test_timeout()).await);
+    assert!(semaffore_testhelpers::wait_up(test_timeout(), async || store.ping().await).await);
     let dynamic: Arc<dyn Store> = Arc::<ValkeyStore>::clone(&store);
     let cooldown = Duration::from_secs(3600);
     let setup = SegmentSetup {
@@ -832,10 +832,12 @@ async fn a_silent_standalone_connection_is_replaced() {
         &GlideOptions::default(),
     )
     .await;
-    assert!(store.wait_up(Duration::from_secs(30)).await);
+    assert!(
+        semaffore_testhelpers::wait_up(Duration::from_secs(30), async || store.ping().await).await
+    );
     server.cli(&["SADD", "held", "alice"]);
     let add = [vec!["INCR".to_owned(), "count".to_owned()]];
-    assert_eq!(store.transaction(&add).await, Ok(vec![None]));
+    assert_eq!(store.transaction_by(&add, None).await, Ok(vec![None]));
 
     wire.silenced
         .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -844,7 +846,7 @@ async fn a_silent_standalone_connection_is_replaced() {
     let mut written = 1_u64;
     let followed = wait_until(Duration::from_millis(200), async || {
         let read = store.members("held").await == Ok(Some(both.clone()));
-        let ok = store.transaction(&add).await == Ok(vec![None]);
+        let ok = store.transaction_by(&add, None).await == Ok(vec![None]);
         written += u64::from(ok);
         read && ok
     })
@@ -867,7 +869,9 @@ async fn a_slow_server_keeps_its_client() {
         &GlideOptions::default(),
     )
     .await;
-    assert!(store.wait_up(Duration::from_secs(30)).await);
+    assert!(
+        semaffore_testhelpers::wait_up(Duration::from_secs(30), async || store.ping().await).await
+    );
     let store = Arc::new(
         Arc::try_unwrap(store)
             .ok()
@@ -929,7 +933,9 @@ async fn a_connect_that_never_returns_is_given_up_and_tried_again() {
     };
     let seed = format!("127.0.0.1:{}", proxy.port);
     let store = connect(&[seed], ", timeouts: {connect: 1s}", &options).await;
-    assert!(store.wait_up(Duration::from_secs(30)).await);
+    assert!(
+        semaffore_testhelpers::wait_up(Duration::from_secs(30), async || store.ping().await).await
+    );
     // a call counts after half its bound: well under the client's own request timeout, which ends it
     let store = Arc::new(
         Arc::try_unwrap(store)

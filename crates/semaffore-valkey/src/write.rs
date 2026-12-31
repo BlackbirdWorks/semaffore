@@ -14,23 +14,12 @@ impl ValkeyStore {
     /// Runs the commands as one `MULTI`/`EXEC`. One round trip; not retried. The answer holds, for each command, the
     /// code of its error reply (`None` for a command that was applied): a command refused inside an applied `EXEC`
     /// (for example `WRONGTYPE`) does not fail the others. A refusal of the whole transaction is judged by its code
-    /// ([`WriteError`]); no answer in time is [`WriteError::Lost`].
+    /// ([`WriteError`]); no answer in time is [`WriteError::Lost`]. With a `deadline` it waits no longer than that: a
+    /// transaction not sent by then is [`WriteError::Owed`], one sent with no answer by then [`WriteError::Lost`].
     ///
     /// # Errors
     /// [`WriteError`] when the transaction fails.
-    pub async fn transaction(
-        &self,
-        commands: &[Vec<String>],
-    ) -> Result<Vec<Option<String>>, WriteError> {
-        self.transaction_by(commands, None).await
-    }
-
-    /// [`Self::transaction`] that waits no longer than `deadline`: a transaction not sent by then is
-    /// [`WriteError::Owed`], one sent with no answer by then [`WriteError::Lost`].
-    ///
-    /// # Errors
-    /// [`WriteError`] when the transaction fails.
-    pub(crate) async fn transaction_by(
+    pub async fn transaction_by(
         &self,
         commands: &[Vec<String>],
         deadline: Option<Instant>,
