@@ -4,13 +4,14 @@
 
 use rstest::rstest;
 use semaffore_core::{
-    CallBound, ConnStates, FileId, MetaRead, MetaWatch, Registry, SegmentSetup, Segments,
-    SegmentsHandle, Store, Trace, run_meta_watch,
+    CallBound, ConnStates, FileId, MetaRead, Registry, SegmentSetup, Segments, SegmentsHandle,
+    Store, Trace,
 };
 use semaffore_eval::Queries;
 use semaffore_rules::SegmentLookup;
 use semaffore_rules::SegmentState::{self, Member, NotMember};
 use semaffore_rules::SegmentStatus;
+use semaffore_segments::{MetaWatch, run_meta_watch};
 use semaffore_testhelpers::snapshot_of;
 use semaffore_testhelpers::{
     ManualTicker, ManualWaiter, MemoryStore, Passes, announced, within_test_timeout,

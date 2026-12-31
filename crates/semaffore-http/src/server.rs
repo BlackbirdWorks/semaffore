@@ -56,9 +56,10 @@ use crate::{
 };
 use semaffore_core::{
     Builds, ConfigCheck, Elapsed, EventIntake, InProcess, Monotonic, Readiness, Registry, Snapshot,
-    SpanLink, Status, Trace, UsageLedger, ids_span,
+    SpanLink, Status, Trace, ids_span,
 };
 use semaffore_stream::limiter::{Limiter, Transport};
+use semaffore_usage::UsageLedger;
 
 /// Default largest request body of an evaluation (semaphore `helper.DefaultEvaluationMaxBodyBytes`).
 const DEFAULT_MAX_BODY_BYTES: u64 = 64 * 1024;

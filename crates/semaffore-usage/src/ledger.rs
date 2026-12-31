@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use crate::usage::{RetainCounters, SetCounters, UsageRecord, UsageSlot};
+use semaffore_core::{RetainCounters, SetCounters, UsageRecord, UsageSlot};
 
 /// The counter of one flag as the ledger keeps it.
 #[derive(Debug, Default)]
@@ -67,7 +67,8 @@ impl Book {
 /// # Examples
 ///
 /// ```
-/// use semaffore_core::{UsageLedger, UsageRecord};
+/// use semaffore_core::UsageRecord;
+/// use semaffore_usage::UsageLedger;
 ///
 /// let ledger = UsageLedger::new();
 /// let counters = ledger.retain("default", std::iter::once("feature-a"));
@@ -131,7 +132,7 @@ impl UsageLedger {
     /// # Examples
     ///
     /// ```
-    /// use semaffore_core::UsageLedger;
+    /// use semaffore_usage::UsageLedger;
     ///
     /// let ledger = UsageLedger::new();
     /// let held = ledger.retain("default", ["a", "b"].into_iter());
@@ -149,7 +150,7 @@ impl UsageLedger {
     /// # Examples
     ///
     /// ```
-    /// use semaffore_core::UsageLedger;
+    /// use semaffore_usage::UsageLedger;
     ///
     /// let ledger = UsageLedger::new();
     /// let held = ledger.retain("default", std::iter::once("feature-a"));
@@ -166,7 +167,7 @@ impl UsageLedger {
     /// # Examples
     ///
     /// ```
-    /// use semaffore_core::UsageLedger;
+    /// use semaffore_usage::UsageLedger;
     ///
     /// let ledger = UsageLedger::new();
     /// assert_eq!(ledger.registrations(), 0);
@@ -189,7 +190,7 @@ impl UsageLedger {
     /// # Examples
     ///
     /// ```
-    /// use semaffore_core::UsageLedger;
+    /// use semaffore_usage::UsageLedger;
     ///
     /// let ledger = UsageLedger::new();
     /// let counters = ledger.retain("default", std::iter::once("a"));

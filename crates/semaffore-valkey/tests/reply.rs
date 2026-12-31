@@ -16,15 +16,16 @@ use std::time::Duration;
 
 use semaffore_config::Connection;
 use semaffore_core::{
-    Attr, Awaited, CheckTally, Checked, Class, Command, Component, Due, FlushSettings, Flusher,
-    Members, MetaFault, MetaRead, OnExhausted, Parent, Reply, SegmentSetup, Segments, ServerStart,
-    Settlement, Span, SpanEnd, SpanKind, Store, StoreError, SystemTicker, Trace, Tracer,
-    UsageError, UsageLedger, UsageRecord, UsageSink, run_check,
+    Attr, Awaited, CheckTally, Checked, Class, Command, Component, Due, Members, MetaFault,
+    MetaRead, Parent, Reply, SegmentSetup, Segments, ServerStart, Settlement, Span, SpanEnd,
+    SpanKind, Store, StoreError, SystemTicker, Trace, Tracer, UsageError, UsageRecord, UsageSink,
+    run_check,
 };
 use semaffore_rules::SegmentStatus;
 use semaffore_rules::{SegmentLookup, SegmentState};
 use semaffore_testhelpers::{Bomb, capture_logs, install_logs, panic_at_logs, wait_until};
 use semaffore_testhelpers::{ManualWaiter, watch_pass};
+use semaffore_usage::{FlushSettings, Flusher, OnExhausted, UsageLedger};
 use semaffore_valkey::{GlideOptions, ValkeyStore, ValkeyValue, slot_of};
 use semaffore_valkey::{Layout, Retention, ValkeyUsageSink};
 use semaffore_valkey::{MAX_SCAN_PAGES, Scan, Step};

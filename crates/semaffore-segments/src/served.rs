@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use crate::{segments::Segments, state::Snapshot};
+use semaffore_core::{Segments, Snapshot};
 
 /// How many rounds a set that panicked is left alone: one that panics every time costs two log lines in 10 s, not
 /// twenty in each second.

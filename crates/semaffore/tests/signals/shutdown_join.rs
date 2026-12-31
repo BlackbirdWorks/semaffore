@@ -12,11 +12,11 @@ use semaffore::app::{
     Held, RunError, TELEMETRY_BOUND, cut_by_hard_stop, end_run, spawn_flusher, stop_tasks,
 };
 use semaffore_core::{
-    Awaited, BoxFuture, CallBound, Check, Command, ConnStates, FlushSettings, Flusher, Members,
-    Reply, SegmentSetup, Store, StoreError, Target, TimerWaiter, Trace, UsageError, UsageLedger,
-    UsageRecord, UsageSink, Waiter,
+    Awaited, BoxFuture, CallBound, Check, Command, ConnStates, Members, Reply, SegmentSetup, Store,
+    StoreError, Target, TimerWaiter, Trace, UsageError, UsageRecord, UsageSink, Waiter,
 };
 use semaffore_testhelpers::{ManualTicker, ManualWaiter, MemoryUsageSink};
+use semaffore_usage::{FlushSettings, Flusher, UsageLedger};
 use tokio::sync::{Notify, Semaphore, watch};
 
 const BOUND: Duration = Duration::from_millis(200);

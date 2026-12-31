@@ -9,10 +9,11 @@ use std::time::Duration;
 
 use rstest::rstest;
 use semaffore_core::{
-    ConnStates, MetaWatch, Registry, SegmentSetup, Segments, SegmentsHandle, Store, StoreError,
-    Trace, default_key, run_meta_watch,
+    ConnStates, Registry, SegmentSetup, Segments, SegmentsHandle, Store, StoreError, Trace,
+    default_key,
 };
 use semaffore_eval::Queries;
+use semaffore_segments::{MetaWatch, run_meta_watch};
 use semaffore_testhelpers::{
     ManualTicker, ManualWaiter, Passes, ScriptedStore, StoreCall, capture_logs, within_test_timeout,
 };

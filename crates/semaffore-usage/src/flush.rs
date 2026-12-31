@@ -6,7 +6,7 @@
 //! wait until the endpoint accepts writes), the retry settings of the exporter entry (`retry`, `onExhausted`: keep or
 //! drop) and the drain at shutdown (one last flush inside `drainTimeout`).
 
-use crate::trace::{self, Component, SharedTracer};
+use semaffore_core::{Component, SharedTracer};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
@@ -20,13 +20,10 @@ use tokio::{
     time::Instant,
 };
 
-use crate::{
-    ledger::UsageLedger,
-    poll::Waiter,
-    usage::{
-        AttemptId, ExporterCounts, ExporterState, ExporterStatus, Settlement, UsageError,
-        UsageRecord, UsageSink,
-    },
+use crate::ledger::UsageLedger;
+use semaffore_core::{
+    AttemptId, ExporterCounts, ExporterState, ExporterStatus, Settlement, UsageError, UsageRecord,
+    UsageSink, Waiter,
 };
 
 /// Most flags of one flag set in one chunk, one `MULTI`/`EXEC` (Go `kvusage.FlagsPerTransaction`).
@@ -582,7 +579,7 @@ impl Flusher {
     /// ```
     /// use std::sync::Arc;
     ///
-    /// use semaffore_core::{FlushSettings, Flusher, UsageLedger};
+    /// use semaffore_usage::{FlushSettings, Flusher, UsageLedger};
     /// # use semaffore_core::{BoxFuture, UsageError, UsageRecord, UsageSink};
     /// # struct Discard;
     /// # impl UsageSink for Discard {
@@ -696,7 +693,7 @@ impl Flusher {
     /// ```
     /// use std::sync::Arc;
     ///
-    /// use semaffore_core::{FlushSettings, Flusher, UsageLedger};
+    /// use semaffore_usage::{FlushSettings, Flusher, UsageLedger};
     /// use semaffore_testhelpers::MemoryUsageSink;
     ///
     /// let sink = Arc::new(MemoryUsageSink::default());
@@ -716,8 +713,9 @@ impl Flusher {
     /// ```
     /// use std::sync::Arc;
     ///
-    /// use semaffore_core::{FlushSettings, Flusher, RetrySettings};
-    /// use semaffore_core::{UsageError, UsageLedger, UsageRecord, UsageSink};
+    /// use semaffore_usage::{FlushSettings, Flusher, RetrySettings};
+    /// use semaffore_core::{UsageError, UsageRecord, UsageSink};
+    /// use semaffore_usage::UsageLedger;
     /// # use semaffore_core::BoxFuture;
     /// # struct Discard;
     /// # impl UsageSink for Discard {
@@ -1032,7 +1030,7 @@ impl Flusher {
     /// [`Flusher::flush`] that has `bound` for all of it and drains the ledger only with `drain`. True when it did not
     /// send all it was to send.
     async fn flush_within(&self, waiter: &dyn Waiter, bound: Duration, drain: bool) -> bool {
-        let mut span = trace::BackgroundSpan::start(
+        let mut span = semaffore_core::BackgroundSpan::start(
             self.tracer.get(),
             Component::Exporter,
             "flush",
@@ -1041,19 +1039,19 @@ impl Flusher {
         if span.is_recording() {
             span.set(
                 "semaphore.exporter.name",
-                trace::Attr::Str(self.name.clone()),
+                semaffore_core::Attr::Str(self.name.clone()),
             );
             span.set(
                 "semaphore.exporter.kind",
-                trace::Attr::Str(self.sink.kind().to_owned()),
+                semaffore_core::Attr::Str(self.sink.kind().to_owned()),
             );
-            span.set("semaphore.exporter.events", trace::Attr::Int(0));
+            span.set("semaphore.exporter.events", semaffore_core::Attr::Int(0));
         }
         // the lines of this flush carry the IDs of its span
         let link = span.trace().link();
         let (failed, unreached) = self
             .flush_once(waiter, (bound, drain), &mut span)
-            .instrument(trace::ids_span(link))
+            .instrument(semaffore_core::ids_span(link))
             .await;
         span.finish(failed);
         unreached
@@ -1065,7 +1063,7 @@ impl Flusher {
         &self,
         waiter: &dyn Waiter,
         (bound, drain): (Duration, bool),
-        span: &mut trace::BackgroundSpan,
+        span: &mut semaffore_core::BackgroundSpan,
     ) -> (bool, bool) {
         self.stats.flushes.fetch_add(1, Ordering::Relaxed);
         let dropped_before = self.stats.dropped.load(Ordering::Relaxed);
@@ -1091,7 +1089,7 @@ impl Flusher {
         let owed = self.take_owed(drain);
         let event_count = i64::try_from(owed.len()).unwrap_or(i64::MAX);
         span.set_with("semaphore.exporter.events", || {
-            trace::Attr::Int(event_count)
+            semaffore_core::Attr::Int(event_count)
         });
         let mut chunks = cut(owed);
         self.start_where_cut(&mut chunks);

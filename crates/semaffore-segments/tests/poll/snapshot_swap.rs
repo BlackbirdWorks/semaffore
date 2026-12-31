@@ -11,13 +11,13 @@ use std::time::Duration;
 use futures_util::FutureExt as _;
 use rstest::rstest;
 use semaffore_core::{
-    BoxFuture, Command, ConnStates, Due, FileId, Members, MetaRead, MetaWatch, Registry, Reply,
-    SegmentSetup, Segments, SegmentsHandle, Snapshot, Store, StoreError, Trace, default_key,
-    run_meta_watch,
+    BoxFuture, Command, ConnStates, Due, FileId, Members, MetaRead, Registry, Reply, SegmentSetup,
+    Segments, SegmentsHandle, Snapshot, Store, StoreError, Trace, default_key,
 };
 use semaffore_eval::Queries;
 use semaffore_rules::SegmentLookup as _;
 use semaffore_rules::SegmentState::{self, Member, NotMember, Unknown};
+use semaffore_segments::{MetaWatch, run_meta_watch};
 use semaffore_testhelpers::{
     ManualTicker, ManualWaiter, MemoryStore, Passes, watch_pass, within_test_timeout,
 };

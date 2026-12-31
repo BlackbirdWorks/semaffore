@@ -21,12 +21,11 @@ use http_body_util::BodyExt;
 use libfuzzer_sys::fuzz_target;
 use percent_encoding::percent_decode_str;
 use semaffore_config::{ApiKey, Flags};
-use semaffore_core::{
-    FlagSetState, PUBLIC_NAME, Registry, RuleFailureLog, Status, UsageLedger, UsageRecord,
-};
+use semaffore_core::{FlagSetState, PUBLIC_NAME, Registry, RuleFailureLog, Status, UsageRecord};
 use semaffore_eval::{Clock, Queries};
 use semaffore_http::clean_path;
 use semaffore_http::{AppState, EVALUATE_BULK, MainService, Settings, router};
+use semaffore_usage::UsageLedger;
 use serde_json::Value;
 use tower::ServiceExt;
 

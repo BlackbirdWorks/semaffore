@@ -14,16 +14,16 @@ use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData, ScopeMetri
 use rstest::rstest;
 use semaffore_config::{ApiKey, Layout, MissingKey, SegmentOnError};
 use semaffore_core::{
-    BoxFuture, CallBound, Command, ConnStates, Due, FlagSetState, FlushSettings, Flusher,
-    InProcess, Limit, LineDrops, LoadReport, Loader, LoaderConfig, LookupSpec, MAX_FLAG_SERIES,
-    Members, MetaRead, Monotonic, Normalize, Object, ObjectInfo, PassLines, Registry, Reply,
-    RequestLimit, SegmentSetup, Segments, SegmentsHandle, SetReport, SetSource, Source,
-    SourceError, SourceReport, Status, Store, StoreError, Stores, TimedCall, Trace, UsageError,
-    UsageLedger, Version,
+    BoxFuture, CallBound, Command, ConnStates, Due, FlagSetState, InProcess, Limit, LineDrops,
+    LoadReport, Loader, LoaderConfig, LookupSpec, MAX_FLAG_SERIES, Members, MetaRead, Monotonic,
+    Normalize, Object, ObjectInfo, PassLines, Registry, Reply, RequestLimit, SegmentSetup,
+    Segments, SegmentsHandle, SetReport, SetSource, Source, SourceError, SourceReport, Status,
+    Store, StoreError, Stores, TimedCall, Trace, UsageError, Version,
 };
 use semaffore_eval::{Queries, RuleFailure};
 use semaffore_otel::{CollectorCounts, ListenerCounts, RuntimeMetrics, S3Counts};
 use semaffore_testhelpers::{ManualTicker, ManualWaiter, MemoryStore, MemoryUsageSink};
+use semaffore_usage::{FlushSettings, Flusher, UsageLedger};
 
 const EPOCH: FixedClock = FixedClock::epoch();
 

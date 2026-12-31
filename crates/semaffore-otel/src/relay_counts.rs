@@ -5,7 +5,8 @@ use std::sync::Arc;
 
 use opentelemetry::KeyValue;
 use opentelemetry::metrics::{Meter, MeterProvider as _};
-use semaffore_core::{BoundedCheck, Status, UsageLedger};
+use semaffore_core::{BoundedCheck, Status};
+use semaffore_usage::UsageLedger;
 
 use crate::RuntimeMetrics;
 
@@ -142,7 +143,7 @@ impl RuntimeMetrics {
     /// use std::sync::Arc;
     ///
     /// use opentelemetry_sdk::metrics::InMemoryMetricExporter;
-    /// use semaffore_core::UsageLedger;
+    /// use semaffore_usage::UsageLedger;
     /// use semaffore_otel::{RuntimeMetrics, Settings, Variables};
     ///
     /// # let settings = Settings {

@@ -7,13 +7,8 @@ use std::time::Duration;
 use futures_util::FutureExt;
 use tokio::sync::watch;
 
-use super::Waiter;
-use super::served::{Resting, bindings, connection_down};
-use crate::{
-    segments::{PassLines, Segments, StoreCheck},
-    source::BoxFuture,
-    state::{Registry, Snapshot},
-};
+use crate::served::{Resting, bindings, connection_down};
+use semaffore_core::{BoxFuture, PassLines, Registry, Segments, Snapshot, StoreCheck, Waiter};
 
 /// The [`bindings`] of the snapshot served, gathered once for each snapshot: most ticks find the last one, and then
 /// walk no flag set.
@@ -89,7 +84,7 @@ pub struct MetaWatch {
     /// Hook invoked with `true` when a pass starts and `false` when it finishes.
     pub on_pass: Arc<dyn Fn(bool) + Send + Sync>,
     /// Optional tracer used to start segment background root spans.
-    pub tracer: Option<crate::trace::SharedTracer>,
+    pub tracer: Option<semaffore_core::SharedTracer>,
 }
 
 impl std::fmt::Debug for MetaWatch {
@@ -109,9 +104,9 @@ impl std::fmt::Debug for MetaWatch {
 /// pass of the connection runs, starts ONE pass in a task of its own for the bindings that are due: the loop never
 /// waits for a pass, and a connection whose pass still runs is skipped, so a store that hangs delays no other
 /// connection and there is at most one pass for each connection. A pass that runs for more than twice
-/// one minute is hung: it is logged once. Each binding is one [`crate::segments::Segments`] object (one flag set's segments); a
+/// one minute is hung: it is logged once. Each binding is one [`semaffore_core::Segments`] object (one flag set's segments); a
 /// pass reads its bindings in order, with ONE call each. The due times are absolute and live with the segments
-/// ([`crate::segments::Segments::watch_due`]), so a reload that keeps the segments moves nothing. `jitter(limit)` is the spread of the
+/// ([`semaffore_core::Segments::watch_due`]), so a reload that keeps the segments moves nothing. `jitter(limit)` is the spread of the
 /// first poll of a binding, in `[0, limit)`; `on_pass(true)` is called when a pass starts and `on_pass(false)` when it
 /// ends (for a test or a metric).
 ///
@@ -151,7 +146,7 @@ pub async fn run_meta_watch(
             continue;
         }
         // a tick that panics is left: `now` has moved on, and `running` is set only by a whole tick
-        crate::guard::guarded_call("segment watcher", || {
+        semaffore_core::guarded_call("segment watcher", || {
             now = now.saturating_add(META_TICK);
             resting.round();
             let served = gathered.of(&watch.registry.load());
@@ -175,7 +170,7 @@ pub async fn run_meta_watch(
 fn look_after(connection: &str, served: &[Arc<Segments>], resting: &mut Resting) {
     for set in served {
         if !resting.holds(set)
-            && crate::guard::guarded_call("segment watcher", || {
+            && semaffore_core::guarded_call("segment watcher", || {
                 set.release_unheld();
                 set.watch_overdue(connection);
             })
@@ -200,7 +195,7 @@ fn due_pass(
         if resting.holds(set) {
             continue;
         }
-        let due = crate::guard::guarded_call("segment watcher", || {
+        let due = semaffore_core::guarded_call("segment watcher", || {
             set.watch_due(connection, now, &mut *jitter)
         });
         let Some(due) = due else {
@@ -258,7 +253,7 @@ fn checked(
     let mut work = Vec::new();
     for (set, due) in asked {
         let checks =
-            crate::guard::guarded_call("segment watcher", || set.watch_probe(connection, now));
+            semaffore_core::guarded_call("segment watcher", || set.watch_probe(connection, now));
         let Some(checks) = checks else {
             resting.add(&set);
             continue;
@@ -271,10 +266,10 @@ fn checked(
 }
 
 /// One binding and what is due of it.
-type DueSet = (Arc<Segments>, crate::segments::Due);
+type DueSet = (Arc<Segments>, semaffore_core::Due);
 
 /// What one binding of a pass reads: its segments, what is due and the checks of its store.
-type Work = (Arc<Segments>, crate::segments::Due, Vec<StoreCheck>);
+type Work = (Arc<Segments>, semaffore_core::Due, Vec<StoreCheck>);
 
 /// The work of one pass. It is guarded whole, so a panic ends the pass and never the watcher.
 fn watch_work(
@@ -282,14 +277,14 @@ fn watch_work(
     (name, served): (String, Arc<Registry>),
     (done, pass_tracer): (
         Arc<dyn Fn(bool) + Send + Sync>,
-        Option<crate::trace::SharedTracer>,
+        Option<semaffore_core::SharedTracer>,
     ),
     alive: Arc<std::sync::atomic::AtomicU64>,
 ) -> BoxFuture<'static, ()> {
     Box::pin(
-        crate::guard::guarded("segment watcher", async move {
+        semaffore_core::guarded("segment watcher", async move {
                         let mut lines = PassLines::default();
-                        let mut share = crate::segments::PassShare::default();
+                        let mut share = semaffore_core::PassShare::default();
                         for (segments, due, checks) in work {
                             // the check of the store first, then the reads (semaphore `poll`)
                             let read = AssertUnwindSafe(async {
@@ -302,7 +297,7 @@ fn watch_work(
                                     .await;
                             });
                             if let Err(payload) = read.catch_unwind().await {
-                                crate::guard::discard_panic(payload);
+                                semaffore_core::discard_panic(payload);
                                 tracing::error!(connection = %name, "a segment pass panicked; the next due tick reads again");
                             }
                             alive.fetch_add(1, std::sync::atomic::Ordering::Relaxed);

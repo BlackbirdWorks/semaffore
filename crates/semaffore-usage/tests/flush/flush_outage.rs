@@ -8,10 +8,10 @@ use std::time::Duration;
 use jiff::Timestamp;
 use rstest::rstest;
 use semaffore_core::{
-    AttemptId, BoxFuture, FlushSettings, Flusher, OnExhausted, RetrySettings, Settlement,
-    TimerWaiter, UsageError, UsageLedger, UsageRecord, UsageSink,
+    AttemptId, BoxFuture, Settlement, TimerWaiter, UsageError, UsageRecord, UsageSink,
 };
 use semaffore_testhelpers::{FixedClock, capture_logs};
+use semaffore_usage::{FlushSettings, Flusher, OnExhausted, RetrySettings, UsageLedger};
 use tokio::time::Instant;
 
 /// The io timeout of the client of the store (`EXPORTER_TIMEOUT`).

@@ -19,6 +19,13 @@ flowchart TB
   Bin --> S3["semaffore-s3"]
   Bin --> Valkey["semaffore-valkey"]
   Bin --> OTel["semaffore-otel"]
+  Bin --> Usage["semaffore-usage (ledger & flush)"]
+  Bin --> Segments["semaffore-segments (watcher & held-set refresh)"]
+  Segments --> Core
+  Usage --> Core
+  Usage --> Eval
+  Http --> Usage
+  OTel --> Usage
   Http --> Stream["semaffore-stream"]
   Http --> Eval["semaffore-eval"]
   Http --> Core["semaffore-core (ports & runtime)"]
@@ -37,7 +44,7 @@ flowchart TB
   Config --> Rules
 ```
 
-- **Core**: [`semaffore-yaml`](../../crates/semaffore-yaml/README.md), [`semaffore-rules`](../../crates/semaffore-rules/README.md), [`semaffore-config`](../../crates/semaffore-config/README.md), [`semaffore-eval`](../../crates/semaffore-eval/README.md), [`semaffore-breaker`](../../crates/semaffore-breaker/README.md), [`semaffore-core`](../../crates/semaffore-core/README.md), [`semaffore-stream`](../../crates/semaffore-stream/README.md)
+- **Core**: [`semaffore-yaml`](../../crates/semaffore-yaml/README.md), [`semaffore-rules`](../../crates/semaffore-rules/README.md), [`semaffore-config`](../../crates/semaffore-config/README.md), [`semaffore-eval`](../../crates/semaffore-eval/README.md), [`semaffore-breaker`](../../crates/semaffore-breaker/README.md), [`semaffore-core`](../../crates/semaffore-core/README.md), [`semaffore-usage`](../../crates/semaffore-usage/README.md), [`semaffore-segments`](../../crates/semaffore-segments/README.md), [`semaffore-stream`](../../crates/semaffore-stream/README.md)
 - **Adapters**: [`semaffore-file`](../../crates/semaffore-file/README.md), [`semaffore-s3`](../../crates/semaffore-s3/README.md), [`semaffore-valkey`](../../crates/semaffore-valkey/README.md), [`semaffore-http`](../../crates/semaffore-http/README.md), [`semaffore-otel`](../../crates/semaffore-otel/README.md)
 - **Binary & testing**: [`semaffore`](../../crates/semaffore/README.md), [`semaffore-testhelpers`](../../crates/semaffore-testhelpers/README.md)
 

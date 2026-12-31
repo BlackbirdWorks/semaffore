@@ -50,6 +50,7 @@ libfuzzer-sys = "0.4"
 arbitrary = { version = "1", features = ["derive"] }
 semaffore-config = { path = "../crates/semaffore-config" }
 semaffore-core = { path = "../crates/semaffore-core" }
+semaffore-usage = { path = "../crates/semaffore-usage" }
 semaffore-eval = { path = "../crates/semaffore-eval" }
 semaffore-http = { path = "../crates/semaffore-http" }
 semaffore-otel = { path = "../crates/semaffore-otel" }

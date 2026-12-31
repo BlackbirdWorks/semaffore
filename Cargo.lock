@@ -3574,8 +3574,10 @@ dependencies = [
  "semaffore-otel",
  "semaffore-rules",
  "semaffore-s3",
+ "semaffore-segments",
  "semaffore-stream",
  "semaffore-testhelpers",
+ "semaffore-usage",
  "semaffore-valkey",
  "serde",
  "serde_json",
@@ -3746,6 +3748,7 @@ dependencies = [
  "semaffore-rules",
  "semaffore-stream",
  "semaffore-testhelpers",
+ "semaffore-usage",
  "serde",
  "serde_json",
  "sha2",
@@ -3792,6 +3795,7 @@ dependencies = [
  "semaffore-eval",
  "semaffore-stream",
  "semaffore-testhelpers",
+ "semaffore-usage",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -3839,6 +3843,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "semaffore-segments"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "rstest",
+ "semaffore-config",
+ "semaffore-core",
+ "semaffore-eval",
+ "semaffore-rules",
+ "semaffore-testhelpers",
+ "serde_json",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "semaffore-stream"
 version = "0.1.0"
 dependencies = [
@@ -3872,6 +3892,7 @@ dependencies = [
  "semaffore-core",
  "semaffore-eval",
  "semaffore-rules",
+ "semaffore-usage",
  "semver",
  "serde",
  "serde_json",
@@ -3883,6 +3904,20 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "yaml_serde",
+]
+
+[[package]]
+name = "semaffore-usage"
+version = "0.1.0"
+dependencies = [
+ "jiff",
+ "rstest",
+ "semaffore-config",
+ "semaffore-core",
+ "semaffore-eval",
+ "semaffore-testhelpers",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -3903,6 +3938,7 @@ dependencies = [
  "semaffore-core",
  "semaffore-rules",
  "semaffore-testhelpers",
+ "semaffore-usage",
  "serde",
  "serde_json",
  "tempfile",

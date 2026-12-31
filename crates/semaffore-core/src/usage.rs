@@ -32,7 +32,6 @@ pub struct AttemptId(pub u64);
 
 /// Why a sink did not take a batch.
 #[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
 pub enum UsageError {
     /// The endpoint refuses writes (a replica, for example a secondary of a global datastore): a fault of the
     /// configuration that a retry does not cure.
@@ -283,15 +282,19 @@ impl SetCounters {
     ///
     /// ```
     /// use std::collections::BTreeSet;
+    /// use std::sync::Arc;
     ///
-    /// use semaffore_core::UsageLedger;
+    /// use semaffore_core::{SetCounters, UsageSlot};
     ///
-    /// let ledger = UsageLedger::new();
-    /// let counters = ledger.retain("default", ["a", "b"].into_iter());
+    /// let (a, b) = (Arc::new(UsageSlot::default()), Arc::new(UsageSlot::default()));
+    /// let counters = SetCounters::new("default", ["a", "b"].into_iter(), |flag| {
+    ///     Arc::clone(if flag == "a" { &a } else { &b })
+    /// });
     /// counters.count_list(&BTreeSet::from(["a".to_owned(), "other".to_owned()]), 1_700_000_000);
-    /// assert_eq!(ledger.drain_at(i64::MAX).len(), 1);
+    /// assert_eq!((a.take(0).0, b.take(0).0), (1, 0));
     /// counters.count_list(&BTreeSet::new(), 1_700_000_001);
-    /// assert_eq!(ledger.drain_at(i64::MAX).len(), 2);
+    /// counters.fold();
+    /// assert_eq!((a.take(0).0, b.take(0).0), (1, 1));
     /// ```
     pub fn count_list(&self, flags: &BTreeSet<String>, now: i64) {
         if flags.is_empty() {

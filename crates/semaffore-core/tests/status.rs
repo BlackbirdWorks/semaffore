@@ -8,15 +8,12 @@ use std::time::Duration;
 use rstest::rstest;
 use semaffore_config::ApiKey;
 use semaffore_core::{
-    BoxFuture, CacheState, ExporterStatus, FlushSettings, Flusher, Gather, LaneKey, Limit,
-    LineDrops, LoadReport, Loader, LoaderConfig, Monotonic, Object, ObjectInfo, PollSettings,
-    Readiness, Registry, RequestLimit, Schedule, SetRecord, SetReport, SetSource, SnapshotCache,
-    Source, SourceError, Spread, StartCause, Status, Store, Stores, TimerWaiter, UsageLedger,
-    Version,
+    BoxFuture, CacheState, Gather, LaneKey, Limit, LineDrops, LoadReport, Loader, LoaderConfig,
+    Monotonic, Object, ObjectInfo, PollSettings, Readiness, Registry, RequestLimit, Schedule,
+    SetRecord, SetReport, SetSource, SnapshotCache, Source, SourceError, Spread, StartCause,
+    Status, Store, Stores, TimerWaiter, Version,
 };
-use semaffore_testhelpers::{
-    MemoryStore, MemoryUsageSink, flag_set, snapshot_of, wait_until, within_test_timeout,
-};
+use semaffore_testhelpers::{MemoryStore, flag_set, snapshot_of, wait_until, within_test_timeout};
 
 /// What is done to a status, in one row.
 type Steps = fn(&Status);
@@ -24,15 +21,6 @@ type Steps = fn(&Status);
 /// The number of passes that ended, as a subscriber reads it.
 fn passes_of(status: &Status) -> u64 {
     *status.subscribe().borrow()
-}
-
-fn flusher(name: &'static str) -> Arc<Flusher> {
-    Arc::new(Flusher::new(
-        name,
-        Arc::new(UsageLedger::new()),
-        Arc::new(MemoryUsageSink::new()),
-        FlushSettings::default(),
-    ))
 }
 
 /// A cache directory whose restore gives nothing once it is told to.
@@ -580,24 +568,6 @@ fn set_adapters(#[case] first: &[&str], #[case] again: Option<&str>, #[case] wan
     let held = status.segment_stores().map(|stores| stores.0.keys());
     let held: Vec<&str> = held.into_iter().flatten().map(String::as_str).collect();
     assert_eq!(held, want);
-}
-
-#[rstest]
-#[case::the_ones_given(&[2], 2)]
-#[case::the_first_ones_stay(&[1, 3], 1)]
-fn exporters(#[case] given: &[usize], #[case] want: usize) {
-    let status = Status::new();
-    for &count in given {
-        let flushers = std::iter::repeat_with(|| flusher("usage"));
-        status.set_adapters(
-            Stores::default(),
-            flushers
-                .take(count)
-                .map(|one| -> Arc<dyn ExporterStatus> { one })
-                .collect(),
-        );
-    }
-    assert_eq!(status.exporters().len(), want);
 }
 
 #[rstest]

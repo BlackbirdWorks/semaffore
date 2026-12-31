@@ -301,10 +301,19 @@ impl FlagSetState {
     ///
     /// use semaffore_core::RuleFailureLog;
     /// use semaffore_core::{FlagSetState, Registry, Snapshot};
-    /// use semaffore_core::UsageLedger;
-    ///
+    /// use semaffore_core::{RetainCounters, SetCounters};
+    /// #
+    /// # #[derive(Debug)]
+    /// # struct Counting;
+    /// #
+    /// # impl RetainCounters for Counting {
+    /// #     fn retain(&self, set: &str, flags: &mut dyn Iterator<Item = &str>) -> Arc<SetCounters> {
+    /// #         Arc::new(SetCounters::new(set, flags, |_| Default::default()))
+    /// #     }
+    /// # }
+    /// #
     /// let registry = Registry::default();
-    /// registry.count_into(Arc::new(UsageLedger::new()));
+    /// registry.count_into(Arc::new(Counting));
     /// let set = || {
     ///     FlagSetState::shared(
     ///         "a".to_owned(),

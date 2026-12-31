@@ -54,14 +54,15 @@ pub use info::{
     VersionSource, connection_counts,
 };
 pub use lru::Lru;
-pub(crate) use meta::PassShare;
-pub use meta::{ConnState, ConnStates, Due, LookupOutcome, LookupTimer, Plan, StoreCalls};
+pub use meta::{
+    ConnState, ConnStates, Due, LookupOutcome, LookupTimer, PassShare, Plan, StoreCalls,
+};
 pub use semaffore_breaker::{Breaker, BreakerState, BreakerTuning, CallOutcome};
 use semaffore_breaker::{Refusal, Turn};
 
 /// The class of the failure of the refresh of one snapshot segment (semaphore `snapshot.Class`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ReadClass {
+pub enum ReadClass {
     /// The store answered about this one set: its key holds a value of another type (semaphore `ClassSet`).
     Set,
     /// The version could not be read.
@@ -73,15 +74,25 @@ pub(crate) enum ReadClass {
 /// One failure a pass has to tell, written when the whole pass is over (semaphore `reportErrors`): its level follows
 /// the state of the whole connection then.
 #[derive(Debug)]
-pub(crate) enum PassLine {
+pub enum PassLine {
     /// The check of the store of this [`Store::kind`] failed.
     Check(&'static str, InitError),
     /// The version keys of lookup segments could not be read.
-    Versions { failed: usize, error: String },
+    Versions {
+        /// How many reads failed.
+        failed: usize,
+        /// The text of the failure.
+        error: String,
+    },
     /// The metadata of the segment writer could not be read.
     Metadata(String),
     /// One snapshot segment could not be refreshed.
-    Snapshot { segment: String, class: ReadClass },
+    Snapshot {
+        /// The name of the segment.
+        segment: String,
+        /// The class of the failure.
+        class: ReadClass,
+    },
 }
 
 /// The key prefix of a segment that names no key.
@@ -760,7 +771,7 @@ impl FileId {
 /// PassLines::default().write("audiences", false);
 /// ```
 #[derive(Debug, Default)]
-pub struct PassLines(pub(crate) Vec<PassLine>);
+pub struct PassLines(pub Vec<PassLine>);
 
 impl PassLines {
     /// Write the lines of `connection`: a warning each, or detail while the connection is down (its state line tells
@@ -773,7 +784,7 @@ impl PassLines {
 
     /// Whether there is nothing to tell.
     #[must_use]
-    pub(crate) const fn is_empty(&self) -> bool {
+    pub const fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 }
@@ -958,7 +969,7 @@ impl Segments {
 
     /// The bindings that the background work runs on: those of the segments files, or these segments when no file
     /// made them. Two flag sets that list one file give the same binding.
-    pub(crate) fn bindings(self: &Arc<Self>) -> &[Arc<Self>] {
+    pub fn bindings(self: &Arc<Self>) -> &[Arc<Self>] {
         if self.units.is_empty() {
             std::slice::from_ref(self)
         } else {
@@ -986,7 +997,7 @@ impl Segments {
     /// The watcher does it, and never the drop of a flag set's segments: a request can be their last holder, and it
     /// takes no lock. The counts only fall while the lock is held, so a segment that two holders leave at once is seen
     /// here at the latest.
-    pub(crate) fn release_unheld(&self) {
+    pub fn release_unheld(&self) {
         if !self.shared {
             return;
         }
@@ -1231,7 +1242,7 @@ impl Segments {
     }
 
     /// [`Segments::ask_store`] as the lines the watcher writes.
-    pub(crate) async fn check_lines(
+    pub async fn check_lines(
         &self,
         connection: &str,
         checks: Vec<StoreCheck>,

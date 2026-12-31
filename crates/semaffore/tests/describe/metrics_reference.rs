@@ -15,9 +15,9 @@ use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use rstest::rstest;
 use semaffore_core::{
     BoundedCheck, BoxFuture, CallBound, Command, ConnStates, Elapsed, EventIntake, FlagSetState,
-    FlushSettings, Flusher, Limit, LineDrops, LoadReport, Members, Monotonic, Places, Registry,
-    Reply, RequestLimit, SegmentSetup, SegmentsHandle, ServerStart, SourceReport, SpanEnd, Status,
-    Store, StoreError, Stores, TimedCall, TimerWaiter, Trace, Tracer as _, UsageLedger, Waiter,
+    Limit, LineDrops, LoadReport, Members, Monotonic, Places, Registry, Reply, RequestLimit,
+    SegmentSetup, SegmentsHandle, ServerStart, SourceReport, SpanEnd, Status, Store, StoreError,
+    Stores, TimedCall, TimerWaiter, Trace, Tracer as _, Waiter,
 };
 use semaffore_eval::RuleFailure;
 use semaffore_otel::{
@@ -26,6 +26,7 @@ use semaffore_otel::{
 };
 use semaffore_stream::limiter::{Caps, Limiter, random_jitter};
 use semaffore_testhelpers::{FixedClock, ManualTicker, MemoryStore, MemoryUsageSink, SwitchStore};
+use semaffore_usage::{FlushSettings, Flusher, UsageLedger};
 
 /// The attributes whose values are a closed set, so the page names each one that shows up here.
 const CLOSED: &[&str] = &[

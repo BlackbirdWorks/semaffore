@@ -9,9 +9,9 @@ use semaffore_config::{Layout, MissingKey, SegmentOnError};
 
 use semaffore_core::{
     Attr, CallBound, Command, ConnStates, DEFAULT_VERSION_INTERVAL, LookupSpec, MetaRead,
-    Normalize, SdkMeta, SegmentSetup, Segments, Span, SpanEnd, Store, Trace, UsageLedger,
-    WriterHints,
+    Normalize, SdkMeta, SegmentSetup, Segments, Span, SpanEnd, Store, Trace, WriterHints,
 };
+use semaffore_usage::UsageLedger;
 
 use crate::{ManualTicker, MemoryStore, segments_document, segments_file};
 
@@ -101,7 +101,7 @@ pub fn segments_on(yaml: &str, store: &Arc<MemoryStore>) -> (Segments, Arc<Manua
 /// One answer of one flag, counted as a published flag set counts it.
 ///
 /// ```
-/// use semaffore_core::UsageLedger;
+/// use semaffore_usage::UsageLedger;
 ///
 /// let ledger = UsageLedger::new();
 /// semaffore_testhelpers::count(&ledger, "default", "a", 1_700_000_000);

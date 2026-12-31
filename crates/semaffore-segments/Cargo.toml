@@ -1,0 +1,27 @@
+[package]
+name = "semaffore-segments"
+description = "The background work of the segments of semaffore: the watcher of the versions and the refresh of the held sets"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+semaffore-core = { path = "../semaffore-core" }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+# the channel primitives (`sync`, `macros` for `select!`); no runtime is chosen here
+tokio = { workspace = true, features = ["macros", "sync"] }
+tracing.workspace = true
+
+[dev-dependencies]
+rstest.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "test-util", "time"] }
+semaffore-testhelpers = { path = "../semaffore-testhelpers" }
+serde_json.workspace = true
+semaffore-config = { path = "../semaffore-config" }
+semaffore-eval = { path = "../semaffore-eval" }
+semaffore-rules = { path = "../semaffore-rules" }
+
+[lints]
+workspace = true

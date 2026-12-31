@@ -14,11 +14,12 @@ use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 
 use semaffore_core::{
-    ConnStates, FileId, MetaRead, MetaWatch, Registry, SegmentSetup, Segments, SegmentsHandle,
-    Snapshot, Store, Trace, run_meta_watch,
+    ConnStates, FileId, MetaRead, Registry, SegmentSetup, Segments, SegmentsHandle, Snapshot,
+    Store, Trace,
 };
 use semaffore_eval::Queries;
 use semaffore_rules::{SegmentLookup as _, SegmentState};
+use semaffore_segments::{MetaWatch, run_meta_watch};
 use semaffore_testhelpers::{
     Hold, ManualTicker, ManualWaiter, MemoryStore, Passes, ScriptedStore, StoreCall, capture_logs,
 };

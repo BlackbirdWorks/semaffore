@@ -8,7 +8,7 @@ use rstest::rstest;
 use semaffore_config::{ApiKey, Layout};
 use semaffore_core::{
     ChangeFeed, Due, FlagSetState, InlineLimits, Publications, Registry, SegmentSetup, Segments,
-    SegmentsHandle, Snapshot, Status, Store, Transport, UsageLedger, default_key,
+    SegmentsHandle, Snapshot, Status, Store, Transport, default_key,
 };
 use semaffore_eval::{Queries, RuleFailure};
 use semaffore_testhelpers::{
@@ -160,27 +160,6 @@ fn tell_changes(#[case] next: u8, #[case] waiting: usize) {
     let lane = feed.subscribe(Transport::Sse);
     registry.store(snapshot(next));
     assert_eq!(lane.waiting(), waiting);
-}
-
-#[rstest]
-#[case::the_running_snapshot_gets_counters(true)]
-#[case::so_does_a_later_one(false)]
-fn count_into(#[case] published_first: bool) {
-    let (registry, ledger) = (Registry::default(), Arc::new(UsageLedger::new()));
-    if published_first {
-        registry.store(snapshot(1));
-    }
-    let current = registry.load();
-    let counters = current.told_set("one").and_then(|set| set.counters());
-    assert!(counters.is_none(), "nothing counts yet");
-    registry.count_into(Arc::clone(&ledger));
-    if !published_first {
-        registry.store(snapshot(1));
-    }
-    let current = registry.load();
-    let counted = current.told_set("one").and_then(|set| set.counters());
-    assert!(counted.is_some());
-    assert_eq!(ledger.registrations(), 1);
 }
 
 #[rstest]

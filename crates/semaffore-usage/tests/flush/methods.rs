@@ -5,12 +5,11 @@ use std::time::Duration;
 
 use jiff::Timestamp;
 use rstest::rstest;
-use semaffore_core::{
-    FLAGS_PER_CHUNK, FlushSettings, Flusher, RetrySettings, UsageError, UsageLedger, UsageSink,
-};
+use semaffore_core::{UsageError, UsageSink};
 use semaffore_testhelpers::{
     FixedClock, ManualWaiter, MemoryUsageSink, count, test_timeout, wait_until,
 };
+use semaffore_usage::{FLAGS_PER_CHUNK, FlushSettings, Flusher, RetrySettings, UsageLedger};
 use tokio::sync::watch;
 
 /// A flusher on a sink that answers its writes as scripted and takes them after that.

@@ -19,6 +19,7 @@ rcgen.workspace = true
 rustls = { workspace = true, features = ["aws_lc_rs", "std", "tls12"] }
 semaffore-config = { path = "../semaffore-config" }
 semaffore-core = { path = "../semaffore-core" }
+semaffore-usage = { path = "../semaffore-usage" }
 semaffore-eval = { path = "../semaffore-eval" }
 semaffore-rules = { path = "../semaffore-rules" }
 semaffore-stream = { path = "../semaffore-stream" }

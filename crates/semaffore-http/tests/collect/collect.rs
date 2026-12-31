@@ -25,7 +25,6 @@ use rstest::rstest;
 use semaffore_config::ApiKey;
 use semaffore_core::{
     ClientEvent, EventCounts, EventIntake, EventKind, EventSink, FlagSetState, InProcess, Registry,
-    UsageLedger,
 };
 use semaffore_eval::Queries;
 use semaffore_http::{
@@ -35,6 +34,7 @@ use semaffore_http::{Connections, Counted, serve_any};
 use semaffore_http::{MainService, Settings, router};
 use semaffore_testhelpers::capture_all_logs;
 use semaffore_testhelpers::capture_logs;
+use semaffore_usage::UsageLedger;
 use serde_json::{Map, Value, json};
 use tokio::io::AsyncWriteExt as _;
 use tokio::sync::oneshot;

@@ -14,10 +14,11 @@ use opentelemetry_sdk::metrics::data::{
 };
 use rstest::rstest;
 use semaffore_core::{
-    BoundedCheck, BoxFuture, ConfigCheck as _, Elapsed, Monotonic, Places, UsageLedger, Waiter,
+    BoundedCheck, BoxFuture, ConfigCheck as _, Elapsed, Monotonic, Places, Waiter,
 };
 use semaffore_otel::{CollectorCounts, ListenerCounts, RuntimeMetrics};
 use semaffore_testhelpers::wait_until;
+use semaffore_usage::UsageLedger;
 
 struct Never;
 

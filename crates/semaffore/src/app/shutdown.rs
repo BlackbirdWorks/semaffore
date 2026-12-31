@@ -1,9 +1,10 @@
 //! Shutdown: the bounds, the join of the tasks and the hard stop.
 
 use crate::signals::StopSignals;
-use semaffore_core::{Awaited, Builds, ConnStates, Flusher, START_CUT, Status, Waiter};
+use semaffore_core::{Awaited, Builds, ConnStates, START_CUT, Status, Waiter};
 use semaffore_http::VERSION;
 use semaffore_stream::limiter::Limiter;
+use semaffore_usage::Flusher;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tokio::sync::watch;

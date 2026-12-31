@@ -1,11 +1,11 @@
 # semaffore-core
 
-Hexagonal core owning all ports (small consumer traits) and runtime application logic: flag-set loading, polling, `ArcSwap` snapshot publishing, segment resolution/caching, readiness, in-process rule materialization, rate limiting, and usage batching.
+Hexagonal core owning all ports (small consumer traits) and runtime application logic: flag-set loading, polling, `ArcSwap` snapshot publishing, segment resolution/caching, readiness, in-process rule materialization, rate limiting, and the usage counters and sink port.
 
 ## Dependency boundary
 
 - **Depends on**: `semaffore-breaker`, `semaffore-config`, `semaffore-eval`, `semaffore-rules`, `arc-swap`, `dashmap`, `lru`, `tokio` (`fs`, `macros`, `rt`, `sync`, `time`), `tokio-util` (`rt`).
-- **Depended on by**: `semaffore-file`, `semaffore-s3`, `semaffore-valkey`, `semaffore-stream`, `semaffore-http`, `semaffore-otel`, `semaffore`.
+- **Depended on by**: `semaffore-usage`, `semaffore-segments`, `semaffore-file`, `semaffore-s3`, `semaffore-valkey`, `semaffore-stream`, `semaffore-http`, `semaffore-otel`, `semaffore`.
 - **Excludes**: HTTP/axum servers, AWS SDK, Valkey/GLIDE client, OpenTelemetry exporters, and direct environment/clock globals.
 
 ## Architecture diagrams
@@ -23,7 +23,7 @@ flowchart LR
   end
   subgraph Core["semaffore-core"]
     Ports["Ports: Source, Store, UsageSink, Ticker, Waiter, Elapsed, Trace, PassTrace, Lookup"]
-    Logic["loader/, lanes/, poll/, state/, segments/, store.rs, inprocess/, usage.rs, ledger.rs"]
+    Logic["loader/, lanes/, poll/, state/, segments/, store.rs, inprocess/, usage.rs"]
   end
   File --> Ports
   S3 --> Ports
@@ -45,23 +45,11 @@ flowchart TB
   State --> Serve["Immutable FlagSetState & readiness"]
   Resolver --> Serve
   Serve --> InProc["inprocess/ (bounded snapshot inlining)"]
-  Serve --> Usage["ledger.rs & flush.rs (bounded export queue)"]
+  Serve --> Usage["usage.rs counters (drained by semaffore-usage)"]
 ```
 
 ## Architecture decisions & module map
 
-- **Several usage exporters** (`flush.rs`): requests count into one `UsageLedger` whatever the number of exporters.
-  Each `Flusher` has its own bounded queue of owed records and its own task; the flusher that drains the ledger copies
-  the records into every queue, under a lock that no request takes and that is never held across a wait. A store that
-  hangs or fails fills its own queue only, and drops are counted against it. Semaphore drains once per window, the
-  shortest `flushInterval`, and offers each event to every exporter's hand-off, which flushes early at
-  `maxEventInMemory`. Here each tick of each flusher drains, and a queue adds what it receives to the record it holds
-  for the same flag set, flag and hour of the latest use. When a drain leaves `maxEventInMemory` records in another
-  flusher's queue, it wakes that flusher, which sends its queue at once without draining the ledger (so early flushes
-  never set each other off). After an early flush that did not send everything, none starts for one second, doubled with
-  each failure in a row up to `retry.maxBackoff`. The queue bound then limits what a store that takes nothing, or is
-  slower than the drains, leaves behind. Only counts that are in no write are merged: a chunk that is sent or parked is
-  out of the queue.
 - **Immutable snapshots via `ArcSwap`**: request paths read whole immutable `Snapshot` / `FlagSetState` values without a map lock.
 - **Documented lock exceptions** (none held across `.await` except `segments/meta.rs` `gate`, which only background work takes):
   - `segments/lru.rs`: sharded locks around the answer cache (matching Semaphore).
@@ -88,7 +76,7 @@ flowchart TB
 | `src/store.rs`, `src/store/` | The `Store` port, its argument types, `Members`, `ProbePlan`, the client spans and `Stores` |
 | `src/segments/` | Resolver, `lru`, `hold`, `flight`, `gate`, `meta`, `snapshots`, `info` |
 | `src/inprocess/` | Bounded snapshot/static segment inlining (`inline.rs`, `held.rs`) |
-| `src/refresh.rs`, `src/ledger.rs`, `src/flush.rs`, `src/ratelimit.rs`, `src/rulefail.rs`, `src/scheduled.rs`, `src/pretag.rs` | Config sync, usage flushing, request rate limits, rule-failure log budget, scheduled ticks, bulk pre-tagging helpers |
+| `src/refresh.rs`, `src/ratelimit.rs`, `src/rulefail.rs`, `src/scheduled.rs`, `src/pretag.rs` | Config sync, request rate limits, rule-failure log budget, scheduled ticks, bulk pre-tagging helpers |
 
 ## Differences from Semaphore
 
@@ -105,5 +93,5 @@ flowchart TB
 
 ## Testing & links
 
-- Public-API adapter test & core suites: `tests/segments/new_adapter.rs`, `tests/segments/breaker.rs`, `tests/segments/breaker_override.rs`, `tests/segments/call_bound.rs`, `tests/segments/coalescing.rs`, `tests/flush/flush.rs`, `tests/segments/hold.rs`, `tests/segments/inflight.rs`, `tests/loader/loader_lifetimes.rs`, `tests/segments/lookup_cap.rs`, `tests/cache/lru.rs`, `tests/cache/lru_bounds.rs`, `tests/poll/meta.rs`, `tests/poll/meta_watch.rs`, `tests/loader/publish_order.rs`, `tests/refresh.rs`, `tests/cache/reload_cache.rs`, `tests/scheduled.rs`, `tests/segments/segments.rs`, `tests/poll/shared_state.rs`, `tests/poll/start_check.rs`, `tests/usage.rs`, `tests/poll/version_watch.rs`, `tests/cache/cache.rs`, `tests/call_timer.rs`, `tests/events.rs`, `tests/guard.rs`, `tests/inprocess.rs`, `tests/lanes.rs`, `tests/object_kind.rs`, `tests/ratelimit.rs`, `tests/round.rs`, `tests/rulefail.rs`, `tests/source.rs`, `tests/supervisor.rs`, `tests/text.rs`, `tests/trace.rs`, `tests/status.rs`, `tests/snapshot.rs`, `tests/registry.rs`, `tests/flag_set.rs`, `tests/loader/items.rs`, `tests/poll/settings.rs`, `tests/poll/spread.rs`, `tests/poll/class.rs`, `tests/segments/pretag.rs`, `tests/store_port.rs`, `tests/flush/open_attempts.rs`, `tests/segments/bindings.rs`, `tests/segments/conn_states.rs`, `tests/segments/definitions.rs`, `tests/segments/follow.rs`, `tests/segments/keys.rs`, `tests/segments/prefetch.rs`, `tests/segments/probe_plan.rs`, `tests/segments/setup.rs`, `tests/segments/spans.rs`, `tests/segments/store_check.rs`, `tests/segments/file_id.rs`, `tests/segments/init_error.rs`, `tests/segments/lookup_outcome.rs`, `tests/segments/pass_lines.rs`, `tests/segments/sdk_meta.rs`, `tests/segments/store_error.rs`, `tests/segments/system_ticker.rs`, `tests/segments/watch.rs`, `tests/evaluation/items.rs`.
+- Public-API adapter test & core suites: `tests/segments/new_adapter.rs`, `tests/segments/breaker.rs`, `tests/segments/breaker_override.rs`, `tests/segments/call_bound.rs`, `tests/segments/coalescing.rs`, `../semaffore-usage/tests/flush/flush.rs`, `../semaffore-segments/tests/segments/hold.rs`, `tests/segments/inflight.rs`, `tests/loader/loader_lifetimes.rs`, `tests/segments/lookup_cap.rs`, `tests/cache/lru.rs`, `tests/cache/lru_bounds.rs`, `tests/poll/meta.rs`, `../semaffore-segments/tests/poll/meta_watch.rs`, `tests/loader/publish_order.rs`, `tests/refresh.rs`, `tests/cache/reload_cache.rs`, `tests/scheduled.rs`, `tests/segments/segments.rs`, `../semaffore-segments/tests/poll/shared_state.rs`, `tests/poll/start_check.rs`, `../semaffore-usage/tests/usage.rs`, `../semaffore-segments/tests/poll/version_watch.rs`, `tests/cache/cache.rs`, `tests/call_timer.rs`, `tests/events.rs`, `tests/guard.rs`, `tests/inprocess.rs`, `tests/lanes.rs`, `tests/object_kind.rs`, `tests/ratelimit.rs`, `tests/round.rs`, `tests/rulefail.rs`, `tests/source.rs`, `tests/supervisor.rs`, `tests/text.rs`, `tests/trace.rs`, `tests/status.rs`, `tests/snapshot.rs`, `tests/registry.rs`, `tests/flag_set.rs`, `tests/loader/items.rs`, `tests/poll/settings.rs`, `tests/poll/spread.rs`, `tests/poll/class.rs`, `tests/segments/pretag.rs`, `tests/store_port.rs`, `../semaffore-usage/tests/flush/open_attempts.rs`, `tests/segments/bindings.rs`, `tests/segments/conn_states.rs`, `tests/segments/definitions.rs`, `tests/segments/follow.rs`, `tests/segments/keys.rs`, `tests/segments/prefetch.rs`, `tests/segments/probe_plan.rs`, `tests/segments/setup.rs`, `tests/segments/spans.rs`, `tests/segments/store_check.rs`, `tests/segments/file_id.rs`, `tests/segments/init_error.rs`, `tests/segments/lookup_outcome.rs`, `tests/segments/pass_lines.rs`, `tests/segments/sdk_meta.rs`, `tests/segments/store_error.rs`, `tests/segments/system_ticker.rs`, `tests/segments/watch.rs`, `tests/evaluation/items.rs`.
 - Repo architecture docs: [docs/dev/architecture.md](../../docs/dev/architecture.md) · [docs/dev/README.md](../../docs/dev/README.md).

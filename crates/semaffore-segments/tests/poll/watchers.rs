@@ -7,10 +7,11 @@ use std::time::Duration;
 
 use rstest::rstest;
 use semaffore_core::{
-    Attr, Component, ConnStates, MetaWatch, Registry, SegmentSetup, Segments, SegmentsHandle,
-    ServerStart, Span, SpanEnd, Store, Trace, Tracer,
+    Attr, Component, ConnStates, Registry, SegmentSetup, Segments, SegmentsHandle, ServerStart,
+    Span, SpanEnd, Store, Trace, Tracer,
 };
 use semaffore_eval::Queries;
+use semaffore_segments::MetaWatch;
 use semaffore_testhelpers::{
     ManualWaiter, MemoryStore, Passes, segment_setup, segments_document, segments_file,
     snapshot_of, test_timeout, wait_until,
@@ -105,7 +106,7 @@ async fn run_holder_traced(#[case] connections: &[&str], #[case] want: usize) {
     let task = tokio::spawn({
         let waiter = Arc::clone(&waiter);
         async move {
-            semaffore_core::run_holder_traced(
+            semaffore_segments::run_holder_traced(
                 registry,
                 waiter.as_ref(),
                 stopped,
@@ -156,7 +157,7 @@ async fn run_meta_watch(#[case] watched: &str, #[case] passed: bool) {
     let task = tokio::spawn({
         let waiter = Arc::clone(&waiter);
         async move {
-            semaffore_core::run_meta_watch(watch, waiter.as_ref(), |_| Duration::ZERO, stopped)
+            semaffore_segments::run_meta_watch(watch, waiter.as_ref(), |_| Duration::ZERO, stopped)
                 .await;
         }
     });

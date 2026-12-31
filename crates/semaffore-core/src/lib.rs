@@ -13,11 +13,9 @@ mod calls;
 mod changes;
 mod evaluation;
 mod events;
-mod flush;
 mod guard;
 mod inprocess;
 mod lanes;
-mod ledger;
 mod loader;
 mod poll;
 mod pretag;
@@ -48,7 +46,6 @@ pub use events::{
     ClientEvent, ENTRY_BYTES, EventCounts, EventIntake, EventKind, EventSink, FeatureEvent, Handed,
     MAX_ENTRIES, MAX_STRING_BYTES, MAX_VALUE_BYTES, MAX_VALUE_DEPTH, TrackingEvent,
 };
-pub use flush::{FLAGS_PER_CHUNK, FlushSettings, FlushStats, Flusher, OnExhausted, RetrySettings};
 pub use guard::{discard_panic, guarded, guarded_call, pause};
 pub use inprocess::{
     Builds, ChangeBody, Configuration, EncodeError, FlagChange, InProcess, InlineLimits,
@@ -58,14 +55,12 @@ pub use lanes::{
     Coverage, Gather, Ghost, LaneEntry, LaneKey, LaneOut, Listed, Listing, Missed, RestoredLane,
     Unkept,
 };
-pub use ledger::UsageLedger;
 pub use loader::{FileCopy, Loader, LoaderConfig, MAX_PROBLEMS, PassReport, UnknownFields};
 pub use loader::{Finding, Severity};
 pub use poll::{
     Awaited, CHECK_BOUND, CHECK_RETRY_EVERY, Check, CheckOutcome, CheckTally, Checked, Class,
-    MetaWatch, PollSettings, Polling, Spread, StartFailed, StartGate, Target, TimerWaiter,
-    TlsFault, Verdict, Waiter, run_after_connections_refreshable, run_bounded, run_check,
-    run_holder_traced, run_meta_watch, run_refreshable,
+    PollSettings, Polling, Spread, StartFailed, StartGate, Target, TimerWaiter, TlsFault, Verdict,
+    Waiter, run_after_connections_refreshable, run_bounded, run_check, run_refreshable,
 };
 pub use ratelimit::{Elapsed, Limit, Limited, Monotonic};
 pub use refresh::{BoundedCheck, ConfigCheck, PlaceMap, Places, RefreshError, Refresher, WAIT};
@@ -80,10 +75,11 @@ pub use secret::{Lookup, Unresolved, decode_base64, resolve_secret_with};
 pub use segments::{
     Bindings, Breaker, BreakerState, BreakerTuning, CallBound, CallOutcome, ConnState, ConnStates,
     ConnectionCounts, DEFAULT_CALL_TIMEOUT, DEFAULT_VERSION_INTERVAL, Due, FileId, HeldSets,
-    LookupEntries, LookupOutcome, LookupSpec, LookupTimer, Lru, MetaStatus, Normalize, PassLines,
-    Plan, Prefetched, SegmentConflict, SegmentSetup, SegmentStates, Segments, SettingMismatch,
-    SnapshotSpec, SnapshotState, SnapshotVersion, StoreCalls, StoreCheck, SystemTicker, Ticker,
-    TooLong, VersionSource, connection_counts, default_key, meta_key, normalize_id,
+    LookupEntries, LookupOutcome, LookupSpec, LookupTimer, Lru, MetaStatus, Normalize, PassLine,
+    PassLines, PassShare, Plan, Prefetched, ReadClass, SegmentConflict, SegmentSetup,
+    SegmentStates, Segments, SettingMismatch, SnapshotSpec, SnapshotState, SnapshotVersion,
+    StoreCalls, StoreCheck, SystemTicker, Ticker, TooLong, VersionSource, connection_counts,
+    default_key, meta_key, normalize_id,
 };
 pub use source::{
     Asked, BoxFuture, FolderPage, MAX_OBJECT_BYTES, MAX_SET_FILE_BYTES, Object, ObjectInfo, Source,

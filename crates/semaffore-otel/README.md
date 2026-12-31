@@ -4,7 +4,7 @@ OpenTelemetry OTLP (`http/protobuf`) tracing and metrics adapter for relay spans
 
 ## Dependency boundary
 
-- **Depends on**: `semaffore-config`, `semaffore-core`, `semaffore-eval`, `semaffore-stream`, `opentelemetry*` (`=0.33.1`), `tokio` (`macros`, `rt`, `sync`), `rustls`.
+- **Depends on**: `semaffore-config`, `semaffore-core`, `semaffore-eval`, `semaffore-stream`, `semaffore-usage`, `opentelemetry*` (`=0.33.1`), `tokio` (`macros`, `rt`, `sync`), `rustls`.
 - **Depended on by**: `semaffore`.
 - **Excludes**: HTTP server routes, Prometheus `/metrics`, S3, and Valkey clients.
 

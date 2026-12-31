@@ -13,11 +13,10 @@ use semaffore_config::{
 use thiserror::Error;
 
 use semaffore_core::{
-    Awaited, BreakerTuning, CallBound, ConnStates, DEFAULT_CALL_TIMEOUT, DefaultSet, FlushSettings,
-    Flusher, InProcess, InlineLimits, Limit, Limited, Loader, LoaderConfig, Lookup, Monotonic,
-    Normalize, PassTrace, PollSettings, ReloadedPlaces, RequestLimit, RetrySettings, SegmentSetup,
-    SetSource, SharedTracer, ShownEnrichment, Source, Store, SystemTicker, TimerWaiter,
-    UsageLedger, UsageSink,
+    Awaited, BreakerTuning, CallBound, ConnStates, DEFAULT_CALL_TIMEOUT, DefaultSet, InProcess,
+    InlineLimits, Limit, Limited, Loader, LoaderConfig, Lookup, Monotonic, Normalize, PassTrace,
+    PollSettings, ReloadedPlaces, RequestLimit, SegmentSetup, SetSource, SharedTracer,
+    ShownEnrichment, Source, Store, SystemTicker, TimerWaiter, UsageSink,
 };
 use semaffore_file::{FileSource, StateDir};
 use semaffore_http::Connections;
@@ -27,6 +26,7 @@ use semaffore_http::{
 };
 use semaffore_http::{ListenerConnections, Settings, StoreWait};
 use semaffore_s3::{S3BuildError, S3Source, S3Stats};
+use semaffore_usage::{FlushSettings, Flusher, RetrySettings, UsageLedger};
 use semaffore_valkey::{DialTracer, GlideOptions, ValkeyBuildError, ValkeyStore};
 use semaffore_valkey::{Layout, Retention, ValkeyUsageSink};
 
@@ -1042,9 +1042,9 @@ fn flush_settings(
                 .max_elapsed
                 .map_or(base.max_elapsed, semaffore_config::Duration::get),
             on_exhausted: match retry.on_exhausted {
-                Some(semaffore_config::OnExhausted::Drop) => semaffore_core::OnExhausted::Drop,
+                Some(semaffore_config::OnExhausted::Drop) => semaffore_usage::OnExhausted::Drop,
                 Some(semaffore_config::OnExhausted::Keep) | None => {
-                    semaffore_core::OnExhausted::Keep
+                    semaffore_usage::OnExhausted::Keep
                 }
             },
         };
