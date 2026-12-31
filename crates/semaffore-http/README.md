@@ -4,7 +4,7 @@ Axum HTTP/HTTPS server adapter serving OFREP, health probes, `/info`, key authen
 
 ## Dependency boundary
 
-- **Depends on**: `semaffore-config`, `semaffore-core`, `semaffore-eval`, `semaffore-loader`, `semaffore-rules`, `semaffore-stream`, `semaffore-usage`, `axum`, `arc-swap`, `dashmap`, `lru`, `rustls`, `tokio-rustls`, `aws-lc-rs`, `tokio` (`fs`, `io-util`, `macros`, `net`, `rt`, `sync`, `time`), `tokio-tungstenite`.
+- **Depends on**: `semaffore-config`, `semaffore-core`, `semaffore-eval`, `semaffore-rules`, `semaffore-stream`, `semaffore-usage`, `axum`, `arc-swap`, `dashmap`, `lru`, `rustls`, `tokio-rustls`, `aws-lc-rs`, `tokio` (`fs`, `io-util`, `macros`, `net`, `rt`, `sync`, `time`), `tokio-tungstenite`.
 - **Depended on by**: `semaffore`.
 - **Excludes**: S3, Valkey, AWS SDK, and OpenTelemetry exporters (interacts through `semaffore-core`'s `Registry` and tracing port).
 

@@ -6,7 +6,7 @@ flag sources that clients ask for. The ports, the published state and what reque
 ## Dependency boundary
 
 - **Depends on**: `semaffore-core` (ports, `Registry`, `Status`, `InProcess`, tracing types), `semaffore-config`, `semaffore-eval`, `semaffore-rules`, `arc-swap`, `dashmap`, `tokio` (`fs`, `macros`, `rt`, `sync`, `time`), `tracing`.
-- **Depended on by**: `semaffore`, `semaffore-http` (`MAX_PROBLEMS`), `semaffore-testhelpers`.
+- **Depended on by**: `semaffore`, `semaffore-testhelpers`.
 - **Excludes**: store clients, HTTP, and direct environment/clock globals.
 
 ## Architecture decisions & module map

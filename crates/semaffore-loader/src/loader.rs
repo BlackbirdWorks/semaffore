@@ -85,10 +85,10 @@ use semaffore_config::SetFile;
 use semaffore_config::UnknownKeys;
 use semaffore_config::require_yaml;
 use semaffore_core::{
-    ContentDigest, DefaultSet, Elapsed, FlagMap, FlagSetState, InProcess, LoaderStats, Object,
-    ObjectInfo, Registry, ReloadedPlaces, SegmentSetup, SegmentsHandle, SetRecord, SetSource,
-    SharedTracer, SnapshotCache, Source, SourceError, SpanLink, Status, TimerWaiter,
-    UnknownSummary, UnreadFiles, Version, Waiter,
+    ContentDigest, DefaultSet, Elapsed, FlagMap, FlagSetState, InProcess, LoaderStats,
+    MAX_PROBLEMS, Object, ObjectInfo, Registry, ReloadedPlaces, SegmentSetup, SegmentsHandle,
+    SetRecord, SetSource, SharedTracer, SnapshotCache, Source, SourceError, SpanLink, Status,
+    TimerWaiter, UnknownSummary, UnreadFiles, Version, Waiter,
 };
 use semaffore_eval::Clock;
 use semaffore_eval::Queries;
@@ -167,9 +167,6 @@ const UNDEFINED_SEGMENT: &str = "the rule uses a segment that is not defined: it
 type FlagsParsed = (Flags, UnknownKeys, Queries, usize);
 /// The connection, key and prefix of a flag source entry.
 type EntryIdentity = (String, Option<String>, Option<String>);
-
-/// Longest list of problems that the log names at one time (semaphore: `maxProblems`).
-pub const MAX_PROBLEMS: usize = 20;
 
 /// The name of an object in a log: connection and key.
 fn label(id: &ObjectId) -> String {

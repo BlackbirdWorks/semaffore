@@ -16,11 +16,8 @@ use semaffore_config::ApiKey;
 use semaffore_eval::Clock;
 use tokio::sync::Notify;
 
-use crate::{
-    loader::FileCopy, loader::MAX_PROBLEMS, loader::ToldUnknown, loader::UnknownFields,
-    refresh::PlaceMap,
-};
-use semaffore_core::{DefaultSet, InProcess, SetSource, set_id};
+use crate::{loader::FileCopy, loader::ToldUnknown, loader::UnknownFields, refresh::PlaceMap};
+use semaffore_core::{DefaultSet, InProcess, MAX_PROBLEMS, SetSource, set_id};
 mod applied;
 mod claims;
 pub(crate) use claims::Claimed;

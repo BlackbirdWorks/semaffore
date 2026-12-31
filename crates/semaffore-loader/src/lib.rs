@@ -17,7 +17,7 @@ pub use lanes::{
     Coverage, Gather, Ghost, LaneEntry, LaneKey, LaneOut, Listed, Listing, Missed, RestoredLane,
     Unkept,
 };
-pub use loader::{FileCopy, Loader, LoaderConfig, MAX_PROBLEMS, PassReport, UnknownFields};
+pub use loader::{FileCopy, Loader, LoaderConfig, PassReport, UnknownFields};
 pub use loader::{Finding, Severity};
 pub use poll::{PollSettings, Polling, run_after_connections_refreshable, run_refreshable};
 pub use refresh::{BoundedCheck, PlaceMap, Places, RefreshError, Refresher, WAIT};

@@ -5,8 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use semaffore_config::ApiKey;
 
 use super::{LaneEntry, LaneKey, keys_of};
-use crate::loader::MAX_PROBLEMS;
-use semaffore_core::{IncompleteSource, InvalidFile};
+use semaffore_core::{IncompleteSource, InvalidFile, MAX_PROBLEMS};
 
 /// What a flag set file lost to another one.
 #[derive(Clone, Copy)]

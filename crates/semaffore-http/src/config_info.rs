@@ -8,11 +8,10 @@ use std::num::NonZeroUsize;
 
 use jiff::Timestamp;
 use semaffore_core::{
-    Bindings, Collisions, DialState, IgnoredReloads, IncompleteSource, LoadReport, MetaStatus,
-    START_CUT, SegmentCounts, SegmentStates, SegmentsHandle, SetReport, Snapshot, SnapshotState,
-    Status, VersionSource,
+    Bindings, Collisions, DialState, IgnoredReloads, IncompleteSource, LoadReport, MAX_PROBLEMS,
+    MetaStatus, START_CUT, SegmentCounts, SegmentStates, SegmentsHandle, SetReport, Snapshot,
+    SnapshotState, Status, VersionSource,
 };
-use semaffore_loader::MAX_PROBLEMS;
 use serde::Serialize;
 use utoipa::ToSchema;
 

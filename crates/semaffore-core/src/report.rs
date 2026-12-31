@@ -274,6 +274,9 @@ pub struct UnreadFiles {
     pub reason: String,
 }
 
+/// Longest list of problems that the log names at one time (semaphore: `maxProblems`).
+pub const MAX_PROBLEMS: usize = 20;
+
 /// What one lane found in its last pass.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PlaceReport {

@@ -56,9 +56,9 @@ pub use poll::{
 };
 pub use ratelimit::{Elapsed, Limit, Limited, Monotonic};
 pub use report::{
-    ContentDigest, Counter, FileStates, IncompleteSource, InvalidFile, LoadReport, ObjectKind,
-    PlaceReport, RequestLimit, SegmentCounts, ServedObject, SetReport, SourceReport, Tally,
-    UnknownSummary, UnreadFiles,
+    ContentDigest, Counter, FileStates, IncompleteSource, InvalidFile, LoadReport, MAX_PROBLEMS,
+    ObjectKind, PlaceReport, RequestLimit, SegmentCounts, ServedObject, SetReport, SourceReport,
+    Tally, UnknownSummary, UnreadFiles,
 };
 pub use rulefail::{FlagFailures, MAX_FLAG_SERIES, RuleFailureLog, RuleStats};
 pub use scheduled::{SCHEDULE_TICK, ScheduleTicks, stamp_of};
