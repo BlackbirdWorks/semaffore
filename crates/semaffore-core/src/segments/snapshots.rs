@@ -2,6 +2,7 @@
 
 use super::LookupSegment;
 use super::Members;
+use super::MetaFault;
 use super::MetaStatus;
 use super::Normalize;
 use super::SdkMeta;
@@ -123,6 +124,10 @@ impl Segments {
             let label = format.map_or_else(|| "invalid".to_owned(), |n| n.to_string());
             (label, table.failed.contains(name), pending)
         })
+    }
+
+    pub(super) fn own_fault_of(&self, name: &str) -> Option<MetaFault> {
+        lock(&self.meta).bad.get(name).cloned()
     }
 
     pub(super) fn own_meta_of(&self, name: &str) -> Option<MetaStatus> {

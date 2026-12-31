@@ -93,12 +93,12 @@ pub use segments::{
     Bindings, Breaker, BreakerState, BreakerTuning, CallBound, CallOutcome, Command, ConnState,
     ConnStates, ConnectionCounts, DEFAULT_CALL_TIMEOUT, DEFAULT_VERSION_INTERVAL, DialState, Due,
     FileId, HeldSets, InitError, LookupEntries, LookupOutcome, LookupSpec, LookupTimer, Lru,
-    Members, MetaRead, MetaStatus, Normalize, PROBE_ID, PassLines, Plan, Prefetched, ProbePlan,
-    ProbeSegment, Reply, SdkMeta, SegmentConflict, SegmentSetup, SegmentStates, SegmentTally,
-    Segments, SettingMismatch, SnapshotProbe, SnapshotSpec, SnapshotState, SnapshotVersion,
-    SpanNames, StatsView, Store, StoreCheck, StoreError, Stores, SystemTicker, Ticker, TooLong,
-    VersionSource, WatchRead, WriterHints, client_span, connection_counts, default_key, meta_key,
-    normalize_id, segment_id, sent_span,
+    Members, MetaFault, MetaRead, MetaStatus, Normalize, PROBE_ID, PassLines, Plan, Prefetched,
+    ProbePlan, ProbeSegment, Reply, SdkMeta, SegmentConflict, SegmentSetup, SegmentStates,
+    SegmentTally, Segments, SettingMismatch, SnapshotProbe, SnapshotSpec, SnapshotState,
+    SnapshotVersion, SpanNames, StatsView, Store, StoreCheck, StoreError, Stores, SystemTicker,
+    Ticker, TooLong, VersionSource, WatchRead, WriterHints, client_span, connection_counts,
+    default_key, meta_key, normalize_id, segment_id, sent_span,
 };
 pub use source::{
     Asked, BoxFuture, FolderPage, MAX_OBJECT_BYTES, MAX_SET_FILE_BYTES, Object, ObjectInfo, Source,

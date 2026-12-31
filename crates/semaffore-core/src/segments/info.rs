@@ -6,8 +6,8 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
 
 use super::{
-    BreakerState, BreakerTuning, ConnState, FileId, Members, MetaStatus, SegmentConflict, Segments,
-    SettingMismatch, SnapshotSegment, SnapshotVersion, Store,
+    BreakerState, BreakerTuning, ConnState, FileId, Members, MetaFault, MetaStatus,
+    SegmentConflict, Segments, SettingMismatch, SnapshotSegment, SnapshotVersion, Store,
 };
 
 /// The segment stores of the connections, by name.
@@ -50,6 +50,8 @@ pub struct SnapshotState {
     pub mismatches: Vec<SettingMismatch>,
     /// The format of its metadata when it is not read, and whether the last read failed.
     pub unsupported: Option<(String, bool, bool)>,
+    /// Why its metadata cannot be used; it is then read as a segment with none.
+    pub fault: Option<MetaFault>,
 }
 
 /// The served dynamic segments of one flag set by state (semaphore `View.Health` and `SnapshotStatus`).
@@ -61,7 +63,7 @@ pub struct SegmentStates {
     pub store_error: usize,
     /// The snapshot segments, by name.
     pub snapshots: Vec<SnapshotState>,
-    /// The lookup segments that have metadata of the segment writer, or whose format is not read, by name.
+    /// The lookup segments that have metadata of the segment writer, or metadata that is not read, by name.
     pub lookups: Vec<SnapshotState>,
     /// The later definitions of a name that are not loaded.
     pub conflicts: Vec<SegmentConflict>,
@@ -283,7 +285,8 @@ impl Segments {
         let seg = self.lookups.get(name)?;
         let meta = self.meta_of(name);
         let unsupported = self.of_binding(name, |unit| unit.own_unsupported_of(name));
-        if meta.is_none() && unsupported.is_none() {
+        let fault = self.of_binding(name, |unit| unit.own_fault_of(name));
+        if meta.is_none() && unsupported.is_none() && fault.is_none() {
             return None;
         }
         let mismatches = meta
@@ -303,6 +306,7 @@ impl Segments {
             meta,
             mismatches,
             unsupported,
+            fault,
         })
     }
 
@@ -328,6 +332,7 @@ impl Segments {
                 .as_ref()
                 .map_or_else(Vec::new, |status| self.mismatches(name, &status.meta)),
             unsupported: self.of_binding(name, |unit| unit.own_unsupported_of(name)),
+            fault: self.of_binding(name, |unit| unit.own_fault_of(name)),
             meta,
         }
     }

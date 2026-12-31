@@ -16,7 +16,7 @@ use rstest::rstest;
 use semaffore_config::ApiKey;
 use semaffore_core::{
     CallBound, ConnStates, Coverage, Due, Gather, Ghost, IncompleteSource, LaneEntry, LaneKey,
-    LaneOut, LineDrops, Listing, LoadReport, MetaRead, Normalize, PlaceReport, Registry,
+    LaneOut, LineDrops, Listing, LoadReport, MetaFault, MetaRead, Normalize, PlaceReport, Registry,
     RestoredLane, SdkMeta, SegmentSetup, SegmentsHandle, SetSource, Status, Store, WriterHints,
     meta_key, set_id,
 };
@@ -497,6 +497,25 @@ async fn a_lookup_segment_with_no_declared_version_follows_the_metadata_only_wit
     let yaml = format!("segments:\n  - {{name: s, connection: c, mode: lookup{settings}}}\n");
     let states = dynamic_states(&yaml, &[("s", MetaRead::Unsupported(Some(2), true))]).await;
     assert_eq!(states["lookups"], json!([row]), "{states}");
+}
+
+/// A hash that cannot be used lists the segment with the reason, an addition of this relay.
+#[rstest]
+#[case::snapshot("snapshot", "snapshots")]
+#[case::lookup("lookup", "lookups")]
+#[tokio::test]
+async fn metadata_that_cannot_be_used_is_told_with_the_segment(
+    #[case] mode: &str,
+    #[case] list: &str,
+) {
+    let yaml = format!("segments:\n  - {{name: s, connection: c, mode: {mode}}}\n");
+    let by_hand = MetaRead::Bad(MetaFault::Missing(vec!["updatedAt", "layout", "mode"]));
+    let states = dynamic_states(&yaml, &[("s", by_hand)]).await;
+    let mut row = json!({"name": "s", "metadataError": "missing updatedAt, layout, mode"});
+    if mode == "lookup" {
+        row["versionSource"] = json!("sdk");
+    }
+    assert_eq!(states[list], json!([row]), "{states}");
 }
 
 /// The last good pass and the last error of each source, and the file of each flag set.

@@ -353,9 +353,11 @@ impl Fanout {
     ///
     /// A queue other than the one of the flusher that drains (`own`, which takes its records right after) is told when
     /// it has enough to flush early.
-    fn deliver(&self, own: &Arc<Queue>) {
+    fn deliver(&self, own: &Arc<Queue>, clock: Option<&(dyn Clock + Send + Sync)>) {
         let queues = self.queues.lock().unwrap_or_else(PoisonError::into_inner);
-        let records = self.ledger.drain();
+        // read under the lock, so that the times of the drains are in their order
+        let now = clock.map_or(i64::MAX, |clock| clock.now().as_second());
+        let records = self.ledger.drain_at(now);
         let push = |queue: &Arc<Queue>, records: Vec<UsageRecord>| {
             if queue.push(records) && !Arc::ptr_eq(queue, own) {
                 queue.early.notify_one();
@@ -513,7 +515,9 @@ struct KeepLedger<'a>(&'a Flusher);
 
 impl Drop for KeepLedger<'_> {
     fn drop(&mut self) {
-        self.0.fanout.deliver(&self.0.queue);
+        self.0
+            .fanout
+            .deliver(&self.0.queue, self.0.clock.as_deref());
     }
 }
 
@@ -547,7 +551,7 @@ pub struct Flusher {
     last_failed: AtomicBool,
     timed_out: AtomicBool,
     last_error_at: Mutex<Option<Timestamp>>,
-    /// Dates what `/info` says of a failure.
+    /// Bounds the dates of a drain, and dates what `/info` says of a failure.
     clock: Option<Arc<dyn Clock + Send + Sync>>,
     outage: Mutex<Option<Outage>>,
     /// The early flushes that failed in a row, and until when none starts.
@@ -666,7 +670,8 @@ impl Flusher {
         }
     }
 
-    /// The clock that dates what `/info` says of a failure; without one no time is reported.
+    /// The clock of the flusher: it bounds the last use of the flags at a drain (see [`UsageLedger::drain_at`]) and
+    /// dates what `/info` says of a failure; without one there is no bound and no time is reported.
     #[must_use]
     pub fn with_clock(mut self, clock: Arc<dyn Clock + Send + Sync>) -> Self {
         self.clock = Some(clock);
@@ -901,7 +906,7 @@ impl Flusher {
     /// they are sent finds them in the in-flight totals.
     fn take_owed(&self, drain: bool) -> Vec<UsageRecord> {
         if drain {
-            self.fanout.deliver(&self.queue);
+            self.fanout.deliver(&self.queue, self.clock.as_deref());
         }
         let mut owed = self.queue.owed();
         // re-armed only when the owed records are strictly under the bound: an episode that ends at exactly the bound
