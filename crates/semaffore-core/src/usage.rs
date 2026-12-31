@@ -318,8 +318,8 @@ impl SetCounters {
         self.index.len() == size && flags.all(|flag| self.index.contains_key(flag))
     }
 
-    /// Add the count of the whole answers to every flag, and start that count again. Only the holder of the
-    /// counters calls it, one call at a time: before a [`UsageSlot::take`] of one of these flags.
+    /// Add the count of the whole answers to every flag, and start that count again. Only the usage ledger calls it,
+    /// one call at a time: before a [`UsageSlot::take`] of one of these flags.
     pub fn fold(&self) {
         let whole = self.all.swap(0, Ordering::Acquire);
         if whole == 0 {
