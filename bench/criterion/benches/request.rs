@@ -23,6 +23,7 @@ use tokio::runtime::Runtime;
 use tower::ServiceExt;
 
 const FLAG_COUNT: usize = 200;
+const LETTER: &str = "k";
 const CONTEXT: &str = r#"{"context":{"targetingKey":"user-7","plan":"pro","country":"se","email":"seven@example.com","age":31,"beta":true,"company":{"name":"acme","seats":40}}}"#;
 
 /// Flag `n` is of kind `n % 5`: plain, targeting, JSON Logic, percentage rollout, segment.
@@ -112,7 +113,7 @@ async fn send(
 ) -> http::Result<(StatusCode, Option<String>)> {
     let mut request = Request::post(path)
         .header(header::CONTENT_TYPE, "application/json")
-        .header("x-api-key", "k".repeat(24));
+        .header("x-api-key", LETTER.repeat(24));
     if let Some(tag) = tag {
         request = request.header(header::IF_NONE_MATCH, tag);
     }
