@@ -6,6 +6,7 @@
 
 #![cfg(test)]
 
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -15,6 +16,7 @@ use semaffore_config::Connection;
 use semaffore_core::{Command, Store};
 use semaffore_testhelpers::{
     ManualWaiter, capture_logs, free_port, install_logs, test_timeout, wait_until,
+    within_test_timeout,
 };
 use semaffore_valkey::{GlideOptions, RetryWaiter, ValkeyStore, slot_of};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -125,7 +127,10 @@ impl Served {
     async fn stop(self) {
         // a listener that has ended takes no word: the join below tells how it ended
         let _ = self.stop.send(());
-        self.accepts.await.unwrap();
+        within_test_timeout("the listener to stop", self.accepts)
+            .await
+            .unwrap()
+            .unwrap();
     }
 }
 
@@ -330,6 +335,51 @@ async fn a_reconnect_does_not_send_the_lookups_of_a_request_again(#[case] member
     assert_eq!((probed, again), (true, sent));
 }
 
+/// One probe for each node, whatever the number of slots its lookups failed on.
+#[rstest]
+#[tokio::test]
+async fn a_reconnect_asks_each_node_once() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let node = Arc::new(Node {
+        live: listener.local_addr().unwrap().port(),
+        dead: free_port(),
+        refusal: "CLUSTERDOWN",
+        failed_over: AtomicBool::new(false),
+        refused: AtomicUsize::new(0),
+        received: Mutex::default(),
+    });
+    let fake = Served::start(listener, Arc::clone(&node));
+    let store = cluster_store(node.live, "1m").await;
+    let lookups: Vec<Command> = (0..1000)
+        .map(|n| format!("set-{n}"))
+        .filter(|key| slot_of(key) > LAST_LIVE_SLOT)
+        .take(2)
+        .map(|key| Command::Exists { key })
+        .collect();
+    let answer = store.round_trip(&lookups).await;
+    let refused = node.refused.load(Ordering::SeqCst);
+    let probed = wait_until(EVERY, async || {
+        node.refused.load(Ordering::SeqCst) >= refused.saturating_add(5)
+    })
+    .await;
+    let asked: BTreeSet<String> = {
+        let received = node.received.lock().unwrap_or_else(PoisonError::into_inner);
+        let sent = |words: &&String| {
+            !lookups.iter().any(|lookup| {
+                matches!(lookup, Command::Exists { key } if **words == format!("EXISTS {key}"))
+            })
+        };
+        received.iter().filter(sent).cloned().collect()
+    };
+    fake.stop().await;
+    assert!(!matches!(answer.as_deref(), Ok([Ok(_), ..])), "{answer:?}");
+    assert_eq!(
+        (lookups.len(), probed, asked.len()),
+        (2, true, 1),
+        "{asked:?}"
+    );
+}
+
 /// A lookup that is told its slot has no primary while the reconnect waits to end keeps it: one more round follows,
 /// with no further lookup.
 #[rstest]
@@ -377,4 +427,58 @@ async fn a_failure_that_arrives_as_the_reconnect_ends_gets_one_more_round() {
     .await;
     fake.stop().await;
     assert_eq!((first, second), (true, true));
+}
+
+/// The slot read after an answer keeps the node that still owns the slots, and so what was counted for it: its next
+/// answer is held back and it is asked a second time before it counts.
+#[rstest]
+#[tokio::test]
+async fn a_node_that_the_slot_read_kept_keeps_its_count() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    // both halves stay at the one node, whatever it answers
+    let node = Arc::new(Node {
+        live: port,
+        dead: port,
+        refusal: "CLUSTERDOWN",
+        failed_over: AtomicBool::new(false),
+        refused: AtomicUsize::new(0),
+        received: Mutex::default(),
+    });
+    let fake = Served::start(listener, Arc::clone(&node));
+    let waiter = Arc::new(ManualWaiter::new());
+    let hand = RetryWaiter(Arc::<ManualWaiter>::clone(&waiter));
+    let store = cluster_store_waiting(node.live, "1m", Some(hand)).await;
+    let key = (0..1000)
+        .map(|n| format!("set-{n}"))
+        .find(|key| slot_of(key) > LAST_LIVE_SLOT)
+        .unwrap();
+    let asked = format!("EXISTS {key}");
+    let lookup = [Command::Exists { key }];
+    let probes = || {
+        let received = node.received.lock().unwrap_or_else(PoisonError::into_inner);
+        received.iter().filter(|words| **words != asked).count()
+    };
+    let answer = store.round_trip(&lookup).await;
+    assert!(!matches!(answer.as_deref(), Ok([Ok(_)])), "{answer:?}");
+    node.failed_over.store(true, Ordering::SeqCst);
+    let first = wait_until(EVERY, async || {
+        waiter.tick();
+        store.reconnects() > 0
+    })
+    .await;
+    waiter.withdraw();
+    node.failed_over.store(false, Ordering::SeqCst);
+    let before = probes();
+    let answer = store.round_trip(&lookup).await;
+    assert!(!matches!(answer.as_deref(), Ok([Ok(_)])), "{answer:?}");
+    node.failed_over.store(true, Ordering::SeqCst);
+    let second = wait_until(EVERY, async || {
+        waiter.tick();
+        store.reconnects() > 1
+    })
+    .await;
+    let again = probes().saturating_sub(before);
+    fake.stop().await;
+    assert_eq!((first, second, again), (true, true, 2));
 }

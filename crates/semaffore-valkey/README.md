@@ -51,7 +51,7 @@ flowchart TB
 - Refuses Valkey `sentinel` and `tls.serverName` (when TLS is enabled); ignores `pipelining` and `blockingPipeline` (GLIDE manages pipelining).
 - Network retry only applies when `atomic: false` and `retry.attempts != 0`; uses a fixed internal pause bounded by `lookupTimeout` rather than `retry.attempts`/`retry.backoff` counts directly.
 - Re-reads `{fromFile}` passwords on each new client.
-- On a cluster one unanswered lookup starts the reconnect (Go: two calls in a row), and it goes on past `timeouts.connect` until the store answers: a breaker that opened sends nothing that would start another. It asks with commands of its own (`probes`), never with the lookups of a request; the decisions are in `semaffore-breaker`, and `recovery.rs` hands it the I/O.
+- On a cluster one unanswered lookup starts the reconnect (Go: two calls in a row), and it goes on past `timeouts.connect` until the store answers: a breaker that opened sends nothing that would start another. It asks with commands of its own (`probe_of`), never with the lookups of a request; the decisions are in `semaffore-breaker`, and `recovery.rs` hands it the I/O.
 
 ## Testing & links
 

@@ -51,41 +51,60 @@ async fn held(answers: &[(u16, &str, &str)]) -> (S3Source, Arc<Clock>) {
 }
 
 #[rstest]
-#[case::seconds(503, "Retry-After: 120\r\n", "SlowDown", Some(120))]
-#[case::too_many_requests(429, "Retry-After: 7\r\n", "Other", Some(7))]
-#[case::a_throttle_code(400, "Retry-After: 7\r\n", "ThrottlingException", Some(7))]
+#[case::seconds(503, "Retry-After: 120\r\n", "SlowDown", 0, Some((120_000, 120)))]
+#[case::too_many_requests(429, "Retry-After: 7\r\n", "Other", 0, Some((7_000, 7)))]
+#[case::a_throttle_code(400, "Retry-After: 7\r\n", "ThrottlingException", 0, Some((7_000, 7)))]
 #[case::an_http_date(
     503,
     "Retry-After: Sat, 05 Jan 2030 00:01:00 GMT\r\n",
     "SlowDown",
-    Some(60)
+    0,
+    Some((60_000, 60))
 )]
-#[case::no_upper_limit(503, "Retry-After: 864000\r\n", "SlowDown", Some(864_000))]
+#[case::no_upper_limit(
+    503,
+    "Retry-After: 864000\r\n",
+    "SlowDown",
+    0,
+    Some((864_000_000, 864_000))
+)]
 #[case::a_date_in_the_past(
     503,
     "Retry-After: Fri, 04 Jan 2030 00:00:00 GMT\r\n",
     "SlowDown",
+    0,
     None
 )]
-#[case::zero(503, "Retry-After: 0\r\n", "SlowDown", None)]
-#[case::no_number(503, "Retry-After: soon\r\n", "SlowDown", None)]
-#[case::no_header(503, "", "SlowDown", None)]
-#[case::a_request_timeout(408, "Retry-After: 60\r\n", "RequestTimeout", None)]
-#[case::an_internal_error(500, "Retry-After: 60\r\n", "InternalError", None)]
-#[case::a_bad_gateway(502, "Retry-After: 60\r\n", "Other", None)]
-#[case::a_gateway_timeout(504, "Retry-After: 60\r\n", "Other", None)]
+#[case::zero(503, "Retry-After: 0\r\n", "SlowDown", 0, None)]
+#[case::no_number(503, "Retry-After: soon\r\n", "SlowDown", 0, None)]
+#[case::no_header(503, "", "SlowDown", 0, None)]
+#[case::a_request_timeout(408, "Retry-After: 60\r\n", "RequestTimeout", 0, None)]
+#[case::an_internal_error(500, "Retry-After: 60\r\n", "InternalError", 0, None)]
+#[case::a_bad_gateway(502, "Retry-After: 60\r\n", "Other", 0, None)]
+#[case::a_gateway_timeout(504, "Retry-After: 60\r\n", "Other", 0, None)]
+// the wall clock stands within a second: the end is cut once, not each of its two parts
+#[case::an_http_date_within_a_second(
+    503,
+    "Retry-After: Sat, 05 Jan 2030 00:01:00 GMT\r\n",
+    "SlowDown",
+    500,
+    Some((59_500, 60))
+)]
+#[case::seconds_within_a_second(503, "Retry-After: 59\r\n", "SlowDown", 500, Some((59_000, 59)))]
 #[tokio::test]
 async fn asked_wait(
     #[case] status: u16,
     #[case] header: &str,
     #[case] code: &str,
-    #[case] want: Option<i64>,
+    #[case] answered_at_ms: u64,
+    #[case] want: Option<(u64, i64)>,
 ) {
-    let (source, _clock) = held(&[(status, header, code)]).await;
+    let (source, clock) = held(&[(status, header, code)]).await;
+    clock.0.store(answered_at_ms, Ordering::Release);
     let failed = source.list("p/").await.unwrap_err();
-    let wait = want.map(|seconds| Asked {
-        left: Duration::from_secs(seconds.unsigned_abs()),
-        until: at(NOW.saturating_add(seconds)),
+    let wait = want.map(|(left_ms, end)| Asked {
+        left: Duration::from_millis(left_ms),
+        until: at(NOW.saturating_add(end)),
     });
     let told = wait.map_or_else(
         || SourceError::failed("service"),
