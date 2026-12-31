@@ -113,38 +113,71 @@ async fn ops_port_off(#[values(0, 1, 2, 3, 4)] path: usize) {
     assert_eq!(response.status().as_u16(), 404);
 }
 
+/// The status and the `Location` of the answer of the ops port with the API docs on.
+async fn asked(method: &str, path: &str) -> (u16, Option<String>) {
+    let request = Request::builder()
+        .method(method)
+        .uri(path)
+        .body(Body::empty())
+        .expect("request");
+    let router = ops_router(state(Some(ApiDocs::default())));
+    let response = router.oneshot(request).await.expect("answer");
+    let sent = response.headers().get(header::LOCATION);
+    let location = sent
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+    (response.status().as_u16(), location)
+}
+
 /// Semaphore's page and its two redirects (`routes.go`, the fixtures `notfound_swagger_dir` and `swagger_dir_slash`).
 #[rstest]
 #[case::no_slash("GET", "/swagger", 307, Some("/swagger/"))]
 #[case::no_slash_with_a_query("GET", "/swagger?a=1", 307, Some("/swagger/?a=1"))]
 #[case::no_slash_head("HEAD", "/swagger", 307, Some("/swagger/"))]
 #[case::no_slash_post("POST", "/swagger", 404, None)]
-#[case::slash("GET", "/swagger/", 302, Some("/swagger/index.html"))]
-#[case::slash_with_a_query("GET", "/swagger/?a=1", 302, Some("/swagger/index.html"))]
-#[case::slash_post("POST", "/swagger/", 404, None)]
-#[case::page("GET", "/swagger/index.html", 200, None)]
-#[case::document("GET", "/swagger/openapi.json", 200, None)]
-#[case::script("GET", "/swagger/swagger-ui-bundle.js", 200, None)]
-#[case::no_such_file("GET", "/swagger/nope.css", 404, None)]
 #[tokio::test]
-async fn ops_port_on(
+async fn get_swagger(
     #[case] method: &str,
     #[case] path: &str,
     #[case] status: u16,
     #[case] location: Option<&str>,
 ) {
-    let request = Request::builder()
-        .method(method)
-        .uri(path)
-        .body(Body::empty())
-        .expect("request");
+    let want = (status, location.map(str::to_owned));
+    assert_eq!(asked(method, path).await, want);
+}
 
-    let router = ops_router(state(Some(ApiDocs::default())));
-    let response = router.oneshot(request).await.expect("answer");
+#[rstest]
+#[case::slash("GET", "/swagger/", 302, Some("/swagger/index.html"))]
+#[case::slash_with_a_query("GET", "/swagger/?a=1", 302, Some("/swagger/index.html"))]
+#[case::slash_post("POST", "/swagger/", 404, None)]
+#[tokio::test]
+async fn get_swagger_slash(
+    #[case] method: &str,
+    #[case] path: &str,
+    #[case] status: u16,
+    #[case] location: Option<&str>,
+) {
+    let want = (status, location.map(str::to_owned));
+    assert_eq!(asked(method, path).await, want);
+}
 
-    assert_eq!(response.status().as_u16(), status);
-    let sent = response.headers().get(header::LOCATION);
-    assert_eq!(sent.and_then(|value| value.to_str().ok()), location);
+#[tokio::test]
+async fn get_swagger_index_html() {
+    assert_eq!(asked("GET", "/swagger/index.html").await, (200, None));
+}
+
+#[tokio::test]
+async fn get_swagger_openapi_json() {
+    assert_eq!(asked("GET", "/swagger/openapi.json").await, (200, None));
+}
+
+/// The other files of the page, by name.
+#[rstest]
+#[case::script("/swagger/swagger-ui-bundle.js", 200)]
+#[case::no_such_file("/swagger/nope.css", 404)]
+#[tokio::test]
+async fn get_swagger_name(#[case] path: &str, #[case] status: u16) {
+    assert_eq!(asked("GET", path).await, (status, None));
 }
 
 /// A file of the page is sent from the binary as it is: two answers hold the same bytes, not two copies of them.

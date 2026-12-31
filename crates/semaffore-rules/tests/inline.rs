@@ -7,8 +7,8 @@ use std::collections::HashMap;
 use rstest::rstest;
 use semaffore_rules::limits::MAX_QUERY_BYTES;
 use semaffore_rules::{
-    self as rules, EvalContext, InlineError, Match, MemberList, NoSegments, NotWritable,
-    ParseError, Query, SegmentAnswer, SegmentLookup, SegmentState, SegmentStatus,
+    EvalContext, InlineError, Match, MemberList, NoSegments, NotWritable, ParseError, Query,
+    SegmentAnswer, SegmentLookup, SegmentState, SegmentStatus,
 };
 use serde_json::{Map, Value, json};
 
@@ -44,7 +44,7 @@ fn shown(name: &str, attribute: &str) -> String {
 #[case::over_the_byte_limit(&format!(r#"a in segment("s") and b eq "{}""#, "x".repeat(MAX_QUERY_BYTES)), Err(false))]
 fn inline_segments(#[case] rule: &str, #[case] want: Result<&str, bool>) {
     let mut asked = false;
-    let got = rules::inline_segments(rule, |name, attribute| {
+    let got = semaffore_rules::inline_segments(rule, |name, attribute| {
         asked = true;
         Ok::<_, ()>(shown(name, attribute))
     });
@@ -92,7 +92,7 @@ fn inline_segments(#[case] rule: &str, #[case] want: Result<&str, bool>) {
 #[case::an_exponent("4E+1", false)]
 #[case::a_negative_fraction_with_exponent("-0.1e-7", false)]
 fn is_writable(#[case] id: &str, #[case] want: bool) {
-    assert_eq!(rules::is_writable(id), want);
+    assert_eq!(semaffore_rules::is_writable(id), want);
     assert_eq!(MemberList::new([id]).is_ok(), want || id.is_empty());
 }
 
@@ -163,7 +163,7 @@ fn a_written_rule_answers_as_the_segment_does(
         ]
         .into(),
     );
-    let written = rules::inline_segments(rule, |name, attribute| {
+    let written = semaffore_rules::inline_segments(rule, |name, attribute| {
         MemberList::new(members.0[name].iter().copied()).map(|list| list.query(attribute))
     })
     .expect("the members are writable");

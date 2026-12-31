@@ -10,8 +10,8 @@ use proptest::prelude::{prop, prop_assert_eq, proptest};
 use rstest::rstest;
 use semaffore_config::ApiKey;
 use semaffore_core::{
-    Change, ChangeFeed, ChangeLane, FlagMap, FlagSetState, InProcess, PUBLIC_NAME, Registry,
-    RuleFailureLog, Snapshot, Transport,
+    Change, ChangeFeed, ChangeLane, Difference, FlagMap, FlagSetState, InProcess, PUBLIC_NAME,
+    Registry, RuleFailureLog, Snapshot, Transport,
 };
 use semaffore_eval::{PreparedFlag, Queries};
 use semaffore_testhelpers::proptest_config;
@@ -523,4 +523,27 @@ async fn subscribe(#[case] after: usize, #[case] want: usize) {
     rig.serve(&[("x", &[("k", ONE)]), ("y", &[("k", ONE)])]);
     let lane = lane.or_else(|| subscribed(2));
     assert_eq!(lane.map(|lane| lane.waiting()), Some(want));
+}
+
+#[rstest]
+#[case::nothing_differs(&[("k", ONE)], &[("k", ONE)], true)]
+#[case::a_flag_added(&[], &[("k", ONE)], false)]
+#[case::a_flag_deleted(&[("k", ONE)], &[], false)]
+#[case::a_flag_updated(&[("k", ONE)], &[("k", TWO)], false)]
+#[tokio::test]
+async fn difference_is_empty(
+    #[case] before: Table<'_>,
+    #[case] after: Table<'_>,
+    #[case] want: bool,
+) {
+    let rig = Rig::new();
+    rig.serve(&[("x", before)]);
+    let mut lane = rig.feed.subscribe(Transport::WebSocket);
+    rig.serve(&[("x", after)]);
+    // nothing waits for a state that is served again: the difference is then the default one
+    let difference = match lane.waiting() {
+        0 => Difference::default(),
+        _ => lane.next().await.unwrap().difference,
+    };
+    assert_eq!(difference.is_empty(), want);
 }
