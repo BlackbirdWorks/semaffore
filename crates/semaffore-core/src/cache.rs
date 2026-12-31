@@ -393,13 +393,13 @@ async fn save(
 }
 
 impl dyn SnapshotCache {
-    /// The identity of a `flags` block (see [`definition_id`]).
+    /// The identity of a `flags` block (see the function `definition_id`).
     #[must_use]
     pub fn definition_id(sources: &[Entry], segments: &[Entry], fallback: &str) -> String {
         definition_id(sources, segments, fallback)
     }
 
-    /// Save what is served until the stop (see [`run_writer`]).
+    /// Save what is served until the stop (see `run_writer`).
     pub async fn keep_saved(
         self: Box<Self>,
         registry: Arc<Registry>,

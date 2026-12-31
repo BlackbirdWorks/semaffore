@@ -752,7 +752,7 @@ impl Status {
         self.passes_tx.subscribe()
     }
 
-    /// The lanes of the run, when [`run_lanes`](crate::run_lanes) is not given a count of its own.
+    /// The lanes of the run, when `run_lanes` of `semaffore-loader` is not given a count of its own.
     ///
     /// ```
     /// use semaffore_core::Status;

@@ -15,23 +15,19 @@ semaffore-rules = { path = "../semaffore-rules" }
 arc-swap.workspace = true
 dashmap = "6"
 jiff.workspace = true
-serde.workspace = true
 serde_json.workspace = true
 sha1 = "0.11"
 sha2.workspace = true
 thiserror.workspace = true
 # the channel and timer primitives (`sync`, `time`, `macros` for `select!`) and `rt` for `JoinSet` and `spawn_blocking`; no runtime is chosen here
 tokio = { workspace = true, features = ["fs", "macros", "rt", "sync", "time"] }
-tokio-util = { workspace = true, features = ["rt"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 tracing.workspace = true
 
 [dev-dependencies]
-proptest.workspace = true
 rstest.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "test-util", "time"] }
 semaffore-testhelpers = { path = "../semaffore-testhelpers" }
-tempfile = "3"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
 
 [lints]
