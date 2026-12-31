@@ -34,6 +34,7 @@ fn missing_segments(files: &Bucket) {
 
 /// Every place of a connection knows the saved flag sets of it, and the segments of each are built, and read from
 /// their store, once.
+#[rstest]
 #[tokio::test]
 async fn a_saved_flag_set_is_restored_once_however_many_places_share_its_connection() {
     let (files, cache) = source(false);
@@ -54,6 +55,7 @@ async fn a_saved_flag_set_is_restored_once_however_many_places_share_its_connect
     assert_eq!(files.store.set_reads().saturating_sub(before), 1);
 }
 
+#[rstest]
 #[tokio::test]
 async fn info_lists_no_file_of_a_flag_set_that_lost_its_key() {
     let (files, cache) = source(true);
@@ -79,6 +81,7 @@ fn saved_files(cache: &Cache) -> Vec<String> {
         .collect()
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_failed_segments_listing_does_not_grow_the_copy() {
     let (files, cache) = source(false);
@@ -183,6 +186,7 @@ async fn a_segments_file_the_store_refuses_leaves_the_relay_serving(#[case] fail
 }
 
 /// semaphore `Consumer.apply`: the status lists the first 20 unusable flag set files.
+#[rstest]
 #[tokio::test]
 async fn info_lists_the_first_twenty_unusable_flag_set_files() {
     let (files, cache) = source(false);
@@ -257,6 +261,7 @@ async fn info_lists_the_files_of_what_is_served(#[case] start: Break, #[case] ch
 
 /// Semaphore `assignClaims`: a saved set that stands in for a file that does not parse yields its name to a file that
 /// is readable, also in the same prefix.
+#[rstest]
 #[tokio::test]
 async fn a_readable_file_takes_the_name_of_a_stand_in_beside_it() {
     let files = Arc::new(Bucket::default());

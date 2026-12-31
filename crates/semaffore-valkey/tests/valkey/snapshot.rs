@@ -10,6 +10,7 @@ use semaffore_testhelpers::segment_stats;
 use semaffore_testhelpers::test_timeout;
 use semaffore_valkey::GlideOptions;
 
+#[rstest]
 #[tokio::test]
 async fn snapshot_loads_and_a_version_bump_reloads() {
     let server = Server::start("snapshot").await;
@@ -46,6 +47,7 @@ async fn snapshot_loads_and_a_version_bump_reloads() {
 
 /// A declared `version.key` is read by the watcher in one pipelined call with the metadata, for a snapshot (the set is
 /// pulled again) and for a lookup (the cached answers are dropped); a key that is gone is a change once.
+#[rstest]
 #[tokio::test]
 async fn declared_version_keys_are_followed_through_the_watcher_call() {
     const YAML: &str = "segments:
@@ -109,6 +111,7 @@ async fn declared_version_keys_are_followed_through_the_watcher_call() {
     );
 }
 
+#[rstest]
 #[tokio::test]
 async fn the_metadata_of_all_segments_is_one_pipelined_call_and_a_new_version_pulls() {
     let server = Server::start("meta").await;
@@ -129,7 +132,7 @@ async fn the_metadata_of_all_segments_is_one_pipelined_call_and_a_new_version_pu
     assert_eq!(tick(&segments, 0).await, 0);
     // three keys, ONE call of the relay for each read, two reads (the build, the first poll); no transaction around them
     assert_eq!(segment_stats(&segments).meta_reads, 2);
-    assert_eq!(server.calls("hmget") - hmget, 6);
+    assert_eq!(server.calls("hmget").saturating_sub(hmget), 6);
     assert_eq!(server.calls("multi"), multi);
     assert_eq!(segment_stats(&segments).snapshot_loads, 2);
     let status = segments.meta_of("a").unwrap();
@@ -169,17 +172,24 @@ async fn the_metadata_of_all_segments_is_one_pipelined_call_and_a_new_version_pu
         state(&segments, "l", "alice").await.0,
         SegmentState::NotMember
     );
-    assert_eq!(segment_stats(&segments).round_trips, trips + 1);
+    assert_eq!(
+        segment_stats(&segments).round_trips,
+        trips.saturating_add(1)
+    );
     // a key of another kind is read as no metadata; the snapshot is then read at every refresh
     server.cli(&["DEL", &meta_key_of("b")]);
     server.cli(&["SET", &meta_key_of("b"), "x"]);
     let loads = segment_stats(&segments).snapshot_loads;
     assert_eq!(pass(&segments).await, 0);
     assert_eq!(pass(&segments).await, 0);
-    assert_eq!(segment_stats(&segments).snapshot_loads, loads + 2);
+    assert_eq!(
+        segment_stats(&segments).snapshot_loads,
+        loads.saturating_add(2)
+    );
     assert_eq!(segments.meta_of("b"), None);
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_user_without_hmget_turns_the_following_off() {
     let server = Server::start("meta-denied").await;
@@ -195,7 +205,10 @@ async fn a_user_without_hmget_turns_the_following_off() {
     assert_eq!(pass(&segments).await, 0);
     assert_eq!(segment_stats(&segments).meta_reads, 1);
     // both snapshots (`a` and `b`) are read again
-    assert_eq!(segment_stats(&segments).snapshot_loads, loads + 2);
+    assert_eq!(
+        segment_stats(&segments).snapshot_loads,
+        loads.saturating_add(2)
+    );
     assert_eq!(segments.meta_of("a"), None);
     assert_eq!(state(&segments, "a", "alice").await.0, SegmentState::Member);
 }
@@ -238,6 +251,7 @@ async fn the_updated_at_of_the_metadata_is_read_as_go_reads_it(
 
 /// The background reads of a store that goes away say the store is unavailable, never an empty answer: semaphore
 /// keeps what it holds on such an error.
+#[rstest]
 #[tokio::test]
 async fn metadata_and_version_reads_of_a_store_that_goes_away_are_unavailable() {
     let server = Server::start("reads-away").await;

@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 
+use rstest::rstest;
 use semaffore_core::{FlushSettings, Flusher, UsageLedger};
 use semaffore_http::Settings;
 use semaffore_testhelpers::{ManualWaiter, MemoryUsageSink};
@@ -49,6 +50,7 @@ async fn post(
 
 const CONTEXT: &str = r#"{"context":{"targetingKey":"someone"}}"#;
 
+#[rstest]
 #[tokio::test]
 async fn single_bulk_and_not_modified_answers_count_as_semaphore_does() {
     let ledger = Arc::new(UsageLedger::new());
@@ -96,7 +98,7 @@ async fn single_bulk_and_not_modified_answers_count_as_semaphore_does() {
     flusher.flush(&ManualWaiter::new()).await;
     let totals = sink.totals();
     let count = |flag: &str| totals.get(&("tenant".to_owned(), flag.to_owned())).copied();
-    assert_eq!(count("bool-flag"), Some(3 + 2), "3 single, bulk, 304");
+    assert_eq!(count("bool-flag"), Some(5), "3 single, bulk, 304");
     assert_eq!(
         count("string-flag"),
         Some(2),
@@ -149,6 +151,7 @@ fn total(sink: &MemoryUsageSink, set: &str, flag: &str) -> i64 {
 
 /// The counters are made when a flag set is loaded: no request registers any, and a whole-set answer and its 304
 /// count each flag once each.
+#[rstest]
 #[tokio::test]
 async fn the_counters_are_made_at_load_and_a_whole_set_answer_counts_every_flag() {
     let ledger = Arc::new(UsageLedger::new());
@@ -177,6 +180,7 @@ async fn the_counters_are_made_at_load_and_a_whole_set_answer_counts_every_flag(
 
 /// semaphore `Drain` and `retire`: the last counts of a removed flag, and of a removed flag set, are exported; their
 /// counters go after one whole window without use.
+#[rstest]
 #[tokio::test]
 async fn the_counters_of_removed_flags_and_flag_sets_are_exported_and_then_dropped() {
     let ledger = Arc::new(UsageLedger::new());
@@ -193,7 +197,7 @@ async fn the_counters_of_removed_flags_and_flag_sets_are_exported_and_then_dropp
     Box::pin(rig.loader.pass()).await;
     assert_eq!(
         ledger.counters(),
-        flags + 1,
+        flags.saturating_add(1),
         "the removed one is not drained yet"
     );
 
@@ -224,17 +228,18 @@ async fn the_counters_of_removed_flags_and_flag_sets_are_exported_and_then_dropp
 
 /// A request that holds the flag set of before a reload counts into it: nothing is lost, however many drains happen in
 /// between. The request is held at its body, which the relay asks for after it has resolved its flag set.
+#[rstest]
 #[tokio::test]
 async fn a_count_made_across_a_reload_is_not_lost() {
     let ledger = Arc::new(UsageLedger::new());
     let mut rig = Box::pin(rig_with(&ledger)).await;
     let address = rig.base.trim_start_matches("http://").to_owned();
     let mut socket = TcpStream::connect(&address).await.unwrap();
-    let head = format!(
-        "POST /ofrep/v1/evaluate/flags HTTP/1.1\r\nHost: {address}\r\nX-API-Key: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nExpect: 100-continue\r\nConnection: close\r\n\r\n",
-        decode(TENANT),
-        CONTEXT.len()
-    );
+    let head = include_str!("fixtures/usage_01.txt")
+        .replace('\n', "\r\n")
+        .replace("@address@", &address)
+        .replacen("@_@", &decode(TENANT), 1)
+        .replacen("@_@", &CONTEXT.len().to_string(), 1);
     socket.write_all(head.as_bytes()).await.unwrap();
     let mut read = [0_u8; 25];
     socket.read_exact(&mut read).await.unwrap();
@@ -295,6 +300,7 @@ fn told_in_bulk(body: &str, flag: &str) -> (String, bool) {
     told(flags.iter().find(|entry| entry["key"] == flag).unwrap())
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_flag_disabled_while_a_client_polls_is_a_new_tag_without_a_value_and_stays_counted() {
     const FLAG: &str =

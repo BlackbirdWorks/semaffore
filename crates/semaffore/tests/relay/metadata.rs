@@ -5,31 +5,9 @@ use rstest::rstest;
 
 use super::{Rig, TENANT, decode};
 
-const FLAGS: &str = "\
-m:
-  variations: {on: \"on\"}
-  defaultRule: {variation: on}
-  metadata: {zzz: x, semaphore_cacheable: mine, aaa: 1, nested: {a: 1}}
-named:
-  variations: {on: \"on\"}
-  targeting:
-    - {name: admins, query: 'targetingKey eq \"u\"', variation: on}
-  defaultRule: {variation: on}
-  metadata: {zzz: x, evaluatedRuleName: mine, aaa: 1}
-";
+const FLAGS: &str = include_str!("fixtures/metadata_flags.yaml");
 
-const FAILING: &str = "\
-bucketed:
-  variations: {a: 1, b: 2}
-  bucketingKey: companyId
-  defaultRule: {percentage: {a: 50, b: 50}}
-  metadata: {owner: growth, ticket: 42}
-unbucketed:
-  variations: {a: 1, b: 2}
-  bucketingKey: \"\"
-  defaultRule: {percentage: {a: 50, b: 50}}
-  metadata: {owner: core}
-";
+const FAILING: &str = include_str!("fixtures/metadata_failing_flags.yaml");
 
 #[rstest]
 #[case::single_the_relay_s_entry_replaces_the_flag_s_a_nested_value_is_left_out(FLAGS, "u", "/ofrep/v1/evaluate/flags/m", r#"{"key":"m","value":"on","reason":"STATIC","variant":"on","metadata":{"aaa":1,"gofeatureflag_cacheable":true,"semaphore_cacheable":true,"zzz":"x"}}
@@ -73,15 +51,7 @@ async fn the_metadata_of_an_answer(
     rig.stop().await;
 }
 
-const BUCKETED: &str = "\
-bucketed:
-  variations: {a: 1, b: 2}
-  bucketingKey: companyId
-  defaultRule: {percentage: {a: 50, b: 50}}
-plain:
-  variations: {a: 1, b: 2}
-  defaultRule: {percentage: {a: 50, b: 50}}
-";
+const BUCKETED: &str = include_str!("fixtures/metadata_empty_bucketing.yaml");
 
 /// semaphore tells an empty value of the bucketing key from every other missing key (`GetBucketingKeyValue`,
 /// `EvaluationErrorDetails`).

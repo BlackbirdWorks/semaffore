@@ -11,6 +11,7 @@ pub mod from_bootstrap;
 #[path = "common/valkey_docker.rs"]
 pub mod valkey_docker;
 
+use rstest::rstest;
 use semaffore_testhelpers::free_port;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -44,6 +45,7 @@ impl Server {
 
 const FLAGS: &str = "gated:\n  variations: {a: A, b: B}\n  targeting:\n    - {name: in-beta, query: 'userId in segment(\"beta\")', variation: a}\n  defaultRule: {name: default, variation: b}\n";
 
+#[rstest]
 #[tokio::test]
 async fn the_whole_relay_serves_segments_from_a_replica_only_endpoint() {
     let primary = Server::start("primary", None).await;
@@ -74,11 +76,10 @@ async fn the_whole_relay_serves_segments_from_a_replica_only_endpoint() {
     }
     // a bootstrap as for a primary: one address, no read-only setting
     let api_port = free_port();
-    let yaml = format!(
-        "version: 2\nconnections:\n  control: {{type: file, path: {}}}\n  v: {{type: valkey, addresses: [\"127.0.0.1:{}\"], lookupTimeout: 2s}}\nflagSets:\n  jitter: 0\n  sources:\n    - {{connection: control, prefix: flagsets/}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{api_port}\"}}\n",
-        dir.path().display(),
-        replica.port
-    );
+    let yaml = include_str!("fixtures/valkey_read_only_01.txt")
+        .replacen("@_@", &(dir.path().display()).to_string(), 1)
+        .replacen("@_@", &replica.port.to_string(), 1)
+        .replace("@api_port@", &api_port.to_string());
     let bootstrap = semaffore_testhelpers::bootstrap(&yaml).unwrap();
     let parts = Box::pin(from_bootstrap(&bootstrap, &|_| None))
         .await
@@ -159,11 +160,10 @@ async fn lookup_state(port: u16) -> (AppState, tempfile::TempDir, Stores) {
         std::fs::write(target, text).unwrap();
     }
     let api_port = free_port();
-    let yaml = format!(
-        "version: 2\nconnections:\n  control: {{type: file, path: {}}}\n  v: {{type: valkey, addresses: [\"127.0.0.1:{}\"], lookupTimeout: 2s}}\nflagSets:\n  jitter: 0\n  sources:\n    - {{connection: control, prefix: flagsets/}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{api_port}\"}}\n",
-        dir.path().display(),
-        port
-    );
+    let yaml = include_str!("fixtures/valkey_read_only_01.txt")
+        .replacen("@_@", &(dir.path().display()).to_string(), 1)
+        .replacen("@_@", &port.to_string(), 1)
+        .replace("@api_port@", &api_port.to_string());
     let parts = Box::pin(from_bootstrap(
         &semaffore_testhelpers::bootstrap(&yaml).unwrap(),
         &|_| None,
@@ -194,6 +194,7 @@ async fn lookup_state(port: u16) -> (AppState, tempfile::TempDir, Stores) {
 
 /// The tree of one single and one bulk evaluation over the real Valkey adapter: the client span of the call is a child
 /// of `segmentLookups`, named after what was sent (`MULTI` ... `EXEC`).
+#[rstest]
 #[tokio::test]
 async fn the_real_valkey_adapter_has_its_client_span_under_the_lookup_span() {
     use axum::body::Body;

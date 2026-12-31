@@ -72,7 +72,7 @@ fn matching_lines(paths: &[&str], told: impl Fn(&str) -> bool) -> Vec<String> {
         .collect()
 }
 
-#[test]
+#[rstest]
 fn no_tracked_document_writes_a_text_beside_such_a_key() {
     let patterns = patterns();
     let found = matching_lines(
@@ -169,7 +169,7 @@ fn a_line_is_told_by_its_name_and_text(#[case] encoded: &str, #[case] want: bool
     assert_eq!(names_a_value(&line, &named_values()), want, "{line}");
 }
 
-#[test]
+#[rstest]
 fn no_tracked_line_writes_a_text_beside_such_a_name() {
     let patterns = named_values();
     // product sources hold header names and error texts; the vendored provider tests are not ours

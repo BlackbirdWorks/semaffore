@@ -216,6 +216,7 @@ async fn a_wait_store_that_is_down_holds_readiness_while_the_flags_are_already_l
 /// A source that cannot be read while the store is down: the reason of the flag source wins (`Readiness.Ready`: the
 /// wait is named only once the first pull is complete), and a failed first pass is retried by the poll loop, so the relay
 /// is ready after a later pass that reads (no ordering is needed).
+#[rstest]
 #[tokio::test]
 async fn a_failed_first_pass_is_retried_and_readiness_needs_both() {
     let mem = Arc::new(Mem::default());
@@ -247,6 +248,7 @@ async fn a_failed_first_pass_is_retried_and_readiness_needs_both() {
 
 /// A store that never answers fails the start with its name (`connectcheck.Gate.Record`), the poll task ends, and a
 /// stop ends the wait at once (it is not left running until the limit).
+#[rstest]
 #[tokio::test]
 async fn a_store_that_never_answers_fails_the_start_and_a_stop_ends_the_wait() {
     let mem = Arc::new(Mem::default());
@@ -268,6 +270,7 @@ async fn a_store_that_never_answers_fails_the_start_and_a_stop_ends_the_wait() {
 
 /// A store that a segment needs is down at the first pass, which still loads the flags; the store comes up, the next
 /// pass reads the snapshot, and the relay is ready and answers from it.
+#[rstest]
 #[tokio::test]
 async fn a_segment_store_that_was_down_at_the_first_pass_is_read_by_the_next() {
     let mem = Arc::new(Mem::default());
@@ -359,6 +362,7 @@ async fn start_failure_of_a_store_timeout(#[case] signalled: bool, #[case] want_
 }
 
 /// The watchdog and a store that did not answer end the start in one poll: the log names the store.
+#[rstest]
 #[tokio::test]
 async fn a_failed_store_is_named_when_the_watchdog_is_ready_too() {
     let sink = capture();

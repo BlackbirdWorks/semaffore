@@ -8,11 +8,13 @@ use super::one;
 use super::relay_accepts;
 use super::run;
 use super::set;
+use rstest::rstest;
 use semaffore_testhelpers::clear_environment;
 use semaffore_testhelpers::write_file;
 use std::process::Command;
 
 /// A definition on a connection that semaphore serves and this relay has no adapter for.
+#[rstest]
 #[tokio::test]
 async fn check_and_the_relay_refuse_a_definition_of_a_connection_with_no_adapter() {
     let dir = tempfile::tempdir().unwrap();
@@ -52,10 +54,10 @@ async fn check_and_the_relay_refuse_a_definition_of_a_connection_with_no_adapter
 
 /// Two buckets with one prefix are two places: one folder cannot stand for both, so it is not read and no name of it
 /// claims itself; a folder for each is read as the relay reads the buckets.
-#[test]
+#[rstest]
 fn two_connections_with_one_prefix_are_not_read_from_one_folder() {
     let dir = tempfile::tempdir().unwrap();
-    let boot = "version: 2\nconnections:\n  a: {type: s3, region: r, bucket: a}\n  b: {type: s3, region: r, bucket: b}\nflagSets:\n  sources:\n    - {connection: a, prefix: flagsets/}\n    - {connection: b, prefix: flagsets/}\n";
+    let boot = include_str!("fixtures/folders_bootstrap.yaml");
     write_file(dir.path(), "boot.yaml", boot);
     for folder in ["a", "b"] {
         for (name, text) in one(FLAG) {
@@ -118,6 +120,7 @@ fn two_connections_with_one_prefix_are_not_read_from_one_folder() {
 
 /// semaphore `normalize`: a source with neither `prefix` nor `key` is the whole connection, so every file of it is read
 /// as a flag set file.
+#[rstest]
 #[tokio::test]
 async fn a_source_with_only_a_connection_is_the_whole_connection() {
     let dir = tempfile::tempdir().unwrap();
@@ -147,7 +150,7 @@ async fn a_source_with_only_a_connection_is_the_whole_connection() {
 }
 
 /// A prefix that a refused flag set file names is read under the bound of a load: over it none of its files is read.
-#[test]
+#[rstest]
 fn check_reads_no_file_of_a_prefix_of_a_refused_set_file_that_is_over_the_bound() {
     let dir = tempfile::tempdir().unwrap();
     write_file(
@@ -174,7 +177,7 @@ fn check_reads_no_file_of_a_prefix_of_a_refused_set_file_that_is_over_the_bound(
 }
 
 /// The bootstrap file is named where a line of another file tells a name by it, a file of the same base name too.
-#[test]
+#[rstest]
 fn a_file_named_as_the_bootstrap_file_still_names_it() {
     let dir = tempfile::tempdir().unwrap();
     let one = "version: 2\nconnections:\n  \"a=b\": {type: s3, region: r, bucket: a}\nflagSets:\n  sources:\n    - {connection: \"a=b\", prefix: flagsets/}\n";

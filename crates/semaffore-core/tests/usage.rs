@@ -16,7 +16,7 @@ fn record(set: &str, flag: &str, count: i64, last: i64) -> UsageRecord {
     }
 }
 
-#[test]
+#[rstest]
 fn a_drain_hands_over_each_used_flag_and_starts_again() {
     let ledger = UsageLedger::new();
     count(&ledger, "a", "f", 100);
@@ -40,7 +40,7 @@ fn a_drain_hands_over_each_used_flag_and_starts_again() {
     assert_eq!(ledger.drain_at(i64::MAX), [record("a", "f", 1, 200)]);
 }
 
-#[test]
+#[rstest]
 fn counts_from_many_threads_add_up() {
     let ledger = Arc::new(UsageLedger::new());
     let threads: Vec<_> = (0..4)
@@ -59,7 +59,7 @@ fn counts_from_many_threads_add_up() {
     assert_eq!(ledger.drain_at(i64::MAX), [record("s", "f", 4000, 7)]);
 }
 
-#[test]
+#[rstest]
 fn a_count_of_the_whole_set_reaches_every_flag_and_a_list_only_the_flags_held() {
     let ledger = UsageLedger::new();
     let set = ledger.retain("s", ["a", "b", "c"].into_iter());
@@ -79,7 +79,7 @@ fn a_count_of_the_whole_set_reaches_every_flag_and_a_list_only_the_flags_held() 
 
 /// semaphore `retire`: generations share the counter of a flag, and the counter of a flag no generation holds stays
 /// for one whole drain without use.
-#[test]
+#[rstest]
 fn a_counter_is_dropped_only_when_no_generation_holds_it_and_a_drain_found_it_unused() {
     let ledger = UsageLedger::new();
     let old = ledger.retain("s", ["a", "b"].into_iter());
@@ -102,7 +102,7 @@ fn a_counter_is_dropped_only_when_no_generation_holds_it_and_a_drain_found_it_un
     assert_eq!(ledger.counters(), 0);
 }
 
-#[test]
+#[rstest]
 fn reloads_with_no_drain_hold_no_more_counter_sets_and_lose_no_count() {
     let ledger = UsageLedger::new();
     let mut held = ledger.retain("s", ["a", "b"].into_iter());
@@ -120,7 +120,7 @@ fn reloads_with_no_drain_hold_no_more_counter_sets_and_lose_no_count() {
 }
 
 /// A drain that takes a count also sees its time, also for the first count of a counter.
-#[test]
+#[rstest]
 fn a_drain_beside_a_first_count_never_reads_a_zero_time() {
     let ledger = UsageLedger::new();
     let flags: Vec<String> = (0..2000).map(|at| format!("f{at:04}")).collect();

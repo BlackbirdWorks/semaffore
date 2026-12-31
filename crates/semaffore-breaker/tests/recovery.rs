@@ -66,7 +66,7 @@ fn a_call_starts_the_reconnect(
     assert_eq!(started, at);
 }
 
-#[test]
+#[rstest]
 fn no_reconnect_before_the_connection_was_made() {
     let recovery = Arc::new(Recovery::<Key>::default());
     assert!(recovery.claim(LOST, true, false).is_none());
@@ -560,7 +560,7 @@ fn a_call_is_told_lookup_by_lookup(
 }
 
 /// A reconnect asked for outside the lookups takes what to ask from the next call, served as it was.
-#[test]
+#[rstest]
 fn a_slot_lost_outside_the_lookups_is_asked_about_by_the_next_call() {
     let recovery = Arc::<Recovery<Key>>::default();
     let wire = Wire {
@@ -759,6 +759,7 @@ impl Lifeline<Key> for SlowCount {
 
 /// The try of a node ends at its own time also while the answer of another is counted: a later reply is no answer, and
 /// the node is asked again.
+#[rstest]
 #[tokio::test]
 async fn a_count_holds_back_no_try() {
     let (end_time, time) = oneshot::channel();
@@ -780,7 +781,7 @@ async fn a_count_holds_back_no_try() {
 }
 
 /// A reconnect sends what `ask` made of a failed lookup, never the lookup itself.
-#[test]
+#[rstest]
 fn a_probe_is_what_ask_gave_and_never_the_lookup() {
     struct Sent(Mutex<Vec<Key>>);
     impl Lifeline<Key> for Sent {

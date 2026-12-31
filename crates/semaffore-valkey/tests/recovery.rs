@@ -71,7 +71,7 @@ fn a_probe_never_sends_a_lookup_of_the_request(#[case] lookup: Command) {
     assert!(key(probe).starts_with("semaphore:segment:"));
 }
 
-#[test]
+#[rstest]
 fn one_probe_for_each_slot() {
     let lookups = [
         exists("semaphore:segment:{vip}"),
@@ -82,7 +82,7 @@ fn one_probe_for_each_slot() {
 }
 
 /// The claim on the read of the slots waits for the read that runs.
-#[test]
+#[rstest]
 fn a_read_of_the_slots_waits_for_the_one_that_runs() {
     let gate = LoadGate::default();
     assert!(gate.claim_now());

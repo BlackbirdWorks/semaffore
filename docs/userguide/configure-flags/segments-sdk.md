@@ -94,7 +94,7 @@ When you change members by hand, bump `version` in `:meta` so Semaffore refreshe
 valkey-cli HINCRBY 'semaphore:segment:{beta-testers}:meta' version 1
 ```
 
-A hash that lacks a field, or has a value that cannot be read, is ignored: the relay logs one `WARN` that names what is wrong (`fault="missing updatedAt, layout, mode"`) and `/info` shows it as `metadataError` on the segment:
+A hash that lacks a field, or has a value that cannot be read, is ignored: the relay logs one `WARN` that names what is wrong (`fault="missing updatedAt, layout, mode"`) and `/info` shows it as `metadataError` on the segment. `/info` is served only by an ops listener (`role: ops` under `server.listeners`, see [Probes and observability](../relay-proxy/probes-and-observability.md)), here on port `1032`:
 
 ```shell
 curl -s http://localhost:1032/info | jq '.config.flagSets[].segments.dynamicStates'

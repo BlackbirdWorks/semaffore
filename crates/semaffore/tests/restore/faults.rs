@@ -8,6 +8,7 @@ use super::{
 use rstest::rstest;
 
 /// A cache directory that is refused is not in use: `/info` does not show it, and nothing is counted as a failed save.
+#[rstest]
 #[tokio::test]
 async fn a_refused_cache_directory_is_not_shown_as_in_use() {
     let base = tempfile::tempdir().unwrap();
@@ -187,6 +188,7 @@ impl SnapshotCache for PanicsOnRestore {
 
 /// What the relay could not restore it does not know, so it does not write over the copy: the flag sets of a source
 /// that is down stay on disk.
+#[rstest]
 #[tokio::test]
 async fn a_restore_that_panics_leaves_the_copy_as_it_is() {
     let (files, cache) = source(true);
@@ -222,6 +224,7 @@ async fn a_restore_that_panics_leaves_the_copy_as_it_is() {
 
 /// Go keeps everything that a place published while the place cannot be listed, also when one of its flag sets is the
 /// restored one of a flag set file that is not usable.
+#[rstest]
 #[tokio::test]
 async fn a_restored_stand_in_does_not_make_an_unlistable_place_read_its_files() {
     let (files, cache) = source(false);
@@ -319,6 +322,7 @@ async fn a_restart_serves_from_the_copy_what_was_served_live(
 
 /// A build that is not served drops nothing of the saved copy of a restored flag set: when the listing fails later,
 /// the restored flags still stand in.
+#[rstest]
 #[tokio::test]
 async fn a_build_that_is_not_served_keeps_the_saved_copy_of_a_restored_flag_set() {
     let (files, cache) = source(false);

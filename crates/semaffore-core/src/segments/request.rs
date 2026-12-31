@@ -1043,6 +1043,7 @@ mod tests {
     use crate::{
         BoxFuture, CallBound, ConnStates, SegmentSetup, Span, SpanEnd, Store, SystemTicker,
     };
+    use rstest::rstest;
     use semaffore_breaker::Refusal;
     use semaffore_rules::SegmentState;
 
@@ -1088,6 +1089,7 @@ mod tests {
     }
 
     /// The refusal of the call that was waited for is told as it was, whatever the breaker says by then.
+    #[rstest]
     #[tokio::test]
     async fn a_waiter_tells_the_refusal_of_the_call_it_waited_for() {
         let store: Arc<dyn Store> = Arc::new(Silent);

@@ -91,10 +91,12 @@ in `jsonlogic_differential.rs`; their cases are not compared.
 
 ## CI
 
-A pull request runs every target for 10 seconds. The workflow `fuzz-weekly.yaml` runs each for its weekly time (or the
-time given when it is started by hand), then minimises what it kept (`-merge=1`, at most 8 MiB for each target) and
-saves it in the workflow cache. The next weekly run and the pull request runs start from that cache. GitHub drops a cache
-that was not used for 7 days; the next run then starts from the seeds.
+A pull request builds every target, then runs each for 10 seconds, one target on each core of the runner. libFuzzer
+first replays the whole corpus of a target, also when that takes longer than the 10 seconds. The workflow
+`fuzz-weekly.yaml` runs each for its weekly time (or the time given when it is started by hand), then minimises what it
+kept (`-merge=1`, at most 8 MiB for each target) and saves it in the workflow cache. The next weekly run and the pull
+request runs start from that cache. GitHub drops a cache that was not used for 7 days; the next run then starts from the
+seeds.
 
 The weekly run of `jsonlogic_differential` then compares what it kept with the answers of the Go library.
 
@@ -106,10 +108,10 @@ A failed weekly run opens or updates the issue "Weekly fuzzing failed".
 2. Reproduce it: `cargo fuzz run <target> <file>`, on the pinned nightly (above).
 3. Make it as small as it gets: `cargo fuzz tmin <target> <file>`.
 4. Add a named row to the table of the parser's test before the fix, and see it fail. For the configuration readers that
-   is `REGRESSIONS` in `crates/semaffore-config/tests/fuzz_*.rs`: a name that says what the input does, and the text.
+   is `REGRESSIONS` in `crates/semaffore-config/tests/*/fuzz_*.rs`: a name that says what the input does, and the text.
 5. Fix the cause.
 6. Commit the input as a seed, `fuzz/corpus/<target>/<the same name>`, so that every later run starts from it.
-   A new `rule_expression` seed also needs the seed count of `crates/semaffore-rules/tests/fuzz_props.rs` updated, and
+   A new `rule_expression` seed also needs the seed count of `crates/semaffore-rules/tests/eval/fuzz_props.rs` updated, and
    the seed named there if the parser refuses it.
 
 An input must not hold anything that looks like a secret; replace such a value with a plain word.

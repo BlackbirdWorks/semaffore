@@ -1,0 +1,14 @@
+seg:
+  variations: {a: 1, b: 2}
+  targeting:
+    - {name: members, query: 'targetingKey in segment("crowd")', variation: a}
+  defaultRule: {variation: a}
+  version: stored
+  metadata: {origin: stored}
+  trackEvents: true
+  scheduledRollout:
+    - date: 2030-01-01T12:00:00Z
+      defaultRule: {variation: b}
+      version: stepped
+      metadata: {origin: stepped}
+      trackEvents: false

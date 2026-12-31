@@ -1,0 +1,16 @@
+
+gated:
+  variations: {a: A, b: B}
+  targeting:
+    - {name: in-beta, query: 'userId in segment("beta")', variation: a}
+  defaultRule: {name: default, variation: b}
+second:
+  variations: {a: A, b: B}
+  targeting:
+    - {name: in-beta, query: 'org in segment("beta")', variation: a}
+  defaultRule: {name: default, variation: b}
+staff-only:
+  variations: {a: A, b: B}
+  targeting:
+    - {name: staff, query: 'userId in segment("staff")', variation: a}
+  defaultRule: {name: default, variation: b}

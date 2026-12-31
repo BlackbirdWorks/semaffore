@@ -58,6 +58,7 @@ async fn the_start_names_an_allocator_only_when_it_is_told_one(
 }
 
 /// The certificate that is served is the only one generated, so its fingerprint is the only one in the log.
+#[rstest]
 #[tokio::test]
 async fn the_start_logs_the_fingerprint_of_the_served_certificate_once() {
     let logs = semaffore_testhelpers::capture_logs();

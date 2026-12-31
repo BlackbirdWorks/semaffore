@@ -23,8 +23,8 @@ case "${1:-}" in
 esac
 
 replay() {
-  (cd "$root" && SEMAFFORE_FUZZ_CORPUS="$corpus" cargo test --locked -p semaffore-rules --test jsonlogic_differential \
-    fuzz_inputs_answer_as_the_library)
+  (cd "$root" && SEMAFFORE_FUZZ_CORPUS="$corpus" cargo test --locked -p semaffore-rules --test jsonlogic \
+    differential::fuzz_inputs_answer_as_the_library)
 }
 
 SEMAFFORE_FUZZ_INPUTS="$work/inputs.jsonl" replay

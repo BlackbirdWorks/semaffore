@@ -112,7 +112,7 @@ rows! {
     date_9999_minus_12_minus_31t235959z: ("flagConfigLastModified=9999-12-31T23:59:59Z", true, true),
 }
 
-#[test]
+#[rstest]
 fn the_table_keeps_its_rows() {
     assert_eq!(ROWS.len(), 79);
 }

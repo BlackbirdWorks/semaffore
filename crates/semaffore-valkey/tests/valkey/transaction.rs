@@ -12,6 +12,7 @@ use serde_json::Value;
 use std::sync::Arc;
 use std::time::Duration;
 
+#[rstest]
 #[tokio::test]
 async fn one_round_trip_for_three_mixed_segments_and_the_server_agrees() {
     let server = Server::start("trip").await;
@@ -40,14 +41,24 @@ async fn one_round_trip_for_three_mixed_segments_and_the_server_agrees() {
     // client: SMISMEMBER for `s` and `gone`; EXISTS for `k` and for the key of `gone`
     assert_eq!((stats.members_commands, stats.exists_commands), (2, 2));
     assert_eq!(
-        (after.0 - before.0, after.1 - before.1),
+        (
+            after.0.saturating_sub(before.0),
+            after.1.saturating_sub(before.1)
+        ),
         (stats.members_commands, stats.exists_commands)
     );
     // `atomic` unset is on, as in semaphore: the call is ONE MULTI ... EXEC
     let tx_after = (server.calls("multi"), server.calls("exec"));
-    assert_eq!((tx_after.0 - tx_before.0, tx_after.1 - tx_before.1), (1, 1));
+    assert_eq!(
+        (
+            tx_after.0.saturating_sub(tx_before.0),
+            tx_after.1.saturating_sub(tx_before.1)
+        ),
+        (1, 1)
+    );
 }
 
+#[rstest]
 #[tokio::test]
 async fn atomic_false_sends_no_transaction() {
     let server = Server::start("plain").await;
@@ -64,7 +75,13 @@ async fn atomic_false_sends_no_transaction() {
     let subject = Value::String("alice".to_owned());
     assert_eq!(got.state("s", Some(&subject)), SegmentState::Member);
     let after = (server.calls("multi"), server.calls("exec"));
-    assert_eq!((after.0 - before.0, after.1 - before.1), (0, 0));
+    assert_eq!(
+        (
+            after.0.saturating_sub(before.0),
+            after.1.saturating_sub(before.1)
+        ),
+        (0, 0)
+    );
 }
 
 #[rstest]
@@ -91,6 +108,7 @@ fn classification_of_replies(#[case] err: GlideError, #[case] want: StoreError) 
 
 /// The reply texts as GLIDE 0.10 words them, from a real server (NOPERM through an ACL user, WRONGTYPE through a key
 /// of another type, ERR through an unknown command) and literals for what a test cannot provoke.
+#[rstest]
 #[tokio::test]
 async fn write_errors_are_classified_by_the_reply_code_of_a_real_server() {
     let server = Server::start("write-codes").await;
@@ -154,6 +172,7 @@ async fn write_errors_are_classified_by_the_reply_code_of_a_real_server() {
     );
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_refused_transaction_falls_back_to_one_plain_call_and_is_tried_again() {
     let server = Server::start("no-multi").await;
@@ -188,10 +207,13 @@ async fn a_refused_transaction_falls_back_to_one_plain_call_and_is_tried_again()
         state(&segments, "s", "zed").await,
         (SegmentState::NotMember, false)
     );
-    assert_eq!(segment_stats(&segments).round_trips, trips + 2);
+    assert_eq!(
+        segment_stats(&segments).round_trips,
+        trips.saturating_add(2)
+    );
     // the two evaluations, and any try of the transaction in the background (its lookup command runs plain when
     // MULTI is refused): never one inside a MULTI
-    assert!(server.calls("smismember") - smis >= 2);
+    assert!(server.calls("smismember").saturating_sub(smis) >= 2);
     assert_eq!(server.calls("multi"), multi);
     // the user may run MULTI again: a try in the background restores the transaction, no evaluation waits for it
     server.cli(&["ACL", "SETUSER", "default", "+multi", "+exec"]);
@@ -200,7 +222,7 @@ async fn a_refused_transaction_falls_back_to_one_plain_call_and_is_tried_again()
         if store.transaction_enabled() {
             return true;
         }
-        n += 1;
+        n = n.saturating_add(1);
         assert_eq!(
             state(&segments, "s", &format!("x{n}")).await,
             (SegmentState::NotMember, false)
@@ -216,11 +238,15 @@ async fn a_refused_transaction_falls_back_to_one_plain_call_and_is_tried_again()
         (SegmentState::Member, false)
     );
     assert_eq!(
-        (server.calls("multi") - multi, server.calls("exec") - exec),
+        (
+            server.calls("multi").saturating_sub(multi),
+            server.calls("exec").saturating_sub(exec)
+        ),
         (1, 1)
     );
 }
 
+#[rstest]
 #[tokio::test]
 async fn an_explicit_atomic_never_falls_back() {
     let server = Server::start("explicit-atomic").await;
@@ -238,6 +264,7 @@ async fn an_explicit_atomic_never_falls_back() {
     assert!(store.transaction_enabled());
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_refused_lookup_command_is_that_lookups_error_and_never_turns_the_transaction_off() {
     let server = Server::start("no-smismember").await;
@@ -257,11 +284,12 @@ async fn a_refused_lookup_command_is_that_lookups_error_and_never_turns_the_tran
         assert!(store.transaction_enabled());
     }
     // both evaluations went through MULTI/EXEC, and no plain rerun was sent
-    assert_eq!(server.calls("multi") - multi, 2);
-    assert_eq!(server.calls("exec") - exec, 2);
+    assert_eq!(server.calls("multi").saturating_sub(multi), 2);
+    assert_eq!(server.calls("exec").saturating_sub(exec), 2);
     assert_eq!(store.transaction_tries(), 0);
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_user_without_exec_only_falls_back_to_the_plain_call() {
     let server = Server::start("no-exec").await;

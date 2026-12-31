@@ -1,5 +1,5 @@
 // Command urls records what semaphore says of a URL as server.streams.sse.publicUrl and as an entry of
-// server.streams.allowedOrigins: the rows of crates/semaffore-config/tests/url_golden.rs. It asks semaphore's own
+// server.streams.allowedOrigins: the rows of crates/semaffore-config/tests/connection/url_golden.rs. It asks semaphore's own
 // bootstrap reader, so it runs on the net/url of the toolchain that go.mod names, which must be the one the Go relay
 // is built with. Run it from this directory: go run . <output directory>
 //

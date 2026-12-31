@@ -120,7 +120,7 @@ mod rows {
     }
 
     /// Streams that come and go from many threads: never more than the cap were open, whatever the interleaving.
-    #[test]
+    #[rstest]
     fn many_connects_over_the_cap_never_pass_it() {
         const CAP: u64 = 5;
         const THREADS: usize = 16;
@@ -152,13 +152,19 @@ mod rows {
         let stats = limiter.stats();
         assert_eq!(stats.peak, CAP);
         assert_eq!(
-            opened.into_inner() + refused.load(Ordering::Relaxed),
+            opened
+                .into_inner()
+                .saturating_add(refused.load(Ordering::Relaxed)),
             THREADS * EACH
         );
-        let counted = stats.refused.sse.cap + stats.refused.websocket.cap;
+        let counted = stats
+            .refused
+            .sse
+            .cap
+            .saturating_add(stats.refused.websocket.cap);
         assert_eq!(
             counted,
-            u64::try_from(refused.into_inner() + over.len()).expect("small")
+            u64::try_from(refused.into_inner().saturating_add(over.len())).expect("small")
         );
     }
 
@@ -275,7 +281,7 @@ mod rows {
     }
 
     /// `TestLimiter_SharesAreReleased`: after a thousand streams of several callers nothing is held.
-    #[test]
+    #[rstest]
     fn every_stream_gives_its_share_back() {
         let limiter = limiter("maxConnections: 8");
         let (a, b) = (decoded(KEY_A), decoded(KEY_B));
@@ -285,9 +291,12 @@ mod rows {
             Caller::Anonymous,
             Caller::Unscoped,
         ];
-        for round in 0..1000 {
+        for round in 0_usize..1000 {
             let slot = limiter
-                .acquire(Transport::WebSocket, callers[round % callers.len()])
+                .acquire(
+                    Transport::WebSocket,
+                    callers[round.checked_rem(callers.len()).unwrap()],
+                )
                 .expect("a free slot");
             if round % 3 == 0 {
                 slot.release();
@@ -305,7 +314,7 @@ mod rows {
     /// `TestSlot_Release`; the end of the scope of a Rust slot is a release too.
     /// Streams of one key that come and go from many threads: the share is never passed, and a key with no stream
     /// leaves no count behind.
-    #[test]
+    #[rstest]
     fn the_share_of_a_key_holds_while_its_streams_come_and_go() {
         const THREADS: usize = 8;
         const EACH: usize = 2_000;
@@ -382,6 +391,7 @@ mod rows {
     }
 
     /// `TestSlot_Bind`: a stream that waits for its end before the drain, and one that asks after it.
+    #[rstest]
     #[tokio::test]
     async fn the_drain_ends_a_stream_that_waits_and_one_that_asks_later() {
         let limiter = limiter_with(Caps::default(), fixed(0.0));
@@ -522,7 +532,7 @@ mod rows {
     }
 
     /// Without a delay the streams end together.
-    #[test]
+    #[rstest]
     fn end_all_ends_every_stream_at_once_and_refuses_new_ones() {
         let limiter = limiter("maxConnections: 9");
         let slots: Vec<Slot> = (0..3)
@@ -544,7 +554,7 @@ mod rows {
     }
 
     /// The concurrent row of `TestLimiter_Drain`: a stream that asks while the drain starts is refused or told to end.
-    #[test]
+    #[rstest]
     fn streams_that_ask_while_the_drain_starts_are_refused_or_told_to_end() {
         const ASKS: usize = 64;
         let limiter = limiter_with(Caps::default(), fixed(0.0));
@@ -602,7 +612,7 @@ mod rows {
     }
 
     /// The line comes once a minute at most, stands for all the refusals since the last one, and names no caller.
-    #[test]
+    #[rstest]
     fn the_refusal_line_comes_once_a_minute() {
         struct Millis(AtomicU64);
         impl semaffore_core::Elapsed for Millis {
@@ -642,7 +652,7 @@ mod rows {
         assert!(!shown.contains(&secret), "no key in the debug output");
     }
 
-    #[test]
+    #[rstest]
     fn each_transport_and_reason_has_its_own_count() {
         let limiter = limiter("{maxConnections: 2, maxConnectionsPerKey: 0}");
         let _open = [

@@ -4,6 +4,7 @@ use crate::{
     DEFS, START_TRIES, Server, connect, connect_timed, glide_read_from, replicated_cluster,
     segments, state, tick, tick_next,
 };
+use rstest::rstest;
 use semaffore_core::{Trace, default_key};
 use semaffore_rules::{SegmentLookup, SegmentState};
 use semaffore_testhelpers::segment_stats;
@@ -14,6 +15,7 @@ use std::process::Command as Process;
 use std::sync::Arc;
 use std::time::Duration;
 
+#[rstest]
 #[tokio::test]
 async fn replica_reads_are_served_by_the_replica_and_writes_reach_the_primary() {
     let primary = Server::start("primary").await;
@@ -54,9 +56,7 @@ async fn replica_reads_are_served_by_the_replica_and_writes_reach_the_primary() 
         &options,
     )
     .await;
-    assert!(
-        semaffore_testhelpers::wait_up(Duration::from_secs(20), async || store.ping().await).await
-    );
+    assert!(semaffore_testhelpers::wait_up(test_timeout(), async || store.ping().await).await);
     let segments = segments(Arc::<ValkeyStore>::clone(&store), DEFS);
     let replica_before = replica.calls("smismember");
     assert_eq!(
@@ -73,7 +73,7 @@ async fn replica_reads_are_served_by_the_replica_and_writes_reach_the_primary() 
         SegmentState::Member
     );
     // finding: GLIDE 0.10 sends a batch to the primary even with a replica read strategy
-    let _ = replica.calls("smismember") - replica_before;
+    let _ = replica.calls("smismember").saturating_sub(replica_before);
     // a write goes to the primary (never READONLY) and reaches the replica
     let add = ["SADD", &key, "dora"].map(str::to_owned).to_vec();
     assert_eq!(store.transaction_by(&[add], None).await, Ok(vec![None]));
@@ -168,6 +168,7 @@ async fn read_only(replica: &Server) -> Arc<ValkeyStore> {
     .await
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_replica_only_endpoint_serves_lookups_snapshots_and_one_round_trip() {
     let (primary, replica) = primary_and_replica("rows").await;
@@ -235,7 +236,10 @@ async fn a_replica_only_endpoint_serves_lookups_snapshots_and_one_round_trip() {
     let subject = Value::String("carol".to_owned());
     assert_eq!(got.state("s", Some(&subject)), SegmentState::NotMember);
     assert_eq!(got.state("k", Some(&subject)), SegmentState::NotMember);
-    assert_eq!(segment_stats(&segments).round_trips - trips, 1);
+    assert_eq!(
+        segment_stats(&segments).round_trips.saturating_sub(trips),
+        1
+    );
     let after = (
         replica.calls("smismember"),
         replica.calls("exists"),
@@ -244,10 +248,10 @@ async fn a_replica_only_endpoint_serves_lookups_snapshots_and_one_round_trip() {
     );
     assert_eq!(
         (
-            after.0 - before.0,
-            after.1 - before.1,
-            after.2 - before.2,
-            after.3 - before.3
+            after.0.saturating_sub(before.0),
+            after.1.saturating_sub(before.1),
+            after.2.saturating_sub(before.2),
+            after.3.saturating_sub(before.3)
         ),
         (2, 2, 1, 1)
     );
@@ -258,13 +262,12 @@ async fn a_replica_only_endpoint_serves_lookups_snapshots_and_one_round_trip() {
     );
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_write_to_a_replica_is_the_typed_read_only_error_and_not_retried() {
     let (primary, replica) = primary_and_replica("write").await;
     let store = read_only(&replica).await;
-    assert!(
-        semaffore_testhelpers::wait_up(Duration::from_secs(20), async || store.ping().await).await
-    );
+    assert!(semaffore_testhelpers::wait_up(test_timeout(), async || store.ping().await).await);
     let before = replica.calls("sadd");
     for _ in 0..3 {
         let add = ["SADD", "semaphore:segment:s", "dora"]
@@ -277,7 +280,7 @@ async fn a_write_to_a_replica_is_the_typed_read_only_error_and_not_retried() {
     }
     // a refused write is no call in the server stats and changes nothing
     assert_eq!(
-        replica.calls("sadd") - before,
+        replica.calls("sadd").saturating_sub(before),
         0,
         "a refused write is not counted as a call"
     );
@@ -293,6 +296,7 @@ async fn a_write_to_a_replica_is_the_typed_read_only_error_and_not_retried() {
 
 /// Two addresses and no primary among them (a failover window): the connection is made all the same, the relay
 /// starts, and the lookups answer by their `onError` until a primary is among the addresses.
+#[rstest]
 #[tokio::test]
 async fn several_addresses_with_no_primary_never_stop_the_start() {
     let main = Server::start("norole-main").await;
@@ -329,6 +333,7 @@ async fn several_addresses_with_no_primary_never_stop_the_start() {
 
 /// The store is down when the relay starts and comes up later as a replica-only endpoint: the lazy client is made
 /// again in the static way on the first request that says `No primary node found`, and the lookups work with no restart.
+#[rstest]
 #[tokio::test]
 async fn a_store_that_comes_up_later_as_a_replica_only_endpoint_is_served_with_no_restart() {
     let main = Server::start("late-main").await;
@@ -369,6 +374,7 @@ async fn a_store_that_comes_up_later_as_a_replica_only_endpoint_is_served_with_n
 /// The text GLIDE gives for an endpoint with no primary is matched in one place; this pins it to the GLIDE version
 /// (a replica as the only seed) and checks the plain connect of a replica ends in the read-only state, with reads
 /// served.
+#[rstest]
 #[tokio::test]
 async fn a_replica_only_address_is_found_by_the_error_and_connects_read_only() {
     let main = Server::start("ro-main").await;
@@ -463,6 +469,7 @@ impl Drop for GatedFirst {
     }
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_look_for_a_primary_slower_than_the_bound_never_decides_the_mode() {
     let (primary, replica) = primary_and_replica("slow-look").await;
@@ -502,6 +509,7 @@ async fn a_look_for_a_primary_slower_than_the_bound_never_decides_the_mode() {
 
 /// A primary with every slot and its replica: the relay reads from the primary only, so a replica that accepts and never
 /// answers when the relay connects holds neither the connect nor a lookup (semaphore answers the same).
+#[rstest]
 #[tokio::test]
 async fn a_replica_that_hangs_at_the_start_leaves_the_lookup_to_the_primary() {
     let mut servers = Vec::new();
@@ -566,7 +574,7 @@ async fn a_replica_that_hangs_at_the_start_leaves_the_lookup_to_the_primary() {
     )
     .await;
     assert!(
-        semaffore_testhelpers::wait_up(Duration::from_secs(20), async || store.ping().await).await,
+        semaffore_testhelpers::wait_up(test_timeout(), async || store.ping().await).await,
         "the hung replica held the connect"
     );
     let segments = segments(
@@ -584,6 +592,7 @@ async fn a_replica_that_hangs_at_the_start_leaves_the_lookup_to_the_primary() {
 /// A primary that stops answering and keeps its connections open is replaced by its replica: the version read, the
 /// writes and the lookups of its slots move to the new primary (issue #360). The bound is far under the 60 s at which
 /// the client library checks the topology by itself.
+#[rstest]
 #[tokio::test]
 async fn a_silent_primary_is_left_for_its_promoted_replica() {
     let servers = replicated_cluster("silent").await;
@@ -624,9 +633,7 @@ async fn a_silent_primary_is_left_for_its_promoted_replica() {
         "segments:\n  - {name: gone, connection: v, mode: lookup, onError: unknown, lru: {enabled: false}}\n",
     );
     assert_eq!(victim.cli(&["SADD", &key, "alice"]), "1");
-    assert!(
-        semaffore_testhelpers::wait_up(Duration::from_secs(30), async || store.ping().await).await
-    );
+    assert!(semaffore_testhelpers::wait_up(test_timeout(), async || store.ping().await).await);
     let add = [vec!["INCR".to_owned(), count.to_owned()]];
     assert_eq!(store.transaction_by(&add, None).await, Ok(vec![None]));
     assert_eq!(victim.cli(&["SET", version, "1"]), "OK");
@@ -659,7 +666,7 @@ async fn a_silent_primary_is_left_for_its_promoted_replica() {
     let mut written = 1_u64;
     let followed = wait_until(Duration::from_millis(200), async || {
         let ok = store.transaction_by(&add, None).await == Ok(vec![None]);
-        written += u64::from(ok);
+        written = written.saturating_add(u64::from(ok));
         ok && store.get(version).await == Ok(Some("2".to_owned()))
             && state().await == SegmentState::NotMember
     })

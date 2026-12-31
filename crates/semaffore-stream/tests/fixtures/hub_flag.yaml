@@ -1,0 +1,8 @@
+f:
+  variations: {a: 1, b: 2}
+  defaultRule: {variation: a}
+  scheduledRollout:
+    - date: 2000-01-01T00:00:00Z
+      defaultRule: {variation: b}
+    - date: 2030-01-01T00:00:00Z
+      defaultRule: {variation: a}

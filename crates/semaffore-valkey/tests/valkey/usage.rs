@@ -1,6 +1,7 @@
 //! The usage sink against a real server.
 
 use crate::{NOW, Server, record, usage_sink};
+use rstest::rstest;
 use semaffore_core::{
     AttemptId, BoxFuture, FlushSettings, Flusher, OnExhausted, RetrySettings, Settlement,
     UsageError, UsageLedger, UsageRecord, UsageSink,
@@ -12,6 +13,7 @@ use semaffore_valkey::{Retention, ValkeyUsageSink};
 use std::sync::Arc;
 use std::time::Duration;
 
+#[rstest]
 #[tokio::test]
 async fn the_usage_sink_passes_the_rows_of_the_port() {
     let server = Server::start("usage-port").await;
@@ -25,6 +27,7 @@ async fn the_usage_sink_passes_the_rows_of_the_port() {
 
 /// A server that stops answering: the write ends at the deadline of the flush with its outcome unknown, and the marker
 /// settles it, so the count is written once.
+#[rstest]
 #[tokio::test]
 async fn a_silent_server_ends_the_write_at_the_deadline_and_the_count_lands_once() {
     let server = Server::start("usage-silent").await;
@@ -35,7 +38,9 @@ async fn a_silent_server_ends_the_write_at_the_deadline_and_the_count_lands_once
     // held until the unpause below, far past the deadline
     server.cli(&["CLIENT", "PAUSE", "600000", "WRITE"]);
     let records = [record("s", "a", 1, NOW)];
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    let deadline = tokio::time::Instant::now()
+        .checked_add(Duration::from_secs(2))
+        .unwrap();
     let outcome = sink.export_by(&records, 0, deadline).await;
     let Err(UsageError::Lost(attempt)) = outcome else {
         panic!("sent and never answered: {outcome:?}");
@@ -52,6 +57,7 @@ async fn a_silent_server_ends_the_write_at_the_deadline_and_the_count_lands_once
 }
 
 /// `ZADD ... GT`: an older record that arrives later never lowers the last use, and still counts in its own buckets.
+#[rstest]
 #[tokio::test]
 async fn an_older_record_arriving_later_never_lowers_the_last_use_and_counts_in_its_own_hour() {
     let server = Server::start("usage-gt").await;
@@ -78,11 +84,12 @@ async fn an_older_record_arriving_later_never_lowers_the_last_use_and_counts_in_
 
 /// Go `buildOps`: `ZREMRANGEBYSCORE` prunes what is older than the retention, `EXPIREAT` of now plus the retention;
 /// a last-use retention of zero is `PERSIST` and nothing is pruned; a bucket kind that is off writes no key.
+#[rstest]
 #[tokio::test]
 async fn retention_prunes_persists_and_the_switches_turn_buckets_off() {
     let server = Server::start("usage-retention").await;
     let year: i64 = 31_536_000;
-    let old = NOW - year - 100;
+    let old = NOW.saturating_sub(year).saturating_sub(100);
     let kept = Retention::default();
     let store = server.store().await;
     let sink = usage_sink(store, kept);
@@ -172,6 +179,7 @@ impl UsageSink for Gate {
 
 /// Go queues one event for each drain: three drains in three hours while the store refuses are three hour buckets
 /// with their own counts once it accepts, and one day bucket with the sum.
+#[rstest]
 #[tokio::test]
 async fn counts_owed_over_three_hours_land_in_three_hour_buckets() {
     let server = Server::start("usage-owed").await;
@@ -222,6 +230,7 @@ async fn counts_owed_over_three_hours_land_in_three_hour_buckets() {
 }
 
 /// One request while the clock was a day ahead: the counts are in the hash of the real hour and day.
+#[rstest]
 #[tokio::test]
 async fn a_clock_that_was_ahead_once_leaves_the_counts_in_the_real_hour_and_day() {
     let server = Server::start("usage-step").await;

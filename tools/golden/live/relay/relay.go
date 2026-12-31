@@ -3,6 +3,7 @@
 package relay
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -19,21 +20,75 @@ import (
 // ErrNotStopped is returned by Stop for a relay that had to be killed.
 var ErrNotStopped = errors.New("the relay did not stop in time")
 
+// errNoPort is returned for a listener whose address holds no TCP port.
+var errNoPort = errors.New("the listener has no TCP port")
+
 // FreePort is a port the system gives as free now, so that two runs on one machine do not clash.
 func FreePort(ctx context.Context) (int, error) {
-	listener, err := new(net.ListenConfig).Listen(ctx, "tcp", "127.0.0.1:0")
+	ports, err := FreePorts(ctx, 1)
 	if err != nil {
-		return 0, fmt.Errorf("find a free port: %w", err)
+		return 0, err
 	}
 
-	address, ok := listener.Addr().(*net.TCPAddr)
+	return ports[0], nil
+}
 
-	err = listener.Close()
-	if err != nil || !ok {
-		return 0, fmt.Errorf("find a free port: %w", err)
+// FreePorts is count different ports that are free now: each is held until all are taken, so that none is given twice.
+func FreePorts(ctx context.Context, count int) (ports []int, err error) {
+	for range count {
+		listener, listenErr := new(net.ListenConfig).Listen(ctx, "tcp", "127.0.0.1:0")
+		if listenErr != nil {
+			return nil, fmt.Errorf("find a free port: %w", listenErr)
+		}
+
+		defer func() { err = errors.Join(err, listener.Close()) }()
+
+		address, ok := listener.Addr().(*net.TCPAddr)
+		if !ok {
+			return nil, errNoPort
+		}
+
+		ports = append(ports, address.Port)
 	}
 
-	return address.Port, nil
+	return ports, nil
+}
+
+// Output runs the program name and returns what it wrote to standard output, without the space around it. The error of
+// a program that failed holds what it wrote to standard error.
+func Output(ctx context.Context, name string, args ...string) (string, error) {
+	out, err := exec.CommandContext(ctx, name, args...).Output()
+
+	var failed *exec.ExitError
+	if errors.As(err, &failed) {
+		return "", fmt.Errorf("%w: %s", err, bytes.TrimSpace(failed.Stderr))
+	}
+
+	if err != nil {
+		return "", err
+	}
+
+	return strings.TrimSpace(string(out)), nil
+}
+
+// Poll calls done, and again after each every, until it reports true, limit has passed or ctx ends. It returns nil for
+// the first, and the error of the context for the others.
+func Poll(ctx context.Context, limit, every time.Duration, done func(context.Context) bool) error {
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+
+	tick := time.NewTicker(every)
+	defer tick.Stop()
+
+	for !done(ctx) {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-tick.C:
+		}
+	}
+
+	return nil
 }
 
 // Bootstrap is a bootstrap file that serves the flag sets under flagsets/ of the directory files on the port api.
