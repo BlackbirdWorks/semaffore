@@ -3,6 +3,7 @@
 use super::CachedFlags;
 use super::Commit;
 use super::Copied;
+use super::DatedBody;
 use super::EntryIdentity;
 use super::FlagFile;
 use super::Good;
@@ -10,7 +11,6 @@ use super::Loader;
 use super::ObjectId;
 use super::Provider;
 use super::ReadFile;
-use super::RebuiltSets;
 use super::SegmentCopy;
 use super::SetDef;
 use super::Standing;
@@ -21,11 +21,8 @@ use super::parsing::terms_of;
 use super::segments_key;
 use super::served::FileKey;
 use super::under_keys;
-use crate::BOOTSTRAP_CONNECTION;
-use crate::Content;
-use crate::ContentDigest;
-use crate::Rebuilt;
 use crate::Segments;
+use crate::cache::BOOTSTRAP_CONNECTION;
 use crate::cache::SetRecord;
 use crate::cache::set_id;
 use crate::lanes::Coverage;
@@ -37,6 +34,8 @@ use crate::lanes::Listed;
 use crate::lanes::Listing;
 use crate::lanes::Missed;
 use crate::lanes::RestoredLane;
+use crate::loader::Content;
+use crate::report::ContentDigest;
 use crate::report::PlaceReport;
 use crate::report::ServedObject;
 use crate::source::ObjectInfo;
@@ -46,11 +45,32 @@ use crate::state::FlagSetState;
 use crate::state::SegmentsHandle;
 use semaffore_config::ApiKey;
 use semaffore_config::SegmentDefinition;
+use semaffore_config::SegmentsDocument;
 use semaffore_config::semaphore_serves;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::sync::watch;
+
+/// The saved flag sets built so far, by record id; none for one that does not load.
+pub(crate) struct RebuiltSets {
+    pub(super) built: HashMap<String, Option<Rebuilt>>,
+    /// The restored segments documents: flag sets that saved the same file share one, and so one check of its store.
+    pub(super) documents: HashMap<(ObjectId, ContentDigest), Arc<SegmentsDocument>>,
+    /// True once the restore is not to wait for a segment store any more.
+    pub(super) give_up: watch::Receiver<bool>,
+}
+
+/// A saved flag set as built, with the files it was built from.
+#[derive(Clone)]
+pub(super) struct Rebuilt {
+    state: FlagSetState,
+    flag_files: Vec<(ObjectId, CachedFlags)>,
+    segment_files: Vec<(ObjectId, DatedBody, Arc<SegmentsDocument>)>,
+    segment_keys: String,
+    segment_ids: BTreeSet<ObjectId>,
+}
 
 /// A saved flag set of a flag set file, until a listing shows the file: it defines nothing by itself.
 #[derive(Debug, Clone)]

@@ -8,6 +8,9 @@ use std::pin::Pin;
 
 use thiserror::Error;
 
+/// The text of the failure of a refused request.
+pub(crate) const REFUSED: &str = "request rate limit reached";
+
 /// A boxed future, so that a source can be used as `dyn Source`.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -112,7 +115,7 @@ pub enum SourceError {
         until: jiff::Timestamp,
     },
     /// The request limit of the connection is used up: nothing was asked, and the pass is partial.
-    #[error("source failed: {reason}", reason = crate::REFUSED)]
+    #[error("source failed: {reason}", reason = crate::source::REFUSED)]
     Throttled,
     /// The read took longer than the bound of a pass and still runs: the last good version stays.
     #[error("the read took longer than {0:?} and still runs")]

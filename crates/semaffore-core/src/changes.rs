@@ -7,10 +7,10 @@
 //! each [`ChangeLane`] holds one entry per flag set, the net effect of all that waits, so a slow reader costs a bounded
 //! amount of memory and always gets the newest state.
 
-use crate::ContentSum;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
 use std::hash::Hasher as _;
+use std::sync::OnceLock;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use fnv::FnvHasher;
@@ -20,10 +20,14 @@ use semaffore_eval::schedule::{boundaries, changed_between};
 use tokio::sync::Notify;
 
 use crate::{
-    Captured,
     guard::guarded,
+    inprocess::Captured,
     state::{FlagSetState, PUBLIC_NAME, Snapshot},
 };
+
+/// The sum of a flag set, made once. A copy of a flag set, which may be changed, has none.
+#[derive(Debug, Default)]
+pub(crate) struct ContentSum(OnceLock<u64>);
 
 /// What semaphore mixes the sums of the public flag sets with.
 const PUBLIC_FACTOR: u64 = 0x0000_0100_0000_01b3;

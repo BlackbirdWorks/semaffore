@@ -5,7 +5,6 @@
 //! flag need, answers what it can from memory (static sets, snapshots, cache hits), sends all the misses of all
 //! segments of one connection in ONE call, and returns a [`Prefetched`] that the rules engine reads synchronously.
 
-use crate::{Definition, HeldMembers, PassLine, ReadClass};
 use semaffore_config::Framed;
 mod build;
 mod call;
@@ -13,6 +12,7 @@ mod flight;
 mod gate;
 mod info;
 mod inline;
+pub(crate) use inline::{Definition, HeldMembers, NoList};
 mod lru;
 mod members;
 mod meta;
@@ -23,7 +23,7 @@ mod spans;
 pub use spans::{SpanNames, client_span, sent_span};
 mod store;
 
-use crate::{ContentDigest, TimerWaiter, Waiter, poll, trace::SharedTracer};
+use crate::{TimerWaiter, Waiter, poll, report::ContentDigest, trace::SharedTracer};
 use arc_swap::ArcSwap;
 use flight::Flights;
 use lru::ShardedLru;
@@ -67,6 +67,31 @@ pub use store::{
     Command, DialState, InitError, MetaFault, MetaRead, Reply, SdkMeta, Store, StoreError,
     WatchRead, WriterHints,
 };
+
+/// The class of the failure of the refresh of one snapshot segment (semaphore `snapshot.Class`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReadClass {
+    /// The store answered about this one set: its key holds a value of another type (semaphore `ClassSet`).
+    Set,
+    /// The version could not be read.
+    Version,
+    /// The members could not be read.
+    Read,
+}
+
+/// One failure a pass has to tell, written when the whole pass is over (semaphore `reportErrors`): its level follows
+/// the state of the whole connection then.
+#[derive(Debug)]
+pub(crate) enum PassLine {
+    /// The check of the store of this [`Store::kind`] failed.
+    Check(&'static str, InitError),
+    /// The version keys of lookup segments could not be read.
+    Versions { failed: usize, error: String },
+    /// The metadata of the segment writer could not be read.
+    Metadata(String),
+    /// One snapshot segment could not be refreshed.
+    Snapshot { segment: String, class: ReadClass },
+}
 
 /// The key prefix of a segment that names no key.
 const DEFAULT_KEY_PREFIX: &str = "semaphore:segment:";

@@ -4,7 +4,7 @@
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::{ObjectId, source::SourceError};
+use crate::{loader::ObjectId, source::SourceError};
 
 /// How one read left a pass.
 #[derive(Clone, Copy)]

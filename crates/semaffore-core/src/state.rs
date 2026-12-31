@@ -7,6 +7,8 @@
 mod flag_set;
 mod registry;
 mod snapshot;
+pub(crate) use registry::DEFINED_TWICE;
+pub(crate) use snapshot::Followed;
 mod status;
 
 pub use flag_set::{FlagEntry, FlagMap, FlagSetState, PUBLIC_NAME, SegmentsHandle};

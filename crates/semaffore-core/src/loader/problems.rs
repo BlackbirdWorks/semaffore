@@ -8,7 +8,7 @@ use super::{
     without_files_reason,
 };
 use crate::{
-    ObjectId, lanes::Listing, lanes::Missed, report::FileStates, report::IncompleteSource,
+    lanes::Listing, lanes::Missed, loader::ObjectId, report::FileStates, report::IncompleteSource,
     report::InvalidFile, report::PlaceReport, source::MAX_SET_FILE_BYTES, source::ObjectInfo,
     source::SourceError,
 };
@@ -118,7 +118,7 @@ pub(super) fn note_twice(
     twice: &mut Vec<(String, InvalidFile)>,
 ) {
     if let Some(loser) = &def.file {
-        let claimed = crate::Claimed::Name(&def.name);
+        let claimed = crate::lanes::Claimed::Name(&def.name);
         let file = crate::LaneKey::lost_file(claimed, loser, first, false);
         twice.push((def.name.clone(), file));
     }
@@ -525,7 +525,7 @@ impl Loader {
         let limit = self.sources.get(connection).and_then(|s| s.request_limit());
         format!(
             "{}: connection {connection:?} allows {} requests per second",
-            crate::REFUSED,
+            crate::source::REFUSED,
             limit.unwrap_or_default()
         )
     }

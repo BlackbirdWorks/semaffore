@@ -5,14 +5,15 @@ use super::{
     Built, Copied, FileCopy, Good, Loader, Made, PassReport, SetDef, Standing, build::BuildState,
     build::segment_objects_of, build::serve_state,
 };
-use crate::Content;
-use crate::ObjectId;
+use crate::loader::Content;
+use crate::loader::ObjectId;
 
 use super::passes::by_name;
 use super::served::FileKey;
 use crate::{
-    LaneLink, lanes::Coverage, lanes::Gather, lanes::LaneEntry, lanes::LaneOut, lanes::Listing,
-    lanes::Missed, lanes::Unkept, report::InvalidFile, report::ServedObject, state::FlagSetState,
+    lanes::Coverage, lanes::Gather, lanes::LaneEntry, lanes::LaneLink, lanes::LaneOut,
+    lanes::Listing, lanes::Missed, lanes::Unkept, report::InvalidFile, report::ServedObject,
+    state::FlagSetState,
 };
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;

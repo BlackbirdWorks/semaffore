@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use arc_swap::ArcSwap;
 use semaffore_config::ApiKey;
@@ -10,10 +10,13 @@ use tokio::sync::watch;
 
 use super::{Snapshot, Status};
 use crate::{
-    Change, ContentDigest, DEFINED_TWICE, Followed, Looked, Parse, Parses, changes::ChangeSink,
-    inprocess::InlineLimits, rulefail::RuleFailureLog, segments::SegmentConflict,
-    usage::UsageLedger,
+    Change, changes::ChangeSink, inprocess::InlineLimits, inprocess::Looked, loader::Parses,
+    rulefail::RuleFailureLog, segments::SegmentConflict, state::Followed, usage::UsageLedger,
 };
+
+/// What is warned of a skipped definition of a segment name; `check` says the same words.
+pub(crate) const DEFINED_TWICE: &str =
+    "a segment name is defined twice: the first definition stands, the later one is not loaded";
 
 /// The lines that one publication writes for new conflicts, over all flag sets (semaphore `MaxSegmentConflicts`).
 const MAX_CONFLICT_LINES: usize = 20;
@@ -66,33 +69,6 @@ struct Writer {
     members: Option<InlineLimits>,
     /// The members of the running snapshot, to see when a segment holds others.
     looked: BTreeMap<String, Looked>,
-}
-
-impl Parses {
-    /// The parse of this content, when an object refers to one.
-    pub(crate) fn find(&self, digest: &ContentDigest) -> Option<Arc<Parse>> {
-        let held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        held.get(digest).and_then(Weak::upgrade)
-    }
-
-    /// Keep a parse for as long as the caller, or a later one, holds what is returned; the parse another lane kept
-    /// first for this content is the one that stays.
-    pub(crate) fn keep(&self, digest: ContentDigest, parse: Parse) -> Arc<Parse> {
-        let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        held.retain(|_, parse| parse.strong_count() > 0);
-        if let Some(first) = held.get(&digest).and_then(Weak::upgrade) {
-            return first;
-        }
-        let parse = Arc::new(parse);
-        held.insert(digest, Arc::downgrade(&parse));
-        parse
-    }
-
-    /// How many parses some object refers to.
-    pub(crate) fn len(&self) -> usize {
-        let held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        held.values().filter(|p| p.strong_count() > 0).count()
-    }
 }
 
 /// What the publications of a registry came to, for tests and operators: the `debug` line of a publication has them.

@@ -7,8 +7,8 @@ use super::{
     segments_key,
 };
 use crate::{
-    CachedFlags, ContentDigest, ObjectId, Segments, cache::ObjectRecord, segments::FileId,
-    segments::SegmentSetup,
+    Segments, cache::ObjectRecord, loader::CachedFlags, loader::ObjectId, report::ContentDigest,
+    segments::FileId, segments::SegmentSetup,
 };
 
 use super::files::refuses_object;

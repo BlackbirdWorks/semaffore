@@ -5,8 +5,8 @@
 //! are listed) and stores the result. The merge never depends on which lane finished first: the first definition of a
 //! flag set name wins, and an API key belongs to the first flag set that names it.
 
-use crate::Content;
-use crate::{LaneLink, Loader, SetRecord};
+use crate::loader::Content;
+use crate::{Loader, SetRecord};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -16,21 +16,30 @@ use semaffore_eval::Clock;
 use tokio::sync::Notify;
 
 use crate::{
-    ToldUnknown, cache::set_id, inprocess::InProcess, loader::DefaultSet, loader::FileCopy,
-    loader::MAX_PROBLEMS, loader::SetSource, loader::UnknownFields, refresh::PlaceMap,
+    cache::set_id, inprocess::InProcess, loader::DefaultSet, loader::FileCopy,
+    loader::MAX_PROBLEMS, loader::SetSource, loader::ToldUnknown, loader::UnknownFields,
+    refresh::PlaceMap,
 };
 mod applied;
 mod claims;
+pub(crate) use claims::Claimed;
 mod start;
 
 use claims::{resolve, tell_lost};
 use start::{holds_start, start_places};
 
 use crate::{
-    Counter, Followed, report::IncompleteSource, report::InvalidFile, report::LoadReport,
+    report::Counter, report::IncompleteSource, report::InvalidFile, report::LoadReport,
     report::PlaceReport, report::ServedObject, report::SourceReport, source::SourceError,
-    state::FlagSetState, state::Registry, state::Snapshot, state::Status,
+    state::FlagSetState, state::Followed, state::Registry, state::Snapshot, state::Status,
 };
+
+/// The link of a lane loader to its place.
+#[derive(Debug, Clone)]
+pub(crate) struct LaneLink {
+    key: LaneKey,
+    place: usize,
+}
 
 /// One flag set definition of a lane, in the order the lane found it.
 #[derive(Debug, Clone)]

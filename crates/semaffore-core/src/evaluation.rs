@@ -4,7 +4,6 @@
 //! request, as semaphore's `segprefetch.go`) and runs the engine. Driving adapters only decode a request, call this
 //! and encode the answer.
 
-use crate::Groups;
 use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
@@ -23,6 +22,13 @@ use crate::{
     trace::{Attr, Child, Trace},
 };
 use serde_json::Value;
+
+/// One value for each segments object, in the order they were first named.
+pub(crate) struct Groups<T> {
+    list: Vec<(Arc<Segments>, T)>,
+    /// The place in `list` by the address of the object; filled from the second object on, as one needs no search.
+    at: HashMap<usize, usize>,
+}
 
 /// A flag set with no segments document has no provider (semaphore `queryContext.lookup`, `q.segments == nil`): nobody
 /// is a member, and the answer of a rule that asks reads `NOT_CONFIGURED`.

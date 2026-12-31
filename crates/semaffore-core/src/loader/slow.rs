@@ -18,7 +18,7 @@ use tracing::instrument::WithSubscriber as _;
 
 use super::{fetch, label};
 use crate::{
-    ObjectId,
+    loader::ObjectId,
     poll::Waiter,
     source::{Object, ObjectInfo, Source, SourceError},
     state::Status,
