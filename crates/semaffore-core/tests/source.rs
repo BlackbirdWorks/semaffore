@@ -83,6 +83,7 @@ fn failed(#[case] detail: &str, #[case] want: &str) {
 
 #[rstest]
 #[case::no_wait_is_asked(held(false))]
+#[case::nor_after_a_failing_listing(held(true))]
 fn asked_wait(#[case] source: Keys) {
     assert_eq!(source.asked_wait(), None);
 }
@@ -139,6 +140,7 @@ async fn list_bounded(#[case] max_keys: usize) {
 
 #[rstest]
 #[case::nothing_is_kept("a.yaml")]
+#[case::of_a_key_it_holds_under_a_prefix("b.yaml")]
 #[tokio::test]
 async fn forget_listing(#[case] place: &str) {
     let source = held(false);
@@ -149,6 +151,7 @@ async fn forget_listing(#[case] place: &str) {
 
 #[rstest]
 #[case::not_by_default(held(false))]
+#[case::nor_when_its_listing_fails(held(true))]
 fn lists_folders(#[case] source: Keys) {
     assert!(!source.lists_folders());
 }
@@ -164,6 +167,7 @@ async fn list_folder(#[case] folder: &str, #[case] token: Option<&str>) {
 
 #[rstest]
 #[case::none_by_default(held(false))]
+#[case::nor_for_a_failing_source(held(true))]
 fn request_limit(#[case] source: Keys) {
     assert_eq!(source.request_limit(), None);
 }

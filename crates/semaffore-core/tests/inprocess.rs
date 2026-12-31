@@ -248,10 +248,14 @@ async fn definition(
 }
 
 #[rstest]
-#[case::when_nothing_builds(Builds::default())]
+#[case::when_nothing_builds(1)]
+#[case::also_asked_twice(2)]
 #[tokio::test]
-async fn ended(#[case] builds: Builds) -> Result<(), Box<dyn std::error::Error>> {
-    semaffore_testhelpers::within_test_timeout("the end", builds.ended()).await?;
+async fn ended(#[case] waits: usize) -> Result<(), Box<dyn std::error::Error>> {
+    let builds = Builds::default();
+    for _ in 0..waits {
+        semaffore_testhelpers::within_test_timeout("the end", builds.ended()).await?;
+    }
     Ok(())
 }
 
@@ -280,6 +284,7 @@ fn flag_configuration(#[case] names: &[&str]) -> Result<(), Box<dyn std::error::
 
 #[rstest]
 #[case::the_answer_of_the_build(&["f"])]
+#[case::of_two_flags(&["f", "g"])]
 #[tokio::test]
 async fn flag_change_once(#[case] names: &[&str]) -> Result<(), Box<dyn std::error::Error>> {
     let (set, builds) = (Arc::new(serving(names, "a")?), Builds::default());
@@ -293,6 +298,7 @@ async fn flag_change_once(#[case] names: &[&str]) -> Result<(), Box<dyn std::err
 
 #[rstest]
 #[case::the_answer_of_the_build(&["f"])]
+#[case::of_no_flag(&[])]
 #[tokio::test]
 async fn flag_configuration_once(#[case] names: &[&str]) -> Result<(), Box<dyn std::error::Error>> {
     let (set, builds) = (Arc::new(serving(names, "a")?), Builds::default());
@@ -308,6 +314,7 @@ async fn flag_configuration_once(#[case] names: &[&str]) -> Result<(), Box<dyn s
 
 #[rstest]
 #[case::a_set_without_segments(&["f"], 0)]
+#[case::nor_one_without_flags(&[], 0)]
 fn awaited_snapshots(
     #[case] names: &[&str],
     #[case] want: usize,

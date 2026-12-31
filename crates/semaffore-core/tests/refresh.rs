@@ -178,6 +178,7 @@ impl Rig {
 /// pass as its answer without the loop knowing.
 #[rstest]
 #[case::begin_tells_whether_a_call_asked_for_the_pass(SECOND)]
+#[case::also_without_an_interval(Duration::ZERO)]
 #[tokio::test]
 async fn begin(#[case] interval: Duration) {
     let rig = rig(interval);
@@ -1344,6 +1345,7 @@ fn new(#[case] interval: Duration) {
 
 #[rstest]
 #[case::an_ask_wakes_the_shared_task(SECOND)]
+#[case::also_without_an_interval(Duration::ZERO)]
 #[tokio::test]
 async fn sharing(#[case] interval: Duration) -> Result<(), Box<dyn std::error::Error>> {
     let wake = Arc::new(tokio::sync::Notify::new());
@@ -1400,6 +1402,7 @@ async fn end(#[case] ok: bool, #[case] want: Result<(), RefreshError>) {
 
 #[rstest]
 #[case::the_call_is_told_until_when(jiff::Timestamp::UNIX_EPOCH)]
+#[case::also_a_later_time(jiff::Timestamp::MAX)]
 #[tokio::test]
 async fn end_waiting(#[case] until_when: jiff::Timestamp) {
     let rig = rig(SECOND);
@@ -1430,10 +1433,11 @@ async fn abandon(#[case] running: bool, #[case] want: Result<(), RefreshError>) 
 }
 
 #[rstest]
-#[case::a_retired_gate_answers_at_once(Ok(()))]
+#[case::a_retired_gate_answers_at_once(SECOND, Ok(()))]
+#[case::also_without_an_interval(Duration::ZERO, Ok(()))]
 #[tokio::test]
-async fn retire(#[case] want: Result<(), RefreshError>) {
-    let rig = rig(SECOND);
+async fn retire(#[case] interval: Duration, #[case] want: Result<(), RefreshError>) {
+    let rig = rig(interval);
     rig.refresher.retire();
     assert_eq!(rig.refresher.refresh_for(None).await, want);
     assert!(!rig.refresher.is_asked());
@@ -1441,6 +1445,7 @@ async fn retire(#[case] want: Result<(), RefreshError>) {
 
 #[rstest]
 #[case::a_call_after_the_stop(SECOND)]
+#[case::also_without_an_interval(Duration::ZERO)]
 #[tokio::test]
 async fn stop(#[case] interval: Duration) {
     let rig = rig(interval);
@@ -1482,6 +1487,7 @@ fn places_new(#[case] place: usize, #[case] held: bool) {
 
 #[rstest]
 #[case::the_map_it_was_given("b", &[1])]
+#[case::of_every_name_once("a", &[0])]
 fn map(#[case] name: &str, #[case] want: &[usize]) {
     let (places, _, _) = places(SECOND);
     assert_eq!(places.map().of(&[name.to_owned()]), want);
@@ -1497,6 +1503,7 @@ fn get(#[case] place: usize, #[case] held: bool) {
 
 #[rstest]
 #[case::a_new_number(7)]
+#[case::a_number_held_already(1)]
 fn add(#[case] place: usize) {
     let (places, _, _) = places(SECOND);
     places.add(place);
@@ -1515,6 +1522,7 @@ fn remove(#[case] place: usize) {
 
 #[rstest]
 #[case::every_place(&["a", "b"])]
+#[case::also_one_asked_alone(&["b"])]
 #[tokio::test]
 async fn places_stop(#[case] names: &[&str]) {
     let (places, _, _) = places(SECOND);
@@ -1536,28 +1544,63 @@ async fn places_refresh_for(#[case] names: &[&str], #[case] want: &[usize]) {
 
 #[rstest]
 #[case::no_check_yet(0)]
+#[case::one_asked(1)]
 #[tokio::test]
-async fn running(#[case] want: usize) {
-    assert_eq!(gate(SECOND).check.running(), want);
+async fn running(#[case] asks: usize) {
+    let gate = gate(SECOND);
+    let calls: Vec<_> = std::iter::repeat_with(|| gate.ask("a"))
+        .take(asks)
+        .collect();
+    until(async || gate.check.running() == asks).await;
+    assert_eq!(gate.check.running(), asks);
+    calls.iter().for_each(JoinHandle::abort);
 }
 
 #[rstest]
-#[case::nothing_runs_after(0)]
+#[case::nothing_runs_after(&["a"])]
+#[case::with_nothing_running(&[])]
 #[tokio::test]
-async fn bounded_check_stop(#[case] want: usize) -> Result<(), Box<dyn std::error::Error>> {
+async fn bounded_check_stop(#[case] names: &[&str]) -> Result<(), Box<dyn std::error::Error>> {
     let gate = gate(SECOND);
-    let call = gate.ask("a");
-    until(async || gate.check.running() == 1).await;
+    let calls: Vec<_> = names.iter().map(|name| gate.ask(name)).collect();
+    until(async || gate.check.running() == names.len()).await;
     semaffore_testhelpers::within_test_timeout("the stop", gate.check.stop()).await?;
-    assert_eq!(gate.check.running(), want);
-    call.abort();
+    assert_eq!(gate.check.running(), 0);
+    calls.iter().for_each(JoinHandle::abort);
     Ok(())
 }
 
+fn shared_tracer(tracer: Unused) -> semaffore_core::SharedTracer {
+    Arc::new(tracer)
+}
+
+/// A tracer that nothing is told to: no check runs.
+struct Unused;
+
+impl semaffore_core::Tracer for Unused {
+    fn trusted_caller(&self) -> bool {
+        false
+    }
+
+    fn skips(&self, _: &str) -> bool {
+        false
+    }
+
+    fn server(&self, _: &semaffore_core::ServerStart<'_>) -> Box<dyn semaffore_core::Span> {
+        Box::new(semaffore_testhelpers::NoSpan)
+    }
+
+    fn background(&self, _: semaffore_core::Component, _: &str) -> Box<dyn semaffore_core::Span> {
+        Box::new(semaffore_testhelpers::NoSpan)
+    }
+}
+
 #[rstest]
-#[case::without_a_tracer_checks_run_as_before(None)]
+#[case::without_a_tracer_checks_run_as_before(false)]
+#[case::with_one(true)]
 #[tokio::test]
-async fn with_tracer(#[case] tracer: Option<semaffore_core::SharedTracer>) {
+async fn with_tracer(#[case] traced: bool) {
+    let tracer = traced.then_some(Unused).map(shared_tracer);
     let Gate { places, .. } = gate(SECOND);
     let check = semaffore_core::BoundedCheck::new(
         Arc::clone(&places),

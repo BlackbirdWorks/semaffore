@@ -407,6 +407,7 @@ const LIMIT: RuleFailure = RuleFailure {
 
 #[rstest]
 #[case::the_counter_given_is_the_one_counted_on(7, 8)]
+#[case::from_zero(0, 1)]
 fn new(#[case] held: u64, #[case] want: u64) {
     let counter = Arc::new(AtomicU64::new(held));
     let failures = RuleFailureLog::new(Arc::clone(&counter));

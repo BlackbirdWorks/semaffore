@@ -48,9 +48,12 @@ fn taken(limit: &Limit, asked: usize) -> usize {
 
 #[rstest]
 #[case::a_real_clock_starts_at_nothing(Duration::ZERO)]
+#[case::and_reads_the_tokio_clock(Duration::from_secs(3))]
 #[tokio::test(start_paused = true)]
-async fn start(#[case] want: Duration) {
-    assert_eq!(Monotonic::start().elapsed(), want);
+async fn start(#[case] advanced: Duration) {
+    let clock = Monotonic::start();
+    tokio::time::advance(advanced).await;
+    assert_eq!(clock.elapsed(), advanced);
 }
 
 #[rstest]

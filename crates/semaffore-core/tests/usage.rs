@@ -199,11 +199,11 @@ fn a_request_that_counts_while_a_drain_runs_keeps_its_own_time(#[case] whole_set
 }
 
 #[rstest]
-#[case::an_empty_ledger((0, 0, 0))]
-fn new(#[case] want: (usize, usize, u64)) {
-    let ledger = UsageLedger::new();
+#[case::an_empty_ledger(UsageLedger::new())]
+#[case::as_the_default(UsageLedger::default())]
+fn new(#[case] ledger: UsageLedger) {
     let got = (ledger.counters(), ledger.sets(), ledger.registrations());
-    assert_eq!(got, want);
+    assert_eq!(got, (0, 0, 0));
 }
 
 #[rstest]

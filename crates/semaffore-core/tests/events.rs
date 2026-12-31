@@ -115,6 +115,7 @@ fn count_oversized(#[case] events: u64) {
 
 #[rstest]
 #[case::since_the_start(EventIntake::default(), EventCounts::default())]
+#[case::an_exporter_counts_nothing_by_itself(intake(true), EventCounts::default())]
 fn counts(#[case] intake: EventIntake, #[case] want: EventCounts) {
     assert_eq!(intake.counts(), want);
 }

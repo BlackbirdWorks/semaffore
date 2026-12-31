@@ -2,11 +2,12 @@
 //! the caller implements and have no table.
 
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use rstest::rstest;
 use semaffore_core::{
-    Attr, BackgroundSpan, Calls, Child, Component, HeaderLookup, Parent, PassTrace, ServerStart,
-    SharedTracer, Span, SpanEnd, SpanKind, SpanLink, Trace, Tracer,
+    Attr, BackgroundSpan, CallTimer, Calls, Child, Component, HeaderLookup, Parent, PassTrace,
+    ServerStart, SharedTracer, Span, SpanEnd, SpanKind, SpanLink, TimedCall, Trace, Tracer,
 };
 
 /// What was told to the spans of one rig, in order.
@@ -158,6 +159,7 @@ fn new(#[case] trace_id: [u8; 16], #[case] span_id: [u8; 8], #[case] made: bool)
 
 #[rstest]
 #[case::as_given([7; 16])]
+#[case::only_the_last_byte_set(128_u128.to_be_bytes())]
 fn trace_id(#[case] id: [u8; 16]) {
     let got = SpanLink::new(id, [2; 8], 1).map(SpanLink::trace_id);
     assert_eq!(got, Some(id));
@@ -165,6 +167,7 @@ fn trace_id(#[case] id: [u8; 16]) {
 
 #[rstest]
 #[case::as_given([7; 8])]
+#[case::only_the_last_byte_set(128_u64.to_be_bytes())]
 fn span_id(#[case] id: [u8; 8]) {
     let got = SpanLink::new([1; 16], id, 1).map(SpanLink::span_id);
     assert_eq!(got, Some(id));
@@ -180,6 +183,7 @@ fn trace_flags(#[case] flags: u8) {
 
 #[rstest]
 #[case::no_header_at_all("accept")]
+#[case::nor_an_empty_name("")]
 fn header(#[case] name: &str) {
     assert_eq!(().header(name), None);
 }
@@ -193,12 +197,13 @@ fn off(#[case] trace: Trace) {
 
 #[rstest]
 #[case::is_on("c")]
+#[case::whatever_the_name("")]
 fn trace_on(#[case] name: &str) {
     let log = Log::default();
     let trace = on(&log);
     let child = trace.child(name, SpanKind::Client);
     assert_eq!((trace.is_on(), child.is_on()), (true, true));
-    assert_eq!(log.lines(), ["child c Client"]);
+    assert_eq!(log.lines(), [format!("child {name} Client")]);
 }
 
 #[rstest]
@@ -296,16 +301,38 @@ fn record_exception(#[case] traced: bool, #[case] want: &[&str]) {
     assert_eq!(told, want);
 }
 
-#[rstest]
-#[case::the_timer_is_not_set_yet(Calls::default())]
-fn timed_by(#[case] calls: Calls) {
-    assert!(PassTrace::timed_by(calls).calls().timer().is_none());
+#[derive(Debug)]
+struct Still;
+
+impl CallTimer for Still {
+    fn now(&self) -> Duration {
+        Duration::ZERO
+    }
+
+    fn ran(&self, _: &TimedCall<'_>, _: Duration) {}
+}
+
+fn timer_of(set: bool) -> Calls {
+    let calls = Calls::default();
+    if set {
+        calls.set(Arc::new(Still));
+    }
+    calls
 }
 
 #[rstest]
-#[case::none_by_default(PassTrace::default())]
-fn calls(#[case] pass: PassTrace) {
-    assert!(pass.calls().timer().is_none());
+#[case::the_timer_is_not_set_yet(false)]
+#[case::with_one_set(true)]
+fn timed_by(#[case] set: bool) {
+    let pass = PassTrace::timed_by(timer_of(set));
+    assert_eq!(pass.calls().timer().is_some(), set);
+}
+
+#[rstest]
+#[case::none_by_default(PassTrace::default(), false)]
+#[case::the_one_it_was_made_with(PassTrace::timed_by(timer_of(true)), true)]
+fn calls(#[case] pass: PassTrace, #[case] timed: bool) {
+    assert_eq!(pass.calls().timer().is_some(), timed);
 }
 
 #[rstest]
@@ -324,12 +351,14 @@ fn current(#[case] component: Component, #[case] want: (bool, bool)) {
 
 #[rstest]
 #[case::no_pass_is_open(PassTrace::default())]
+#[case::also_for_a_timed_one(PassTrace::timed_by(Calls::default()))]
 fn current_segments(#[case] pass: PassTrace) {
     assert!(!pass.current_segments().is_on());
 }
 
 #[rstest]
 #[case::the_spans_are_the_tracers(Component::Schedule, &["start schedule tick", "finish"])]
+#[case::also_of_a_pass(Component::FlagSource, &["start flagsource tick", "finish"])]
 fn follow(#[case] component: Component, #[case] want: &[&str]) {
     let log = Log::default();
     let followed = PassTrace::default().follow(tracer(&log));
@@ -355,10 +384,14 @@ fn start(#[case] traced: bool, #[case] want: &[&str]) {
 }
 
 #[rstest]
-#[case::a_tracer_without_links_starts_as_without(&["start configsync check", "finish"])]
-fn start_linked(#[case] want: &[&str]) {
+#[case::a_tracer_without_links_starts_as_without(
+    a_link(),
+    &["start configsync check", "finish"]
+)]
+#[case::with_no_link(None, &["start configsync check", "finish"])]
+fn start_linked(#[case] link: Option<SpanLink>, #[case] want: &[&str]) {
     let log = Log::default();
-    let links: Vec<SpanLink> = a_link().into_iter().collect();
+    let links: Vec<SpanLink> = link.into_iter().collect();
     let span = BackgroundSpan::start_linked(
         Some(&tracer(&log)),
         Component::ConfigSync,
@@ -407,10 +440,11 @@ fn background_set_with(#[case] traced: bool, #[case] want: &[&str]) {
 }
 
 #[rstest]
-#[case::with_its_own_words(&["start exporter flush", "fail timed out", "finish"])]
-fn finish_failed(#[case] want: &[&str]) {
+#[case::with_its_own_words(true, &["start exporter flush", "fail timed out", "finish"])]
+#[case::not_traced(false, &[])]
+fn finish_failed(#[case] traced: bool, #[case] want: &[&str]) {
     let log = Log::default();
-    background(&log, true).finish_failed("timed out");
+    background(&log, traced).finish_failed("timed out");
     assert_eq!(log.lines(), want);
 }
 

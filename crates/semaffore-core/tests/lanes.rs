@@ -125,6 +125,7 @@ fn from_file(#[case] file: Option<(&str, &str)>) {
 
 #[rstest]
 #[case::no_key_and_no_state("one")]
+#[case::whatever_the_name("")]
 fn unserved(#[case] name: &str) {
     let got = LaneEntry::unserved(name);
     assert_eq!(
@@ -213,11 +214,12 @@ fn reshape(#[case] next: &[&str], #[case] want: &[&str]) -> Result<(), Box<dyn s
 }
 
 #[rstest]
-#[case::with_no_place_the_first_pull_is_complete(&[])]
-fn settle_empty(#[case] prefixes: &[&str]) {
+#[case::with_no_place_the_first_pull_is_complete(&[], true)]
+#[case::a_place_not_yet_read_is_still_waited_for(&["a/"], false)]
+fn settle_empty(#[case] prefixes: &[&str], #[case] complete: bool) {
     let (gather, registry, status) = gather(prefixes);
     assert!(!status.flag_sources_read());
     gather.settle_empty();
-    assert!(status.flag_sources_read());
+    assert_eq!(status.flag_sources_read(), complete);
     assert_eq!(served(&registry), Vec::<&str>::new());
 }
