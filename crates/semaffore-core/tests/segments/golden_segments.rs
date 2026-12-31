@@ -1,4 +1,4 @@
-//! Golden parity for segment rules: every line of `golden_segments/eval.jsonl` was produced by semaphore's engine with
+//! Golden parity for segment rules: every line of `fixtures/golden_segments/eval.jsonl` was produced by semaphore's engine with
 //! an in-memory segment provider (`tools/golden/segments`); the Rust engine, fed from the same members through the
 //! segment core and a store double, must give the same answer in every field.
 
@@ -14,10 +14,10 @@ use semaffore_rules::EvalContext;
 use semaffore_testhelpers::{FixedClock, MemoryStore};
 use serde_json::{Map, Value};
 
-const FLAGS: &str = include_str!("../golden_segments/flags.yaml");
-const MEMBERS: &str = include_str!("../golden_segments/members.json");
-const CONTEXTS: &str = include_str!("../golden_segments/contexts.jsonl");
-const EVALS: &str = include_str!("../golden_segments/eval.jsonl");
+const FLAGS: &str = include_str!("../fixtures/golden_segments/flags.yaml");
+const MEMBERS: &str = include_str!("../fixtures/golden_segments/members.json");
+const CONTEXTS: &str = include_str!("../fixtures/golden_segments/contexts.jsonl");
+const EVALS: &str = include_str!("../fixtures/golden_segments/eval.jsonl");
 
 #[cfg(test)]
 fn segments(members: &BTreeMap<String, Vec<String>>, down: bool) -> Segments {

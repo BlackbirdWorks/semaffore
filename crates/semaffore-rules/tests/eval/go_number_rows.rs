@@ -37,7 +37,7 @@ fn an_unconverted_number_compares_as_in_semaphore(
 }
 
 #[rstest]
-#[case::go_number_rows(include_str!("../go_number_rows.json"))]
+#[case::go_number_rows(include_str!("../fixtures/go_number_rows.json"))]
 fn numbers_compare_as_in_semaphore(#[case] text: &str) {
     let rows: Vec<Value> = text
         .lines()

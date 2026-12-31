@@ -85,8 +85,62 @@ fn shared(path: &str) -> PathBuf {
         .join(path)
 }
 
+/// The files of `provider_tests/`, embedded.
+const COPIES: [(&str, &str); 12] = [
+    (
+        "SOURCE.json",
+        include_str!("../../../provider_tests/SOURCE.json"),
+    ),
+    (
+        "bootstrap.yaml",
+        include_str!("../../../provider_tests/bootstrap.yaml"),
+    ),
+    (
+        "flags.yaml",
+        include_str!("../../../provider_tests/flags.yaml"),
+    ),
+    (
+        "ofrep-document/document.yaml",
+        include_str!("../../../provider_tests/ofrep-document/document.yaml"),
+    ),
+    (
+        "ofrep-document/pin.json",
+        include_str!("../../../provider_tests/ofrep-document/pin.json"),
+    ),
+    (
+        "ofrep-scenarios/README.md",
+        include_str!("../../../provider_tests/ofrep-scenarios/README.md"),
+    ),
+    (
+        "ofrep-scenarios/flags.yaml",
+        include_str!("../../../provider_tests/ofrep-scenarios/flags.yaml"),
+    ),
+    (
+        "ofrep-scenarios/provider-answers.json",
+        include_str!("../../../provider_tests/ofrep-scenarios/provider-answers.json"),
+    ),
+    (
+        "ofrep-scenarios/scenarios.json",
+        include_str!("../../../provider_tests/ofrep-scenarios/scenarios.json"),
+    ),
+    (
+        "ofrep-scenarios/sequences.json",
+        include_str!("../../../provider_tests/ofrep-scenarios/sequences.json"),
+    ),
+    (
+        "ofrep-scenarios/store/flags/integration.yaml",
+        include_str!("../../../provider_tests/ofrep-scenarios/store/flags/integration.yaml"),
+    ),
+    (
+        "ofrep-scenarios/store/flagsets/integration.yaml",
+        include_str!("../../../provider_tests/ofrep-scenarios/store/flagsets/integration.yaml"),
+    ),
+];
+
 fn read(path: &str) -> String {
-    std::fs::read_to_string(shared(path)).unwrap()
+    let found = COPIES.iter().find(|(name, _)| *name == path);
+    let (_, text) = found.unwrap_or_else(|| panic!("{path} is not embedded"));
+    (*text).to_owned()
 }
 
 fn parsed<T: DeserializeOwned>(path: &str) -> T {

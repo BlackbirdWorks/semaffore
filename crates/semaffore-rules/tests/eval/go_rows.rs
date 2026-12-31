@@ -12,7 +12,7 @@ enum RowError {
 }
 
 #[rstest]
-#[case::go_evaluate_rows(include_str!("../go_evaluate_rows.json"))]
+#[case::go_evaluate_rows(include_str!("../fixtures/go_evaluate_rows.json"))]
 fn go_rows(#[case] text: &str) {
     let rows: Vec<Value> = serde_json::from_str(text).unwrap();
     let mut failures = Vec::new();

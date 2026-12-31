@@ -33,7 +33,7 @@ fn outcome(rule: &Value, context: &Value) -> Outcome {
 }
 
 #[rstest]
-#[case::jsonlogic_corpus(include_str!("../jsonlogic_corpus.jsonl"))]
+#[case::jsonlogic_corpus(include_str!("../fixtures/jsonlogic_corpus.jsonl"))]
 fn corpus_recorded_from_the_library(#[case] text: &str) {
     let mut lines = text.lines();
     let source: Value = serde_json::from_str(lines.next().unwrap()).unwrap();

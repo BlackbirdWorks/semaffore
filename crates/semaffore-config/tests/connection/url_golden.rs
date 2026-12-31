@@ -1,4 +1,4 @@
-//! Every row of `golden/urls.jsonl`, recorded from semaphore by `tools/golden/urls`: a URL written as
+//! Every row of `fixtures/golden/urls.jsonl`, recorded from semaphore by `tools/golden/urls`: a URL written as
 //! `server.streams.sse.publicUrl` and as an entry of `server.streams.allowedOrigins` is taken, or refused with the
 //! same text, unless `KNOWN_DIFFERENCES` lists it. A listed row that changes side fails, as does an unlisted one.
 
@@ -175,7 +175,7 @@ fn reason(path: &str, server: &str) -> Result<String, String> {
 }
 
 #[rstest]
-#[case::urls(include_str!("../golden/urls.jsonl"))]
+#[case::urls(include_str!("../fixtures/golden/urls.jsonl"))]
 fn every_url_is_judged_as_semaphore_judges_it_but_for_the_known_differences(
     #[case] rows_text: &str,
 ) {

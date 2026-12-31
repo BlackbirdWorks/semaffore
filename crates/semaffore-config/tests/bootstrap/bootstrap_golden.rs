@@ -1,11 +1,11 @@
-//! Differential against semaphore's bootstrap loader: every row of `golden/bootstrap_rows.jsonl` (stored as base64) is a document and what
+//! Differential against semaphore's bootstrap loader: every row of `fixtures/golden/bootstrap_rows.jsonl` (stored as base64) is a document and what
 //! `bootstrap.Parse` (plus the flag source check of `Load`) said about it. Regenerate with `tools/golden/bootstrap`.
 
 use rstest::rstest;
 use semaffore_config::ConfigError;
 use yaml_serde::Value;
 
-const ROWS: &str = include_str!("../golden/bootstrap_rows.jsonl.b64");
+const ROWS: &str = include_str!("../fixtures/golden/bootstrap_rows.jsonl.b64");
 
 #[cfg(not(miri))]
 #[rstest]
@@ -238,17 +238,17 @@ fn other_key_paths(
         .then(|| format!("{name}: semaphore {go_paths:?}, semaffore {keys:?}"))
 }
 
-/// Every row either agrees with semaphore (accept or refuse) or is listed in `golden/bootstrap_gaps.txt`, the rules not
+/// Every row either agrees with semaphore (accept or refuse) or is listed in `fixtures/golden/bootstrap_gaps.txt`, the rules not
 /// ported yet. A listed row that starts to agree fails the test: remove it from the list. A row that uses a feature
 /// semaffore leaves out is refused as not supported and is not part of the fixture.
 ///
 /// The corpus is read in one part for each processor: in one thread this is the slowest test of the workspace.
 #[rstest]
 #[case::bootstrap(
-    include_str!("../golden/bootstrap_base.json"),
-    include_str!("../golden/bootstrap_rows.jsonl.b64"),
-    include_str!("../golden/bootstrap_gaps.txt"),
-    include_str!("../golden/bootstrap_path_gaps.txt")
+    include_str!("../fixtures/golden/bootstrap_base.json"),
+    include_str!("../fixtures/golden/bootstrap_rows.jsonl.b64"),
+    include_str!("../fixtures/golden/bootstrap_gaps.txt"),
+    include_str!("../fixtures/golden/bootstrap_path_gaps.txt")
 )]
 fn the_bootstrap_loader_agrees_with_semaphore(
     #[case] base_text: &str,

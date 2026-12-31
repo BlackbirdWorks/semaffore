@@ -120,7 +120,7 @@ fn shape(go: &str) -> Vec<String> {
 }
 
 #[rstest]
-#[case::valkey_client(include_str!("../golden/valkey_client.jsonl"))]
+#[case::valkey_client(include_str!("../fixtures/golden/valkey_client.jsonl"))]
 fn the_client_block_is_read_as_semaphore_reads_it(#[case] rows_text: &str) {
     let rows: Vec<Value> = rows_text
         .lines()

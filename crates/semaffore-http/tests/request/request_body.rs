@@ -5,7 +5,7 @@ use rstest::rstest;
 use serde_json::Value;
 
 #[rstest]
-#[case::request_body_rows(include_str!("../request_body_rows.json"))]
+#[case::request_body_rows(include_str!("../fixtures/request_body_rows.json"))]
 fn decode_context(#[case] text: &str) {
     let rows: Vec<Value> = serde_json::from_str(text).unwrap();
     let mut failures = Vec::new();

@@ -1,4 +1,4 @@
-//! Embedded YAML fixtures shared by tests across workspace crates.
+//! Embedded fixtures shared by tests across workspace crates.
 
 /// A minimal flag file defining one flag `f` with variation `a: 1`.
 ///
@@ -34,3 +34,33 @@ pub const SEGMENTS_EMPTY: &str = include_str!("../fixtures/segments_empty.yaml")
 /// assert!(semaffore_testhelpers::fixtures::UNKNOWN_FIELDS_FLAG.contains("bogusFlag: 1"));
 /// ```
 pub const UNKNOWN_FIELDS_FLAG: &str = include_str!("../fixtures/unknown_fields_flag.yaml");
+
+/// The flag file that semaphore's engine evaluated for [`golden_eval_rows`].
+///
+/// ```
+/// assert!(semaffore_testhelpers::fixtures::golden_eval_flags().contains("defaultRule"));
+/// ```
+#[must_use]
+pub const fn golden_eval_flags() -> &'static str {
+    include_str!("../fixtures/golden/eval/flags.yaml")
+}
+
+/// The contexts of [`golden_eval_rows`], one JSON object a line.
+///
+/// ```
+/// assert!(semaffore_testhelpers::fixtures::golden_eval_contexts().lines().count() > 1);
+/// ```
+#[must_use]
+pub const fn golden_eval_contexts() -> &'static str {
+    include_str!("../fixtures/golden/eval/contexts.jsonl")
+}
+
+/// What semaphore's engine answered, one JSON object a line.
+///
+/// ```
+/// assert!(semaffore_testhelpers::fixtures::golden_eval_rows().lines().count() > 1000);
+/// ```
+#[must_use]
+pub const fn golden_eval_rows() -> &'static str {
+    include_str!("../fixtures/golden/eval/eval.jsonl")
+}

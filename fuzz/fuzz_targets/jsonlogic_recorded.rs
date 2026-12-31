@@ -22,7 +22,7 @@ struct Row {
 
 /// The rows that compare the value of a rule: their answer is a boolean at every depth, or an error.
 static ROWS: LazyLock<Vec<Row>> = LazyLock::new(|| {
-    include_str!("../../crates/semaffore-rules/tests/jsonlogic_generated_rows.jsonl")
+    include_str!("../../crates/semaffore-rules/tests/fixtures/jsonlogic_generated_rows.jsonl")
         .lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
         // a case of a known difference from the library is not compared

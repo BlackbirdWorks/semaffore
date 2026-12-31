@@ -5,7 +5,7 @@ use rstest::rstest;
 use serde_json::Value;
 
 #[rstest]
-#[case::rule_text_rows(include_str!("rule_text_rows.json"))]
+#[case::rule_text_rows(include_str!("fixtures/rule_text_rows.json"))]
 fn str_trim(#[case] text: &str) {
     let rows: Vec<Value> = serde_json::from_str(text).unwrap();
     let mut failures = Vec::new();

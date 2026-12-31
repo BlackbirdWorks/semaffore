@@ -47,7 +47,9 @@ fn seeds() -> Vec<String> {
     let rows = if cfg!(miri) {
         Some(String::new())
     } else {
-        semaffore_testhelpers::decoded_corpus(include_str!("../golden/bootstrap_rows.jsonl.b64"))
+        semaffore_testhelpers::decoded_corpus(include_str!(
+            "../fixtures/golden/bootstrap_rows.jsonl.b64"
+        ))
     };
     assert!(rows.is_some(), "the encoded corpus does not decode");
     for line in rows.iter().flat_map(|rows| rows.lines()) {
@@ -184,7 +186,7 @@ fn a_regression_is_read_and_tells_no_marker(#[case] regression: (&str, &str)) {
 #[rstest]
 fn the_seeds_never_panic() {
     let mut texts = seeds();
-    let go = include_str!("../fuzz_seeds/FuzzParseConfig-159b86cba7016a58");
+    let go = include_str!("../fixtures/fuzz_seeds/FuzzParseConfig-159b86cba7016a58");
     texts.extend(
         gofuzz::bytes(go)
             .into_iter()

@@ -40,7 +40,7 @@ use tokio::io::AsyncWriteExt as _;
 use tokio::sync::oneshot;
 use tower::ServiceExt;
 
-const GOLDEN: &str = include_str!("../golden/collector_rows.jsonl");
+const GOLDEN: &str = include_str!("../fixtures/golden/collector_rows.jsonl");
 /// The name of the key of the keyed flag set.
 const KEY: &str = "collector";
 const INVALID: &str = "{\"message\":\"collectEvalData: invalid input data\"}\n";

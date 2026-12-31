@@ -3,8 +3,8 @@
 
 usage: manifest.py [--compared <file>]
 
-Every tracked file under `crates/*/tests` that is no Rust source matches exactly one line of the manifest, and every
-line matches a file. A line is `recorded <pattern> <recorder>` for what a tool of this directory records from semaphore,
+Every tracked file under `crates/*/tests` or `crates/semaffore-testhelpers/fixtures/golden` that is no Rust source
+matches exactly one line of the manifest, and every line matches a file. A line is `recorded <pattern> <recorder>` for what a tool of this directory records from semaphore,
 or `hand <pattern> <reason>` for what is written by hand. With `--compared` (the paths that `drift.sh` compared) the
 recorded files and the compared ones must be the same, so that a recorder cannot be named and left out of the drift check.
 """
@@ -32,7 +32,8 @@ def entries():
 
 
 def main(args):
-    listed = subprocess.run(["git", "-C", ROOT, "ls-files", "-z", "--", "crates/*/tests/**"],
+    listed = subprocess.run(["git", "-C", ROOT, "ls-files", "-z", "--", "crates/*/tests/**",
+                             "crates/semaffore-testhelpers/fixtures/golden/**"],
                             check=True, capture_output=True, text=True).stdout.split("\0")
     files = [name for name in listed if name and not name.endswith(".rs")]
     problems, matched, recorded, used = [], {}, set(), set()
