@@ -272,12 +272,6 @@ impl ValkeyUsageSink {
             .len()
     }
 
-    /// How many writes the server has refused as read-only.
-    #[must_use]
-    pub fn read_only_refusals(&self) -> u64 {
-        self.store.read_only_refusals()
-    }
-
     /// The commands of one chunk (Go `buildOps`): per bucket key in key order `HINCRBY` of each flag in flag order and
     /// `EXPIREAT`; `ZADD GT` of the last uses; with a last-use retention `ZREMRANGEBYSCORE -inf (cutoff` and `EXPIREAT`,
     /// else `PERSIST`; the marker `SET ... EX`.

@@ -9,6 +9,7 @@ pub mod common;
 pub mod schema;
 
 use common::app_state;
+use semaffore_testhelpers::snapshot_of;
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::future::{Future as _, poll_fn};
@@ -103,7 +104,7 @@ struct Relay {
 impl Relay {
     fn new(set: FlagSetState, in_process: Option<ShownEnrichment>) -> Self {
         let registry = Arc::new(Registry::new());
-        registry.store(Snapshot::new(vec![set]));
+        registry.store(snapshot_of(vec![set]));
         Self {
             state: app_state(
                 registry,
@@ -393,7 +394,7 @@ async fn a_key_removed_while_the_body_arrives_is_refused(
 ) {
     let relay = Relay::on(PLAIN);
     let registry = Arc::clone(&relay.state.registry);
-    let reloaded = Snapshot::new(vec![set_of(PLAIN, None, keyed_after)]);
+    let reloaded = snapshot_of(vec![set_of(PLAIN, None, keyed_after)]);
     let body = Body::from_stream(futures_util::stream::once(async move {
         registry.store(reloaded);
         Ok::<_, std::io::Error>(Bytes::from_static(b"{}"))
@@ -527,7 +528,7 @@ async fn the_date_of_the_flag_set_is_told_when_it_is_known() {
     assert_eq!(unknown.headers.get(header::LAST_MODIFIED), None);
     let at: Timestamp = "2025-06-15T12:00:00.9Z".parse().expect("date");
     relay.state.registry.store(
-        Snapshot::new(vec![set_of(PLAIN, None, true)])
+        snapshot_of(vec![set_of(PLAIN, None, true)])
             .with_modified([("routes".to_owned(), at)].into()),
     );
     let want = "Sun, 15 Jun 2025 12:00:00 GMT";
@@ -860,7 +861,7 @@ async fn the_forms_follow_the_flag_set_across_loads() {
     let mut public = keyed.clone();
     public.api_keys.clear();
     let shown = InProcess::default();
-    let first = Snapshot::new(vec![keyed]);
+    let first = snapshot_of(vec![keyed]);
     let of = |snapshot: &Snapshot| {
         let set = snapshot.sets().next().cloned().expect("one flag set");
         set.flag_configuration(&shown).expect("a configuration")

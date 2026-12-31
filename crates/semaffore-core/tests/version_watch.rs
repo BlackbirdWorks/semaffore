@@ -7,14 +7,15 @@
 
 use rstest::rstest;
 use semaffore_testhelpers::announced;
+use semaffore_testhelpers::snapshot_of;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 
 use semaffore_core::{
-    ConnStates, MetaWatch, Registry, SegmentSetup, Segments, SegmentsHandle, Snapshot, Store,
-    Trace, run_meta_watch,
+    ConnStates, MetaWatch, Registry, SegmentSetup, Segments, SegmentsHandle, Store, Trace,
+    run_meta_watch,
 };
 use semaffore_eval::Queries;
 use semaffore_rules::SegmentLookup;
@@ -64,7 +65,7 @@ async fn publish(registry: &Registry, setup: &SegmentSetup, yaml: &str) -> Arc<S
         Arc::new(AtomicU64::new(0)),
     )
     .with_segments(BTreeMap::new(), Some(handle.clone()));
-    registry.store(Snapshot::new(vec![set]));
+    registry.store(snapshot_of(vec![set]));
     handle.0
 }
 
@@ -78,7 +79,7 @@ fn republish(registry: &Registry, segments: &Arc<Segments>) {
         Arc::new(AtomicU64::new(0)),
     )
     .with_segments(BTreeMap::new(), Some(SegmentsHandle(Arc::clone(segments))));
-    registry.store(Snapshot::new(vec![set]));
+    registry.store(snapshot_of(vec![set]));
 }
 
 /// How many times the watcher read the version key.
@@ -285,7 +286,7 @@ async fn two_flag_sets_on_one_connection_each_read_on_their_own_schedule() {
             .with_segments(BTreeMap::new(), Some(handle.clone()))
         })
         .collect();
-    registry.store(Snapshot::new(sets));
+    registry.store(snapshot_of(sets));
     let run = Run::start(&registry).await;
     run.advance(100).await;
     assert_eq!(

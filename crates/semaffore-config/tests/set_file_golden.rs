@@ -5,7 +5,8 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use semaffore_config::{SetFile, valid_name};
+use semaffore_config::valid_name;
+use semaffore_testhelpers::set_file_from_yaml;
 use serde::Deserialize;
 
 const ROWS: &str = include_str!("golden/set_file_rows.jsonl.b64");
@@ -31,9 +32,9 @@ fn decoded(text: &str) -> Option<String> {
 }
 
 /// The keys of a file the loader serves: it takes a valid name, a source, key settings that say who may read the set
-/// (`SetFile::key_settings_fault`, as the loader asks) and no key twice.
+/// (`SetFile::key_settings_faults`, as the loader asks) and no key twice.
 fn served(text: &str) -> Option<Vec<String>> {
-    let file = SetFile::from_yaml(text).ok()?;
+    let file = set_file_from_yaml(text).ok()?;
     let named = file.name.as_deref().is_none_or(valid_name);
     if !named || (file.flags.is_empty() && file.segments.is_empty()) {
         return None;
@@ -44,7 +45,7 @@ fn served(text: &str) -> Option<Vec<String>> {
         .map(|k| k.expose().to_owned())
         .collect();
     let mut unique = std::collections::BTreeSet::new();
-    (file.key_settings_fault().is_none() && keys.iter().all(|k| unique.insert(k.as_str())))
+    (file.key_settings_faults().is_empty() && keys.iter().all(|k| unique.insert(k.as_str())))
         .then(|| keys.clone())
 }
 

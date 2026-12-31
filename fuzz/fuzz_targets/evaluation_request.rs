@@ -9,6 +9,8 @@
 #[path = "../shared/leak.rs"]
 mod leak;
 
+use semaffore_testhelpers::prepare_flag;
+use semaffore_testhelpers::snapshot_of;
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
@@ -20,9 +22,9 @@ use libfuzzer_sys::fuzz_target;
 use percent_encoding::percent_decode_str;
 use semaffore_config::{ApiKey, Flags};
 use semaffore_core::{
-    FlagSetState, PUBLIC_NAME, Registry, RuleFailureLog, Snapshot, Status, UsageLedger, UsageRecord,
+    FlagSetState, PUBLIC_NAME, Registry, RuleFailureLog, Status, UsageLedger, UsageRecord,
 };
-use semaffore_eval::{Clock, PreparedFlag, Queries};
+use semaffore_eval::{Clock, Queries};
 use semaffore_http::clean_path;
 use semaffore_http::{AppState, EVALUATE_BULK, MainService, Settings, router};
 use serde_json::Value;
@@ -110,7 +112,7 @@ fn flag_set(name: &str, api_keys: Vec<ApiKey>, failures: &Arc<RuleFailureLog>) -
         .collect();
     let flags = flags
         .into_iter()
-        .map(|(key, flag)| (key, Arc::new(PreparedFlag::new(flag, &queries)).into()))
+        .map(|(key, flag)| (key, Arc::new(prepare_flag(flag, &queries)).into()))
         .collect();
     FlagSetState::shared(
         name.to_owned(),
@@ -132,7 +134,7 @@ fn relay(public: Option<&'static str>) -> Relay {
     if public.is_some() {
         sets.push(flag_set("open", Vec::new(), &failures));
     }
-    registry.store(Snapshot::new(sets));
+    registry.store(snapshot_of(sets));
     let ledger = Arc::new(UsageLedger::new());
     let app = router(AppState {
         registry,

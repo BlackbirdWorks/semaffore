@@ -8,6 +8,7 @@
 use rstest::rstest;
 use semaffore_core::{Asked, PassTrace, RefreshError, START_CUT, SharedTracer};
 use semaffore_otel::{OtelTracer, Settings, Variables};
+use semaffore_testhelpers::snapshot_of;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -20,8 +21,8 @@ use semaffore_core::{
     BoxFuture, CallBound, ConnStates, DefaultSet, Elapsed, FlagSetState, Gather, IncompleteSource,
     LaneCount, LaneOut, Loader, LoaderConfig, LoaderStats, Monotonic, Object, ObjectInfo,
     ObjectRecord, Places, PollSettings, Readiness, Registry, ReloadedPlaces, Schedule,
-    SegmentSetup, SetRecord, SetSource, Snapshot, SnapshotCache, Source, SourceError, Spread,
-    Status, Store, Version, Waiter, run_lanes, set_id,
+    SegmentSetup, SetRecord, SetSource, SnapshotCache, Source, SourceError, Spread, Status, Store,
+    Version, Waiter, run_lanes, set_id,
 };
 use semaffore_testhelpers::{
     ManualTicker, ManualWaiter, MemoryStore, capture_logs, test_timeout, wait_until,
@@ -1949,7 +1950,7 @@ async fn a_source_list_followed_around_the_stop(#[case] case: SourceListCase) {
         for left in ["b", "c"] {
             let sets = served.sets().filter(|set| set.name == left);
             let sets = sets.map(|set| FlagSetState::clone(set)).collect();
-            rig.registry.store(Snapshot::new(sets));
+            rig.registry.store(snapshot_of(sets));
             let saved =
                 tokio::time::timeout(test_timeout(), names.subscribe().wait_for(|n| n == &[left]))
                     .await

@@ -5,7 +5,7 @@
 #![cfg(test)]
 
 use rstest::rstest;
-use semaffore_config::SetFile;
+use semaffore_testhelpers::set_file_from_yaml;
 use serde::Deserialize;
 
 const ROWS: &str = include_str!("golden/after_document_rows.jsonl");
@@ -28,7 +28,7 @@ fn what_stands_behind_the_first_document_is_taken_as_in_semaphore() {
         assert!(row.is_ok(), "a row does not read");
         let Ok(row) = row else { continue };
         let accept = match row.reader.as_str() {
-            "set" => SetFile::from_yaml(&row.text).is_ok(),
+            "set" => set_file_from_yaml(&row.text).is_ok(),
             "flag" => semaffore_testhelpers::flags(&row.text).is_ok(),
             "seg" => semaffore_testhelpers::segments_document(&row.text).is_ok(),
             "boot" => semaffore_testhelpers::bootstrap(&row.text).is_ok(),
@@ -57,6 +57,6 @@ fn the_reading_ahead_counts_from_the_end_of_the_document(
     #[case] want: bool,
     #[values("", "\u{feff}")] start: &str,
 ) {
-    let got = SetFile::from_yaml(&format!("{start}{FIRST}{input}")).is_ok();
+    let got = set_file_from_yaml(&format!("{start}{FIRST}{input}")).is_ok();
     assert_eq!(got, want);
 }

@@ -7,6 +7,7 @@
 use rstest::rstest;
 use semaffore_testhelpers::announced;
 use semaffore_testhelpers::probe_store;
+use semaffore_testhelpers::snapshot_of;
 use semaffore_testhelpers::watch_pass;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -101,7 +102,7 @@ fn registry(setup: &SegmentSetup, documents: &[&str]) -> (Arc<Registry>, Vec<Seg
         })
         .collect();
     let registry = Arc::new(Registry::new());
-    registry.store(Snapshot::new(sets));
+    registry.store(snapshot_of(sets));
     (registry, handles)
 }
 
@@ -860,7 +861,7 @@ async fn released(segments: &Arc<Segments>) {
     )
     .with_segments(BTreeMap::new(), Some(SegmentsHandle(Arc::clone(segments))));
     let registry = Arc::new(Registry::new());
-    registry.store(Snapshot::new(vec![set]));
+    registry.store(snapshot_of(vec![set]));
     let waiter = Arc::new(ManualWaiter::default());
     let passes = Arc::new(Passes::default());
     let (stop, stopped) = watch::channel(false);

@@ -3,6 +3,7 @@
 #![cfg(test)]
 
 use semaffore_testhelpers::LogBuffer;
+use semaffore_testhelpers::snapshot_of;
 use std::collections::HashSet;
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
@@ -21,7 +22,7 @@ use rstest::{fixture, rstest};
 use semaffore::logs;
 use semaffore::streaming::prepare;
 use semaffore_config::LogFormat;
-use semaffore_core::{Elapsed, Registry, Snapshot, Status};
+use semaffore_core::{Elapsed, Registry, Status};
 use semaffore_http::Traced;
 use semaffore_http::{
     AccessClock, ApiDocs, AppState, MainService, Settings, ops_router, ops_service, router,
@@ -702,7 +703,7 @@ fn registry() -> Arc<Registry> {
             .0;
     let queries = semaffore_eval::Queries::for_flags(flags.values());
     let registry = Registry::new();
-    registry.store(Snapshot::new(vec![semaffore_testhelpers::flag_set(
+    registry.store(snapshot_of(vec![semaffore_testhelpers::flag_set(
         "keyed".to_owned(),
         vec![semaffore_config::ApiKey::from(decode(KEY_B64))],
         (flags, queries),

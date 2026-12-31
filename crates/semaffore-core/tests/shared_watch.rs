@@ -7,12 +7,13 @@
 use rstest::rstest;
 use semaffore_core::{
     CallBound, ConnStates, FileId, MetaRead, MetaWatch, Registry, SegmentSetup, Segments,
-    SegmentsHandle, Snapshot, Store, Trace, run_meta_watch,
+    SegmentsHandle, Store, Trace, run_meta_watch,
 };
 use semaffore_eval::Queries;
 use semaffore_rules::SegmentLookup;
 use semaffore_rules::SegmentState::{self, Member, NotMember};
 use semaffore_rules::SegmentStatus;
+use semaffore_testhelpers::snapshot_of;
 use semaffore_testhelpers::{
     ManualTicker, ManualWaiter, MemoryStore, Passes, announced, within_test_timeout,
 };
@@ -112,7 +113,7 @@ impl Rig {
                 .with_segments(BTreeMap::new(), Some(SegmentsHandle(Arc::clone(segments))))
             })
             .collect();
-        self.registry.store(Snapshot::new(sets));
+        self.registry.store(snapshot_of(sets));
     }
 
     fn version_reads(&self) -> usize {
