@@ -289,6 +289,8 @@ async fn the_state_of_the_relay_is_exported() {
         ("semaffore.segment.snapshot.sets ", 0),
         ("semaffore.flagsets.refused ", 0),
         ("semaffore.flagsets.served ", 0),
+        ("semaffore.flagsource.lanes ", 0),
+        ("semaffore.flagsource.lanes.started ", 0),
         ("semaffore.reloads.rejected ", 0),
     ];
     let start = with_usage(&start, [[0; 8], [0; 8]]);
@@ -327,6 +329,8 @@ async fn the_state_of_the_relay_is_exported() {
         ("semaffore.flagsets.refused ", 4),
         ("semaffore.flagsets.served ", 1),
         ("semaffore.flagsource.last_pass.age control/flagsets/=90", 0),
+        ("semaffore.flagsource.lanes ", 0),
+        ("semaffore.flagsource.lanes.started ", 0),
         ("semaffore.flagsource.passes $bootstrap/,failed", 1),
         ("semaffore.flagsource.passes control/flagsets/,failed", 2),
         ("semaffore.flagsource.passes $bootstrap/,ok", 0),
