@@ -3,9 +3,10 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use jiff::Timestamp;
 use rstest::rstest;
 use semaffore_core::{FLAGS_PER_CHUNK, FlushSettings, Flusher, UsageError, UsageLedger, UsageSink};
-use semaffore_testhelpers::{ManualWaiter, MemoryUsageSink, count};
+use semaffore_testhelpers::{FixedClock, ManualWaiter, MemoryUsageSink, count};
 
 /// A flusher on a sink that answers its writes as scripted and takes them after that.
 fn scripted(script: &[UsageError]) -> (Arc<UsageLedger>, Flusher) {
@@ -197,4 +198,24 @@ async fn another(
             .copied()
     });
     assert_eq!(totals, want);
+}
+
+/// When the state says the last error happened: the time of the clock, and none without one or without an error.
+#[rstest]
+#[case::a_clock_dates_the_failure(true, &[UsageError::ReadOnly], Some(Timestamp::UNIX_EPOCH))]
+#[case::no_clock(false, &[UsageError::ReadOnly], None)]
+#[case::no_failure(true, &[], None)]
+#[tokio::test]
+async fn with_clock(
+    #[case] clock: bool,
+    #[case] script: &[UsageError],
+    #[case] want: Option<Timestamp>,
+) {
+    let (ledger, mut flusher) = scripted(script);
+    if clock {
+        flusher = flusher.with_clock(Arc::new(FixedClock::epoch()));
+    }
+    used(&ledger, "s", "a", 1);
+    flusher.flush(&ManualWaiter::new()).await;
+    assert_eq!(flusher.state().last_error_at, want);
 }

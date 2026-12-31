@@ -447,6 +447,31 @@ async fn with_start_clock(
     Ok(())
 }
 
+/// Until a place was read once, a failed pass of a start with time left is tried again within a second.
+#[rstest]
+#[case::a_start_with_time_left(Some(Duration::from_secs(60)), true)]
+#[case::a_start_with_no_time(Some(Duration::ZERO), false)]
+#[case::no_start_timeout(None, false)]
+#[tokio::test]
+async fn with_start_timeout(
+    #[case] timeout: Option<Duration>,
+    #[case] soon: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut loader = loader_over(down(), &Arc::new(Registry::default()));
+    if let Some(timeout) = timeout {
+        loader = loader.with_start_timeout(timeout);
+    }
+    let waits = Arc::new(Waits::default());
+    let seen = Arc::clone(&waits);
+    run_until(loader, Arc::clone(&waits), move || {
+        !seen.0.lock().unwrap().is_empty()
+    })
+    .await?;
+    let first = waits.0.lock().unwrap().first().copied();
+    assert_eq!(first.map(|wait| wait <= Duration::from_secs(1)), Some(soon));
+    Ok(())
+}
+
 /// A cache directory in memory.
 struct Memory {
     held: Vec<Arc<SetRecord>>,
