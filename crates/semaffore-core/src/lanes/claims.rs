@@ -83,6 +83,34 @@ impl<'a> Claims<'a> {
 /// Entries with what the caller keeps beside each.
 type Placed<'a, T> = Vec<(&'a LaneEntry, T)>;
 
+/// Give `entry` its name and keys, or say what it lost and to which entry. Nothing is lost by the same file again or
+/// by a restored copy, the turn 2 (semaphore `claims.go` `lose`).
+fn claim<'a, T>(
+    entries: &[(u8, &'a LaneEntry, T)],
+    (names, claims): (&mut BTreeMap<&'a str, usize>, &mut Claims<'a>),
+    (turn, index): (u8, usize),
+    entry: &'a LaneEntry,
+    stands: &mut bool,
+) -> Option<(Claimed<'a>, usize)> {
+    let Some(&first) = names.get(entry.name.as_str()) else {
+        return match claims.take(entry, index) {
+            Ok(()) => {
+                names.insert(entry.name.as_str(), index);
+                *stands = true;
+                None
+            }
+            Err(taken) => Some(taken),
+        };
+    };
+    let other = entries
+        .get(first)
+        .is_some_and(|(_, winner, _)| winner.file != entry.file);
+    if turn == 2 || !other {
+        return None;
+    }
+    Some((Claimed::Name(&entry.name), first))
+}
+
 /// Decide who has each name, API key and public flag key, over the entries in the order of the configuration: first the
 /// flag set files that are readable now, then the ones that only have a last good version, then the restored ones that
 /// no place has confirmed. Returns the entries that stand, in the order they were given, and the names of the flag sets
@@ -107,24 +135,10 @@ pub(super) fn resolve<'a, T>(
             if *of != turn {
                 continue;
             }
-            let (claimed, winner) = if let Some(&first) = names.get(entry.name.as_str()) {
-                // semaphore `claims.go` `lose`; the same file again, or a restored copy, loses nothing
-                let other = entries
-                    .get(first)
-                    .is_some_and(|(_, winner, _)| winner.file != entry.file);
-                if turn == 2 || !other {
-                    continue;
-                }
-                (Claimed::Name(&entry.name), first)
-            } else {
-                match claims.take(entry, index) {
-                    Ok(()) => {
-                        names.insert(entry.name.as_str(), index);
-                        *stands = true;
-                        continue;
-                    }
-                    Err(taken) => taken,
-                }
+            let held = (&mut names, &mut claims);
+            let Some((claimed, winner)) = claim(&entries, held, (turn, index), entry, stands)
+            else {
+                continue;
             };
             lost.insert(entry.name.clone());
             // a restored copy is not a file that was read, so it is not listed (semaphore: `ghost`)

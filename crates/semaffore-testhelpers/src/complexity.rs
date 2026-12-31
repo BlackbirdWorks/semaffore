@@ -1,7 +1,9 @@
 //! Cognitive complexity of Rust functions by the published definition.
 //!
 //! It counts nesting, which Clippy's lint does not. Test support only: `tests/complexity.rs` of the relay crate holds
-//! the sources of the repository to it.
+//! the sources of the repository to it, and `examples/complexity.rs` of this crate prints the list.
+
+use std::path::{Path, PathBuf};
 
 use syn::visit::{self, Visit};
 use syn::{
@@ -16,6 +18,54 @@ pub struct Scored {
     pub name: String,
     /// The cognitive complexity.
     pub score: u32,
+}
+
+/// The limit of [`over_the_limit`] that the repository is held to.
+pub const LIMIT: u32 = 15;
+
+/// The number of Rust files under `crates/*/src` and `score  file  function` of every function in them over
+/// [`LIMIT`], highest score first.
+///
+/// # Errors
+///
+/// Returns the error of a folder or file that cannot be read or parsed.
+pub fn over_the_limit(crates: &Path) -> std::io::Result<(usize, Vec<String>)> {
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(crates)? {
+        sources(&entry?.path().join("src"), &mut files)?;
+    }
+
+    let mut over: Vec<(u32, String)> = Vec::new();
+    for file in &files {
+        let name = file.strip_prefix(crates).unwrap_or(file).display();
+        let scored =
+            complexity_of(&std::fs::read_to_string(file)?).map_err(std::io::Error::other)?;
+        over.extend(
+            scored
+                .into_iter()
+                .filter(|scored| scored.score > LIMIT)
+                .map(|scored| (scored.score, format!("crates/{name}  {}", scored.name))),
+        );
+    }
+    over.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    let over = over
+        .into_iter()
+        .map(|(score, place)| format!("{score:>3}  {place}"))
+        .collect();
+    Ok((files.len(), over))
+}
+
+/// Adds the Rust files under `directory` to `found`.
+fn sources(directory: &Path, found: &mut Vec<PathBuf>) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(directory)? {
+        let path = entry?.path();
+        if path.is_dir() {
+            sources(&path, found)?;
+        } else if path.extension().is_some_and(|extension| extension == "rs") {
+            found.push(path);
+        }
+    }
+    Ok(())
 }
 
 /// Every function and method of a source file that has a body, in the order they start.

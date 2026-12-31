@@ -103,20 +103,9 @@ impl Loader {
         };
         let mut entries = Vec::new();
         for record in records {
-            // a flag set file's copy is given back to a source that covers the one it was read from, as a reload hands
-            // a flag set on
-            let mine = match &key {
-                LaneKey::Default(_) => record.connection == BOOTSTRAP_CONNECTION,
-                LaneKey::Source(spec) => record
-                    .source
-                    .as_ref()
-                    .is_some_and(|read| spec.covers(&record.connection, read)),
-            };
-            // only a copy of this place is judged: the others are not said to be refused
-            let Some(record) = mine.then(|| under_keys(&key, record)).flatten() else {
+            let Some(record) = &saved_for(&key, record) else {
                 continue;
             };
-            let record = &record;
             // the lanes of a connection share one build: its segments are built, and read from the store, once
             let first = !built.built.contains_key(&record.id);
             if first {
@@ -548,4 +537,19 @@ impl Loader {
             listed
         });
     }
+}
+
+/// The record as the lane `key` restores it, when it is of the place of that lane.
+fn saved_for(key: &LaneKey, record: &Arc<SetRecord>) -> Option<Arc<SetRecord>> {
+    // a flag set file's copy is given back to a source that covers the one it was read from, as a reload hands a flag
+    // set on
+    let mine = match key {
+        LaneKey::Default(_) => record.connection == BOOTSTRAP_CONNECTION,
+        LaneKey::Source(spec) => record
+            .source
+            .as_ref()
+            .is_some_and(|read| spec.covers(&record.connection, read)),
+    };
+    // only a copy of this place is judged: the others are not said to be refused
+    mine.then(|| under_keys(key, record)).flatten()
 }
