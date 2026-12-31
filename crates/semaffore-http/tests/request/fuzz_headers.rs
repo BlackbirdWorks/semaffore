@@ -1,6 +1,6 @@
 //! Property tests of the request headers of the bulk route, through the public router: `If-None-Match`, the date headers
 //! and the credential headers, with any bytes a header may carry. Also the date of the config-sync query. A crash found
-//! by a run becomes a row of `REGRESSIONS`.
+//! by a run becomes a named `#[case]` here.
 
 #[cfg(test)]
 mod rows {
@@ -19,7 +19,6 @@ mod rows {
         Just, ProptestConfig, Strategy, any, prop, prop_assert, prop_assert_eq, prop_oneof,
         proptest,
     };
-    use rstest::rstest;
     use semaffore_core::{Registry, Status};
     use semaffore_eval::Queries;
     use semaffore_http::Target;
@@ -32,8 +31,6 @@ mod rows {
     const STACK: usize = 2 * 1024 * 1024;
 
     /// Header lines that crashed or hung a run, by name.
-    const REGRESSIONS: &[(&str, &str, &[u8])] = &[];
-
     struct Answer {
         status: StatusCode,
         etag: Option<HeaderValue>,
@@ -138,15 +135,6 @@ mod rows {
                 header::ORIGIN,
             ]),
         ]
-    }
-
-    #[rstest]
-    fn regression_header_lines_are_answered() {
-        for (name, header, value) in REGRESSIONS {
-            let header = HeaderName::from_bytes(header.as_bytes()).expect("header name");
-            let status = bulk(vec![(header, value.to_vec())]).status;
-            assert!(!status.is_server_error(), "{name}: {status}");
-        }
     }
 
     proptest! {
