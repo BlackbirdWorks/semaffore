@@ -1,6 +1,5 @@
 //! The request path: what a request asks of the segments, one round trip per connection, and the answers.
 
-use super::breaker;
 use super::call::Admitted;
 use super::gate::Gate;
 use super::{
@@ -11,6 +10,7 @@ use super::{
 };
 use crate::{poll, trace::Attr, trace::Child, trace::SpanKind, trace::Trace};
 use futures_util::future::join_all;
+use semaffore_breaker::Refusal;
 use semaffore_config::Layout;
 use semaffore_config::MissingKey;
 use semaffore_config::SegmentOnError;
@@ -372,7 +372,7 @@ impl Prefetched {
 
 /// Why the store was not asked: the first refused segment with its breaker, and the names of all of them.
 fn describe_refused(span: &mut Child, refused: &[Refused]) {
-    let opened: Vec<(&Refused, breaker::Refusal)> = refused
+    let opened: Vec<(&Refused, Refusal)> = refused
         .iter()
         .filter_map(|refused| match refused.why {
             Why::Open(why) => Some((refused, why)),
@@ -899,13 +899,10 @@ impl Segments {
         let Some(breaker) = &seg.breaker else {
             return;
         };
-        if breaker.state() != BreakerState::Open {
-            return;
-        }
-        let Some(store) = self.stores.get(&seg.spec.connection) else {
-            return;
-        };
-        breaker.revive_after(store.reconnects());
+        breaker.revive_after(|| {
+            let store = self.stores.get(&seg.spec.connection)?;
+            Some(store.reconnects())
+        });
     }
 
     /// Ask the breaker of each segment once for this call. The misses of a refused segment are answered here by its
@@ -1049,12 +1046,13 @@ mod tests {
 
     use super::{
         BreakerState, Command, Miss, Normalize, Part, Prefetched, Reply, StoreError, Told,
-        UnknownReason, Why, breaker,
+        UnknownReason, Why,
     };
     use crate::trace::{Attr, SpanKind, Trace};
     use crate::{
         BoxFuture, CallBound, ConnStates, SegmentSetup, Span, SpanEnd, Store, SystemTicker,
     };
+    use semaffore_breaker::Refusal;
     use semaffore_rules::SegmentState;
 
     struct Silent;
@@ -1122,7 +1120,7 @@ mod tests {
         let Part::Lead(lead) = seg.flights.enlist("alice", 0) else {
             panic!("no flight is open yet");
         };
-        let why = breaker::Refusal {
+        let why = Refusal {
             state: BreakerState::Open,
             timed_out: true,
             failures: 5,

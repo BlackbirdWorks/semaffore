@@ -53,6 +53,7 @@ mod rows {
     const CONTEXT: &str = r#"{"context":{"targetingKey":"user-7"}}"#;
     const BODY_KEY: &str = r#"{"message":"Unauthorized"}
 "#;
+    const SCHEME_ALONE: &str = "Bearer ";
     const BODY_BEARER: &str = r#"{"message":"authenticating the API key: code=401, message=invalid key"}
 "#;
     const BODY_MISSING: &str = r#"{"message":"missing value in request header"}
@@ -168,7 +169,7 @@ mod rows {
 
     #[rstest]
     #[case::wrong_x_api_key(Some(("x-api-key", "")), BODY_KEY, Refusal::Key)]
-    #[case::wrong_bearer(Some(("authorization", "Bearer ")), BODY_BEARER, Refusal::Bearer)]
+    #[case::wrong_bearer(Some(("authorization", SCHEME_ALONE)), BODY_BEARER, Refusal::Bearer)]
     #[case::no_key(None, BODY_MISSING, Refusal::Missing)]
     #[case::no_scheme(Some(("authorization", "")), BODY_INVALID, Refusal::Invalid)]
     #[tokio::test]

@@ -37,11 +37,11 @@ use tokio::net::{TcpListener, TcpStream};
 // gopherstack 1.10.4, the pin of every emulator target (semaffore_testhelpers)
 const IMAGE: &str = semaffore_testhelpers::GOPHERSTACK_IMAGE;
 const TENANT_KEY: &str = "tenant-key-word";
-const SECRET_WORD: &str = "dGVzdA==";
+const ENCODED_WORD: &str = "dGVzdA==";
 
 fn word() -> String {
     String::from_utf8(
-        base64::Engine::decode(&base64::engine::general_purpose::STANDARD, SECRET_WORD).unwrap(),
+        base64::Engine::decode(&base64::engine::general_purpose::STANDARD, ENCODED_WORD).unwrap(),
     )
     .unwrap()
 }

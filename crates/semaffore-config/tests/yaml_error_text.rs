@@ -22,7 +22,7 @@ use semaffore_config::{Bootstrap, Overrides};
     "marker-words"
 )]
 #[case::the_same_in_a_list_of_api_keys(
-    "version: 2\nflags: {apiKeys: 'x, expected marker-words'}\n",
+    "version: 2\nflags: {apiKeys: {Q}x, expected marker-words{Q}}\n",
     "marker-words"
 )]
 fn a_reading_error_holds_no_value_of_the_document(#[case] yaml: &str, #[case] value: &str) {
