@@ -1,6 +1,6 @@
 //! The methods of the loader, each on one pass over files in memory.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -14,7 +14,8 @@ use semaffore_core::{
 };
 use semaffore_eval::Clock;
 use semaffore_testhelpers::{
-    NoSpan, ScriptedSource, Steps, capture_logs, segment_setup, wait_until, within_test_timeout,
+    ManualWaiter, NoSpan, ScriptedSource, Steps, capture_logs, segment_setup, wait_until,
+    within_test_timeout,
 };
 use tokio::sync::watch;
 
@@ -447,6 +448,31 @@ async fn with_start_clock(
     Ok(())
 }
 
+/// Until a place was read once, a failed pass of a start with time left is tried again within a second.
+#[rstest]
+#[case::a_start_with_time_left(Some(Duration::from_secs(60)), true)]
+#[case::a_start_with_no_time(Some(Duration::ZERO), false)]
+#[case::no_start_timeout(None, false)]
+#[tokio::test]
+async fn with_start_timeout(
+    #[case] timeout: Option<Duration>,
+    #[case] soon: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut loader = loader_over(down(), &Arc::new(Registry::default()));
+    if let Some(timeout) = timeout {
+        loader = loader.with_start_timeout(timeout);
+    }
+    let waits = Arc::new(Waits::default());
+    let seen = Arc::clone(&waits);
+    run_until(loader, Arc::clone(&waits), move || {
+        !seen.0.lock().unwrap().is_empty()
+    })
+    .await?;
+    let first = waits.0.lock().unwrap().first().copied();
+    assert_eq!(first.map(|wait| wait <= Duration::from_secs(1)), Some(soon));
+    Ok(())
+}
+
 /// A cache directory in memory.
 struct Memory {
     held: Vec<Arc<SetRecord>>,
@@ -685,4 +711,121 @@ async fn keep(#[case] kept: bool, #[case] lists: usize) {
         lane.keep(&gather);
     }
     assert_eq!(lane.stats().entry_lists_held, lists);
+}
+
+/// The waiter measures the bound of a read: the interval kept between 5 s and 30 s.
+#[rstest]
+#[case::a_short_interval_is_raised(1, 5)]
+#[case::one_between_is_kept(12, 12)]
+#[case::a_long_one_is_cut(100, 30)]
+#[tokio::test]
+async fn with_read_bound(#[case] interval: u64, #[case] want: u64) {
+    let waiter = Arc::new(ManualWaiter::new());
+    let held = files(&["sets/a.yaml"], PLAIN);
+    let held = Arc::new(held);
+    let bound: Arc<dyn Waiter> = Arc::<ManualWaiter>::clone(&waiter);
+    let loader = loader_over(
+        Arc::<ScriptedSource>::clone(&held),
+        &Arc::new(Registry::default()),
+    )
+    .with_read_bound(bound, Duration::from_secs(interval));
+    let (_, mut steps) = within_test_timeout("the first pass", Box::pin(pass(loader)))
+        .await
+        .unwrap();
+    held.put("flags/f.yaml", SPANNED);
+    within_test_timeout("the second pass", steps.pass())
+        .await
+        .unwrap();
+    let asked: BTreeSet<u64> = waiter.delays().iter().map(Duration::as_secs).collect();
+    assert_eq!(asked, BTreeSet::from([want]));
+}
+
+/// A source whose listings of `flags/` after the first are refused by the request limit, `refused` of them.
+struct LimitedFolder {
+    files: ScriptedSource,
+    refused: usize,
+    listed: AtomicUsize,
+}
+
+impl Source for LimitedFolder {
+    fn list<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
+        // the first is the one of the pass that a check starts with
+        if prefix == "flags/" {
+            let at = self.listed.fetch_add(1, Ordering::SeqCst);
+            if (1..=self.refused).contains(&at) {
+                return Box::pin(async { Err(SourceError::Throttled) });
+            }
+        }
+        self.files.list(prefix)
+    }
+
+    fn read<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Object, SourceError>> {
+        self.files.read(key)
+    }
+}
+
+/// A check waits a second on the given waiter for each listing that the request limit refuses, and asks once more.
+#[rstest]
+#[case::no_listing_is_refused(0, &[], false)]
+#[case::one_is_refused(1, &[1], false)]
+#[case::the_second_is_refused_too(2, &[1], true)]
+#[tokio::test]
+async fn with_check_waiter(#[case] refused: usize, #[case] waits: &[u64], #[case] unlisted: bool) {
+    let held = LimitedFolder {
+        files: ScriptedSource::new([
+            (
+                "sets/a.yaml",
+                "public: true\nflags:\n  - {prefix: flags/}\n",
+            ),
+            ("flags/f.yaml", PLAIN),
+        ]),
+        refused,
+        listed: AtomicUsize::new(0),
+    };
+    let waiter = Arc::new(ManualWaiter::new());
+    let given: Arc<dyn Waiter> = Arc::<ManualWaiter>::clone(&waiter);
+    let registry = Arc::new(Registry::default());
+    let mut loader = loader_over(Arc::new(held), &registry).with_check_waiter(given);
+    for _ in 0..waits.len() {
+        waiter.tick();
+    }
+    let found = within_test_timeout("the check", loader.check())
+        .await
+        .unwrap();
+    let asked: Vec<u64> = waiter.delays().iter().map(Duration::as_secs).collect();
+    assert_eq!(asked, waits, "{found:?}");
+    let told = found
+        .iter()
+        .any(|found| found.text.contains("a prefix cannot be listed"));
+    assert_eq!(told, unlisted, "{found:?}");
+}
+
+/// What the merge took stands for what the lane published: a lane that cannot list its place keeps that.
+#[rstest]
+#[case::nothing_answered(false, &["a", "b"])]
+#[case::the_merge_took_one_flag_set(true, &["a"])]
+#[tokio::test]
+async fn answered(#[case] answer: bool, #[case] want: &[&str]) {
+    let held = Arc::new(files(&["sets/a.yaml", "sets/b.yaml"], PLAIN));
+    let loader = loader_over(
+        Arc::<ScriptedSource>::clone(&held),
+        &Arc::new(Registry::default()),
+    );
+    let (_gather, mut lanes) = loader.into_lanes();
+    let mut lane = lanes.remove(0);
+    lane.marked_pass(&AtomicBool::new(false)).await;
+    let mut merged = lane.take_out().expect("the pass of a lane answers");
+    if answer {
+        merged.entries.retain(|entry| entry.name == "a");
+        lane.answered(&merged);
+    }
+    held.fail_lists(SourceError::Denied);
+    lane.marked_pass(&AtomicBool::new(false)).await;
+    let kept = lane.take_out().expect("a failed listing answers too");
+    let names: Vec<&str> = kept
+        .entries
+        .iter()
+        .map(|entry| entry.name.as_str())
+        .collect();
+    assert_eq!(names, want);
 }

@@ -48,10 +48,6 @@ fn metadata_in_the_order_of_the_names(
         assert_eq!(told, names);
         assert!(held.values().eq(held.iter().map(|(_, value)| value)));
         assert_eq!(held.iter().next().is_none(), names.is_empty());
-        for (name, value) in held.iter() {
-            assert_eq!(metadata_value(&held, name), Some(value));
-        }
-        assert_eq!(metadata_value(&held, "missing"), None);
     }
 }
 

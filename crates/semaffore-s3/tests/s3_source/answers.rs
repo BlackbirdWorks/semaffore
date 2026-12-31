@@ -126,14 +126,17 @@ async fn list_paged(#[case] first: u16, #[case] answered: bool) {
     (1, 2, 1)
 )]
 #[tokio::test]
-async fn stats(#[case] settings: &str, #[case] failures: usize, #[case] want: (u64, u64, u64)) {
+async fn stats(#[case] settings: &str, #[case] failures: usize, #[case] want: (u64, usize, u64)) {
     let mut steps = vec![answer(500, "", ""); failures];
     steps.push(answer(200, "ETag: \"e\"\r\n", "{}"));
-    let (endpoint, _requests) = server(steps).await;
+    let (endpoint, requests) = server(steps).await;
     let store = source(&endpoint, settings).await;
     store.read("f.json").await.unwrap();
     let stats = store.stats();
-    assert_eq!((stats.gets(), stats.requests(), stats.retries()), want);
+    assert_eq!(
+        (stats.gets(), requests.try_iter().count(), stats.retries()),
+        want
+    );
 }
 
 #[rstest]
@@ -155,12 +158,15 @@ async fn the_counters_tell_the_waits_that_were_asked_for(#[case] header: &str, #
 #[tokio::test]
 async fn an_operation_with_no_attempt_takes_nothing_from_the_retries() {
     let steps = vec![answer(500, "", ""), answer(200, "ETag: \"e\"\r\n", "{}")];
-    let (endpoint, _requests) = server(steps).await;
+    let (endpoint, requests) = server(steps).await;
     let store = source(&endpoint, "").await;
     store.read("f.json").await.unwrap();
     assert!(store.read("").await.is_err());
     let stats = store.stats();
-    assert_eq!((stats.gets(), stats.requests(), stats.retries()), (2, 2, 1));
+    assert_eq!(
+        (stats.gets(), requests.try_iter().count(), stats.retries()),
+        (2, 2, 1)
+    );
 }
 
 const SLOW_DOWN: &str = "<Error><Code>SlowDown</Code></Error>";

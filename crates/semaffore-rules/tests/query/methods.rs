@@ -1,8 +1,22 @@
 //! The methods of a query and of what it answers.
 
 use rstest::rstest;
-use semaffore_rules::{EvalContext, EvalError, Match, NoSegments, Query, SegmentStatus};
+use semaffore_rules::{
+    EvalContext, EvalError, Match, NoSegments, Query, SegmentAnswer, SegmentLookup, SegmentStatus,
+};
 use serde_json::{Map, Value, json};
+use std::cell::RefCell;
+
+/// The subject of each lookup, in the order asked.
+#[derive(Default)]
+struct Seen(RefCell<Vec<Option<Value>>>);
+
+impl SegmentLookup for Seen {
+    fn answer(&self, segment: &str, subject: Option<&Value>) -> SegmentAnswer {
+        self.0.borrow_mut().push(subject.cloned());
+        NoSegments.answer(segment, subject)
+    }
+}
 
 #[rstest]
 #[case::it_holds("n eq 3", Ok(Match::Yes))]
@@ -18,12 +32,13 @@ fn evaluate(#[case] rule: &str, #[case] want: Result<Match, EvalError>) {
 #[case::no_term("a eq 1", &[])]
 #[case::the_targeting_key(r#"targetingKey in segment("s")"#, &[Some("u1")])]
 #[case::a_missing_attribute(r#"email in segment("s")"#, &[None])]
-fn subjects(#[case] rule: &str, #[case] want: &[Option<&str>]) {
+fn the_subject_of_each_segment_term(#[case] rule: &str, #[case] want: &[Option<&str>]) {
     let attributes = Map::new();
     let ctx = EvalContext::new(&attributes, "u1", false);
-    let got = Query::parse(rule).unwrap().subjects(&ctx);
+    let seen = Seen::default();
+    Query::parse(rule).unwrap().evaluate(&ctx, &seen).unwrap();
     let want: Vec<Option<Value>> = want.iter().map(|w| w.map(Value::from)).collect();
-    assert_eq!(got, want);
+    assert_eq!(seen.0.into_inner(), want);
 }
 
 #[rstest]

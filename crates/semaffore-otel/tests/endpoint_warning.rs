@@ -19,6 +19,8 @@ const USER_WORDS: &str = "probe user";
 const PHRASE_WORDS: &str = "probe phrase";
 const SAMPLE_WORDS: &str = "probe sample";
 
+const WARNING: &str = "observability.tracing.otlpEndpoint is not a URL (host:port needs the gRPC protocol, which this relay does not speak): the default OTLP endpoint is used";
+
 fn with_user_information() -> String {
     let (user, pass, token) = (
         word_of(USER_WORDS),
@@ -80,4 +82,14 @@ fn debug_of_the_settings_does_not_print_the_endpoint() {
     let shown = format!("{:?}", settings("http://collector.invalid:4318/marker"));
     assert!(!shown.contains("marker"), "{shown}");
     assert!(shown.contains("endpoint: Some(\"<redacted>\")"), "{shown}");
+}
+
+/// What is told of an endpoint of the file: nothing for a URL, one text without the value for anything else.
+#[rstest]
+#[case::a_url("http://collector:4318", None)]
+#[case::host_and_port("collector:4317", Some(WARNING))]
+#[case::a_scheme_without_slashes("http:collector", Some(WARNING))]
+#[case::empty("", Some(WARNING))]
+fn endpoint_warning(#[case] endpoint: &str, #[case] want: Option<&str>) {
+    assert_eq!(semaffore_otel::endpoint_warning(endpoint), want);
 }

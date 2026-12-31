@@ -9,8 +9,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use semaffore::app::{
-    Held, RunError, TELEMETRY_BOUND, cut_by_hard_stop, end_run, join_bounded, spawn_flusher,
-    stop_tasks,
+    Held, RunError, TELEMETRY_BOUND, cut_by_hard_stop, end_run, spawn_flusher, stop_tasks,
 };
 use semaffore_core::{
     Awaited, BoxFuture, CallBound, Check, Command, ConnStates, FlushSettings, Flusher, Members,
@@ -21,6 +20,11 @@ use semaffore_testhelpers::{ManualTicker, ManualWaiter, MemoryUsageSink};
 use tokio::sync::{Notify, Semaphore, watch};
 
 const BOUND: Duration = Duration::from_millis(200);
+
+/// The stop of the run over one background task with `BOUND` left: whether it ended by itself.
+async fn joined(task: tokio::task::JoinHandle<()>) -> bool {
+    stop_tasks(Vec::new(), vec![task], Held::default(), BOUND).await
+}
 
 /// Sets the flag when it is dropped: the future that held it is gone.
 struct Gone(Arc<AtomicBool>);
@@ -112,7 +116,7 @@ async fn a_flusher_stuck_in_a_store_call_is_aborted_at_the_bound_and_does_not_ru
         "the call is still held open"
     );
     let _ = stop.send(true);
-    assert!(!join_bounded(task, BOUND).await, "the bound cut the task");
+    assert!(!joined(task).await, "the bound cut the task");
     // the flusher and the call it held are dropped by now, not left to run: nothing of it moves again
     assert!(
         stuck.gone.load(Ordering::SeqCst),
@@ -140,7 +144,7 @@ async fn a_task_is_joined_at_the_bound_or_ended_by_itself(#[case] stuck: bool, #
             std::future::pending::<()>().await;
         }
     });
-    assert_eq!(join_bounded(task, BOUND).await, want);
+    assert_eq!(joined(task).await, want);
     assert!(
         gone.load(Ordering::SeqCst),
         "the task is gone when the join returns"

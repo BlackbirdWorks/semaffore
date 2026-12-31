@@ -295,23 +295,6 @@ impl Bootstrap {
             .collect()
     }
 
-    /// Every value of a bootstrap file that does not decode, with its key path and line, never a value; empty for a
-    /// file that decodes.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use semaffore_config::Bootstrap;
-    ///
-    /// assert_eq!(Bootstrap::read_faults("version: 2\nflags: 1\nflagSets: 2\n").len(), 2);
-    /// ```
-    #[must_use]
-    pub fn read_faults(text: &str) -> Vec<String> {
-        ConfigError::read_tolerant::<Self, AnyKeys>(text, false)
-            .0
-            .faults
-    }
-
     /// The line of the deepest part of each path (`server.listeners[0].name`) that the text writes; the text is
     /// parsed once for all of them.
     ///

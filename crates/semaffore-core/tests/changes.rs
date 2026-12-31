@@ -4,7 +4,7 @@
 use semaffore_testhelpers::prepare_flag;
 use semaffore_testhelpers::snapshot_of;
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use proptest::prelude::{prop, prop_assert_eq, proptest};
 use rstest::rstest;
@@ -15,6 +15,7 @@ use semaffore_core::{
 };
 use semaffore_eval::{PreparedFlag, Queries};
 use semaffore_testhelpers::proptest_config;
+use semaffore_testhelpers::test_timeout;
 use semaffore_testhelpers::word_of;
 
 const ONE: &str = "{version: '1'}";
@@ -259,20 +260,102 @@ async fn nothing_is_compared_while_nobody_listens() {
 
 #[rstest]
 #[tokio::test]
-async fn a_reader_that_waits_is_woken_by_a_change_and_by_the_end() {
+async fn next() {
     let rig = Rig::new();
     let mut lane = rig.feed.subscribe(Transport::WebSocket);
-    let (change, ()) = tokio::join!(biased; lane.next(), async {
-        rig.serve(&[("x", &[("k", ONE)])]);
-    });
+    let change = tokio::time::timeout(test_timeout(), async {
+        tokio::join!(biased; lane.next(), async {
+            rig.serve(&[("x", &[("k", ONE)])]);
+        })
+        .0
+    })
+    .await
+    .expect("the reader is woken by the change");
     assert_eq!(effect(&change.unwrap()), ["added:k=1"]);
-    let (end, ()) = tokio::join!(biased; lane.next(), async { rig.feed.close() });
+    let end = tokio::time::timeout(test_timeout(), async {
+        tokio::join!(biased; lane.next(), async { rig.feed.close() }).0
+    })
+    .await
+    .expect("the reader is woken by the end");
     assert_eq!(end, None);
-    assert_eq!(
-        rig.feed.subscribe(Transport::Sse).next().await,
-        None,
-        "a lane of a closed feed ends at once"
-    );
+    let mut late = rig.feed.subscribe(Transport::Sse);
+    let at_once = tokio::time::timeout(test_timeout(), late.next())
+        .await
+        .expect("a lane of a closed feed does not wait");
+    assert_eq!(at_once, None, "a lane of a closed feed ends at once");
+}
+
+/// How many changes wait for a reader after these publications: one for each flag set that changed.
+#[rstest]
+#[case::nothing_published(&[], 0)]
+#[case::one_flag_set(&[&[("x", ONE)][..]], 1)]
+#[case::one_flag_set_changed_again(&[&[("x", ONE)][..], &[("x", TWO)]], 1)]
+#[case::two_flag_sets(&[&[("x", ONE), ("y", ONE)][..]], 2)]
+#[tokio::test]
+async fn waiting(#[case] publications: &[&[(&str, &str)]], #[case] want: usize) {
+    let rig = Rig::new();
+    let lane = rig.feed.subscribe(Transport::Sse);
+    for sets in publications {
+        let tables: Vec<[(&str, &str); 1]> = sets.iter().map(|(_, text)| [("k", *text)]).collect();
+        let sets: Vec<(&str, Table<'_>)> = sets
+            .iter()
+            .zip(&tables)
+            .map(|((name, _), table)| (*name, table.as_slice()))
+            .collect();
+        rig.serve(&sets);
+    }
+    assert_eq!(lane.waiting(), want);
+}
+
+/// What a lane tells first after a change of `x`, with the feed closed or not around that change.
+#[rstest]
+#[case::not_closed(false, false, Some("x"))]
+#[case::closed_with_the_change_waiting(false, true, None)]
+#[case::closed_before_the_change(true, false, None)]
+#[tokio::test]
+async fn close(#[case] before: bool, #[case] after: bool, #[case] want: Option<&str>) {
+    let rig = Rig::new();
+    let mut lane = rig.feed.subscribe(Transport::Sse);
+    if before {
+        rig.feed.close();
+    }
+    rig.serve(&[("x", &[("k", ONE)])]);
+    if after {
+        rig.feed.close();
+    }
+    let told = tokio::time::timeout(test_timeout(), lane.next())
+        .await
+        .expect("a change or the end");
+    assert_eq!(told.map(|change| change.flag_set).as_deref(), want);
+}
+
+/// The calls of `each` that ran to their end; the call for `panics` panics. The call for the last flag set closes the
+/// feed, which ends `each`.
+#[rstest]
+#[case::no_call_panics(None, &["a", "b"])]
+#[case::the_first_call_panics(Some("a"), &["b"])]
+#[case::the_last_call_panics(Some("b"), &["a"])]
+#[tokio::test]
+async fn each(#[case] panics: Option<&'static str>, #[case] want: &[&str]) {
+    let rig = Rig::new();
+    let lane = rig.feed.subscribe(Transport::Sse);
+    rig.serve(&[("a", &[("k", ONE)]), ("b", &[("k", ONE)])]);
+    let done = Arc::new(Mutex::new(Vec::new()));
+    let (told, feed) = (Arc::clone(&done), Arc::clone(&rig.feed));
+    let all = lane.each("test", move |change| {
+        let (told, feed) = (Arc::clone(&told), Arc::clone(&feed));
+        async move {
+            if change.flag_set == "b" {
+                feed.close();
+            }
+            assert_ne!(Some(change.flag_set.as_str()), panics, "the call panics");
+            told.lock().unwrap().push(change.flag_set);
+        }
+    });
+    tokio::time::timeout(test_timeout(), all)
+        .await
+        .expect("the end of the lane");
+    assert_eq!(*done.lock().unwrap(), want);
 }
 
 proptest! {
@@ -402,4 +485,42 @@ async fn a_side_that_an_in_process_client_cannot_evaluate_is_refused(
         text.contains("semaphore_in_process_refused")
     });
     assert_eq!(shown, refused);
+}
+
+/// A feed that was just made is open: its lane waits for a change, and ends only with the close.
+#[rstest]
+#[tokio::test]
+async fn new() {
+    let feed = ChangeFeed::new();
+    let mut lane = feed.subscribe(Transport::Sse);
+    let told = tokio::select! {
+        biased;
+        told = lane.next() => Some(told),
+        () = std::future::ready(()) => None,
+    };
+    assert_eq!(told, None, "nothing to tell and not ended");
+    feed.close();
+    let end = tokio::time::timeout(test_timeout(), lane.next())
+        .await
+        .expect("the close ends the lane");
+    assert_eq!(end, None);
+}
+
+/// A lane gets the changes from the time it is made, not those before.
+#[rstest]
+#[case::before_both_changes(0, 2)]
+#[case::between_the_changes(1, 1)]
+#[case::after_both_changes(2, 0)]
+#[tokio::test]
+async fn subscribe(#[case] after: usize, #[case] want: usize) {
+    let rig = Rig::new();
+    // a lane that listens all along, so that both publications are compared
+    let _first = rig.feed.subscribe(Transport::Sse);
+    let subscribed = |at: usize| (at == after).then(|| rig.feed.subscribe(Transport::WebSocket));
+    let lane = subscribed(0);
+    rig.serve(&[("x", &[("k", ONE)])]);
+    let lane = lane.or_else(|| subscribed(1));
+    rig.serve(&[("x", &[("k", ONE)]), ("y", &[("k", ONE)])]);
+    let lane = lane.or_else(|| subscribed(2));
+    assert_eq!(lane.map(|lane| lane.waiting()), Some(want));
 }

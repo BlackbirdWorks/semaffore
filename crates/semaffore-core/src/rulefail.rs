@@ -137,7 +137,18 @@ impl RuleFailureLog {
         }
     }
 
-    /// The same log with its seconds measured on `clock`.
+    /// The same log with its seconds measured on `clock`: for a caller that keeps one time source for its whole
+    /// process, or that drives time itself. The budget of told failures renews each second of that clock.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    ///
+    /// use semaffore_core::{Monotonic, RuleFailureLog};
+    ///
+    /// let _log = RuleFailureLog::default().with_clock(Arc::new(Monotonic::start()));
+    /// ```
     #[must_use]
     pub fn with_clock(mut self, clock: Arc<dyn Elapsed>) -> Self {
         self.clock = clock;

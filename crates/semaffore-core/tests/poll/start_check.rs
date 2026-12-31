@@ -3,12 +3,15 @@
 //! `DefaultRetryEvery`) until `startTimeout`; `startup: skip` runs one bounded check and tells one line.
 
 use rstest::rstest;
+use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use semaffore_core::{
-    Awaited, BoxFuture, CHECK_BOUND, CHECK_RETRY_EVERY, Check, CheckTally, Checked, Class,
-    TlsFault, Verdict, Waiter,
+    Awaited, BoxFuture, CHECK_BOUND, CHECK_RETRY_EVERY, Check, CheckTally, Checked, Class, Loader,
+    LoaderConfig, PollSettings, Polling, Spread, StartFailed, StartGate, Status, Target, TlsFault,
+    Verdict, Waiter,
 };
 use semaffore_testhelpers::{ManualWaiter, capture_logs, test_timeout, wait_until};
 use tokio::sync::watch;
@@ -44,8 +47,8 @@ impl Awaited for Scripted {
         Box::pin(async move { answer })
     }
 
-    fn target(&self) -> semaffore_core::Target {
-        semaffore_core::Target {
+    fn target(&self) -> Target {
+        Target {
             kind: "valkey",
             endpoint: "db:6379".to_owned(),
             dial_bound: Duration::from_secs(5),
@@ -237,7 +240,7 @@ async fn run_check(#[case] answers: Vec<Check>, #[case] stopping: bool, #[case] 
 )]
 fn text(#[case] class: Class, #[case] want: &str) {
     let target = Scripted::new(vec![]).target();
-    let failed = semaffore_core::StartFailed {
+    let failed = StartFailed {
         name: "store".to_owned(),
         target,
         class,
@@ -313,7 +316,7 @@ impl Awaited for PanicsOnce {
         })
     }
 
-    fn target(&self) -> semaffore_core::Target {
+    fn target(&self) -> Target {
         Scripted::new(Vec::new()).target()
     }
 }
@@ -371,7 +374,7 @@ impl Awaited for UsedLater {
         Self::after(&self.segments)
     }
 
-    fn target(&self) -> semaffore_core::Target {
+    fn target(&self) -> Target {
         self.store.target()
     }
 }
@@ -456,7 +459,7 @@ async fn a_check_has_its_whole_bound_from_the_first_use() {
         fn used(&self) -> BoxFuture<'_, ()> {
             Box::pin(tokio::time::advance(CHECK_BOUND))
         }
-        fn target(&self) -> semaffore_core::Target {
+        fn target(&self) -> Target {
             self.0.target()
         }
     }
@@ -475,4 +478,91 @@ async fn a_check_has_its_whole_bound_from_the_first_use() {
         "{}",
         log.text()
     );
+}
+
+/// The start of the passes beside the wait for the connections of `startup: wait`: each row has the answers of each
+/// connection, and the connection and class that fail the start, when one does.
+#[rstest]
+#[case::every_connection_answers(&[("a", &[Check::Passed][..]), ("b", &[Check::Passed])], None)]
+#[case::a_failure_that_waiting_cures(&[("a", &[REFUSED, Check::Passed][..])], None)]
+#[case::a_refused_login(&[("a", &[AUTH][..])], Some(("a", Class::Auth)))]
+#[case::the_second_connection_is_refused(
+    &[("a", &[Check::Passed][..]), ("b", &[AUTH])],
+    Some(("b", Class::Auth))
+)]
+#[case::the_limit_ends_the_wait(&[("a", &[REFUSED][..])], Some(("a", Class::Refused)))]
+#[tokio::test]
+async fn run_after_connections_refreshable(
+    #[case] connections: &[(&str, &[Check])],
+    #[case] failed: Option<(&str, Class)>,
+) {
+    let stores: Vec<(String, Arc<Scripted>)> = connections
+        .iter()
+        .map(|(name, answers)| {
+            (
+                (*name).to_owned(),
+                Arc::new(Scripted::new(answers.to_vec())),
+            )
+        })
+        .collect();
+    let status = Arc::new(Status::new());
+    status.waiting_for_connections(true);
+    let (stop, stopped) = watch::channel(false);
+    let gate = StartGate {
+        waits: stores
+            .iter()
+            .map(|(name, store)| {
+                let store: Arc<dyn Awaited> = Arc::<Scripted>::clone(store);
+                (name.clone(), store)
+            })
+            .collect(),
+        limit: Duration::from_secs(1),
+        status: Arc::clone(&status),
+        tally: Arc::new(CheckTally::new(2)),
+    };
+    let config = LoaderConfig {
+        unusable: BTreeMap::new(),
+        set_sources: Vec::new(),
+        default_set: None,
+    };
+    let polling = Polling {
+        loader: Loader::new(config, BTreeMap::new(), Arc::default(), Arc::clone(&status)),
+        settings: PollSettings::default(),
+        waiter: Arc::new(Virtual::default()),
+        spread: Spread::new(1),
+        stop: stopped,
+    };
+    let task = tokio::spawn(semaffore_core::run_after_connections_refreshable(
+        gate, polling, None,
+    ));
+    // a start that does not fail goes on until the stop: every answer of the row is asked for first
+    if failed.is_none() {
+        let asked = wait_until(Duration::from_millis(1), async || {
+            stores
+                .iter()
+                .zip(connections)
+                .all(|((_, store), (_, answers))| store.tries() >= answers.len())
+        })
+        .await;
+        assert!(asked, "every connection is checked");
+        let released = wait_until(Duration::from_millis(1), async || !status.is_waiting()).await;
+        assert!(released, "the probes are no longer held");
+        stop.send(true).unwrap();
+    }
+    let ended = tokio::time::timeout(test_timeout(), task)
+        .await
+        .expect("the start ends")
+        .unwrap();
+    let want = failed.map_or(Ok(()), |(name, class)| {
+        Err(StartFailed {
+            name: name.to_owned(),
+            target: Target {
+                kind: "valkey",
+                endpoint: "db:6379".to_owned(),
+                dial_bound: Duration::from_secs(5),
+            },
+            class,
+        })
+    });
+    assert_eq!(ended, want);
 }
