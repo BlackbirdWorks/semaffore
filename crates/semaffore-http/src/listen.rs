@@ -54,10 +54,14 @@ const MAX_HEADER_BUF: usize = (1 << 20) + 4096;
 /// default of hyper is 100.
 const MAX_HEADER_LINES: usize = 500;
 /// `MaxConcurrentStreams` of the Go `http2` server.
-const H2_MAX_STREAMS: u32 = 250;
-/// Reset streams that may wait to be accepted, and reset streams the server may answer itself, per connection (the rapid
-/// reset protection; the `h2` defaults, set here so they do not move with the crate).
-const H2_PENDING_RESETS: usize = 20;
+const H2_MAX_STREAMS: u16 = 250;
+/// The rapid reset bound: streams of one connection that the client reset before the server took them; one more ends the
+/// connection with `ENHANCE_YOUR_CALM`. `h2` reads all that is there before it hands out the first stream, so a relay
+/// that stood still finds each request and its cancel together: a client gives up as many as it may have open at once,
+/// and at the `h2` default of 20 that cost every other request of the connection.
+const H2_PENDING_RESETS: u16 = H2_MAX_STREAMS;
+/// Reset streams the server may answer itself over the life of a connection (the `h2` default, set here so it does not
+/// move with the crate).
 const H2_LOCAL_RESETS: usize = 1024;
 /// A ping on an h2 connection that has been silent this long, and how long its answer may take. The Go server sends none
 /// by default; a bounded value keeps a peer that vanished from holding a task.
@@ -577,9 +581,9 @@ fn builder(limits: &ListenLimits, speaks: Speaks) -> Builder<Streams> {
     builder
         .http2()
         .timer(TokioTimer::new())
-        .max_concurrent_streams(H2_MAX_STREAMS)
+        .max_concurrent_streams(u32::from(H2_MAX_STREAMS))
         .max_header_list_size(MAX_HEADER_BYTES)
-        .max_pending_accept_reset_streams(H2_PENDING_RESETS)
+        .max_pending_accept_reset_streams(usize::from(H2_PENDING_RESETS))
         .max_local_error_reset_streams(H2_LOCAL_RESETS)
         .keep_alive_interval(H2_PING_INTERVAL)
         .keep_alive_timeout(H2_PING_TIMEOUT);
@@ -926,7 +930,7 @@ struct Ends<'a> {
 async fn drive<C, E>(mut connection: Pin<&mut C>, stop: impl Fn(Pin<&mut C>), ends: Ends<'_>)
 where
     C: Future<Output = Result<(), E>>,
-    E: std::fmt::Display,
+    E: Into<ConnectionError>,
 {
     let Ends {
         requests,
@@ -935,7 +939,7 @@ where
         unasked_since,
     } = ends;
     tokio::select! {
-        ended = connection.as_mut() => log_end(ended),
+        ended = connection.as_mut() => log_end(ended, requests),
         () = stopped(&mut drained) => close_when_free(connection, stop, requests, unasked_since).await,
         () = idle_h2(requests, idle) => close_idle(connection, stop, requests).await,
     }
@@ -949,15 +953,15 @@ async fn close_when_free<C, E>(
     unasked_since: Option<tokio::time::Instant>,
 ) where
     C: Future<Output = Result<(), E>>,
-    E: std::fmt::Display,
+    E: Into<ConnectionError>,
 {
     tokio::select! {
         biased;
         () = may_close(requests, unasked_since) => {
             stop(connection.as_mut());
-            log_end(connection.as_mut().await);
+            log_end(connection.as_mut().await, requests);
         }
-        ended = connection.as_mut() => log_end(ended),
+        ended = connection.as_mut() => log_end(ended, requests),
     }
 }
 
@@ -969,17 +973,35 @@ async fn close_idle<C, E>(
     requests: &Requests,
 ) where
     C: Future<Output = Result<(), E>>,
-    E: std::fmt::Display,
+    E: Into<ConnectionError>,
 {
     stop(connection.as_mut());
     tokio::select! {
-        ended = connection.as_mut() => log_end(ended),
+        ended = connection.as_mut() => log_end(ended, requests),
         () = idle_h2(requests, H2_GOAWAY_TIMEOUT) => {}
     }
 }
 
-fn log_end<E: std::fmt::Display>(ended: Result<(), E>) {
-    if let Err(error) = ended {
-        tracing::debug!(error = %error, "a connection ended with an error");
+type ConnectionError = Box<dyn std::error::Error + Send + Sync>;
+
+/// Whether `h2` ended the connection itself because the client sent too much of something: reset streams before all.
+/// The error it ends with no longer says which; the line `h2` logs when it decides to does.
+fn told_to_calm(error: &(dyn std::error::Error + 'static)) -> bool {
+    std::iter::successors(Some(error), |inner| inner.source())
+        .filter_map(|inner| inner.downcast_ref::<h2::Error>())
+        .any(|inner| inner.is_library() && inner.reason() == Some(h2::Reason::ENHANCE_YOUR_CALM))
+}
+
+fn log_end<E: Into<ConnectionError>>(ended: Result<(), E>, requests: &Requests) {
+    let Err(error) = ended else {
+        return;
+    };
+    let error = error.into();
+    if told_to_calm(error.as_ref()) {
+        tracing::warn!(
+            in_flight_requests = requests.active.load(Ordering::Acquire),
+            "an HTTP/2 connection was ended with ENHANCE_YOUR_CALM, for too many reset streams or header frames"
+        );
     }
+    tracing::debug!(error = %error, "a connection ended with an error");
 }
