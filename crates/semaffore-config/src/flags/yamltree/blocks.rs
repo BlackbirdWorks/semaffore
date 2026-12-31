@@ -145,30 +145,38 @@ impl Walk {
         for (key_id, value) in entries {
             // the walker of semaphore reads a key that is a list or a mapping as the empty name
             let key = key_text(&self.tree, key_id).unwrap_or_default();
-            if !self.first(&mut seen, path, &key, key_id) {
-                continue;
+            if self.first(&mut seen, path, &key, key_id) {
+                self.entry(path, block, &key, (key_id, value));
             }
-            // a key of the block is told by its name, any other one by where it stands
-            let child = format!("{path}.{key}");
-            let unnamed = format!("{path}.{}", Told::at(self.tree.key_place(key_id)));
-            if let Some((_, nested)) = block.nested.iter().find(|(name, _)| *name == key) {
-                if !is_null(&self.tree, value) {
-                    self.block(&child, nested, value);
-                }
-            } else if block.texts == Some(key.as_str()) {
-                self.texts(&child, value);
-            } else if key == "<<" || !is_text(&self.tree, key_id) {
-                self.unknown(&unnamed, key_id);
-            } else {
-                // the block with this one key: the typed reading tells what is wrong with it
-                let at = self.tree.place(key_id);
-                let one = self.tree.add(Node::Map(vec![(key_id, value)], None), at);
-                match (block.read)(&self.tree, one) {
-                    Ok(()) => {}
-                    Err(error) if error.is_unknown_field() => self.unknown(&unnamed, key_id),
-                    Err(error) => self.read_fault(path, value, error),
-                }
+        }
+    }
+
+    /// One key of the block at `path` and its value.
+    fn entry(&mut self, path: &str, block: &Block, key: &str, (key_id, value): (Id, Id)) {
+        // a key of the block is told by its name, any other one by where it stands
+        let child = format!("{path}.{key}");
+        let unnamed = format!("{path}.{}", Told::at(self.tree.key_place(key_id)));
+        if let Some((_, nested)) = block.nested.iter().find(|(name, _)| *name == key) {
+            if !is_null(&self.tree, value) {
+                self.block(&child, nested, value);
             }
+        } else if block.texts == Some(key) {
+            self.texts(&child, value);
+        } else if key == "<<" || !is_text(&self.tree, key_id) {
+            self.unknown(&unnamed, key_id);
+        } else {
+            self.typed((path, &unnamed), block, (key_id, value));
+        }
+    }
+
+    /// The block with this one key: the typed reading tells what is wrong with it.
+    fn typed(&mut self, (path, unnamed): (&str, &str), block: &Block, (key_id, value): (Id, Id)) {
+        let at = self.tree.place(key_id);
+        let one = self.tree.add(Node::Map(vec![(key_id, value)], None), at);
+        match (block.read)(&self.tree, one) {
+            Ok(()) => {}
+            Err(error) if error.is_unknown_field() => self.unknown(unnamed, key_id),
+            Err(error) => self.read_fault(path, value, error),
         }
     }
 
@@ -214,26 +222,31 @@ impl Walk {
             let path = format!("server.{key}");
             // the one block with a second shape, a boolean
             if key == "inProcessEvaluation" && pairs(&self.tree, value).is_none() {
-                // Go hands a scalar to the type's own reader, and names the kind of the type for a list, whatever it holds
-                if matches!(
-                    self.tree.nodes.get(self.tree.target(value)),
-                    Some(Node::Seq(..))
-                ) {
-                    self.faults
-                        .push(ConfigError::invalid(path, "expected struct"));
-                    continue;
-                }
-                match InProcess::deserialize(reader(&self.tree, value)) {
-                    Ok(read) if read.refused() => self.faults.push(ConfigError::invalid(
-                        path,
-                        "expected a boolean or an object",
-                    )),
-                    Ok(_) => {}
-                    Err(error) => self.read_fault(&path, value, error),
-                }
+                self.in_process_scalar(path, value);
                 continue;
             }
             self.block(&path, block, value);
+        }
+    }
+
+    /// `inProcessEvaluation` written as no mapping.
+    fn in_process_scalar(&mut self, path: String, value: Id) {
+        // Go hands a scalar to the type's own reader, and names the kind of the type for a list, whatever it holds
+        if matches!(
+            self.tree.nodes.get(self.tree.target(value)),
+            Some(Node::Seq(..))
+        ) {
+            self.faults
+                .push(ConfigError::invalid(path, "expected struct"));
+            return;
+        }
+        match InProcess::deserialize(reader(&self.tree, value)) {
+            Ok(read) if read.refused() => self.faults.push(ConfigError::invalid(
+                path,
+                "expected a boolean or an object",
+            )),
+            Ok(_) => {}
+            Err(error) => self.read_fault(&path, value, error),
         }
     }
 }

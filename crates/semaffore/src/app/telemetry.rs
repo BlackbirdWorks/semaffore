@@ -1,17 +1,22 @@
 //! Telemetry: the log subscriber, the span and metric exporters and the panic log.
 
 use semaffore_config::{Bootstrap, LogFormat, LogLevel, Tracing};
-use semaffore_core::{Monotonic, Registry, SharedTracer, Status, TimerWaiter};
+use semaffore_core::{
+    BoundedCheck, Monotonic, Registry, SharedTracer, Status, Stores, TimerWaiter,
+};
+use semaffore_http::Budget;
+use semaffore_http::ListenerConnections;
 use semaffore_http::OpenTelemetryInfo;
 use semaffore_http::Settings;
-use semaffore_otel::S3Counts;
-use semaffore_otel::{OtelError, OtelTracer, RuntimeMetrics, Variables};
+use semaffore_otel::{
+    CollectorCounts, ListenerCounts, OtelError, OtelTracer, RuntimeMetrics, S3Counts, Variables,
+};
 use semaffore_s3::S3Stats;
 use std::collections::BTreeMap;
 use std::io;
 use std::io::Write as _;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 use thiserror::Error;
 use tracing_appender::non_blocking::NonBlocking;
@@ -192,8 +197,32 @@ pub(super) fn report_to(
     if let Some(metrics) = &telemetry.metrics
         && !parts.segment_setup.stores.is_empty()
     {
-        metrics.observe_segment_stores(parts.segment_setup.stores.values().cloned().collect());
+        metrics.observe_segment_stores(Stores(parts.segment_setup.stores.clone()));
     }
+    if let Some(metrics) = &telemetry.metrics {
+        report_surfaces(metrics, &parts.settings);
+    }
+}
+
+/// The counts of the HTTP surface that are there before its listeners.
+fn report_surfaces(metrics: &RuntimeMetrics, settings: &Settings) {
+    if let Some(ledger) = &settings.usage {
+        metrics.observe_usage_ledger(ledger);
+    }
+}
+
+fn collector_counts(budget: &Budget, body_bytes: u64) -> CollectorCounts {
+    CollectorCounts {
+        refused: budget.refused(),
+        waited: budget.waited(),
+        free_bytes: budget.free(body_bytes),
+        shares: wide(budget.shares()),
+        share_writes: budget.rewrites(),
+    }
+}
+
+fn wide(count: usize) -> u64 {
+    u64::try_from(count).unwrap_or(u64::MAX)
 }
 
 fn s3_counts(connections: &[(String, Arc<S3Stats>)]) -> Vec<S3Counts> {
@@ -259,6 +288,45 @@ pub(super) struct Telemetry {
 }
 
 impl Telemetry {
+    /// The tracer of the requests, when traces are on.
+    pub(super) fn tracer(&self) -> Option<SharedTracer> {
+        self.tracer.clone()
+    }
+
+    /// Export the connections of the listeners; `handshakes` are the failure counts of the main and the ops listener,
+    /// none without TLS.
+    pub(super) fn report_listeners(
+        &self,
+        connections: &ListenerConnections,
+        handshakes: [Option<Arc<AtomicU64>>; 2],
+    ) {
+        let Some(metrics) = &self.metrics else {
+            return;
+        };
+        let connections = connections.clone();
+        metrics.observe_listeners(Arc::new(move || {
+            let sides = [("api", &connections.api), ("ops", &connections.ops)];
+            sides
+                .into_iter()
+                .zip(&handshakes)
+                .map(|((listener, connections), failures)| ListenerCounts {
+                    listener,
+                    no_delay: wide(connections.accepted_without_delay()),
+                    handshake_failures: failures
+                        .as_ref()
+                        .map(|count| count.load(Ordering::Relaxed)),
+                })
+                .collect()
+        }));
+    }
+
+    /// Export the checks that clients asked for and that run.
+    pub(super) fn report_config_checks(&self, checks: &Arc<BoundedCheck>) {
+        if let Some(metrics) = &self.metrics {
+            metrics.observe_config_checks(checks);
+        }
+    }
+
     /// Give the HTTP surface what `/info` says of OpenTelemetry, and export the counts that it keeps.
     pub(super) fn attach(&self, settings: &mut Settings) {
         settings.open_telemetry = Some(Arc::new(self.info.clone()));
@@ -267,6 +335,9 @@ impl Telemetry {
             && settings.in_process.is_some()
         {
             metrics.observe_events(Arc::clone(&settings.events));
+            let budget = Arc::clone(&settings.collector_budget);
+            let body_bytes = settings.collector.body_bytes;
+            metrics.observe_collector(move || collector_counts(&budget, body_bytes));
         }
     }
 

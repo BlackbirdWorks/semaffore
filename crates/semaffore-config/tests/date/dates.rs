@@ -4,7 +4,7 @@
 //! since the epoch, or `None` when the text is refused.
 
 use rstest::rstest;
-use semaffore_config::{ScalarError, UtcTime, parse_current_date_time};
+use semaffore_config::{ScalarError, UtcTime};
 
 fn show(nanos: i128) -> String {
     format!(
@@ -197,11 +197,7 @@ fn show(nanos: i128) -> String {
 )]
 #[case::at_2026_01_01t00_00_00z_extra("2026-01-01T00:00:00Z extra", None, None)]
 #[case::at_plus_2026_01_01("+2026-01-01", None, None)]
-fn utc_time_reads_what_semaphore_reads(
-    #[case] text: &str,
-    #[case] quoted: Option<&str>,
-    #[case] plain: Option<&str>,
-) {
+fn unix_nanos(#[case] text: &str, #[case] quoted: Option<&str>, #[case] plain: Option<&str>) {
     // semaffore sees the text, not its quoting: it takes the forms of either reader. A form that only the YAML
     // library of semaphore reads (`2026-1-1`) is read here as well, so that an unquoted date is never refused.
     let want = quoted.or(plain).map(str::to_owned).ok_or(ScalarError::Date);
@@ -304,7 +300,7 @@ fn utc_time_reads_what_semaphore_reads(
 #[case::at_2026_01_01t00_00_00_00_00("2026-01-01T00:00:00-00:00", Some("1767225600.000000000"))]
 #[case::at_2026_01_01t00_00_00z_extra("2026-01-01T00:00:00Z extra", None)]
 #[case::at_plus_2026_01_01("+2026-01-01", None)]
-fn current_date_time_reads_rfc3339_only(#[case] text: &str, #[case] want: Option<&str>) {
-    let got = parse_current_date_time(text).map(show);
+fn parse_current_date_time(#[case] text: &str, #[case] want: Option<&str>) {
+    let got = semaffore_config::parse_current_date_time(text).map(show);
     assert_eq!(got.as_deref(), want, "{text:?}");
 }

@@ -3,10 +3,10 @@
 
 use semaffore_testhelpers::NoSpan;
 use semaffore_testhelpers::snapshot_of;
-use semaffore_testhelpers::word_of;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
+use crate::common::sample_value;
 use axum::Router;
 use axum::body::Body;
 use axum::extract::Request;
@@ -20,8 +20,8 @@ use semaffore_http::{AppState, Settings, Traced, ops_router, ops_service, router
 use semaffore_testhelpers::FixedClock;
 use tower::ServiceExt as _;
 
-const KEY: &str = "path test one";
-const WRONG: &str = "path test two";
+const KEY: &str = "held";
+const WRONG: &str = "gone";
 const ONE_ROUTE: &str = "/ofrep/v1/evaluate/flags/{flagKey}";
 
 fn state() -> AppState {
@@ -33,7 +33,7 @@ fn state() -> AppState {
     let queries = Queries::for_flags(flags.values());
     let set = semaffore_testhelpers::flag_set(
         "keyed".to_owned(),
-        vec![ApiKey::from(word_of(KEY))],
+        vec![ApiKey::from(sample_value(KEY))],
         (flags, queries),
         "v".to_owned(),
         Arc::default(),
@@ -60,7 +60,7 @@ where
 {
     let mut request = Request::builder().method(method).uri(path);
     if let Some(key) = key {
-        request = request.header("x-api-key", word_of(key));
+        request = request.header("x-api-key", sample_value(key));
     }
     let request = request
         .header("content-type", "application/json")

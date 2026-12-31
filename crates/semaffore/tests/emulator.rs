@@ -12,7 +12,6 @@ pub mod from_bootstrap;
 
 use rstest::rstest;
 use semaffore_testhelpers::LogBuffer;
-use semaffore_testhelpers::limited;
 use semaffore_testhelpers::word_of;
 use std::collections::BTreeMap;
 use std::process::Command;
@@ -27,7 +26,8 @@ use common_serve::serve;
 use from_bootstrap::from_bootstrap;
 use semaffore_config::{Bootstrap, Connection};
 use semaffore_core::{
-    Awaited, Check, Class, Elapsed, Limit, Loader, Readiness, Registry, Source, SourceError, Status,
+    Awaited, Check, Class, Elapsed, Limit, Limited, Loader, Readiness, Registry, Source,
+    SourceError, Status,
 };
 use semaffore_http::{AppState, router};
 use semaffore_s3::{S3Source, S3Stats};
@@ -616,13 +616,14 @@ async fn the_request_limit_allows_its_rate_under_an_injected_clock() {
     let source = source_for(&emulator.endpoint, "bucket-limit", "").await;
     let stats = source.stats();
     let now = Arc::new(std::sync::Mutex::new(Duration::ZERO));
-    let limited = limited(source, 3, Stepped(Arc::clone(&now)));
+    let limit = Arc::new(Limit::new(3, Arc::new(Stepped(Arc::clone(&now)))));
+    let limited = Limited::behind(source, Arc::clone(&limit));
     // 8 polls at one instant: the burst of one second's worth (3) goes out, the rest is refused
     for _ in 0..8 {
         let _ = limited.list("sets/").await;
     }
     assert_eq!(stats.requests(), 3);
-    assert_eq!(limited.refused(), 5);
+    assert_eq!(limit.refused(), 5);
     // half a second later: 1.5 tokens, one more request
     *now.lock().unwrap() = Duration::from_millis(500);
     for _ in 0..4 {

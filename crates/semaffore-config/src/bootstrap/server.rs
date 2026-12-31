@@ -264,48 +264,28 @@ impl Listener {
 
 impl Tls {
     fn faults(&self, base: &str, found: &mut Vec<ConfigError>) {
-        let files = self.cert_file.as_deref().is_some_and(|f| !f.is_empty())
-            || self.key_file.as_deref().is_some_and(|f| !f.is_empty());
-        let refs = self.cert.as_ref().is_some_and(Secret::is_set)
-            || self.key.as_ref().is_some_and(Secret::is_set);
-        if files && refs {
-            found.push(ConfigError::invalid(
-                base,
-                "one source only: certFile and keyFile, or cert and key, or none for a self-signed certificate",
-            ));
-        }
-        let cert_file = self.cert_file.as_deref().is_some_and(|f| !f.is_empty());
-        let key_file = self.key_file.as_deref().is_some_and(|f| !f.is_empty());
-        if cert_file != key_file {
-            let missing = if cert_file { "keyFile" } else { "certFile" };
-            found.push(ConfigError::invalid(
-                format!("{base}.{missing}"),
-                "certFile and keyFile go together",
-            ));
-        }
-        let cert = self.cert.as_ref().is_some_and(Secret::is_set);
-        let key = self.key.as_ref().is_some_and(Secret::is_set);
-        if cert != key {
-            let missing = if cert { "key" } else { "cert" };
-            found.push(ConfigError::invalid(
-                format!("{base}.{missing}"),
-                "cert and key go together",
-            ));
-        }
+        let from = self.sources(base, found);
+        unpaired(
+            base,
+            ["certFile", "keyFile"],
+            from.files,
+            "certFile and keyFile go together",
+            found,
+        );
+        unpaired(
+            base,
+            ["cert", "key"],
+            from.refs,
+            "cert and key go together",
+            found,
+        );
         for (name, secret) in [("cert", &self.cert), ("key", &self.key)] {
             if let Some(secret) = secret {
-                let path = format!("{base}.{name}");
-                found.extend(secret.check(&path).err());
-                if secret.from_file.as_deref().is_some_and(|f| !f.is_empty()) {
-                    found.push(ConfigError::invalid(
-                        path,
-                        "fromFile is not accepted here: use certFile and keyFile, which are read again when the files change",
-                    ));
-                }
+                secret_faults(format!("{base}.{name}"), secret, found);
             }
         }
         if let Some(self_signed) = &self.self_signed {
-            if files || refs {
+            if from.files.contains(&true) || from.refs.contains(&true) {
                 found.push(ConfigError::invalid(
                     format!("{base}.selfSigned"),
                     "only without certFile, keyFile, cert and key",
@@ -322,6 +302,56 @@ impl Tls {
                 "expected one of: 1.2, 1.3",
             ));
         }
+    }
+
+    /// Which of the certificate settings are written, and the fault of writing both kinds.
+    fn sources(&self, base: &str, found: &mut Vec<ConfigError>) -> CertSettings {
+        let file = |path: &Option<String>| path.as_deref().is_some_and(|f| !f.is_empty());
+        let from = CertSettings {
+            files: [file(&self.cert_file), file(&self.key_file)],
+            refs: [&self.cert, &self.key].map(|secret| secret.as_ref().is_some_and(Secret::is_set)),
+        };
+        if from.files.contains(&true) && from.refs.contains(&true) {
+            found.push(ConfigError::invalid(
+                base,
+                "one source only: certFile and keyFile, or cert and key, or none for a self-signed certificate",
+            ));
+        }
+        from
+    }
+}
+
+/// The certificate settings that hold something, the certificate before the key.
+#[derive(Clone, Copy)]
+struct CertSettings {
+    /// `certFile` and `keyFile`.
+    files: [bool; 2],
+    /// `cert` and `key`.
+    refs: [bool; 2],
+}
+
+/// The fault of one setting of a pair without the other, told at the missing one.
+fn unpaired(
+    base: &str,
+    [first, second]: [&str; 2],
+    [has_first, has_second]: [bool; 2],
+    reason: &str,
+    found: &mut Vec<ConfigError>,
+) {
+    if has_first != has_second {
+        let missing = if has_first { second } else { first };
+        found.push(ConfigError::invalid(format!("{base}.{missing}"), reason));
+    }
+}
+
+/// The faults of the secret at `path`, which names no file.
+fn secret_faults(path: String, secret: &Secret, found: &mut Vec<ConfigError>) {
+    found.extend(secret.check(&path).err());
+    if secret.from_file.as_deref().is_some_and(|f| !f.is_empty()) {
+        found.push(ConfigError::invalid(
+            path,
+            "fromFile is not accepted here: use certFile and keyFile, which are read again when the files change",
+        ));
     }
 }
 

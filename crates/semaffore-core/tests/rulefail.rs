@@ -14,7 +14,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use jiff::Timestamp;
-use semaffore_core::{Child, Elapsed, FlagSetState, MAX_FLAG_SERIES, Registry, RuleFailureLog};
+use semaffore_core::{
+    Child, Elapsed, FlagSetState, MAX_FLAG_SERIES, Registry, RuleFailureLog, RuleStats,
+};
 use semaffore_eval::{Clock, Context, Queries, Reason, RuleCost, RuleFailure, RuleKind};
 use semaffore_testhelpers::capture_logs;
 
@@ -213,17 +215,21 @@ f:
         .collect(),
         ..context()
     };
-    // length of the lists, failures counted after the request
-    for (length, want) in [(3, 0), (1_000, 1), (3, 1)] {
+    // the step, the length of the lists, failures counted after the request
+    for (step, length, want) in [
+        ("a short list is within the budget", 3, 0),
+        ("a long list is over it", 1_000, 1),
+        ("a short list again counts nothing more", 3, 1),
+    ] {
         let got = evaluate_one_in(&set, "f", &with(length), &Fixed, &mut Child::default())
             .await
             .unwrap();
         assert_eq!(
             (got.variation.as_ref(), got.reason),
             ("off", Reason::Default),
-            "{length}"
+            "{step}"
         );
-        assert_eq!(failures.stats().failures, want, "{length}");
+        assert_eq!(failures.stats().failures, want, "{step}");
     }
     let told = log.text();
     assert_eq!(
@@ -268,7 +274,7 @@ fn a_costly_rule_is_told_at_most_once_in_a_second() {
 }
 
 /// The numbers kept from one evaluation of a flag whose rules are given.
-async fn numbers_of(rules: &[String]) -> semaffore_core::RuleStats {
+async fn numbers_of(rules: &[String]) -> RuleStats {
     let failures = relay_log(&Arc::default());
     let targeting = rules.iter().fold(String::new(), |lines, rule| {
         lines + "    - {query: '" + rule + "', variation: off}\n"
@@ -391,4 +397,99 @@ fn a_removed_flag_gives_back_its_series() {
         (counted.flags, counted.other),
         (vec![("main".to_owned(), "kept".to_owned(), 1)], 0)
     );
+}
+
+const FAILURE: RuleFailure = RuleFailure {
+    rule_index: 0,
+    limit: false,
+};
+
+const LIMIT: RuleFailure = RuleFailure {
+    rule_index: 1,
+    limit: true,
+};
+
+#[rstest]
+#[case::the_counter_given_is_the_one_counted_on(7, 8)]
+#[case::from_zero(0, 1)]
+fn new(#[case] held: u64, #[case] want: u64) {
+    let counter = Arc::new(AtomicU64::new(held));
+    let failures = RuleFailureLog::new(Arc::clone(&counter));
+    failures.note("main", "f", &[FAILURE]);
+    assert_eq!(counter.load(Ordering::Relaxed), want);
+}
+
+#[rstest]
+#[case::a_clock_that_stands_keeps_one_second(0, 5)]
+#[case::a_clock_that_moves_gives_a_new_budget(1_000, 10)]
+fn with_clock(#[case] then: u64, #[case] want: usize) {
+    let log = capture_logs();
+    let clock = Arc::new(Millis::default());
+    let failures = relay_log(&clock);
+    failures.note("main", "f", &[FAILURE; 6]);
+    clock.0.store(then, Ordering::Relaxed);
+    failures.note("main", "f", &[FAILURE; 6]);
+    let told = log.text();
+    assert_eq!(told.matches("error while evaluating").count(), want);
+}
+
+#[rstest]
+#[case::none(&[], &[], 0)]
+#[case::in_order_of_set_and_flag(&[("b", "f"), ("a", "g"), ("a", "g")], &[("a", "g", 2), ("b", "f", 1)], 0)]
+fn by_flag(#[case] noted: &[(&str, &str)], #[case] want: &[(&str, &str, u64)], #[case] other: u64) {
+    let failures = RuleFailureLog::default();
+    for (set, flag) in noted {
+        failures.note(set, flag, &[FAILURE]);
+    }
+    let counted = failures.by_flag();
+    let flags: Vec<(&str, &str, u64)> = counted
+        .flags
+        .iter()
+        .map(|(set, flag, count)| (set.as_str(), flag.as_str(), *count))
+        .collect();
+    assert_eq!((flags.as_slice(), counted.other), (want, other));
+}
+
+#[rstest]
+#[case::no_failure(&[], 0, 0, "error while evaluating", 0)]
+#[case::a_failure(&[FAILURE], 1, 0, "error while evaluating", 1)]
+#[case::one_over_a_limit(&[LIMIT], 1, 1, "than the limit allows", 1)]
+fn note(
+    #[case] noted: &[RuleFailure],
+    #[case] failed: u64,
+    #[case] over_budget: u64,
+    #[case] line: &str,
+    #[case] lines: usize,
+) {
+    let log = capture_logs();
+    let failures = RuleFailureLog::default();
+    failures.note("main", "f", noted);
+    let stats = failures.stats();
+    assert_eq!((stats.failures, stats.over_budget), (failed, over_budget));
+    assert_eq!(log.text().matches(line).count(), lines);
+}
+
+#[rstest]
+#[case::no_cost(None, 0, 0)]
+#[case::a_cost_is_told(Some(cost(0, 20_000, 3)), 20_000, 1)]
+fn note_cost(#[case] noted: Option<RuleCost>, #[case] steps: u64, #[case] lines: usize) {
+    let log = capture_logs();
+    let failures = RuleFailureLog::default();
+    failures.note_cost("main", "f", noted);
+    assert_eq!(failures.stats().most_steps, steps);
+    assert_eq!(log.text().matches("costly rule").count(), lines);
+}
+
+#[rstest]
+#[case::nothing_yet(&[], RuleStats::default())]
+#[case::the_most_of_each_is_kept(
+    &[cost(0, 10, 9), cost(0, 30, 2)],
+    RuleStats { failures: 0, over_budget: 0, most_steps: 30, most_nodes: 9 }
+)]
+fn stats(#[case] costs: &[RuleCost], #[case] want: RuleStats) {
+    let failures = RuleFailureLog::default();
+    for &noted in costs {
+        failures.note_cost("main", "f", Some(noted));
+    }
+    assert_eq!(failures.stats(), want);
 }

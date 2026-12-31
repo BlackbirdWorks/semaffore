@@ -1,10 +1,12 @@
-//! The decoder of the saved state: whatever the directory holds, a restore returns and never panics, and what was
-//! saved reads back as it was.
+//! `StateDir`: one table for each public method, then the scenarios. Whatever the directory holds, a restore returns
+//! and never panics, and what was saved reads back as it was.
 
 #![cfg(test)]
 
+use std::os::unix::fs::{PermissionsExt as _, symlink};
+
 use rstest::rstest;
-use semaffore_testhelpers::FixedClock;
+use semaffore_testhelpers::{FixedClock, make_fifo, make_socket};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -16,7 +18,7 @@ use semaffore_core::{ObjectRecord, SetRecord, SnapshotCache, hex, set_id};
 use semaffore_file::StateDir;
 use sha2::{Digest as _, Sha256};
 
-fn state_dir(dir: &Path) -> StateDir {
+fn state_dir(dir: impl Into<std::path::PathBuf>) -> StateDir {
     StateDir::new(dir, Arc::new(FixedClock(jiff::Timestamp::UNIX_EPOCH)))
 }
 
@@ -50,6 +52,245 @@ fn saved_file() -> impl Strategy<Value = Vec<u8>> {
             sealed(format!("{header}{generation}\n{rest}").as_bytes())
         }),
     ]
+}
+
+/// Makes something at the path; false when the machine can not.
+struct Make(fn(&Path) -> bool);
+
+/// `work` on a runtime of its own, bounded. A call that hangs in a blocking thread is left behind, not waited for.
+fn bounded<T>(name: &str, work: impl Future<Output = T>) -> T {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let done = runtime.block_on(async {
+        tokio::time::timeout(semaffore_testhelpers::test_timeout(), work).await
+    });
+    runtime.shutdown_background();
+    assert!(done.is_ok(), "{name}: it waited past the bound");
+    done.unwrap()
+}
+
+fn sized_record(key: String, body: usize) -> Arc<SetRecord> {
+    Arc::new(SetRecord {
+        name: "a".to_owned(),
+        connection: "c".to_owned(),
+        id: "s-000000000000".to_owned(),
+        api_keys: Vec::new(),
+        objects: vec![ObjectRecord {
+            segments: false,
+            connection: "c".to_owned(),
+            key,
+            body: vec![b'a'; body].into(),
+            modified: None,
+        }],
+        modified: None,
+        definition: None,
+        source: None,
+    })
+}
+
+/// One byte over the bound of 16 MiB.
+const OVER: usize = (16 << 20) + 1;
+
+/// The part of `snapshot.json` that the row reads.
+#[derive(serde::Deserialize)]
+struct Envelope {
+    snapshot: String,
+}
+
+/// A saved generation is dated by the clock `new` was given.
+#[rstest]
+#[case::a_saved_generation_is_dated_by_the_clock_it_was_given("2001-02-03T04:05:06Z")]
+#[case::the_epoch("1970-01-01T00:00:00Z")]
+#[tokio::test]
+async fn new(#[case] at: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(FixedClock(at.parse().unwrap()));
+    let mut state = StateDir::new(dir.path().join("cache"), clock);
+    let set = record("s", &[], &[]);
+    assert!(state.save(&[set]).await);
+    let saved = std::fs::read(dir.path().join("cache/snapshot.json")).unwrap();
+    let envelope: Envelope = serde_json::from_slice(&saved).unwrap();
+    let document = String::from_utf8(STANDARD.decode(envelope.snapshot).unwrap()).unwrap();
+    assert!(document.contains(&format!("createdAt: {at}")), "{document}");
+}
+
+/// Makes something at the cache path itself; `want` is what `refused` says after a save.
+#[rstest]
+#[case::nothing_there(Make(|_| true), false)]
+#[case::a_directory(Make(|path| std::fs::create_dir(path).is_ok()), false)]
+#[case::a_file(Make(|path| std::fs::write(path, "x").is_ok()), true)]
+#[case::a_link(Make(|path| symlink(".", path).is_ok()), true)]
+#[case::a_directory_that_all_may_write(Make(|path| {
+        let all = std::fs::Permissions::from_mode(0o777);
+        std::fs::create_dir(path).is_ok() && std::fs::set_permissions(path, all).is_ok()
+    }),
+    true
+)]
+#[tokio::test]
+async fn refused(#[case] Make(make): Make, #[case] want: bool) {
+    let base = tempfile::tempdir().unwrap();
+    let cache = base.path().join("cache");
+    assert!(make(&cache), "made");
+    let mut state = state_dir(&cache);
+    assert!(!state.refused(), "before the first use");
+    let saved = state.save(&[]).await;
+    assert_eq!((saved, state.refused()), (!want, want));
+}
+
+/// A copy that could not be restored does not replace the saved one.
+#[rstest]
+#[case::within_the_bounds(1, 1, false)]
+#[case::the_snapshot_is_over_its_bound(OVER, 1, true)]
+#[case::an_object_is_over_its_bound(1, OVER, true)]
+#[tokio::test]
+async fn over_limit(#[case] key: usize, #[case] body: usize, #[case] want: bool) {
+    let base = tempfile::tempdir().unwrap();
+    let cache = base.path().join("cache");
+    let mut state = state_dir(&cache);
+    assert!(state.save(&[]).await, "the first save");
+    let before = std::fs::read(cache.join("snapshot.json")).unwrap();
+    let large = sized_record("k".repeat(key), body);
+    let saved = state.save(&[large]).await;
+    let after = std::fs::read(cache.join("snapshot.json")).unwrap();
+    let got = (saved, state.over_limit(), after == before);
+    assert_eq!(got, (!want, want, want));
+}
+
+/// A file that is named again is restored where it stands: a later flag file wins on a flag key and the first segments file keeps a segment name
+#[rstest]
+#[case::a_flag_file(false, &["a.yaml", "b.yaml", "a.yaml"], &["b.yaml", "a.yaml"])]
+#[case::a_segments_file(
+    true,
+    &["f.yaml", "a.yaml", "b.yaml", "a.yaml"],
+    &["f.yaml", "a.yaml", "b.yaml"]
+)]
+#[tokio::test]
+async fn restore(#[case] segments: bool, #[case] saved: &[&str], #[case] want: &[&str]) {
+    let dir = tempfile::tempdir().unwrap();
+    let set = Arc::new(SetRecord {
+        name: "s".to_owned(),
+        connection: "c".to_owned(),
+        id: set_id(Some(("c", "sets/s.yaml"))),
+        api_keys: Vec::new(),
+        objects: saved
+            .iter()
+            .map(|key| ObjectRecord {
+                // a flag set is saved only with a flag file
+                segments: segments && *key != "f.yaml",
+                connection: "c".to_owned(),
+                key: (*key).to_owned(),
+                body: Arc::from(key.as_bytes()),
+                modified: None,
+            })
+            .collect(),
+        modified: None,
+        definition: None,
+        source: None,
+    });
+    let mut writer = state_dir(dir.path().join("cache"));
+    assert!(writer.save(&[set]).await);
+    drop(writer);
+    let restored = state_dir(dir.path().join("cache")).restore().await;
+    let keys: Vec<&str> = restored
+        .iter()
+        .flat_map(|set| &set.objects)
+        .map(|object| object.key.as_str())
+        .collect();
+    assert_eq!(keys, want);
+}
+
+fn directory(path: &Path) -> bool {
+    std::fs::create_dir(path).is_ok()
+}
+
+fn full_directory(path: &Path) -> bool {
+    std::fs::create_dir(path).is_ok() && std::fs::write(path.join("x"), "").is_ok()
+}
+
+/// A cache path that is not what it should be never holds a save. Each row replaces the path `at` of a saved cache directory.
+#[rstest]
+#[case::a_fifo_at_lock_holds_the_lock("LOCK", Make(make_fifo), true)]
+#[case::a_directory_at_lock("LOCK", Make(directory), false)]
+#[case::a_socket_at_lock("LOCK", Make(make_socket), false)]
+#[case::a_fifo_at_version("VERSION", Make(make_fifo), false)]
+#[case::a_directory_at_version("VERSION", Make(directory), false)]
+#[case::a_fifo_at_snapshot_json_is_replaced("snapshot.json", Make(make_fifo), true)]
+#[case::an_empty_directory_at_snapshot_json_is_removed("snapshot.json", Make(directory), true)]
+#[case::a_full_directory_at_snapshot_json_stays("snapshot.json", Make(full_directory), false)]
+#[case::a_fifo_at_objects("objects", Make(make_fifo), false)]
+fn save(#[case] at: &str, #[case] Make(make): Make, #[case] saved: bool) {
+    let base = tempfile::tempdir().unwrap();
+    let cache = base.path().join("cache");
+    let mut first = state_dir(&cache);
+    assert!(bounded("first", first.save(&[])), "first");
+    drop(first);
+    let path = cache.join(at);
+    if path.is_dir() {
+        std::fs::remove_dir_all(&path).unwrap();
+    } else {
+        std::fs::remove_file(&path).unwrap();
+    }
+    if !make(&path) {
+        return;
+    }
+    let mut state = state_dir(&cache);
+    let got = bounded("save", async {
+        let _ = state.restore().await;
+        state.save(&[]).await
+    });
+    assert_eq!(got, saved);
+}
+
+#[rstest]
+#[tokio::test]
+async fn a_link_planted_at_objects_is_neither_written_nor_cleared() {
+    let base = tempfile::tempdir().unwrap();
+    let cache = base.path().join("cache");
+    let outside = base.path().join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    // the name of an object that no snapshot names: a save removes such a file from its own directory
+    let other = "0".repeat(64);
+    std::fs::write(outside.join(&other), "theirs").unwrap();
+    let mut state = state_dir(&cache);
+    assert!(state.save(&[]).await, "the first save");
+    std::fs::remove_dir(cache.join("objects")).unwrap();
+    symlink(&outside, cache.join("objects")).unwrap();
+    assert!(!state.save(&[]).await, "the save through the link");
+    let left: Vec<String> = std::fs::read_dir(&outside)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(left, [other]);
+}
+
+/// Semaphore `statedir` over `os.Root`: the directory that was locked is the one that is written and cleared, also
+/// when a link to another cache directory takes its path.
+#[rstest]
+#[tokio::test]
+async fn a_link_that_takes_the_place_of_the_held_directory_is_not_followed() {
+    let base = tempfile::tempdir().unwrap();
+    let (cache, moved, theirs) = (
+        base.path().join("cache"),
+        base.path().join("moved"),
+        base.path().join("theirs"),
+    );
+    // another cache directory, with an object that its snapshot does not name
+    let other = "0".repeat(64);
+    assert!(state_dir(&theirs).save(&[]).await, "their save");
+    std::fs::write(theirs.join("objects").join(&other), "theirs").unwrap();
+    let mut state = state_dir(&cache);
+    assert!(state.save(&[]).await, "the first save");
+    std::fs::rename(&cache, &moved).unwrap();
+    symlink(&theirs, &cache).unwrap();
+    std::fs::remove_file(moved.join("snapshot.json")).unwrap();
+    assert!(state.save(&[]).await, "the save after the swap");
+    let got = (
+        theirs.join("objects").join(&other).exists(),
+        moved.join("snapshot.json").exists(),
+    );
+    assert_eq!(got, (true, true), "theirs is left, ours is written");
 }
 
 #[rstest]

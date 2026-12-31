@@ -12,6 +12,7 @@ use semaffore_core::{
 use semaffore_rules::SegmentStatus;
 use semaffore_rules::{SegmentLookup, SegmentState};
 use semaffore_testhelpers::capture_logs;
+use semaffore_testhelpers::segment_stats;
 use semaffore_testhelpers::{free_port, test_timeout, wait_until};
 use semaffore_valkey::Retention;
 use semaffore_valkey::{GlideOptions, ValkeyStore, slot_of};
@@ -74,7 +75,7 @@ async fn cluster_keys_in_different_slots_are_answered_in_one_call(#[case] atomic
             "{name} {atomic}"
         );
     }
-    assert_eq!(segments.stats().round_trips, 1);
+    assert_eq!(segment_stats(&segments).round_trips, 1);
 }
 
 const SLOT_NAMES: [&str; 4] = ["alpha", "bravo", "charlie", "delta"];
@@ -165,7 +166,11 @@ async fn a_failed_slot_group_leaves_only_its_own_lookups_unknown(
         );
     }
     assert_eq!(got.tally().failed, calls, "the tally");
-    assert_eq!(segments.stats().round_trips, u64::from(calls), ": calls");
+    assert_eq!(
+        segment_stats(&segments).round_trips,
+        u64::from(calls),
+        ": calls"
+    );
 }
 
 /// The first and last slot of the node at `port`, as the `CLUSTER NODES` line of the cluster says.

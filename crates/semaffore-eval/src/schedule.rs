@@ -1,5 +1,7 @@
 //! Scheduled rollout steps (port of `applyScheduledRolloutSteps`, `MergeSetOfRules` and `Rule.MergeRules`).
 
+use std::collections::BTreeMap;
+
 use semaffore_config::{
     Experimentation, Flag, ProgressiveRollout, ProgressiveRolloutStep, Rule, ScheduledStep,
 };
@@ -41,28 +43,40 @@ fn merge_rule(rule: &mut Rule, update: &Rule) {
         rule.on_error = update.on_error;
     }
     if let Some(rollout) = &update.progressive_rollout {
-        let mut merged = rule.progressive_rollout.take().unwrap_or_else(|| {
-            Box::new(ProgressiveRollout {
-                initial: Some(empty_step()),
-                end: Some(empty_step()),
-            })
-        });
-        if let Some(initial) = &rollout.initial {
-            merge_step(&mut merged.initial, initial);
-        }
-        if let Some(end) = &rollout.end {
-            merge_step(&mut merged.end, end);
-        }
-        rule.progressive_rollout = Some(merged);
+        merge_rollout(&mut rule.progressive_rollout, rollout);
     }
     if let Some(updated) = &update.percentage {
-        let merged = rule.percentage.get_or_insert_with(Default::default);
-        for (name, share) in updated {
-            if *share < 0.0 {
-                merged.remove(name);
-            } else {
-                merged.insert(name.clone(), *share);
-            }
+        merge_shares(
+            rule.percentage.get_or_insert_with(Default::default),
+            updated,
+        );
+    }
+}
+
+/// Merge the steps an update brings into the rollout of the rule, which is made when there is none.
+fn merge_rollout(current: &mut Option<Box<ProgressiveRollout>>, update: &ProgressiveRollout) {
+    let mut merged = current.take().unwrap_or_else(|| {
+        Box::new(ProgressiveRollout {
+            initial: Some(empty_step()),
+            end: Some(empty_step()),
+        })
+    });
+    if let Some(initial) = &update.initial {
+        merge_step(&mut merged.initial, initial);
+    }
+    if let Some(end) = &update.end {
+        merge_step(&mut merged.end, end);
+    }
+    *current = Some(merged);
+}
+
+/// A share below zero removes its variation.
+fn merge_shares(merged: &mut BTreeMap<String, f64>, updated: &BTreeMap<String, f64>) {
+    for (name, share) in updated {
+        if *share < 0.0 {
+            merged.remove(name);
+        } else {
+            merged.insert(name.clone(), *share);
         }
     }
 }

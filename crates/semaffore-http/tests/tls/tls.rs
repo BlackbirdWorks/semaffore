@@ -425,7 +425,7 @@ mod rows {
                 assert_eq!(got, (version, 200));
                 assert_eq!(response.text().await.expect("body"), "pong");
             }
-            (Err(_), None) => {}
+            (Err(error), None) if error.is_connect() => {}
             (got, want) => panic!("{got:?}, want {want:?}"),
         }
         running.stop().await;
@@ -685,11 +685,19 @@ mod rows {
         let client = client(&authority.pem, running.address, false);
         let request = tokio::spawn(client.get(url(running.address, "/ping")).send());
         // time passes until one is old enough to give way; nothing else is moved by it
-        while running.failures.load(Ordering::Relaxed) == 0 {
-            tokio::time::advance(Duration::from_secs(1)).await;
-            tokio::task::yield_now().await;
-        }
-        let answer = request.await.expect("task").expect("answer");
+        let answered = async {
+            while running.failures.load(Ordering::Relaxed) == 0 {
+                tokio::time::advance(Duration::from_secs(1)).await;
+                tokio::task::yield_now().await;
+            }
+            request.await
+        };
+        // the guard is a thread, so it ends the wait while the clock is held
+        let answer = within_test_timeout("a silent handshake gives way to the client", answered)
+            .await
+            .unwrap()
+            .expect("task")
+            .expect("answer");
         assert_eq!(answer.status(), 200);
         let mut rest = Vec::new();
         let read = oldest.read_to_end(&mut rest).await;
@@ -1738,5 +1746,231 @@ mod rows {
         }
         assert_eq!(full, 0, "full handshakes of {CLIENTS} returns");
         running.stop().await;
+    }
+
+    /// A TLS listener on `source` as `shaped` makes it.
+    async fn shaped(
+        source: CertSource,
+        http2: bool,
+        shaped: impl FnOnce(TlsListener) -> TlsListener,
+    ) -> Running {
+        let registry = Arc::new(CertRegistry::default());
+        let settings = settings(source, http2, false);
+        let identity = Identity::load(settings, Arc::clone(&registry), clock())
+            .await
+            .expect("identity");
+        let waiter = Arc::new(ManualWaiter::new());
+        let tls = shaped(TlsListener::new(
+            identity,
+            Arc::<ManualWaiter>::clone(&waiter),
+        ));
+        let failures = tls.failures();
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let address = listener.local_addr().expect("address");
+        let (stop, stopped) = oneshot::channel::<()>();
+        let task = tokio::spawn(async move {
+            let limits = ListenLimits::api(false, DEFAULT_DRAIN);
+            serve_tls(listener, routes(None), tls, limits, async {
+                let _ = stopped.await;
+            })
+            .await
+            .expect("served to the stop");
+        });
+        Running {
+            address,
+            registry,
+            waiter,
+            failures,
+            stop: Some(stop),
+            task,
+        }
+    }
+
+    #[rstest]
+    #[case::offering_http2(true, reqwest::Version::HTTP_2)]
+    #[case::http11_alone(false, reqwest::Version::HTTP_11)]
+    #[tokio::test]
+    async fn tls_listener_new(#[case] http2: bool, #[case] want: reqwest::Version) {
+        let pki = pki();
+        let running = shaped(pki.files.source(), http2, |tls| tls).await;
+        let client = client(&pki.authority.pem, running.address, false);
+        let answer = client.get(url(running.address, "/ping")).send().await;
+        assert_eq!(answer.expect("answer").version(), want);
+        running.stop().await;
+    }
+
+    /// What the one client of a listener does, and what becomes of it.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Asker {
+        Served,
+        Cut,
+        /// Says nothing while longer than the default limit passes.
+        Kept,
+    }
+
+    #[rstest]
+    #[case::a_client_with_time_to_finish(test_timeout(), Asker::Served)]
+    #[case::a_silent_client_with_no_time_at_all(Duration::ZERO, Asker::Cut)]
+    #[case::a_silent_client_past_a_short_limit(Duration::from_millis(50), Asker::Cut)]
+    #[case::a_silent_client_within_a_long_limit(Duration::from_hours(1), Asker::Kept)]
+    #[tokio::test]
+    async fn tls_listener_with_handshake_timeout(#[case] limit: Duration, #[case] asker: Asker) {
+        let pki = pki();
+        let running = shaped(pki.files.source(), true, |tls| {
+            tls.with_handshake_timeout(limit)
+        })
+        .await;
+        let served = async || {
+            let client = client(&pki.authority.pem, running.address, false);
+            let answer = client.get(url(running.address, "/ping")).send().await;
+            assert_eq!(answer.expect("answer").status(), reqwest::StatusCode::OK);
+        };
+        match asker {
+            Asker::Served => served().await,
+            Asker::Cut => {
+                let mut silent = TcpStream::connect(running.address).await.expect("connect");
+                let mut rest = Vec::new();
+                let read = within_test_timeout(
+                    "the server closes the connection",
+                    silent.read_to_end(&mut rest),
+                )
+                .await
+                .unwrap();
+                assert!(matches!(read, Ok(0)), "{read:?}");
+            }
+            Asker::Kept => {
+                let silent = TcpStream::connect(running.address).await.expect("connect");
+                // accepted after the silent one, whose time therefore runs
+                served().await;
+                let held = hold_clock();
+                tokio::time::advance(Duration::from_secs(60)).await;
+                // the listener has had its turn since
+                served().await;
+                let kept = silent
+                    .try_read(&mut [0_u8; 1])
+                    .map_err(|error| error.kind());
+                assert_eq!(kept, Err(std::io::ErrorKind::WouldBlock));
+                drop(held);
+            }
+        }
+        let cut = u64::from(asker == Asker::Cut);
+        until("the failures are counted", || {
+            running.failures.load(Ordering::SeqCst) == cut
+        })
+        .await;
+        running.stop().await;
+    }
+
+    /// `silent`: connections made first that never speak; `closed`: how many handshakes the listener gives up so that
+    /// the clients are served.
+    #[rstest]
+    #[case::one_client_at_a_bound_of_one(1, 1, 0, 0)]
+    #[case::more_clients_than_the_bound_wait_their_turn(1, 8, 0, 0)]
+    #[case::fewer_clients_than_the_bound(1024, 8, 0, 0)]
+    #[case::a_silent_handshake_that_fills_the_bound_gives_way(1, 1, 1, 1)]
+    #[case::a_silent_handshake_within_the_bound_is_left(2, 1, 1, 0)]
+    #[tokio::test]
+    async fn tls_listener_with_max_pending_handshakes(
+        #[case] bound: usize,
+        #[case] count: usize,
+        #[case] silent: usize,
+        #[case] closed: u64,
+    ) {
+        let pki = pki();
+        let running = shaped(pki.files.source(), true, |tls| {
+            // far off: only the bound ends a silent handshake
+            tls.with_handshake_timeout(Duration::from_hours(24))
+                .with_max_pending_handshakes(NonZeroUsize::new(bound).expect("a count"))
+        })
+        .await;
+        // held, so no handshake of a client grows old on a slow machine; the clock moves only where a silent handshake
+        // has to grow old enough to give way
+        let held = hold_clock();
+        // open until the row ends
+        let _quiet = futures_util::future::join_all(
+            (0..silent)
+                .map(|_| async { TcpStream::connect(running.address).await.expect("connect") }),
+        )
+        .await;
+        let asks = (0..count).map(|_| {
+            let client = client(&pki.authority.pem, running.address, false);
+            let url = url(running.address, "/ping");
+            async move { client.get(url).send().await.map(|answer| answer.status()) }
+        });
+        let answers = tokio::spawn(futures_util::future::join_all(asks));
+        let answered = async {
+            let mut passed = 0_u8;
+            while silent > 0
+                && running.failures.load(Ordering::Relaxed) == 0
+                && !answers.is_finished()
+            {
+                // far past the grace age of a handshake, far short of its time limit
+                if passed < 60 {
+                    tokio::time::advance(Duration::from_secs(1)).await;
+                    passed = passed.saturating_add(1);
+                }
+                tokio::task::yield_now().await;
+            }
+            answers.await
+        };
+        // the guard is a thread, so it ends the wait while the clock is held
+        let statuses = within_test_timeout("every client is answered", answered)
+            .await
+            .unwrap()
+            .expect("task");
+        for status in statuses {
+            assert_eq!(status.expect("answer"), reqwest::StatusCode::OK);
+        }
+        assert_eq!(running.failures.load(Ordering::Relaxed), closed);
+        drop(held);
+        running.stop().await;
+    }
+
+    #[rstest]
+    #[case::a_route("/ping", reqwest::StatusCode::OK)]
+    #[case::no_such_path("/nothing", reqwest::StatusCode::NOT_FOUND)]
+    #[tokio::test]
+    async fn serve_tls_routes(#[case] path: &str, #[case] want: reqwest::StatusCode) {
+        let pki = pki();
+        let running = started(pki.files.source(), true).await;
+        let client = client(&pki.authority.pem, running.address, false);
+        let answer = client.get(url(running.address, path)).send().await;
+        assert_eq!(answer.expect("answer").status(), want);
+        running.stop().await;
+    }
+
+    /// `tls`: whether the listener is given a pair; `scheme`: what the client speaks.
+    #[rstest]
+    #[case::cleartext(false, "http", reqwest::StatusCode::OK)]
+    #[case::over_tls(true, "https", reqwest::StatusCode::OK)]
+    #[case::cleartext_to_a_tls_listener(true, "http", reqwest::StatusCode::BAD_REQUEST)]
+    #[tokio::test]
+    async fn serve_any_protocol(
+        #[case] tls: bool,
+        #[case] scheme: &str,
+        #[case] want: reqwest::StatusCode,
+    ) {
+        let pki = pki();
+        let settings = settings(pki.files.source(), true, false);
+        let identity = Identity::load(settings, Arc::default(), clock())
+            .await
+            .expect("identity");
+        let tls = tls.then(|| TlsListener::new(identity, Arc::new(ManualWaiter::new())));
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().expect("address").port();
+        let (stop, stopped) = oneshot::channel::<()>();
+        let limits = ListenLimits::api(false, DEFAULT_DRAIN);
+        let task = tokio::spawn(serve_any(listener, routes(None), tls, limits, async {
+            let _ = stopped.await;
+        }));
+        let address = SocketAddr::from(([127, 0, 0, 1], port));
+        let client = client(&pki.authority.pem, address, false);
+        let answer = client
+            .get(format!("{scheme}://localhost:{port}/ping"))
+            .send()
+            .await;
+        assert_eq!(answer.expect("answer").status(), want);
+        drop(stop);
+        task.await.expect("joined").expect("served");
     }
 }

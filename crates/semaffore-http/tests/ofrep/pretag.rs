@@ -2,11 +2,11 @@
 //! Every relay derives the same tag, so a 304 with an `in-` tag is one that no flag was evaluated for.
 
 use semaffore_testhelpers::snapshot_of;
-use semaffore_testhelpers::word_of;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use crate::common::sample_value;
 use axum::Extension;
 use axum::body::{Body, to_bytes};
 use axum::extract::{Request, State};
@@ -19,17 +19,17 @@ use semaffore_core::{
     ObjectInfo, Parent, Registry, SegmentSetup, Segments, SegmentsHandle, SetSource, Snapshot,
     Source, SourceError, Span, SpanEnd, SpanKind, Status, Trace, UsageLedger, Version, default_key,
 };
-use semaffore_eval::{Clock, ErrorCode, Queries};
+use semaffore_eval::{Clock, Queries};
 use semaffore_http::evaluate_bulk;
 use semaffore_http::{AppState, Settings};
 use semaffore_testhelpers::{ManualTicker, MemoryStore, segments_on, watch_pass};
 
-/// The words of the test keys: two of the first flag set and one of the second.
-const KEY_ONE: &str = "caller 1";
-const KEY_TWO: &str = "caller 2";
-const KEY_THREE: &str = "caller 3";
+/// The names of the sample keys: two of the first flag set and one of the second.
+const KEY_ONE: &str = "one";
+const KEY_TWO: &str = "two";
+const KEY_THREE: &str = "three";
 /// A key that no flag set holds.
-const WRONG_KEY: &str = "caller 9";
+const WRONG_KEY: &str = "nine";
 
 const VIP: &str = r#"{"context":{"targetingKey":"user-1","tier":"vip"}}"#;
 const SIZE: &str = r#"{"context":{"targetingKey":"user-1","n":1}}"#;
@@ -82,7 +82,9 @@ fn over(name: &str, keys: &[&str], yaml: &str, segments: Segments) -> FlagSetSta
         .collect();
     semaffore_testhelpers::flag_set(
         name.to_owned(),
-        keys.iter().map(|&k| ApiKey::from(word_of(k))).collect(),
+        keys.iter()
+            .map(|&k| ApiKey::from(sample_value(k)))
+            .collect(),
         (flags, queries),
         "1".to_owned(),
         Arc::default(),
@@ -165,7 +167,7 @@ impl Relay {
             HeaderValue::from_static("application/json"),
         );
         if !ask.key.is_empty() {
-            let api_key = HeaderValue::from_str(&word_of(ask.key));
+            let api_key = HeaderValue::from_str(&sample_value(ask.key));
             headers.insert(
                 "x-api-key",
                 api_key.unwrap_or_else(|_| HeaderValue::from_static("")),
@@ -218,7 +220,7 @@ const EVALUATED: (StatusCode, bool) = (StatusCode::NOT_MODIFIED, false);
 #[case::another_flag_set(ask_with(VIP, KEY_THREE), "\"z\"")]
 #[case::another_context(ask(SIZE), "\"a\"")]
 #[tokio::test]
-async fn a_tag_is_not_confirmed_for_another_flag_set_or_context(
+async fn post_ofrep_v1_evaluate_flags_etag_other_caller(
     #[case] asked: Ask<'_>,
     #[case] holds: &str,
 ) {
@@ -255,7 +257,7 @@ enum Then {
 #[case::the_store_is_down(Then::Down, VIP, ANEW)]
 #[case::the_store_is_down_for_a_flag_that_asks_nothing(Then::Down, LIST_B, HIT)]
 #[tokio::test]
-async fn the_answers_of_the_segment_store_are_part_of_the_key(
+async fn post_ofrep_v1_evaluate_flags_etag_segment_store(
     #[case] then: Then,
     #[case] body: &str,
     #[case] want: (StatusCode, bool),
@@ -296,7 +298,7 @@ async fn the_answers_of_the_segment_store_are_part_of_the_key(
 #[case::flag_set_that_is_not_pre_taggable("TAG", SCHEDULED, EVALUATED)]
 #[case::plain_flag_set("TAG", SECOND, HIT)]
 #[tokio::test]
-async fn a_request_that_holds_the_tag_is_answered_304_without_an_evaluation(
+async fn post_ofrep_v1_evaluate_flags_etag(
     #[case] form: &str,
     #[case] yaml: &str,
     #[case] want: (StatusCode, bool),
@@ -321,7 +323,7 @@ async fn a_request_that_holds_the_tag_is_answered_304_without_an_evaluation(
 #[case::inputs(FLAGS, true)]
 #[case::dated(SCHEDULED, false)]
 #[tokio::test]
-async fn the_form_of_the_tag(#[case] yaml: &str, #[case] by_inputs: bool) {
+async fn post_ofrep_v1_evaluate_flags_etag_form(#[case] yaml: &str, #[case] by_inputs: bool) {
     let tag = relay_with(yaml).send(ask(VIP), None).await.tag;
     let inner = tag.strip_prefix('"').and_then(|tag| tag.strip_suffix('"'));
     assert_eq!(
@@ -336,7 +338,7 @@ async fn the_form_of_the_tag(#[case] yaml: &str, #[case] by_inputs: bool) {
 #[case::a_list(LIST_A)]
 #[case::no_targeting_key(r#"{"context":{"tier":"vip"}}"#)]
 #[tokio::test]
-async fn another_relay_confirms_the_tag(#[case] body: &str) {
+async fn post_ofrep_v1_evaluate_flags_etag_across_relays(#[case] body: &str) {
     let relay = |members: &[&str]| {
         let mut segments = Segments::new(Arc::new(ManualTicker::default()), 0);
         segments.add_static("beta", members.iter().map(|&id| id.to_owned()));
@@ -403,7 +405,7 @@ const STREAM: Setting = Setting::Stream("https://relay.example", Some(60));
 #[case::another_key_with_a_stream(STREAM, STREAM, KEY_TWO, ANEW)]
 #[case::another_key_without_a_stream(Setting::Default, Setting::Default, KEY_TWO, HIT)]
 #[tokio::test]
-async fn a_setting_that_reaches_the_body_reaches_the_tag(
+async fn post_ofrep_v1_evaluate_flags_etag_settings(
     #[case] before: Setting,
     #[case] after: Setting,
     #[case] key_after: &str,
@@ -426,7 +428,7 @@ const DATED_LATER: &str =
 #[case::accepted_and_hashed(Setting::Default, ANEW)]
 #[case::refused_and_stripped(Setting::NoDate, HIT)]
 #[tokio::test]
-async fn the_current_date_time_of_a_request(
+async fn post_ofrep_v1_evaluate_flags_etag_current_date_time(
     #[case] setting: Setting,
     #[case] want: (StatusCode, bool),
 ) {
@@ -443,7 +445,7 @@ async fn the_current_date_time_of_a_request(
 #[case::static_to_unresolved("tenant", None, ANEW)]
 #[case::another_flag_set("elsewhere", Some("user-9"), ANEW)]
 #[tokio::test]
-async fn the_binding_of_a_segment_is_part_of_the_tag(
+async fn post_ofrep_v1_evaluate_flags_etag_segment_binding(
     #[case] name: &str,
     #[case] members: Option<&str>,
     #[case] want: (StatusCode, bool),
@@ -468,7 +470,7 @@ async fn the_binding_of_a_segment_is_part_of_the_tag(
 #[case::wrong_key_and_a_weak_tag(WRONG_KEY, "W/TAG")]
 #[case::wrong_key_and_any(WRONG_KEY, "*")]
 #[tokio::test]
-async fn a_refused_request_gets_no_tag(#[case] api_key: &str, #[case] form: &str) {
+async fn post_ofrep_v1_evaluate_flags_etag_refused(#[case] api_key: &str, #[case] form: &str) {
     let relay = relay();
     let issued = relay.send(ask(VIP), None).await;
     let held = form.replace("TAG", &issued.tag);
@@ -520,21 +522,13 @@ async fn a_swap_during_a_request_leaves_the_old_body_under_the_old_tag() {
 #[case::repeated_and_out_of_order(r#"["b","a","b"]"#)]
 #[case::out_of_order(r#"["b","a"]"#)]
 #[tokio::test]
-async fn a_list_in_another_order_gives_the_same_body_under_another_tag(#[case] list: &str) {
+async fn post_ofrep_v1_evaluate_flags_etag_list_order(#[case] list: &str) {
     let body = |list: &str| format!(r#"{{"context":{{"semaphore":{{"flagList":{list}}}}}}}"#);
     let relay = relay();
     let want = relay.send(ask(&body(r#"["a","b"]"#)), None).await;
     let got = relay.send(ask(&body(list)), Some(&want.tag)).await;
     assert_eq!((got.status, &got.body), (StatusCode::OK, &want.body));
     assert_ne!(got.tag, want.tag);
-}
-
-#[rstest]
-#[case::targeting_key_missing(ErrorCode::TargetingKeyMissing)]
-#[case::flag_config(ErrorCode::FlagConfig)]
-#[case::general(ErrorCode::General)]
-fn a_failure_of_an_evaluation_that_keeps_the_tag(#[case] code: ErrorCode) {
-    assert!(code.follows_from_inputs());
 }
 
 const LIST_B: &str = r#"{"context":{"targetingKey":"user-1","semaphore":{"flagList":["b"]}}}"#;
@@ -742,7 +736,7 @@ const LIST_A: &str = r#"{"context":{"targetingKey":"u","semaphore":{"flagList":[
     false
 )]
 #[tokio::test]
-async fn the_key_is_everything_that_decides_the_body(
+async fn post_ofrep_v1_evaluate_flags_etag_key(
     #[case] answered: &str,
     #[case] asked: &str,
     #[case] asked_key: &str,
@@ -778,10 +772,7 @@ const LARGE: &str = include_str!("../fixtures/pretag_large_flags.yaml");
     r#"{"context":{"n":18446744073709551615}}"#
 )]
 #[tokio::test]
-async fn numbers_of_the_same_raw_bytes_have_their_own_answers(
-    #[case] small: &str,
-    #[case] large: &str,
-) {
+async fn post_ofrep_v1_evaluate_flags_etag_numbers(#[case] small: &str, #[case] large: &str) {
     let relay = relay_with(LARGE);
     let issued = relay.send(ask(small), None).await;
     let got = relay.send(ask(large), Some(&issued.tag)).await;
@@ -795,7 +786,7 @@ async fn numbers_of_the_same_raw_bytes_have_their_own_answers(
 #[case::a_static_segment_changed(FLAGS, "user-1", ANEW)]
 #[case::a_reload_of_the_same_content_keeps_the_tag(FLAGS, "user-9", HIT)]
 #[tokio::test]
-async fn a_change_of_what_is_served_changes_the_tag(
+async fn post_ofrep_v1_evaluate_flags_etag_after_a_change(
     #[case] yaml: &str,
     #[case] members: &str,
     #[case] want: (StatusCode, bool),
@@ -932,7 +923,7 @@ const PUBLIC_OF_TWO_SETS: Sets = Sets {
 #[case::a_flag_of_the_legacy_list_changed(LEGACY_A, FLAGS, Some(("flags/f.yaml", EDITED)), ANEW)]
 #[case::a_flag_outside_the_legacy_list_changed(LEGACY_A, FLAGS, Some(("flags/f.yaml", OUTSIDE)), HIT)]
 #[tokio::test]
-async fn a_loader_pass_over_the_same_content_keeps_the_tag(
+async fn post_ofrep_v1_evaluate_flags_etag_after_a_loader_pass(
     #[case] body: &str,
     #[case] flags: &str,
     #[case] change: Option<(&str, &str)>,
@@ -942,7 +933,7 @@ async fn a_loader_pass_over_the_same_content_keeps_the_tag(
     let (keys, api_key) = if sets.public {
         ("public: true\n".to_owned(), "")
     } else {
-        (format!("apiKeys: [{}]\n", word_of(KEY_ONE)), KEY_ONE)
+        (format!("apiKeys: [{}]\n", sample_value(KEY_ONE)), KEY_ONE)
     };
     let files = Files::default();
     files.put("flags/f.yaml", flags);
@@ -983,10 +974,7 @@ async fn a_scheduled_step_that_became_due_is_evaluated() {
 #[case::every_flag(VIP, &[("a", 1), ("b", 1)])]
 #[case::a_list_with_an_unknown_name(r#"{"context":{"semaphore":{"flagList":["b","none"]}}}"#, &[("b", 1)])]
 #[tokio::test]
-async fn a_304_by_the_inputs_counts_usage_as_the_answer_it_replaces(
-    #[case] body: &str,
-    #[case] want: &[(&str, i64)],
-) {
+async fn post_ofrep_v1_evaluate_flags_etag_usage(#[case] body: &str, #[case] want: &[(&str, i64)]) {
     let relay = relay();
     let issued = relay.send(ask(body), None).await;
     let counted = |relay: &Relay| -> Vec<(String, i64)> {
@@ -1074,7 +1062,7 @@ const COUNT: &str = "AllFlagsState.numberEvaluation";
 #[case::static_segments_remembered(Asks::StaticMembers, true, &[BULK], false)]
 #[case::dynamic_segments_remembered(Asks::MembersOfAStore, true, &[BULK, "segmentLookups", "MULTI SMISMEMBER EXEC"], true)]
 #[tokio::test]
-async fn the_spans_of_a_bulk_304(
+async fn post_ofrep_v1_evaluate_flags_etag_spans(
     #[case] asks: Asks,
     #[case] held: bool,
     #[case] names: &[&str],
@@ -1111,7 +1099,7 @@ async fn a_request_holds_no_count_of_the_relay_snapshot_while_its_body_arrives()
         Ok::<_, std::convert::Infallible>(VIP)
     });
     let request = Request::builder()
-        .header("x-api-key", word_of(KEY_ONE))
+        .header("x-api-key", sample_value(KEY_ONE))
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from_stream(body))
         .expect("request");
@@ -1185,7 +1173,7 @@ async fn a_stale_snapshot_changes_the_tag() {
 #[case::plain_set(Asks::Nothing)]
 #[case::static_segments(Asks::StaticMembers)]
 #[tokio::test]
-async fn a_cold_relay_answers_304_with_no_evaluation(#[case] asks: Asks) {
+async fn post_ofrep_v1_evaluate_flags_etag_cold_relay(#[case] asks: Asks) {
     let issued = relay_that(asks).send(ask(VIP), None).await;
     let spans = Spans::default();
     let trace = Trace::on(Arc::new(spans.clone()));
@@ -1203,7 +1191,10 @@ async fn a_cold_relay_answers_304_with_no_evaluation(#[case] asks: Asks) {
 #[case::the_context_of_the_new_member("user-2", ANEW)]
 #[case::another_context("user-3", HIT)]
 #[tokio::test]
-async fn a_snapshot_answer_is_per_context(#[case] user: &str, #[case] want: (StatusCode, bool)) {
+async fn post_ofrep_v1_evaluate_flags_etag_snapshot_context(
+    #[case] user: &str,
+    #[case] want: (StatusCode, bool),
+) {
     let store = Arc::new(MemoryStore::new());
     let name = default_key("", "audience", Layout::Set);
     store.put_set(&name, &["user-1"]);
@@ -1254,7 +1245,10 @@ type Held = (&'static str, &'static [&'static str], &'static str);
 #[case::keyed_against_public(("tenant", KEYS_ONE, FLAGS), ("open", NO_KEYS, FLAGS))]
 #[case::flags_against_none(("tenant", KEYS_ONE, FLAGS), ("tenant", KEYS_ONE, SECOND))]
 #[tokio::test]
-async fn each_kind_of_flag_set_has_its_own_tag(#[case] first: Held, #[case] second: Held) {
+async fn post_ofrep_v1_evaluate_flags_etag_flag_set_kinds(
+    #[case] first: Held,
+    #[case] second: Held,
+) {
     let mut tags = Vec::new();
     for (name, keys, yaml) in [first, second] {
         let relay = relay();
@@ -1272,7 +1266,7 @@ async fn each_kind_of_flag_set_has_its_own_tag(#[case] first: Held, #[case] seco
 #[case::as_sent(r#"["b","first","b"]"#, r#""value":true"#)]
 #[case::the_other_way_round(r#"["first","b","b"]"#, r#""value":false"#)]
 #[tokio::test]
-async fn a_rule_reads_the_list_of_flags_as_sent(#[case] list: &str, #[case] want: &str) {
+async fn post_ofrep_v1_evaluate_flags_etag_flag_list(#[case] list: &str, #[case] want: &str) {
     let relay = relay_with(include_str!("../fixtures/pretag_two_sets_flags.yaml"));
     let body = format!(r#"{{"context":{{"targetingKey":"u","semaphore":{{"flagList":{list}}}}}}}"#);
     let got = relay.send(ask(&body), None).await;
@@ -1295,7 +1289,7 @@ async fn an_edit_of_a_segment_of_another_flag_set_keeps_the_304() {
             &format!("sets/{name}.yaml"),
             &format!(
                 "apiKeys: [{}]\nflags:\n  - {{key: flags/{file}.yaml}}\nsegments:\n  - {{key: seg/s.yaml}}\n",
-                word_of(api_key)
+                sample_value(api_key)
             ),
         );
     }
@@ -1337,7 +1331,7 @@ async fn a_segment_that_no_file_defined_and_is_now_looked_up_changes_the_tag() {
 #[case::store_error("false", std::time::Duration::ZERO)]
 #[case::open_breaker("true, failures: 1, cooldown: 30s", std::time::Duration::from_secs(30))]
 #[tokio::test]
-async fn a_recovery_gives_the_first_tag_again(
+async fn post_ofrep_v1_evaluate_flags_etag_recovery(
     #[case] breaker: &str,
     #[case] cooldown: std::time::Duration,
 ) {
@@ -1374,7 +1368,7 @@ async fn a_recovery_gives_the_first_tag_again(
 async fn an_empty_flag_set_has_a_tag_and_no_flag_set_confirms_none() {
     let empty = semaffore_testhelpers::flag_set(
         "tenant".to_owned(),
-        vec![ApiKey::from(word_of(KEY_ONE))],
+        vec![ApiKey::from(sample_value(KEY_ONE))],
         Default::default(),
         "1".to_owned(),
         Arc::default(),

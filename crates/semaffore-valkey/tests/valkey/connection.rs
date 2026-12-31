@@ -103,8 +103,8 @@ async fn segments_without_ca(server: &Server) -> (SegmentState, bool) {
 
 /// Go reconnects on the next lookup, with no pause of its own: after an outage long enough for the default backoff of
 /// the client to have grown (seconds), the store that is back is found again and answers. That the wait between two
-/// reconnects stays short is asserted on the setting (`deadline.rs`, `the_reconnect_wait_is_short_and_capped` and
-/// `both_client_configurations_carry_the_reconnect_strategy`), not on the time this takes.
+/// reconnects stays short is asserted on the setting (`store.rs`, `the_reconnect_wait_is_short_and_capped` and
+/// `reconnect_strategy`), not on the time this takes.
 #[rstest]
 #[tokio::test]
 async fn the_lookups_after_an_outage_are_answered() {
@@ -708,10 +708,19 @@ async fn a_lost_connection_is_read_again_until_the_deadline() {
         (SegmentState::NotMember, false)
     );
     let before = store.lookup_sends();
+    assert_eq!(store.lookup_retries(), 0);
     drop(server);
     assert_eq!(
         state(&segments, "s", "bob").await,
         (SegmentState::Unknown, true)
+    );
+    // every send of the one call after its first is a retry
+    assert_eq!(
+        store.lookup_retries(),
+        store
+            .lookup_sends()
+            .saturating_sub(before)
+            .saturating_sub(1)
     );
     assert!(
         store.lookup_sends() > before.saturating_add(1),

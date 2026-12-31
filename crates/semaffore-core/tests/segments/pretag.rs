@@ -66,12 +66,7 @@ fn set_of(yaml: &str, beta: Option<Vec<String>>) -> FlagSetState {
 #[case::every_flag_of_a_flag_set_that_has_a_time_flag(FLAGS, true, &[], false)]
 #[case::every_flag_of_a_flag_set_that_has_none(CLEAN, true, &[], true)]
 #[case::list_of_a_flag_set_that_has_none(CLEAN, true, &["clean-flag"], true)]
-fn flag_set_pre_taggable(
-    #[case] yaml: &str,
-    #[case] segments: bool,
-    #[case] keys: &[&str],
-    #[case] want: bool,
-) {
+fn pre_tag(#[case] yaml: &str, #[case] segments: bool, #[case] keys: &[&str], #[case] want: bool) {
     let wanted: BTreeSet<String> = keys.iter().map(|&key| key.to_owned()).collect();
     let got = set(yaml, segments).pre_tag(&wanted);
     assert_eq!(got.is_some(), want);
@@ -86,7 +81,7 @@ fn flag_set_pre_taggable(
 #[case::list_without_the_flag_that_asks_a_store(FLAGS, true, &["plain-flag", "static-flag"], true)]
 #[case::list_with_a_time_flag(FLAGS, true, &["plain-flag", "scheduled-flag"], false)]
 #[case::every_flag_of_a_flag_set_that_has_no_segment(CLEAN, true, &[], true)]
-fn tag_inputs_known_without_a_lookup(
+fn tag_inputs_without_lookups(
     #[case] yaml: &str,
     #[case] segments: bool,
     #[case] keys: &[&str],
@@ -102,12 +97,30 @@ fn tag_inputs_known_without_a_lookup(
     );
 }
 
+/// An answer for one list of flags is never confirmed by the tag of another.
+#[rstest]
+#[case::the_same_list(&["plain-flag"], &["plain-flag"], true)]
+#[case::the_order_of_the_names(&["plain-flag", "rule-flag"], &["rule-flag", "plain-flag"], true)]
+#[case::another_flag(&["plain-flag"], &["rule-flag"], false)]
+#[case::one_name_more(&["plain-flag"], &["plain-flag", "rule-flag"], false)]
+#[case::a_name_that_is_not_held(&["plain-flag"], &["plain-flag", "no-such-flag"], false)]
+#[case::two_names_that_are_not_held(&["no-such-flag"], &["no-other-flag"], false)]
+fn pre_tag_binds_the_list(#[case] first: &[&str], #[case] second: &[&str], #[case] same: bool) {
+    let tag = |keys: &[&str]| {
+        let wanted = keys.iter().map(|&key| key.to_owned()).collect();
+        set(FLAGS, true).pre_tag(&wanted)
+    };
+    let (first, second) = (tag(first), tag(second));
+    assert!(first.is_some() && second.is_some(), "both can be tagged");
+    assert_eq!(first == second, same);
+}
+
 /// The digest is of the content: the same on every build of it, whatever the order of the static members.
 #[rstest]
 #[case::built_again(CLEAN, false, CLEAN, false, true)]
 #[case::another_flag_file(CLEAN, false, FLAGS, false, false)]
 #[case::segments_that_resolve(FLAGS, false, FLAGS, true, false)]
-fn the_content_digest_of_a_flag_set(
+fn content_digest(
     #[case] first: &str,
     #[case] first_segments: bool,
     #[case] second: &str,
@@ -129,7 +142,7 @@ fn the_content_digest_of_a_flag_set(
 #[case::one_other_member((0..63).chain([64]).collect(), false)]
 #[case::one_member_more((0..65).collect(), false)]
 #[case::one_member_fewer((0..63).collect(), false)]
-fn the_content_digest_of_static_members(#[case] second: Vec<u32>, #[case] same: bool) {
+fn content_digest_of_static_members(#[case] second: Vec<u32>, #[case] same: bool) {
     let digest = |ids: Vec<u32>| {
         let ids = ids.into_iter().map(|id| format!("u-{id}")).collect();
         set_of(FLAGS, Some(ids)).content_digest()
@@ -138,12 +151,13 @@ fn the_content_digest_of_static_members(#[case] second: Vec<u32>, #[case] same: 
 }
 
 #[rstest]
-fn a_clone_computes_its_digest_anew() {
+#[case::a_clone_computes_its_digest_anew(FLAGS)]
+fn pre_tag_of_a_clone(#[case] changed_to: &str) {
     let none = BTreeSet::new();
     let first = set(CLEAN, false);
     assert!(first.pre_tag(&none).is_some());
     let mut changed = first.clone();
-    changed.flags = set(FLAGS, false).flags;
+    changed.flags = set(changed_to, false).flags;
     assert_eq!(changed.pre_tag(&none), None);
     assert!(first.pre_tag(&none).is_some(), "the original keeps its own");
 }

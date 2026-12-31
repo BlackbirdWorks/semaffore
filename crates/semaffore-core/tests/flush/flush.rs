@@ -122,7 +122,7 @@ async fn a_read_only_refusal_stops_the_flush_and_keeps_the_counts_owed() {
     flusher.flush(&waiter).await;
     assert_eq!(total(&sink, "one", "a"), 2);
     assert_eq!(total(&sink, "two", "b"), 1);
-    assert_eq!(flusher.stats().dropped(), 0);
+    assert_eq!(flusher.state().usage_dropped, 0);
     // the second refusal is counted, the state is told once (the flag is read back through the counter)
     count(&ledger, "one", "a", 10);
     sink.script([Err(UsageError::ReadOnly), Err(UsageError::ReadOnly)]);
@@ -178,7 +178,7 @@ async fn a_batch_the_store_refuses_for_good_is_dropped_once() {
     sink.script([Err(UsageError::Refused)]);
     flusher.flush(&waiter).await;
     flusher.flush(&waiter).await;
-    assert_eq!(flusher.stats().dropped(), 2);
+    assert_eq!(flusher.state().usage_dropped, 2);
     assert_eq!(sink.batches().len(), 0);
 }
 
@@ -198,7 +198,11 @@ async fn an_applied_batch_with_refused_counts_is_not_sent_again_and_drops_only_t
     flusher.flush(&waiter).await;
     let stats = flusher.stats();
     assert_eq!(
-        (stats.written(), stats.dropped(), stats.chunks()),
+        (
+            stats.written(),
+            flusher.state().usage_dropped,
+            stats.chunks()
+        ),
         (3, 2, 1)
     );
     assert_eq!(flusher.owed_count(), 0);
@@ -330,7 +334,7 @@ async fn a_parked_chunk_is_resent_or_given_up_as_the_store_answers_at_the_next_f
     flusher.flush(&*waiter).await;
     let got = Parked {
         written: total(&sink, "s", "a"),
-        dropped: flusher.stats().dropped(),
+        dropped: flusher.state().usage_dropped,
         owed: flusher.owed_count(),
         sends: sink.batches().len(),
     };
@@ -383,7 +387,7 @@ async fn the_bound_drops_the_oldest_records_and_not_the_same_flags() {
         flusher.flush(&waiter).await;
     }
     // 6 records were owed, 4 may stay: the two oldest (time 100) go, one count each
-    assert_eq!(flusher.stats().dropped(), 2);
+    assert_eq!(flusher.state().usage_dropped, 2);
     flusher.flush(&waiter).await;
     let mut got: Vec<(i64, String)> = sink
         .batches()
@@ -451,7 +455,7 @@ async fn a_parked_chunk_blocks_only_its_own_flag_set() {
     flusher.flush(&*waiter).await;
     assert_eq!(total(&sink, "a", "x"), 2, "counted once each");
     assert_eq!(flusher.owed_count(), 0);
-    assert_eq!(flusher.stats().dropped(), 0);
+    assert_eq!(flusher.state().usage_dropped, 0);
 }
 
 /// `onExhausted: drop` gives up a chunk whose answer was lost: the sink forgets its attempt (no leak).
@@ -470,7 +474,7 @@ async fn a_lost_chunk_dropped_when_the_retries_are_over_leaves_no_open_attempt()
     waiter.tick();
     waiter.tick();
     flusher.flush(&*waiter).await;
-    assert_eq!(flusher.stats().dropped(), 1);
+    assert_eq!(flusher.state().usage_dropped, 1);
     assert_eq!(sink.abandoned(), 1, "the attempt was abandoned once");
     assert_eq!(flusher.owed_count(), 0);
 }
@@ -532,7 +536,11 @@ async fn the_bound_warning_is_told_once_for_each_episode() {
     flusher.flush(&waiter).await;
     count(&ledger, "s", "c", 200);
     flusher.flush(&waiter).await;
-    assert_eq!(flusher.stats().dropped(), 2, "the counter keeps counting");
+    assert_eq!(
+        flusher.state().usage_dropped,
+        2,
+        "the counter keeps counting"
+    );
     assert_eq!(log.lines_with("bound=1"), 1, "the bound that holds");
     assert_eq!(log.lines_with("more records are owed"), 1, "told once");
     // the store takes the one record that is owed: the bound holds again
@@ -545,7 +553,7 @@ async fn the_bound_warning_is_told_once_for_each_episode() {
     count(&ledger, "s", "a", 300);
     count(&ledger, "s", "b", 300);
     flusher.flush(&waiter).await;
-    assert_eq!(flusher.stats().dropped(), 3);
+    assert_eq!(flusher.state().usage_dropped, 3);
     assert_eq!(log.lines_with("more records are owed"), 2, "told again");
     // an episode that ends at exactly the bound is not over: going over again is the same episode, told once
     // (one test, as the subscriber of a thread and the cached interest of the callsite must not be set twice)
@@ -576,7 +584,7 @@ async fn the_bound_warning_is_told_once_for_each_episode() {
     count(&ledger, "s", "c", 100);
     count(&ledger, "s", "d", 100);
     edge.flush(&waiter).await;
-    assert_eq!(edge.stats().dropped(), 3);
+    assert_eq!(edge.state().usage_dropped, 3);
     assert_eq!(
         log.lines_with("more records are owed"),
         3,
@@ -921,7 +929,7 @@ async fn counts_taken_by_a_flush_that_panics_before_sending_are_counted_as_lost(
     flusher.recover();
     assert_eq!(
         (
-            flusher.stats().dropped(),
+            flusher.state().usage_dropped,
             flusher.state().usage_lost,
             flusher.owed_count(),
             flusher.state().queued
@@ -991,7 +999,7 @@ async fn a_flush_that_panics_every_time_keeps_no_more_than_the_bound() {
         flusher.recover();
     }
     assert_eq!(
-        (flusher.state().queued, flusher.stats().dropped()),
+        (flusher.state().queued, flusher.state().usage_dropped),
         (3, 2),
         "one parked record, two owed, the two oldest dropped"
     );

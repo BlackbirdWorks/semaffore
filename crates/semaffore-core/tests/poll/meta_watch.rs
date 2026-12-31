@@ -5,6 +5,7 @@
 use rstest::rstest;
 use semaffore_testhelpers::announced;
 use semaffore_testhelpers::probe_store;
+use semaffore_testhelpers::segment_stats;
 use semaffore_testhelpers::snapshot_of;
 use semaffore_testhelpers::watch_pass;
 use std::collections::BTreeMap;
@@ -707,7 +708,7 @@ async fn a_build_that_skips_the_metadata_read_pulls_no_snapshot(
     store.entered.notified().await;
     built.follow_meta().await;
     built.refresh().await;
-    let pulled = built.stats().snapshot_loads;
+    let pulled = segment_stats(&built).snapshot_loads;
     let answered = ask(&built, "sa", "dora").await;
     store.release.add_permits(10);
     read.await.unwrap();
@@ -778,10 +779,10 @@ async fn an_answer_of_a_key_that_no_binding_follows_pulls_no_snapshot(
         tokio::spawn(async move { watch_pass(&busy, "a", semaffore_core::Due::ALL, None).await });
     store.entered.notified().await;
     let back = listing(&setup, &[("b.yaml", SA)]);
-    let before = back.stats().snapshot_loads;
+    let before = segment_stats(&back).snapshot_loads;
     back.follow_meta().await;
     back.refresh().await;
-    let pulls_at_return = back.stats().snapshot_loads.saturating_sub(before);
+    let pulls_at_return = segment_stats(&back).snapshot_loads.saturating_sub(before);
     let at_return = ask(&back, "sa", "dora").await;
     store.release.add_permits(10);
     read.await.unwrap();
@@ -836,7 +837,7 @@ async fn what_a_lookup_read_of_a_key_is_what_a_later_snapshot_pulls_by() {
     later.follow_meta().await;
     later.refresh().await;
     let got = (
-        later.stats().snapshot_loads,
+        segment_stats(&later).snapshot_loads,
         ask(&later, "sa", "dora").await,
     );
     store.release.add_permits(10);
@@ -920,15 +921,18 @@ async fn an_unsupported_snapshot_that_never_loaded_does_not_hasten_the_refresh()
     };
     settled(&waiter, 1).await;
     advance(&waiter, &passes, 1).await;
-    let pulled = segments.stats().snapshot_loads;
+    let pulled = segment_stats(segments).snapshot_loads;
     advance(&waiter, &passes, 49).await;
     assert_eq!(
-        segments.stats().snapshot_loads,
+        segment_stats(segments).snapshot_loads,
         pulled,
         "not due before the interval"
     );
     advance(&waiter, &passes, 1).await;
-    assert_eq!(segments.stats().snapshot_loads, pulled.saturating_add(1));
+    assert_eq!(
+        segment_stats(segments).snapshot_loads,
+        pulled.saturating_add(1)
+    );
     let _ = stop.send(true);
     task.await.unwrap();
 }

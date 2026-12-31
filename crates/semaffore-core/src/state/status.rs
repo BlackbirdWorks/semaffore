@@ -14,6 +14,7 @@ use crate::{
     flush::Flusher,
     report::{LoadReport, RequestLimit},
     segments::Stores,
+    supervisor::LaneCount,
 };
 
 /// What `/readyz` says.
@@ -156,6 +157,7 @@ pub struct Status {
     empty: AtomicBool,
     passes: AtomicU64,
     passes_tx: watch::Sender<u64>,
+    lanes: LaneCount,
     report: ArcSwap<LoadReport>,
     limits: OnceLock<Vec<RequestLimit>>,
     segment_stores: OnceLock<Stores>,
@@ -168,7 +170,7 @@ pub struct Status {
     pending_restart: ArcSwap<Vec<&'static str>>,
     ignored_reloads: ArcSwap<IgnoredReloads>,
     rejected_reloads: ArcSwap<RejectedReloads>,
-    lanes: ArcSwap<Lanes>,
+    lane_stats: ArcSwap<Lanes>,
 }
 
 /// What the lanes of the loader counted.
@@ -277,6 +279,7 @@ impl Default for Status {
             empty: AtomicBool::new(true),
             passes: AtomicU64::new(0),
             passes_tx: watch::channel(0).0,
+            lanes: LaneCount::default(),
             report: ArcSwap::default(),
             limits: OnceLock::new(),
             segment_stores: OnceLock::new(),
@@ -289,7 +292,7 @@ impl Default for Status {
             pending_restart: ArcSwap::default(),
             ignored_reloads: ArcSwap::default(),
             rejected_reloads: ArcSwap::default(),
-            lanes: ArcSwap::default(),
+            lane_stats: ArcSwap::default(),
         }
     }
 }
@@ -385,11 +388,11 @@ impl Status {
 
     /// Keep what the lane of `place` has counted, unless a reload removed it.
     pub(crate) fn record_lane(&self, place: usize, stats: LoaderStats) {
-        let lanes = self.lanes.load();
+        let lanes = self.lane_stats.load();
         if lanes.gone(place) || lanes.counted.get(&place) == Some(&stats) {
             return;
         }
-        self.lanes.rcu(|before| {
+        self.lane_stats.rcu(|before| {
             let mut lanes = Lanes::clone(before);
             if !lanes.gone(place) {
                 lanes.counted.insert(place, stats);
@@ -400,7 +403,7 @@ impl Status {
 
     /// A reload left the lanes of the places in `live`: the others hold nothing any more.
     pub(crate) fn keep_lanes(&self, live: &BTreeSet<usize>) {
-        self.lanes.rcu(|before| {
+        self.lane_stats.rcu(|before| {
             let mut lanes = Lanes::clone(before);
             lanes.keep(live);
             lanes
@@ -418,7 +421,7 @@ impl Status {
     /// ```
     #[must_use]
     pub fn loader_totals(&self) -> LoaderStats {
-        let lanes = self.lanes.load();
+        let lanes = self.lane_stats.load();
         let mut sum = lanes.retired;
         for lane in lanes.counted.values() {
             add_counters(&mut sum, *lane);
@@ -745,10 +748,16 @@ impl Status {
         self.passes_tx.subscribe()
     }
 
-    /// The number of passes that ended.
+    /// The lanes of the run, when [`run_lanes`](crate::run_lanes) is not given a count of its own.
+    ///
+    /// ```
+    /// use semaffore_core::Status;
+    ///
+    /// assert_eq!(Status::new().lanes().live(), 0);
+    /// ```
     #[must_use]
-    pub fn passes(&self) -> u64 {
-        self.passes.load(Ordering::Acquire)
+    pub const fn lanes(&self) -> &LaneCount {
+        &self.lanes
     }
 
     /// `/readyz`: ready after the first pass that read every source once; a failure after that never unreadies.

@@ -484,7 +484,7 @@ impl Restarted {
     /// A tick lets the lane that has waited longest pass: two rounds reach every place.
     async fn rounds(&self) {
         for _ in 0..self.places.saturating_mul(2) {
-            let next = self.status.passes().saturating_add(1);
+            let next = self.status.subscribe().borrow().saturating_add(1);
             self.schedule.tick();
             self.passes(next).await;
         }

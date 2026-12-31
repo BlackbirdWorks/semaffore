@@ -6,7 +6,7 @@ use semaffore_testhelpers::evaluate_one_in;
 use semaffore_testhelpers::snapshot_of;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 
 use rstest::rstest;
@@ -16,8 +16,10 @@ use semaffore_core::{
     SegmentSetup, Segments, SegmentsHandle, Store, StoreError, Ticker, Waiter, default_key,
 };
 use semaffore_eval::{Clock, Context, Queries};
-use semaffore_testhelpers::{ManualTicker, ManualWaiter, MemoryStore, lookup_spec};
-use tokio::sync::{Barrier, Semaphore};
+use semaffore_testhelpers::{
+    ManualTicker, ManualWaiter, MemoryStore, ScriptedStore, StoreCall, lookup_spec,
+};
+use tokio::sync::Barrier;
 
 const SETS: [&str; 3] = ["a", "b", "c"];
 
@@ -167,34 +169,6 @@ async fn a_flag_of_the_public_set_asks_the_segments_of_its_own_set(#[case] names
     assert!(all.iter().all(|(_, outcome)| outcome.variation == "on"));
 }
 
-/// A store whose answer to each call waits until the test lets it go; a call it has taken is told on `asked`.
-struct Gate {
-    members: MemoryStore,
-    asked: Arc<Semaphore>,
-    release: Arc<Semaphore>,
-}
-
-impl Store for Gate {
-    fn round_trip<'a>(
-        &'a self,
-        commands: &'a [Command],
-    ) -> BoxFuture<'a, Result<Vec<Result<Reply, StoreError>>, StoreError>> {
-        Box::pin(async move {
-            self.asked.add_permits(1);
-            let _go = self.release.acquire().await;
-            self.members.round_trip(commands).await
-        })
-    }
-
-    fn members<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<Members>, StoreError>> {
-        self.members.members(key)
-    }
-
-    fn version<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<String>, StoreError>> {
-        self.members.version(key)
-    }
-}
-
 /// The bulk answers once the slow store does or the call bound passes (then by its `onError`, `notMember`), and the
 /// other sets, whose stores are asked while it waits, answer as they would alone.
 #[rstest]
@@ -205,19 +179,17 @@ async fn a_slow_store_of_one_set_leaves_the_answers_of_the_others(
     #[case] released: bool,
     #[case] want: &str,
 ) {
-    let asked = Arc::new(Semaphore::new(0));
-    let release = Arc::new(Semaphore::new(0));
     let bound = Arc::new(ManualWaiter::new());
-    let open = Arc::new(Semaphore::new(Semaphore::MAX_PERMITS));
-    // the stores of the others answer at once
+    // each store tells the calls it has taken; those of the others answer at once
+    let mut holds = Vec::new();
     let sets = SETS.map(|name| {
-        let go = if name == "b" { &release } else { &open };
-        let gate = Gate {
-            members: MemoryStore::new(),
-            asked: Arc::clone(&asked),
-            release: Arc::clone(go),
-        };
-        gate.members.put_set(
+        let gate = ScriptedStore::new();
+        let hold = gate.hold(StoreCall::RoundTrip);
+        if name != "b" {
+            hold.release_all();
+        }
+        holds.push(hold);
+        gate.data().put_set(
             &default_key("", &format!("s-{name}"), Layout::Set),
             &["alice"],
         );
@@ -234,14 +206,15 @@ async fn a_slow_store_of_one_set_leaves_the_answers_of_the_others(
     let mut span = Child::default();
     let bulk = evaluate_many_in(&public, &wanted, &context, &Fixed, &mut span);
     let control = async {
-        // under the paused clock this bound passes only when nothing else can run
-        // the permits are not kept: only that all three calls arrived matters
-        let all = tokio::time::timeout(Duration::from_secs(60), asked.acquire_many(3))
-            .await
-            .is_ok_and(|permits| permits.is_ok());
+        let mut all = true;
+        for hold in &holds {
+            all &= hold.arrived(1).await;
+        }
         assert!(all, "a store was not asked");
         if released {
-            release.add_permits(1);
+            for hold in &holds {
+                hold.release(1);
+            }
         } else {
             // the calls of `a` and `c` are over, so the one wait left is that of `b`
             bound.tick();
@@ -255,48 +228,18 @@ async fn a_slow_store_of_one_set_leaves_the_answers_of_the_others(
     assert_eq!(got.join(" "), want);
 }
 
-/// The stores of the half-open row: the first call fails, every later one lets the other tasks run before it answers.
-struct Once {
-    members: MemoryStore,
-    calls: AtomicUsize,
-}
-
-impl Store for Once {
-    fn round_trip<'a>(
-        &'a self,
-        commands: &'a [Command],
-    ) -> BoxFuture<'a, Result<Vec<Result<Reply, StoreError>>, StoreError>> {
-        Box::pin(async move {
-            if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
-                return Err(StoreError::Unavailable);
-            }
-            tokio::task::yield_now().await;
-            self.members.round_trip(commands).await
-        })
-    }
-
-    fn members<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<Members>, StoreError>> {
-        self.members.members(key)
-    }
-
-    fn version<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<String>, StoreError>> {
-        self.members.version(key)
-    }
-}
-
 /// Sets that list one segments file share its lookup segment and its breaker. They are asked one after another, as
 /// semaphore does, so the probe of a half-open breaker has closed it before the next set asks.
 #[rstest]
 #[tokio::test]
 async fn sets_that_share_a_lookup_segment_wait_for_its_probe() {
-    let store = Arc::new(Once {
-        members: MemoryStore::new(),
-        calls: AtomicUsize::new(0),
-    });
+    // the first call fails, every later one lets the other tasks run before it answers
+    let store = Arc::new(ScriptedStore::new());
+    store.fail_next(StoreCall::RoundTrip, 1, StoreError::Unavailable);
     let key = default_key("", "x", Layout::Set);
-    store.members.put_set(&key, &["alice", "alice@example.com"]);
+    store.data().put_set(&key, &["alice", "alice@example.com"]);
     let ticker = Arc::new(ManualTicker::default());
-    let shared: Arc<dyn Store> = Arc::<Once>::clone(&store);
+    let shared: Arc<dyn Store> = Arc::<ScriptedStore>::clone(&store);
     let clock: Arc<dyn Ticker> = Arc::<ManualTicker>::clone(&ticker);
     let setup = SegmentSetup {
         call: CallBound::default().with_breaker(Some(BreakerTuning::new(

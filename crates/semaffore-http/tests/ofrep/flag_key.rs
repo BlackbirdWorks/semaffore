@@ -70,7 +70,7 @@ mod rows {
     #[case::an_encoded_percent_sign("100%25", "100%", "percent")]
     #[case::encoded_utf_8("%C3%A9", "é", "letter")]
     #[tokio::test]
-    async fn a_flag_whose_key_needs_an_escape_is_served(
+    async fn post_ofrep_v1_evaluate_flags_key(
         #[case] path: &str,
         #[case] key: &str,
         #[case] value: &str,
@@ -84,9 +84,11 @@ mod rows {
     }
 
     #[rstest]
+    #[case::a_slash_that_is_not_encoded_is_another_path("a/b")]
+    #[case::two_slashes_that_are_not_encoded("a/b/c")]
     #[tokio::test]
-    async fn a_slash_that_is_not_encoded_is_another_path() {
-        let (status, answer) = ask("a/b").await;
+    async fn post_ofrep_v1_evaluate_flags_key_paths(#[case] path: &str) {
+        let (status, answer) = ask(path).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
         assert_eq!(answer, json!({"message": "Not Found"}));
     }
@@ -104,10 +106,7 @@ mod rows {
     #[case::a_whole_unicode_escape_as_text("%1first\\u0066irst", "\u{1f}irst\\u0066irst")]
     #[case::a_repeated_name("\"flags\"%1first\"flags\"", "\"flags\"\u{1f}irst\"flags\"")]
     #[tokio::test]
-    async fn an_escape_of_the_answer_does_not_spell_a_word_of_the_key(
-        #[case] path: &str,
-        #[case] key: &str,
-    ) {
+    async fn post_ofrep_v1_evaluate_flags_key_errors(#[case] path: &str, #[case] key: &str) {
         let (status, body) = ask_bytes(path).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
         let answer: Value = serde_json::from_slice(&body).expect("a JSON answer");

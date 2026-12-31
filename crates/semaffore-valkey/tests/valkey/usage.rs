@@ -9,7 +9,7 @@ use semaffore_core::{
 use semaffore_testhelpers::conformance;
 use semaffore_testhelpers::count;
 use semaffore_testhelpers::{FixedClock, NoWait};
-use semaffore_valkey::{Retention, ValkeyUsageSink};
+use semaffore_valkey::{Layout, Retention, ValkeyUsageSink};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -218,7 +218,7 @@ async fn counts_owed_over_three_hours_land_in_three_hour_buckets() {
     gate.open.store(true, std::sync::atomic::Ordering::SeqCst);
     flusher.flush(&NoWait).await;
     assert_eq!(flusher.owed_count(), 0);
-    assert_eq!(flusher.stats().dropped(), 0);
+    assert_eq!(flusher.state().usage_dropped, 0);
     for (hour, want) in [("21", "2"), ("22", "1"), ("23", "4")] {
         let key = format!("semaphore:usage:v1:{{s}}:h:2099-12-31T{hour}");
         assert_eq!(server.cli(&["HGET", &key, "a"]), want, "{key}");
@@ -253,4 +253,25 @@ async fn a_clock_that_was_ahead_once_leaves_the_counts_in_the_real_hour_and_day(
         server.cli(&["ZSCORE", "semaphore:usage:v1:{s}:last", "a"]),
         NOW.to_string()
     );
+}
+
+/// The prefix of the layout names the keys a flush writes, and the instance names its delivery marker.
+#[rstest]
+#[case::the_default_prefix("", "semaphore:usage", "one")]
+#[case::a_prefix_of_its_own("p", "p", "two")]
+#[tokio::test]
+async fn usage_sink_new(#[case] prefix: &str, #[case] written: &str, #[case] instance: &str) {
+    let server = Server::start("usage-new").await;
+    let sink = ValkeyUsageSink::new(
+        Arc::into_inner(server.store().await).unwrap(),
+        Layout::new(prefix).unwrap(),
+        Retention::default(),
+        Box::new(|| NOW),
+        instance,
+    );
+    sink.export(&[record("s", "a", 1, NOW)], 0).await.unwrap();
+    let day = format!("{written}:v1:{{s}}:d:2099-12-31");
+    assert_eq!(server.cli(&["HGET", &day, "a"]), "1");
+    let marker = format!("{written}:v1:{{s}}:m:{instance}*");
+    assert_ne!(server.cli(&["KEYS", &marker]), "");
 }

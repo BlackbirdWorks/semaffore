@@ -186,53 +186,18 @@ fn list_files(
     below_too: bool,
 ) -> Result<Vec<ObjectInfo>, SourceError> {
     let dir = open_root(root)?;
-    let gone =
-        |err: &std::io::Error| matches!(err.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory);
-    let here = Path::new(".");
-    let first = if start.as_os_str().is_empty() {
-        here
-    } else {
-        start
-    };
-    match readable_parents(&dir, first).and_then(|()| dir.metadata(first)) {
-        Ok(meta) if meta.is_dir() => {}
-        Ok(_) => return Ok(Vec::new()),
-        Err(err) if gone(&err) => return Ok(Vec::new()),
-        Err(err) => return Err(failure(&err)),
+    if !is_folder(&dir, start)? {
+        return Ok(Vec::new());
     }
     let mut found = Vec::new();
     let mut pending = vec![start.to_path_buf()];
     while let Some(below) = pending.pop() {
-        let entries = if below.as_os_str().is_empty() {
-            dir.entries()
-        } else {
-            dir.read_dir(&below)
-        };
-        let entries = match entries {
-            Ok(entries) => entries,
-            Err(err) if gone(&err) => continue,
-            Err(err) => return Err(failure(&err)),
-        };
-        for entry in entries {
-            let entry = entry.map_err(|e| failure(&e))?;
-            let path = below.join(entry.file_name());
-            // semaphore's `os.Root` listing does not fail for a file that goes while it looks: it is not listed
-            let meta = match entry.metadata() {
-                Ok(meta) => meta,
-                Err(err) if gone(&err) => continue,
-                Err(err) => return Err(failure(&err)),
-            };
+        for (path, meta) in entries_of(&dir, &below)? {
             if meta.is_dir() {
-                if below_too {
-                    pending.push(path);
-                }
+                pending.extend(below_too.then_some(path));
                 continue;
             }
-            let key = path
-                .components()
-                .map(|c| c.as_os_str().to_string_lossy().into_owned())
-                .collect::<Vec<_>>()
-                .join("/");
+            let key = key_of(&path);
             if key.starts_with(prefix) {
                 found.extend(describe(&dir, &path, key, &meta));
             }
@@ -240,6 +205,58 @@ fn list_files(
     }
     found.sort_by(|a, b| a.key.cmp(&b.key));
     Ok(found)
+}
+
+/// A file or directory that is not there, or a file where a directory is wanted.
+fn gone(err: &std::io::Error) -> bool {
+    matches!(err.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
+}
+
+/// Is `start` (the root itself when empty) a directory to list? Missing, or a file, is no failure.
+fn is_folder(dir: &Dir, start: &Path) -> Result<bool, SourceError> {
+    let first = if start.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        start
+    };
+    match readable_parents(dir, first).and_then(|()| dir.metadata(first)) {
+        Ok(meta) => Ok(meta.is_dir()),
+        Err(err) if gone(&err) => Ok(false),
+        Err(err) => Err(failure(&err)),
+    }
+}
+
+/// The entries of one directory with what each is; one that goes while it is read is left out.
+fn entries_of(dir: &Dir, below: &Path) -> Result<Vec<(PathBuf, Metadata)>, SourceError> {
+    let entries = if below.as_os_str().is_empty() {
+        dir.entries()
+    } else {
+        dir.read_dir(below)
+    };
+    let entries = match entries {
+        Ok(entries) => entries,
+        Err(err) if gone(&err) => return Ok(Vec::new()),
+        Err(err) => return Err(failure(&err)),
+    };
+    let mut found = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|e| failure(&e))?;
+        // semaphore's `os.Root` listing does not fail for a file that goes while it looks: it is not listed
+        match entry.metadata() {
+            Ok(meta) => found.push((below.join(entry.file_name()), meta)),
+            Err(err) if gone(&err) => {}
+            Err(err) => return Err(failure(&err)),
+        }
+    }
+    Ok(found)
+}
+
+/// The object key of a path below the root.
+fn key_of(path: &Path) -> String {
+    path.components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 fn head_file(root: &Path, key: &str) -> Result<Vec<ObjectInfo>, SourceError> {

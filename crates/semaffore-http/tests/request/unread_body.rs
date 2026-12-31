@@ -6,12 +6,12 @@
 mod rows {
     use crate::common::app_state;
     use semaffore_testhelpers::snapshot_of;
-    use semaffore_testhelpers::word_of;
     use std::collections::BTreeMap;
     use std::net::SocketAddr;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+    use crate::common::sample_value;
     use axum::Router;
     use axum::body::Body;
     use axum::http::StatusCode;
@@ -33,7 +33,7 @@ mod rows {
     use tokio::sync::Semaphore;
 
     /// The key of the one flag set.
-    const KEY: &str = "unread body";
+    const KEY: &str = "unread";
     const ONE: &str = "/ofrep/v1/evaluate/flags/gated";
     const BULK: &str = "/ofrep/v1/evaluate/flags";
     const CONTEXT: &str = r#"{"context":{"targetingKey":"user-7"}}"#;
@@ -94,10 +94,6 @@ mod rows {
         }
     }
 
-    fn key() -> String {
-        word_of(KEY)
-    }
-
     /// The main port with one flag set whose flag asks the store.
     async fn serve(open: bool, h2: bool) -> (SocketAddr, Arc<Gated>) {
         let store = Arc::new(Gated {
@@ -134,7 +130,7 @@ mod rows {
             .collect();
         let set = semaffore_testhelpers::flag_set(
             "keyed".to_owned(),
-            vec![ApiKey::from(key())],
+            vec![ApiKey::from(sample_value(KEY))],
             (flags, queries),
             "v".to_owned(),
             Arc::default(),
@@ -197,7 +193,7 @@ mod rows {
                 self.line, self.kind
             );
             if self.key {
-                head = head + "X-API-Key: " + &key() + "\r\n";
+                head = head + "X-API-Key: " + &sample_value(KEY) + "\r\n";
             }
             if self.expect {
                 head.push_str("Expect: 100-continue\r\n");
@@ -328,7 +324,7 @@ mod rows {
         let request = axum::http::Request::post(format!("http://x{ONE}"))
             .header("content-type", "application/json")
             .header("content-length", OVER)
-            .header("x-api-key", key())
+            .header("x-api-key", sample_value(KEY))
             .body(())
             .unwrap();
         let mut send = send.ready().await.unwrap();

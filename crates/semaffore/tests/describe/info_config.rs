@@ -275,7 +275,7 @@ impl Relay {
         // two rounds: a tick may release a lane that already passed in this round
         for _ in 0..2 {
             for _ in 0..self.lanes {
-                let next = self.status.passes().saturating_add(1);
+                let next = self.status.subscribe().borrow().saturating_add(1);
                 self.schedule.tick();
                 self.passed(next).await;
             }
@@ -842,6 +842,12 @@ async fn config_of(sets: &[(&str, &[&str])], files: &[(&str, &str)]) -> Value {
     config_after(sets, files, "snapshot", &[]).await
 }
 
+/// `run_lanes` was given no count of its own, so the status counts the lanes.
+fn assert_counted(status: &Status, lanes: u64) {
+    let counted = (status.lanes().live(), status.lanes().started());
+    assert_eq!(counted, (usize::try_from(lanes).unwrap(), lanes));
+}
+
 /// [`config_of`] with the segments of `mode`, after each id of `asked` was looked up by each flag set in each segment.
 async fn config_after(
     sets: &[(&str, &[&str])],
@@ -925,6 +931,7 @@ async fn config_after(
         .await
         .is_ok_and(|waited| waited.is_ok());
     assert!(passed, "the pass did not end");
+    assert_counted(&status, lanes);
     for set in registry.load().sets() {
         let segments = &set.segments.as_ref().unwrap().0;
         segments.refresh().await;

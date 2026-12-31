@@ -18,7 +18,7 @@ use semaffore_eval::Clock;
 use crate::RuntimeMetrics;
 
 const FLAG_SET: &str = "semaphore.flagset.name";
-const CONNECTION: &str = "semaphore.segment.connection";
+pub(crate) const CONNECTION: &str = "semaphore.segment.connection";
 const SOURCE: &str = "semaphore.flagsource.source";
 
 /// The buckets of the lookup duration, in seconds: semaphore `resolver.DurationBounds`.
@@ -27,7 +27,8 @@ const LOOKUP_BOUNDARIES: &[f64] = &[
 ];
 
 impl RuntimeMetrics {
-    /// Time the store calls of the lookups of these connections (`semaffore.segment.lookup.duration`).
+    /// Time the store calls of the lookups of these connections (`semaffore.segment.lookup.duration`) and export the
+    /// member lists written since the start (`semaffore.segment.inline.lists`).
     ///
     /// ```
     /// use opentelemetry_sdk::metrics::InMemoryMetricExporter;
@@ -49,9 +50,9 @@ impl RuntimeMetrics {
     /// metrics.observe_lookups(&ConnStates::default());
     /// ```
     pub fn observe_lookups(&self, states: &ConnStates) {
-        let histogram = self
-            .meter_provider()
-            .meter("semaffore.relay")
+        let meter = self.meter_provider().meter("semaffore.relay");
+        crate::store_metrics::member_lists(&meter, states);
+        let histogram = meter
             .f64_histogram("semaffore.segment.lookup.duration")
             .with_unit("s")
             .with_description("Duration of the store calls of segment lookups")
@@ -104,6 +105,9 @@ impl RuntimeMetrics {
         rules(&meter, registry);
         usage(&meter, status);
         segments(&meter, registry);
+        crate::store_metrics::segments(&meter, registry);
+        crate::store_metrics::usage(&meter, status);
+        crate::relay_counts::flag_sources(&meter, status);
         log_lines(&meter, status);
         loader(&meter, status);
     }
@@ -631,7 +635,7 @@ fn usage(meter: &Meter, status: &Arc<Status>) {
 }
 
 /// The segment counts by connection, read from the flag sets that are served. No request waits for it.
-fn segment_counts(registry: &Registry) -> BTreeMap<String, ConnectionCounts> {
+pub(crate) fn segment_counts(registry: &Registry) -> BTreeMap<String, ConnectionCounts> {
     let snapshot = registry.load();
     connection_counts(
         snapshot

@@ -263,15 +263,6 @@ impl ValkeyUsageSink {
         }
     }
 
-    /// Attempts of lost answers that are still open: not settled and not abandoned.
-    #[must_use]
-    pub fn open_attempts(&self) -> usize {
-        self.attempts
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .len()
-    }
-
     /// The commands of one chunk (Go `buildOps`): per bucket key in key order `HINCRBY` of each flag in flag order and
     /// `EXPIREAT`; `ZADD GT` of the last uses; with a last-use retention `ZREMRANGEBYSCORE -inf (cutoff` and `EXPIREAT`,
     /// else `PERSIST`; the marker `SET ... EX`.
@@ -490,6 +481,13 @@ impl ValkeyUsageSink {
 impl UsageSink for ValkeyUsageSink {
     fn kind(&self) -> &'static str {
         "valkey"
+    }
+
+    fn open_attempts(&self) -> usize {
+        self.attempts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len()
     }
 
     /// One chunk as one transaction. A refusal is read by its reply code (Go `judge`): `ERR`, `NOPERM` and `WRONGTYPE`

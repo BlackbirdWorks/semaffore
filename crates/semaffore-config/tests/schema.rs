@@ -7,6 +7,7 @@ use semaffore_testhelpers::sound_entries;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
+use semaffore_config::schema;
 use semaffore_config::schema::{BOOTSTRAP, FLAG_FILE, Node, SEGMENTS_FILE, SET_FILE};
 use semaffore_config::{Bootstrap, Flags, Overrides, SegmentsDocument, SetFile};
 
@@ -115,7 +116,7 @@ fn places(root: &'static Node) -> Vec<Place> {
     found
 }
 
-fn told(document: &str, root: &Node) -> String {
+fn told_of(document: &str, root: &Node) -> String {
     if std::ptr::eq(root, BOOTSTRAP) {
         let checked = Bootstrap::check_rules(document, &Overrides::default());
         let load = Bootstrap::from_yaml_with(document, &Overrides::default()).err();
@@ -202,7 +203,7 @@ fn keys_below_a_value_are_never_told(#[case] root: &'static Node) {
         };
         for shape in shapes {
             let document = place.document(shape, root);
-            let told = told(&document, root);
+            let told = told_of(&document, root);
             assert!(!told.contains(MARK), "{document}\n{told}");
         }
     }
@@ -223,7 +224,7 @@ fn keys_below_a_mistyped_setting_are_never_told(#[case] name: &str) {
         format!("{{version: 2, connections: {{v: {{type: valkey, {name}: {twice}}}}}}}"),
     ];
     for document in in_turn(documents, name.len()) {
-        let told = told(&document, BOOTSTRAP);
+        let told = told_of(&document, BOOTSTRAP);
         assert!(!told.contains(MARK), "{document}\n{told}");
     }
 }
@@ -254,7 +255,7 @@ fn keys_under_schema_words_are_never_told(
         ),
     ];
     for document in in_turn(documents, name.len().saturating_add(setting.len())) {
-        let told = told(&document, BOOTSTRAP);
+        let told = told_of(&document, BOOTSTRAP);
         assert!(!told.contains(MARK), "{document}\n{told}");
     }
 }
@@ -295,7 +296,7 @@ fn keys_spelled_like_indices_or_paths_are_never_told(
     {
         let place = place.replace('@', &twice).replace("%w", WORD_FIELD);
         let document = format!("{{version: 2, connections: {{v: {{type: valkey, {place}}}}}}}");
-        let told = told(&document, BOOTSTRAP);
+        let told = told_of(&document, BOOTSTRAP);
         assert!(!told.contains(told_as), "{document}\n{told}");
     }
 }
@@ -333,7 +334,7 @@ fn the_table_has_the_fields_of_the_readers(#[case] is_bootstrap: bool) {
         }
         all.insert(way(&place));
         let document = place.document(&format!("{{{UNKNOWN}: 1}}"), root);
-        let told = told(&document, root);
+        let told = told_of(&document, root);
         // the key that stands in for the unknown one, told by where it stands
         let before = document
             .split_once(UNKNOWN)
@@ -395,4 +396,59 @@ fn a_reading_of_multiplying_aliases_ends() {
         "{:?}",
         checked.faults
     );
+}
+
+/// Which kind of value a node is.
+const fn kind(node: &Node) -> &'static str {
+    match node {
+        Node::Value => "value",
+        Node::Struct { .. } => "settings",
+        Node::Map(_) => "names",
+        Node::List(_) => "list",
+    }
+}
+
+#[rstest]
+#[case::a_setting(&[schema::Step::Key("connections")], Some("names"))]
+#[case::a_chosen_name(&[schema::Step::Key("connections"), schema::Step::Key("mine")], Some("settings"))]
+#[case::a_secret_reference(
+    &[schema::Step::Key("connections"), schema::Step::Key("mine"), schema::Step::Key("password")],
+    Some("settings")
+)]
+#[case::a_merge_key_is_the_mapping(&[schema::Step::Key("<<")], Some("settings"))]
+#[case::an_item_of_no_list_holds_no_data(&[schema::Step::Key("connections"), schema::Step::Item], Some("value"))]
+#[case::a_key_beside_a_secret_reference(
+    &[schema::Step::Key("connections"), schema::Step::Key("mine"), schema::Step::Key("password"), schema::Step::Key("other")],
+    None
+)]
+#[case::a_key_below_a_value(&[schema::Step::Key("version"), schema::Step::Key("any")], None)]
+fn below(#[case] steps: &[schema::Step<'_>], #[case] want: Option<&str>) {
+    let got = steps
+        .iter()
+        .try_fold(BOOTSTRAP, |node, &step| node.below(step));
+    assert_eq!(got.map(kind), want);
+}
+
+#[rstest]
+#[case::a_setting(&[], "connections", true)]
+#[case::a_merge_key(&[], "<<", true)]
+#[case::no_setting(&[], "zzUnknown", false)]
+#[case::any_chosen_name(&["connections"], "zzUnknown", true)]
+#[case::nothing_of_a_value(&["version"], "version", false)]
+fn knows(#[case] path: &[&str], #[case] key: &str, #[case] want: bool) {
+    let node = path
+        .iter()
+        .try_fold(BOOTSTRAP, |node, &step| node.below(schema::Step::Key(step)));
+    assert_eq!(node.map(|node| node.knows(key)), Some(want));
+}
+
+#[rstest]
+#[case::no_step(&[], 0)]
+#[case::every_step_is_known(&[schema::Step::Key("connections"), schema::Step::Key("mine")], 2)]
+#[case::up_to_the_first_that_is_not(
+    &[schema::Step::Key("version"), schema::Step::Key("any"), schema::Step::Key("more")],
+    1
+)]
+fn told(#[case] steps: &[schema::Step<'_>], #[case] want: usize) {
+    assert_eq!(BOOTSTRAP.told(steps.iter().copied()), want);
 }

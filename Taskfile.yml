@@ -74,6 +74,12 @@ tasks:
     desc: Short cargo-fuzz smoke run across every target (CI job fuzz; needs the nightly of fuzz/nightly-toolchain, cargo-fuzz and toolkit v0.2.4)
     cmds:
       - RUSTUP_TOOLCHAIN="$(grep -v '^#' fuzz/nightly-toolchain)" toolkit fuzz run --lang rust --config fuzz/targets.yaml --keep-dir fuzz/kept --seconds 10
+  complexity:
+    desc: Functions over cognitive complexity 15 by the published definition (report only; their number may not grow)
+    env:
+      SEMAFFORE_COMPLEXITY_LIST: "1"
+    cmds:
+      - cargo test --locked -p semaffore --test complexity -j 3
   bootstrap-coverage:
     desc: Every key the bootstrap reader accepts is written in the differential base document
     cmds:

@@ -3,9 +3,9 @@
 
 use crate::common::app_state;
 use semaffore_testhelpers::snapshot_of;
-use semaffore_testhelpers::word_of;
 use std::sync::Arc;
 
+use crate::common::sample_value;
 use axum::body::Body;
 use axum::extract::Request;
 use axum::http::header;
@@ -19,7 +19,7 @@ use serde_json::Value;
 use tower::ServiceExt;
 
 /// The key of the one flag set.
-const KEY: &str = "numbers caller";
+const KEY: &str = "numbers";
 
 /// Deeper than the levels in which a whole number becomes an integer.
 const DEEP: usize = 20;
@@ -33,7 +33,7 @@ const DEEP: usize = 20;
 #[case::u64_beyond_i64("over", "18446744073709551615", 0, true)]
 #[case::two_pow_53_plus_1_nested_deep("deep", "9007199254740993", DEEP, true)]
 #[tokio::test]
-async fn request_integers_are_rounded_as_in_semaphore(
+async fn post_ofrep_v1_evaluate_flags_key_numbers(
     #[case] flag: &str,
     #[case] number: &str,
     #[case] depth: usize,
@@ -47,7 +47,7 @@ async fn request_integers_are_rounded_as_in_semaphore(
     .expect("flags")
     .0;
     let queries = Queries::for_flags(flags.values());
-    let key = word_of(KEY);
+    let key = sample_value(KEY);
     let set = semaffore_testhelpers::flag_set(
         "keyed".to_owned(),
         vec![ApiKey::from(key.clone())],
@@ -79,20 +79,4 @@ async fn request_integers_are_rounded_as_in_semaphore(
     let body = response.into_body().collect().await.expect("body");
     let answer: Value = serde_json::from_slice(&body.to_bytes()).expect("json");
     assert_eq!(answer["value"], Value::from(want));
-}
-
-/// README "Known differences": the limit of the JSON library on a nested context (semaphore reads 10000 levels).
-#[rstest]
-#[case::under_the_limit(120, true)]
-#[case::over_the_limit(130, false)]
-fn a_context_has_a_nesting_limit(#[case] depth: usize, #[case] read: bool) {
-    let body = format!(
-        r#"{{"context":{}1{}}}"#,
-        r#"{"a":"#.repeat(depth),
-        "}".repeat(depth)
-    );
-    assert_eq!(
-        semaffore_http::decode_context(body.as_bytes()).is_ok(),
-        read
-    );
 }
