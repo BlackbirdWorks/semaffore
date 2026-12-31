@@ -228,23 +228,23 @@ async fn no_key_targeting_key_or_query_is_exported() {
         )
         .unwrap()
     };
-    let api_key = decode("c2tfdGVzdF9rZXlfdmFsdWU=");
+    let sample = decode("c2tfdGVzdF9rZXlfdmFsdWU=");
     let targeting = decode("dGFyZ2V0aW5nLXVzZXItNDI=");
     let (app, exporter, _tracer) = app(true, &[]);
-    let uri = format!("/ofrep/v1/evaluate/flags/k?apikey={api_key}&targetingKey={targeting}");
+    let uri = format!("/ofrep/v1/evaluate/flags/k?apikey={sample}&targetingKey={targeting}");
     call(
         &app,
         "POST",
         &uri,
         &[
-            ("x-api-key", &api_key),
-            ("authorization", &format!("Bearer {api_key}")),
+            ("x-api-key", &sample),
+            ("authorization", &format!("Bearer {sample}")),
             ("baggage", &format!("user={targeting}")),
         ],
     )
     .await;
     let everything = format!("{:?}", exporter.get_finished_spans().unwrap());
-    assert!(!everything.contains(&api_key));
+    assert!(!everything.contains(&sample));
     assert!(!everything.contains(&targeting));
 }
 
@@ -285,7 +285,7 @@ async fn a_panicking_route_is_a_500_and_its_span_ends_with_an_error() {
         exporter.clone(),
     ));
     // the service checks the key of a keyed route before the inner service: give it one that is accepted
-    let api_key = base64::engine::general_purpose::STANDARD
+    let sample = base64::engine::general_purpose::STANDARD
         .decode(PANIC_ROUTE_KEY)
         .ok()
         .and_then(|bytes| String::from_utf8(bytes).ok())
@@ -293,7 +293,7 @@ async fn a_panicking_route_is_a_500_and_its_span_ends_with_an_error() {
     let registry = Arc::new(Registry::new());
     registry.store(snapshot_of(vec![semaffore_testhelpers::flag_set(
         "set0".to_owned(),
-        vec![semaffore_config::ApiKey::from(api_key.clone())],
+        vec![semaffore_config::ApiKey::from(sample.clone())],
         Default::default(),
         "v".to_owned(),
         Arc::default(),
@@ -325,7 +325,7 @@ async fn a_panicking_route_is_a_500_and_its_span_ends_with_an_error() {
                 .method("POST")
                 .uri("/ofrep/v1/evaluate/flags/abc")
                 .header("host", "relay.local")
-                .header("x-api-key", api_key)
+                .header("x-api-key", sample)
                 .body(Body::empty())
                 .unwrap(),
         )

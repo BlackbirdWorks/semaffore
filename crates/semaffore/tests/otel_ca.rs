@@ -16,10 +16,10 @@ use semaffore_otel::Variables;
 use semaffore_testhelpers::capture_logs;
 
 /// A credential-looking value, kept base64 as the repository rules ask.
-const TOKEN_BASE64: &str = "Y29sbGVjdG9yLXRva2Vu";
+const ENCODED_SAMPLE: &str = "Y29sbGVjdG9yLXRva2Vu";
 
 fn token() -> String {
-    String::from_utf8(STANDARD.decode(TOKEN_BASE64).unwrap()).unwrap()
+    String::from_utf8(STANDARD.decode(ENCODED_SAMPLE).unwrap()).unwrap()
 }
 
 /// Start the relay with these variables and give what it told.

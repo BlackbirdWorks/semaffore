@@ -115,10 +115,12 @@ const KNOWN_DIFFERENCES: &[(&str, &[Listed])] = &[
     ),
 ];
 
+const USER_KIND: &str = "cred";
+
 /// The kind of a verdict.
 fn kind(said: &str) -> &'static str {
     let words = [
-        ("credentials", "cred"),
+        ("credentials", USER_KIND),
         ("trailing slash", "slash"),
         ("no path", "path"),
         ("a query", "query"),

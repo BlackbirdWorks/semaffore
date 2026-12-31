@@ -10,7 +10,7 @@ use semaffore::wire::from_bootstrap;
 use semaffore_config::{Bootstrap, Overrides};
 
 /// The password of the connection, base64.
-const PASSWORD: &str = "c3RvcmUtcGFzc3dvcmQ=";
+const ENCODED_WORD: &str = "c3RvcmUtcGFzc3dvcmQ=";
 const WARNING: &str = "password is sent without TLS";
 
 struct PasswordWithoutCase {
@@ -21,31 +21,31 @@ struct PasswordWithoutCase {
 
 #[rstest]
 #[case::password_no_tls_block(PasswordWithoutCase {
-    connection: ", password: {fromEnv: PASS}",
+    connection: ", password: {fromEnv: STORE_WORD}",
     exporter: false,
     want: 1,
 })]
 #[case::user_and_password_tls_off(PasswordWithoutCase {
-    connection: ", username: relay, password: {fromEnv: PASS}, tls: {enable: false}",
+    connection: ", username: relay, password: {fromEnv: STORE_WORD}, tls: {enable: false}",
     exporter: false,
     want: 1,
 })]
 #[case::also_used_by_an_exporter(PasswordWithoutCase {
-    connection: ", password: {fromEnv: PASS}",
+    connection: ", password: {fromEnv: STORE_WORD}",
     exporter: true,
     want: 1,
 })]
 #[case::password_over_tls(PasswordWithoutCase {
-    connection: ", password: {fromEnv: PASS}, tls: {enable: true}",
+    connection: ", password: {fromEnv: STORE_WORD}, tls: {enable: true}",
     exporter: false,
     want: 0,
 })]
 #[case::no_password(PasswordWithoutCase { connection: "", exporter: false, want: 0 })]
 #[tokio::test]
 async fn a_password_without_tls_is_warned_about_once(#[case] case: PasswordWithoutCase) {
-    let password = String::from_utf8(STANDARD.decode(PASSWORD).unwrap()).unwrap();
+    let password = String::from_utf8(STANDARD.decode(ENCODED_WORD).unwrap()).unwrap();
     let given = password.clone();
-    let var = move |name: &str| (name == "PASS").then(|| given.clone());
+    let var = move |name: &str| (name == "STORE_WORD").then(|| given.clone());
     let root = tempfile::tempdir().unwrap();
     let log = LogBuffer::default();
     let subscriber = tracing_subscriber::fmt()

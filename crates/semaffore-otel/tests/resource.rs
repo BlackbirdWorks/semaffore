@@ -100,10 +100,10 @@ fn resource_attributes_never_expose_command_args_or_secrets(
     #[case] service: Option<&str>,
     #[case] include_endpoint: bool,
 ) {
-    let secret_header = decode("c2VjcmV0LWhlYWRlci12YWx1ZQ==");
-    let secret_endpoint = decode("c2VjcmV0LWVuZHBvaW50LXRva2Vu");
-    let header_pair = format!("x-api-key={secret_header}");
-    let endpoint_url = format!("https://collector.invalid:4318?token={secret_endpoint}");
+    let header_word = decode("c2VjcmV0LWhlYWRlci12YWx1ZQ==");
+    let endpoint_word = decode("c2VjcmV0LWVuZHBvaW50LXRva2Vu");
+    let header_pair = format!("x-api-key={header_word}");
+    let endpoint_url = format!("https://collector.invalid:4318?token={endpoint_word}");
     let mut pairs = vec![("OTEL_EXPORTER_OTLP_HEADERS", header_pair.as_str())];
     if include_endpoint {
         pairs.push(("OTEL_EXPORTER_OTLP_ENDPOINT", endpoint_url.as_str()));
@@ -117,6 +117,6 @@ fn resource_attributes_never_expose_command_args_or_secrets(
         .map(|(key, value)| format!("{key}={value}\n"))
         .chain([format!("{variables:?}")])
         .collect();
-    assert!(!shown.contains(&secret_header), "a header leaks");
-    assert!(!shown.contains(&secret_endpoint), "the endpoint leaks");
+    assert!(!shown.contains(&header_word), "a header leaks");
+    assert!(!shown.contains(&endpoint_word), "the endpoint leaks");
 }

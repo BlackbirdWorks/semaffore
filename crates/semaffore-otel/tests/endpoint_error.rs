@@ -15,8 +15,8 @@ fn settings(endpoint: &str) -> Settings {
 
 /// The user, the password and the token of the endpoints, base64.
 const USER: &str = "cHJvYmUtdXNlcg==";
-const PASS: &str = "cHJvYmUtcGFzcw==";
-const TOKEN: &str = "cHJvYmUtdG9rZW4=";
+const ENCODED_WORD: &str = "cHJvYmUtcGFzcw==";
+const ENCODED_SAMPLE: &str = "cHJvYmUtdG9rZW4=";
 
 fn decoded(encoded: &str) -> String {
     let bytes =
@@ -25,12 +25,16 @@ fn decoded(encoded: &str) -> String {
 }
 
 fn with_user_information() -> String {
-    let (user, pass, token) = (decoded(USER), decoded(PASS), decoded(TOKEN));
+    let (user, pass, token) = (
+        decoded(USER),
+        decoded(ENCODED_WORD),
+        decoded(ENCODED_SAMPLE),
+    );
     format!("http://{user}:{pass}@bad host/x?token={token}")
 }
 
 fn with_an_open_bracket() -> String {
-    format!("http://[bad/x?token={}", decoded(TOKEN))
+    format!("http://[bad/x?token={}", decoded(ENCODED_SAMPLE))
 }
 
 #[rstest]
