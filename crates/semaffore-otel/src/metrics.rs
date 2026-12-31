@@ -399,7 +399,7 @@ impl RuntimeMetrics {
             .u64_observable_counter("semaffore.segment.refused_while_dialing")
             .with_unit("{lookup}")
             .with_description(
-                "Segment lookups refused at once while the store connection was being dialled",
+                "Store calls for segment lookups refused at once while the store connection was being dialled",
             )
             .with_callback(move |observer| {
                 let refused = stores

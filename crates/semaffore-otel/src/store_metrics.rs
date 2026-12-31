@@ -263,7 +263,11 @@ pub(crate) fn member_lists(meter: &Meter, states: &ConnStates) {
 pub(crate) fn usage(meter: &Meter, status: &Arc<Status>) {
     let counters: [(Named, FlusherValue); 3] = [
         (
-            ("semaffore.usage.flushes", "{flush}", "Flushes made"),
+            (
+                "semaffore.usage.flushes",
+                "{flush}",
+                "Flush passes, also those with nothing to write",
+            ),
             |flusher| flusher.stats().flushes(),
         ),
         (
