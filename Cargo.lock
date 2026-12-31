@@ -3666,7 +3666,6 @@ dependencies = [
  "semaffore-breaker",
  "semaffore-config",
  "semaffore-eval",
- "semaffore-loader",
  "semaffore-rules",
  "semaffore-testhelpers",
  "serde",

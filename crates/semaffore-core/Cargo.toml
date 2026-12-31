@@ -43,7 +43,6 @@ proptest.workspace = true
 rstest.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "test-util", "time"] }
 semaffore-testhelpers = { path = "../semaffore-testhelpers" }
-semaffore-loader = { path = "../semaffore-loader" }
 tempfile = "3"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
 
