@@ -5,5 +5,6 @@
 #[path = "../common/mod.rs"]
 pub mod common;
 
+mod budget;
 mod collect;
 mod decode_events;
