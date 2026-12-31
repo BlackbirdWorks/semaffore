@@ -82,7 +82,7 @@ impl Rig {
 #[case::no_interval_asks_every_time(Duration::ZERO, 3, true, Ok(()))]
 #[case::a_failed_pass_is_the_error_of_the_call(SECOND, 1, false, Err(RefreshError::Pass))]
 #[tokio::test]
-async fn immediate_refresh_calls(
+async fn refresh_for(
     #[case] interval: Duration,
     #[case] calls: usize,
     #[case] ok: bool,
@@ -177,9 +177,10 @@ impl Rig {
 /// The loop learns whether a call asked for the pass in the step that begins it: a call in between would else have the
 /// pass as its answer without the loop knowing.
 #[rstest]
+#[case::begin_tells_whether_a_call_asked_for_the_pass(SECOND)]
 #[tokio::test]
-async fn begin_tells_whether_a_call_asked_for_the_pass() {
-    let rig = rig(SECOND);
+async fn begin(#[case] interval: Duration) {
+    let rig = rig(interval);
     assert!(!rig.refresher.begin().0, "a pass of the schedule");
     rig.refresher.end(true);
     let call = rig.call();
@@ -314,7 +315,7 @@ fn ask(
 }
 
 /// Let the loop see the asks that were made: the places that have a pass asked and not begun.
-async fn asked(places: &semaffore_core::Places, want: &[usize]) {
+async fn places_asked(places: &semaffore_core::Places, want: &[usize]) {
     until(async || asked_places(places) == want).await;
 }
 
@@ -323,7 +324,7 @@ async fn asked(places: &semaffore_core::Places, want: &[usize]) {
 async fn an_ask_for_one_flag_set_looks_only_at_its_place() {
     let (places, _clock, _waiter) = places(SECOND);
     let call = ask(&places, &["a"]);
-    asked(&places, &[0]).await;
+    places_asked(&places, &[0]).await;
     begin_place(&places, 0);
     end_place(&places, 0, &[0, 0]);
     assert_eq!(call.await.unwrap(), Ok(()));
@@ -336,7 +337,7 @@ async fn asks_for_two_places_do_not_wait_for_each_other() {
     let (places, _clock, waiter) = places(SECOND);
     let first = ask(&places, &["a"]);
     let second = ask(&places, &["b"]);
-    asked(&places, &[0, 1]).await;
+    places_asked(&places, &[0, 1]).await;
     assert_eq!(waiter.waits(), 0, "neither waits for an interval");
     begin_place(&places, 1);
     end_place(&places, 1, &[0, 0]);
@@ -352,7 +353,7 @@ async fn asks_for_two_places_do_not_wait_for_each_other() {
 async fn the_interval_is_the_interval_of_a_place() {
     let (places, _clock, waiter) = places(SECOND);
     let first = ask(&places, &["a"]);
-    asked(&places, &[0]).await;
+    places_asked(&places, &[0]).await;
     begin_place(&places, 0);
     end_place(&places, 0, &[0, 0]);
     first.await.unwrap().unwrap();
@@ -364,7 +365,7 @@ async fn the_interval_is_the_interval_of_a_place() {
         "a waits for the end of its interval"
     );
     let other = ask(&places, &["b"]);
-    asked(&places, &[1]).await;
+    places_asked(&places, &[1]).await;
     begin_place(&places, 1);
     end_place(&places, 1, &[0, 0]);
     other.await.unwrap().unwrap();
@@ -377,13 +378,17 @@ async fn a_failing_place_fails_only_its_own_asks() {
     let (places, _clock, _waiter) = places(SECOND);
     let first = ask(&places, &["a"]);
     let second = ask(&places, &["b"]);
-    asked(&places, &[0, 1]).await;
+    places_asked(&places, &[0, 1]).await;
     for (place, failures) in [(0, [2, 0]), (1, [2, 0])] {
         begin_place(&places, place);
         end_place(&places, place, &failures);
     }
-    assert_eq!(first.await.unwrap(), Err(RefreshError::Pass));
-    assert_eq!(second.await.unwrap(), Ok(()));
+    assert_eq!(
+        first.await.unwrap(),
+        Err(RefreshError::Pass),
+        "the ask of the failing place"
+    );
+    assert_eq!(second.await.unwrap(), Ok(()), "the ask of the other place");
 }
 
 #[rstest]
@@ -391,7 +396,7 @@ async fn a_failing_place_fails_only_its_own_asks() {
 async fn a_flag_set_that_no_place_holds_asks_every_place() {
     let (places, _clock, _waiter) = places(SECOND);
     let call = ask(&places, &["nobody"]);
-    asked(&places, &[0, 1]).await;
+    places_asked(&places, &[0, 1]).await;
     for place in [0, 1] {
         begin_place(&places, place);
         end_place(&places, place, &[0, 0]);
@@ -613,7 +618,7 @@ async fn the_gate_waits_for_the_rest_of_the_interval() {
 #[case::one_second(SECOND)]
 #[case::thirty_seconds(Duration::from_secs(30))]
 #[tokio::test]
-async fn the_gate_interval_is_the_one_it_was_given(#[case] interval: Duration) {
+async fn bounded_check_new(#[case] interval: Duration) {
     let gate = gate(interval);
     let first = gate.ask("a");
     gate.pass(0).await;
@@ -1019,7 +1024,7 @@ async fn stop_closes_every_gate_for_waiting_callers(
             let (places, _clock, _waiter) = places(SECOND);
             let first = ask(&places, &["a"]);
             let second = ask(&places, &["b"]);
-            asked(&places, &[0, 1]).await;
+            places_asked(&places, &[0, 1]).await;
             places.stop();
             assert_eq!(
                 await_join(first, "first ask").await,
@@ -1037,7 +1042,7 @@ async fn stop_closes_every_gate_for_waiting_callers(
         StopMode::IntervalWait => {
             let (places, clock, waiter) = places(SECOND);
             let first = ask(&places, &["a"]);
-            asked(&places, &[0]).await;
+            places_asked(&places, &[0]).await;
             begin_place(&places, 0);
             end_place(&places, 0, &[0, 0]);
             assert_eq!(await_join(first, "initial ask").await, Some(Ok(())));
@@ -1320,7 +1325,7 @@ async fn asked_passes_do_not_push_the_scheduled_deadline_later(
 async fn a_place_that_goes_ends_a_call_that_waits_for_its_interval() {
     let (places, _clock, waiter) = places(SECOND);
     let first = ask(&places, &["a"]);
-    asked(&places, &[0]).await;
+    places_asked(&places, &[0]).await;
     begin_place(&places, 0);
     end_place(&places, 0, &[0, 0]);
     first.await.unwrap().unwrap();
@@ -1330,4 +1335,344 @@ async fn a_place_that_goes_ends_a_call_that_waits_for_its_interval() {
     // the interval never ends here: the bound is the guard against the hang
     let ended = tokio::time::timeout(semaffore_testhelpers::test_timeout(), again).await;
     assert!(matches!(ended, Ok(Ok(Ok(())))), "{ended:?}");
+}
+
+#[rstest]
+#[case::nothing_is_asked_of_a_new_gate(SECOND)]
+#[case::nor_of_one_without_an_interval(Duration::ZERO)]
+fn new(#[case] interval: Duration) {
+    let rig = rig(interval);
+    assert!(!rig.refresher.is_asked());
+    assert_eq!(rig.refresher.begin(), (false, Vec::new()));
+}
+
+#[rstest]
+#[case::an_ask_wakes_the_shared_task(SECOND)]
+#[tokio::test]
+async fn sharing(#[case] interval: Duration) -> Result<(), Box<dyn std::error::Error>> {
+    let wake = Arc::new(tokio::sync::Notify::new());
+    let gate = Refresher::sharing(
+        interval,
+        Arc::new(ManualTicker::default()),
+        Arc::new(ManualWaiter::new()),
+        Arc::clone(&wake),
+    );
+    let own = gate.clone();
+    let call = tokio::spawn(async move { own.refresh_for(None).await });
+    semaffore_testhelpers::within_test_timeout("the wake", wake.notified()).await?;
+    assert!(gate.is_asked());
+    call.abort();
+    Ok(())
+}
+
+#[rstest]
+#[case::returns_once_a_call_asks(SECOND)]
+#[tokio::test]
+async fn asked(#[case] interval: Duration) -> Result<(), Box<dyn std::error::Error>> {
+    let rig = rig(interval);
+    assert!(!rig.pending_ask().await);
+    let call = rig.call();
+    semaffore_testhelpers::within_test_timeout("the ask", rig.refresher.asked()).await?;
+    call.abort();
+    Ok(())
+}
+
+#[rstest]
+#[case::before_a_call(false, false)]
+#[case::after_one(true, true)]
+#[tokio::test]
+async fn is_asked(#[case] called: bool, #[case] want: bool) {
+    let rig = rig(SECOND);
+    let call = called.then(|| rig.call());
+    until(async || rig.refresher.is_asked() == want).await;
+    assert_eq!(rig.refresher.is_asked(), want);
+    drop(call);
+}
+
+#[rstest]
+#[case::a_pass_that_ends_well(true, Ok(()))]
+#[case::one_that_fails(false, Err(RefreshError::Pass))]
+#[tokio::test]
+async fn end(#[case] ok: bool, #[case] want: Result<(), RefreshError>) {
+    let rig = rig(SECOND);
+    let call = rig.call();
+    until(async || rig.refresher.is_asked()).await;
+    _ = rig.refresher.begin();
+    rig.refresher.end(ok);
+    assert_eq!(call.await.unwrap(), want);
+}
+
+#[rstest]
+#[case::the_call_is_told_until_when(jiff::Timestamp::UNIX_EPOCH)]
+#[tokio::test]
+async fn end_waiting(#[case] until_when: jiff::Timestamp) {
+    let rig = rig(SECOND);
+    let call = rig.call();
+    until(async || rig.refresher.is_asked()).await;
+    _ = rig.refresher.begin();
+    rig.refresher.end_waiting(until_when);
+    let got = call.await.unwrap();
+    assert!(
+        matches!(got, Err(RefreshError::Waiting { until }) if until == until_when),
+        "{got:?}"
+    );
+}
+
+#[rstest]
+#[case::a_running_pass_fails(true, Err(RefreshError::Pass))]
+#[case::with_no_pass_running_nothing_ends(false, Ok(()))]
+#[tokio::test]
+async fn abandon(#[case] running: bool, #[case] want: Result<(), RefreshError>) {
+    let rig = rig(SECOND);
+    let call = rig.call();
+    until(async || rig.refresher.is_asked()).await;
+    if running {
+        _ = rig.refresher.begin();
+    }
+    rig.refresher.abandon();
+    if !running {
+        rig.pass(true).await;
+    }
+    assert_eq!(call.await.unwrap(), want);
+}
+
+#[rstest]
+#[tokio::test]
+async fn retire() {
+    let rig = rig(SECOND);
+    rig.refresher.retire();
+    assert_eq!(rig.refresher.refresh_for(None).await, Ok(()));
+    assert!(!rig.refresher.is_asked());
+}
+
+#[rstest]
+#[case::a_call_after_the_stop(SECOND)]
+#[tokio::test]
+async fn stop(#[case] interval: Duration) {
+    let rig = rig(interval);
+    rig.refresher.stop();
+    let got = rig.refresher.refresh_for(None).await;
+    assert_eq!(got, Err(RefreshError::Stopped));
+}
+
+#[rstest]
+#[case::the_places_of_the_names(&["b", "a"], &[0, 1])]
+#[case::each_once(&["a", "c"], &[0])]
+#[case::an_unknown_name(&["z"], &[])]
+fn of(#[case] names: &[&str], #[case] want: &[usize]) {
+    let map = semaffore_core::PlaceMap::default();
+    let held = [("a", 0), ("b", 1), ("c", 0)];
+    map.replace(held.map(|(name, place)| (name.to_owned(), place)).into());
+    let names: Vec<String> = names.iter().map(|&name| name.to_owned()).collect();
+    assert_eq!(map.of(&names), want);
+}
+
+#[rstest]
+#[case::the_map_before_is_gone("a", &[])]
+#[case::the_new_one_answers("b", &[1])]
+fn replace(#[case] name: &str, #[case] want: &[usize]) {
+    let map = semaffore_core::PlaceMap::default();
+    map.replace([("a".to_owned(), 0)].into());
+    map.replace([("b".to_owned(), 1)].into());
+    assert_eq!(map.of(&[name.to_owned()]), want);
+}
+
+#[rstest]
+#[case::the_first_place(0, true)]
+#[case::the_last(1, true)]
+#[case::one_past_the_count(2, false)]
+fn places_new(#[case] place: usize, #[case] held: bool) {
+    let (places, _, _) = places(SECOND);
+    assert_eq!(places.get(place).is_some(), held);
+}
+
+#[rstest]
+#[case::the_map_it_was_given("b", &[1])]
+#[case::of_every_name_once("a", &[0])]
+fn map(#[case] name: &str, #[case] want: &[usize]) {
+    let (places, _, _) = places(SECOND);
+    assert_eq!(places.map().of(&[name.to_owned()]), want);
+}
+
+#[rstest]
+#[case::a_held_place(1, true)]
+#[case::no_such_place(7, false)]
+fn get(#[case] place: usize, #[case] held: bool) {
+    let (places, _, _) = places(SECOND);
+    assert_eq!(places.get(place).is_some(), held);
+}
+
+/// The added place has a gate of its own: a call waits for a pass of it, also when the number had a gate that was
+/// retired and answered at once.
+#[rstest]
+#[case::a_new_number(7)]
+#[case::a_number_held_already(1)]
+#[tokio::test]
+async fn add(#[case] place: usize) -> Result<(), Box<dyn std::error::Error>> {
+    let (places, _, _) = places(SECOND);
+    if let Some(old) = places.get(place) {
+        old.retire();
+    }
+    places.add(place);
+    let gate = places.get(place).ok_or("the place is not held")?;
+    let mut call = Box::pin(gate.refresh_for(None));
+    assert!(futures_util::poll!(&mut call).is_pending());
+    Ok(())
+}
+
+#[rstest]
+#[case::a_held_place(1)]
+#[case::no_such_place(7)]
+fn remove(#[case] place: usize) {
+    let (places, _, _) = places(SECOND);
+    places.remove(place);
+    assert!(places.get(place).is_none());
+    assert!(places.get(0).is_some());
+}
+
+#[rstest]
+#[case::every_place(&["a", "b"])]
+#[case::also_one_asked_alone(&["b"])]
+#[tokio::test]
+async fn places_stop(#[case] names: &[&str]) {
+    let (places, _, _) = places(SECOND);
+    places.stop();
+    let got = ask(&places, names).await.unwrap();
+    assert_eq!(got, Err(RefreshError::Stopped));
+}
+
+#[rstest]
+#[case::only_the_place_of_the_name(&["b"], &[1])]
+#[case::every_place_for_an_unknown_name(&["z"], &[0, 1])]
+#[tokio::test]
+async fn places_refresh_for(#[case] names: &[&str], #[case] want: &[usize]) {
+    let (places, _, _) = places(SECOND);
+    let call = ask(&places, names);
+    places_asked(&places, want).await;
+    call.abort();
+}
+
+#[rstest]
+#[case::no_check_yet(0)]
+#[case::one_asked(1)]
+#[tokio::test]
+async fn running(#[case] asks: usize) {
+    let gate = gate(SECOND);
+    let calls: Vec<_> = std::iter::repeat_with(|| gate.ask("a"))
+        .take(asks)
+        .collect();
+    until(async || gate.check.running() == asks).await;
+    assert_eq!(gate.check.running(), asks);
+    calls.iter().for_each(JoinHandle::abort);
+}
+
+#[rstest]
+#[case::nothing_runs_after(&["a"])]
+#[case::with_nothing_running(&[])]
+#[tokio::test]
+async fn bounded_check_stop(#[case] names: &[&str]) -> Result<(), Box<dyn std::error::Error>> {
+    let gate = gate(SECOND);
+    let calls: Vec<_> = names.iter().map(|name| gate.ask(name)).collect();
+    until(async || gate.check.running() == names.len()).await;
+    semaffore_testhelpers::within_test_timeout("the stop", gate.check.stop()).await?;
+    assert_eq!(gate.check.running(), 0);
+    calls.iter().for_each(JoinHandle::abort);
+    Ok(())
+}
+
+/// A tracer that notes the start and the end of each background span.
+#[derive(Clone, Default)]
+struct Noted(Arc<std::sync::Mutex<Vec<String>>>);
+
+impl Noted {
+    fn push(&self, line: String) {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(line);
+    }
+
+    fn lines(&self) -> Vec<String> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+}
+
+impl semaffore_core::Tracer for Noted {
+    fn trusted_caller(&self) -> bool {
+        false
+    }
+
+    fn skips(&self, _: &str) -> bool {
+        false
+    }
+
+    fn server(&self, _: &semaffore_core::ServerStart<'_>) -> Box<dyn semaffore_core::Span> {
+        Box::new(semaffore_testhelpers::NoSpan)
+    }
+
+    fn background(
+        &self,
+        component: semaffore_core::Component,
+        operation: &str,
+    ) -> Box<dyn semaffore_core::Span> {
+        self.push(format!("start {} {operation}", component.name()));
+        Box::new(self.clone())
+    }
+}
+
+impl semaffore_core::Span for Noted {
+    fn finish(&mut self, _: semaffore_core::SpanEnd) {
+        self.push("finish".to_owned());
+    }
+
+    fn trace(&self) -> semaffore_core::Trace {
+        semaffore_core::Trace::off()
+    }
+
+    fn set(&mut self, _: &'static str, _: semaffore_core::Attr) {}
+
+    fn fail(&mut self, message: &str) {
+        self.push(format!("fail {message}"));
+    }
+
+    fn ok(&mut self) {
+        self.push("ok".to_owned());
+    }
+}
+
+/// Each check that runs is a `configsync check` span of the tracer, which tells how the check ended.
+#[rstest]
+#[case::a_check_that_passes(true, true, &["start configsync check", "finish"])]
+#[case::a_check_past_its_bound(true, false, &["start configsync check", "fail check failed", "finish"])]
+#[case::without_a_tracer(false, true, &[])]
+#[tokio::test]
+async fn with_tracer(
+    #[case] traced: bool,
+    #[case] passes: bool,
+    #[case] want: &[&str],
+) -> Result<(), Box<dyn std::error::Error>> {
+    let noted = Noted::default();
+    let shared: semaffore_core::SharedTracer = Arc::new(noted.clone());
+    let tracer = traced.then_some(shared);
+    let mut gate = gate(SECOND);
+    let check = Arc::into_inner(gate.check).ok_or("the check is held once")?;
+    gate.check = Arc::new(check.with_tracer(tracer));
+    let call = gate.ask("a");
+    until(async || gate.check.running() == 1).await;
+    if passes {
+        gate.pass(0).await;
+    } else {
+        // the request and the check each wait out the bound
+        gate.bound.armed(2).await;
+        gate.bound.tick();
+        gate.bound.tick();
+    }
+    let checked = semaffore_testhelpers::within_test_timeout("the check", call).await??;
+    assert_eq!(checked, passes, "the answer of the check");
+    until(async || gate.check.running() == 0).await;
+    assert_eq!(noted.lines(), want);
+    Ok(())
 }
