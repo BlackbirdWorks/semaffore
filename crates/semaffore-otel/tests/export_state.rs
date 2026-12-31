@@ -204,7 +204,7 @@ fn http_error_status_is_logged_without_collector_url_or_body(
         .finish();
     tracing::subscriber::set_global_default(subscriber).unwrap();
 
-    let (endpoint, rx, handle) = common::collector(status_line, "secret-body!");
+    let (endpoint, rx, handle) = common::collector(common::TRACES, status_line, "secret-body!");
     let settings = Settings {
         endpoint: Some(endpoint.clone()),
         ..common::settings()
@@ -534,7 +534,7 @@ fn observing_client_new(
     let observed = Arc::new(Observed::default());
     let client = ObservingClient::new(inner, Arc::clone(&observed));
     let send = |status_line: &'static str| {
-        let (endpoint, _head, handle) = common::collector(status_line, "");
+        let (endpoint, _head, handle) = common::collector("POST / ", status_line, "");
         let request = http::Request::post(endpoint)
             .body(bytes::Bytes::new())
             .unwrap();
