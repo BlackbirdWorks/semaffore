@@ -792,8 +792,12 @@ fn a_busy_collector(metrics: &RuntimeMetrics) {
 
 fn two_listeners(metrics: &RuntimeMetrics) {
     metrics.observe_listeners(Arc::new(|| {
-        [("api", 7), ("ops", 1)]
-            .map(|(listener, no_delay)| ListenerCounts { listener, no_delay })
+        [("api", 7, Some(3)), ("ops", 1, None)]
+            .map(|(listener, no_delay, handshake_failures)| ListenerCounts {
+                listener,
+                no_delay,
+                handshake_failures,
+            })
             .to_vec()
     }));
 }
@@ -826,10 +830,11 @@ fn two_listeners(metrics: &RuntimeMetrics) {
 )]
 #[case::the_listeners(
     two_listeners,
-    "semaffore.http.server.connections.",
+    "semaffore.http.server.",
     &[
         ("semaffore.http.server.connections.no_delay api", 7),
         ("semaffore.http.server.connections.no_delay ops", 1),
+        ("semaffore.http.server.tls.handshake_failures api", 3),
     ]
 )]
 #[tokio::test(flavor = "multi_thread")]

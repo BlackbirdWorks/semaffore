@@ -147,6 +147,7 @@ One series for each exporter. `semaphore.exporter.name` is its name in `exporter
 | Metric | Kind | Unit | Attributes | Meaning | Exported |
 | --- | --- | --- | --- | --- | --- |
 | `semaffore.http.server.connections.no_delay` | counter | `{connection}` | `semaphore.listener`: `api`, `ops` | Connections accepted that send without delay (`TCP_NODELAY`), as every one should. | Always |
+| `semaffore.http.server.tls.handshake_failures` | counter | `{handshake}` | `semaphore.listener`: `api`, `ops` | TLS handshakes that did not complete: not TLS, too slow, closed to make room or refused. A steady rise points at a client with a wrong certificate setup or at an attack. | A listener has TLS |
 
 ### Streams
 

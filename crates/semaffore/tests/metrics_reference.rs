@@ -219,6 +219,7 @@ fn surfaces(metrics: &RuntimeMetrics) {
         vec![ListenerCounts {
             listener: "api",
             no_delay: 1,
+            handshake_failures: Some(1),
         }]
     }));
 }

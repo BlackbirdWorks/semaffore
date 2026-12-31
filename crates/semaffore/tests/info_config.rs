@@ -844,6 +844,12 @@ async fn config_of(sets: &[(&str, &[&str])], files: &[(&str, &str)]) -> Value {
     config_after(sets, files, "snapshot", &[]).await
 }
 
+/// `run_lanes` was given no count of its own, so the status counts the lanes.
+fn assert_counted(status: &Status, lanes: u64) {
+    let counted = (status.lanes().live(), status.lanes().started());
+    assert_eq!(counted, (usize::try_from(lanes).unwrap(), lanes));
+}
+
 /// [`config_of`] with the segments of `mode`, after each id of `asked` was looked up by each flag set in each segment.
 async fn config_after(
     sets: &[(&str, &[&str])],
@@ -927,9 +933,7 @@ async fn config_after(
         .await
         .is_ok_and(|waited| waited.is_ok());
     assert!(passed, "the pass did not end");
-    // `run_lanes` was given no count of its own, so the status counts them
-    let counted = (status.lanes().live(), status.lanes().started());
-    assert_eq!(counted, (usize::try_from(lanes).unwrap(), lanes));
+    assert_counted(&status, lanes);
     for set in registry.load().sets() {
         let segments = &set.segments.as_ref().unwrap().0;
         segments.refresh().await;

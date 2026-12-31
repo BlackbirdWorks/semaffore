@@ -37,6 +37,8 @@ pub struct ListenerCounts {
     pub listener: &'static str,
     /// Connections accepted with `TCP_NODELAY` in effect.
     pub no_delay: u64,
+    /// TLS handshakes that did not complete; none for a listener without TLS.
+    pub handshake_failures: Option<u64>,
 }
 
 type ReadCollector = Arc<dyn Fn() -> CollectorCounts + Send + Sync>;
@@ -196,8 +198,9 @@ impl RuntimeMetrics {
         collector_gauges(&meter, &read);
     }
 
-    /// Export the connections that each listener accepted with `TCP_NODELAY` in effect
-    /// (`semaffore.http.server.connections.no_delay`).
+    /// Export what each listener counts of its connections: those accepted with `TCP_NODELAY` in effect
+    /// (`semaffore.http.server.connections.no_delay`) and the TLS handshakes that did not complete
+    /// (`semaffore.http.server.tls.handshake_failures`).
     ///
     /// ```
     /// use std::sync::Arc;
@@ -220,15 +223,29 @@ impl RuntimeMetrics {
     /// metrics.observe_listeners(Arc::new(Vec::new));
     /// ```
     pub fn observe_listeners(&self, read: Arc<dyn Fn() -> Vec<ListenerCounts> + Send + Sync>) {
-        self.meter_provider()
-            .meter("semaffore.relay")
+        let meter = self.meter_provider().meter("semaffore.relay");
+        let counted = Arc::clone(&read);
+        meter
             .u64_observable_counter("semaffore.http.server.connections.no_delay")
             .with_unit("{connection}")
             .with_description("Connections accepted that send without delay (TCP_NODELAY)")
             .with_callback(move |observer| {
-                for counts in read() {
+                for counts in counted() {
                     let listener = KeyValue::new(LISTENER, counts.listener);
                     observer.observe(counts.no_delay, &[listener]);
+                }
+            })
+            .build();
+        meter
+            .u64_observable_counter("semaffore.http.server.tls.handshake_failures")
+            .with_unit("{handshake}")
+            .with_description("TLS handshakes that did not complete")
+            .with_callback(move |observer| {
+                for counts in read() {
+                    if let Some(failures) = counts.handshake_failures {
+                        let listener = KeyValue::new(LISTENER, counts.listener);
+                        observer.observe(failures, &[listener]);
+                    }
                 }
             })
             .build();

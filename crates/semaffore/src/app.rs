@@ -427,7 +427,7 @@ async fn run_logged(
     );
     let gate = start_failure(failed_rx, signals.signalled);
     let outcome = tokio::select! {
-        result = serve_listeners(listeners, state, signals.drained, telemetry.tracer.clone()) => result,
+        result = serve_listeners(listeners, state, signals.drained, &telemetry) => result,
         ended = first_start_end(gate, watchdog) => ended,
         _ = hard_rx.wait_for(|hard| *hard) => Err(RunError::HardStop),
     };

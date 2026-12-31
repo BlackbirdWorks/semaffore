@@ -5,6 +5,7 @@ use semaffore_core::{
     BoundedCheck, Monotonic, Registry, SharedTracer, Status, Stores, TimerWaiter,
 };
 use semaffore_http::Budget;
+use semaffore_http::ListenerConnections;
 use semaffore_http::OpenTelemetryInfo;
 use semaffore_http::Settings;
 use semaffore_otel::{
@@ -14,7 +15,7 @@ use std::collections::BTreeMap;
 use std::io;
 use std::io::Write as _;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 use thiserror::Error;
 use tracing_appender::non_blocking::NonBlocking;
@@ -196,20 +197,11 @@ pub(super) fn report_to(
     }
 }
 
-/// The counts of the HTTP surface: the usage ledger and the listeners.
+/// The counts of the HTTP surface that are there before its listeners.
 fn report_surfaces(metrics: &RuntimeMetrics, settings: &Settings) {
     if let Some(ledger) = &settings.usage {
         metrics.observe_usage_ledger(ledger);
     }
-    let connections = settings.connections.clone();
-    metrics.observe_listeners(Arc::new(move || {
-        [("api", &connections.api), ("ops", &connections.ops)]
-            .map(|(listener, connections)| ListenerCounts {
-                listener,
-                no_delay: wide(connections.accepted_without_delay()),
-            })
-            .to_vec()
-    }));
 }
 
 fn collector_counts(budget: &Budget, body_bytes: u64) -> CollectorCounts {
@@ -275,6 +267,38 @@ pub(super) struct Telemetry {
 }
 
 impl Telemetry {
+    /// The tracer of the requests, when traces are on.
+    pub(super) fn tracer(&self) -> Option<SharedTracer> {
+        self.tracer.clone()
+    }
+
+    /// Export the connections of the listeners; `handshakes` are the failure counts of the main and the ops listener,
+    /// none without TLS.
+    pub(super) fn report_listeners(
+        &self,
+        connections: &ListenerConnections,
+        handshakes: [Option<Arc<AtomicU64>>; 2],
+    ) {
+        let Some(metrics) = &self.metrics else {
+            return;
+        };
+        let connections = connections.clone();
+        metrics.observe_listeners(Arc::new(move || {
+            let sides = [("api", &connections.api), ("ops", &connections.ops)];
+            sides
+                .into_iter()
+                .zip(&handshakes)
+                .map(|((listener, connections), failures)| ListenerCounts {
+                    listener,
+                    no_delay: wide(connections.accepted_without_delay()),
+                    handshake_failures: failures
+                        .as_ref()
+                        .map(|count| count.load(Ordering::Relaxed)),
+                })
+                .collect()
+        }));
+    }
+
     /// Export the checks that clients asked for and that run.
     pub(super) fn report_config_checks(&self, checks: &Arc<BoundedCheck>) {
         if let Some(metrics) = &self.metrics {
