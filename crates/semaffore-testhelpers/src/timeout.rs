@@ -155,6 +155,22 @@ pub async fn wait_until(every: Duration, done: impl AsyncFnMut() -> bool) -> boo
     wait_until_within(test_timeout(), every, done).await
 }
 
+/// Wait until a server answers `ping`, asking every 100 ms for at most `limit`.
+///
+/// ```
+/// use std::time::Duration;
+///
+/// let runtime = tokio::runtime::Builder::new_current_thread()
+///     .enable_time()
+///     .build()?;
+/// let up = runtime.block_on(semaffore_testhelpers::wait_up(Duration::from_secs(1), async || true));
+/// assert!(up);
+/// # Ok::<(), std::io::Error>(())
+/// ```
+pub async fn wait_up(limit: Duration, ping: impl AsyncFnMut() -> bool) -> bool {
+    wait_until_within(limit, Duration::from_millis(100), ping).await
+}
+
 /// [`wait_until`] under `guard` in place of `TEST_TIMEOUT`.
 ///
 /// ```

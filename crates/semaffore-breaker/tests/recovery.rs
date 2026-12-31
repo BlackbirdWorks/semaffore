@@ -282,7 +282,7 @@ impl Traffic {
             seen.guard.revive();
         }
         let generation = if self.breaks {
-            seen.guard.allow(seen.now)
+            seen.guard.admit(seen.now).0.ok()
         } else {
             Some(0)
         };
@@ -292,7 +292,7 @@ impl Traffic {
         seen.sent = seen.sent.saturating_add(1);
         if self.breaks {
             seen.guard
-                .record(generation, CallOutcome::Failure, seen.now);
+                .record_turn(generation, CallOutcome::Failure, seen.now);
         }
         let key = match self.store {
             Store::OtherNodeDown => "b",

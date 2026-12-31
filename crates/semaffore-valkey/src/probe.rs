@@ -26,52 +26,6 @@ impl ValkeyStore {
         answered
     }
 
-    /// Wait until the server answers, for at most `limit`.
-    pub async fn wait_up(&self, limit: Duration) -> bool {
-        self.phases.need();
-        let wait = async {
-            while !self.ping().await {
-                tokio::time::sleep(Duration::from_millis(100)).await;
-            }
-        };
-        tokio::time::timeout(limit, wait).await.is_ok()
-    }
-
-    /// Wait until the connector finishes dialing and reaches the connected phase, for at most `limit`.
-    ///
-    /// # Examples
-    ///
-    /// ```no_run
-    /// use std::time::Duration;
-    ///
-    /// # async fn demo(store: &semaffore_valkey::ValkeyStore) {
-    /// let _connected = store.wait_connected(Duration::from_secs(5)).await;
-    /// # }
-    /// ```
-    #[cfg(feature = "emulator")]
-    pub async fn wait_connected(&self, limit: Duration) -> bool {
-        self.phases.wait_up(limit).await
-    }
-
-    /// Wait until the endpoint is discovered to be read-only (no primary found), for at most `limit`.
-    ///
-    /// # Examples
-    ///
-    /// ```no_run
-    /// use std::time::Duration;
-    ///
-    /// # async fn demo(store: &semaffore_valkey::ValkeyStore) {
-    /// let _read_only = store.wait_read_only(Duration::from_secs(5)).await;
-    /// # }
-    /// ```
-    #[cfg(feature = "emulator")]
-    pub async fn wait_read_only(&self, limit: Duration) -> bool {
-        let mut rx = self.endpoint.read_only_tx.subscribe();
-        tokio::time::timeout(limit, rx.wait_for(|&ro| ro))
-            .await
-            .is_ok_and(|res| res.is_ok())
-    }
-
     /// One try of the start-up check (semaphore `Provider.Init`): `PING` (a user that may not run it is not refused for
     /// it), then the commands the declared segments of the connection need, each alone: `SMISMEMBER` (and `EXISTS` of a
     /// checked key) of the set namespaces, `EXISTS` of the keys namespaces, `SSCAN` and `GET` of the snapshots. A
