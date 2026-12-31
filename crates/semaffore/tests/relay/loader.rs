@@ -2,6 +2,7 @@
 
 use rstest::rstest;
 use semaffore_testhelpers::FailingSource;
+use semaffore_testhelpers::word_of;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -13,14 +14,12 @@ use semaffore_core::{
 };
 use tokio::sync::{Mutex, mpsc, watch};
 
-use crate::{
-    FLAGS_A, Rig, TENANT, decode, from_bootstrap::from_bootstrap, standard_files, tenant_set,
-};
+use crate::{FLAGS_A, Rig, TENANT, from_bootstrap::from_bootstrap, standard_files, tenant_set};
 
 fn flags_of(rig: &Rig, key: &str) -> Vec<String> {
     rig.registry
         .load()
-        .resolve(&decode(key))
+        .resolve(&word_of(key))
         .map_or_else(Vec::new, |s| s.flags.keys().cloned().collect())
 }
 
@@ -143,7 +142,7 @@ async fn loader_pass_serves_after_the_first_read(
     #[case] want: usize,
 ) {
     let rig = Rig::start(&files, "").await;
-    let key = key.map_or_else(|| decode(TENANT), str::to_owned);
+    let key = key.map_or_else(|| word_of(TENANT), str::to_owned);
     let served = rig
         .registry
         .load()
@@ -273,7 +272,7 @@ fn one_source() -> Telling {
         files: vec![
             (
                 "flagsets/s.yaml",
-                UNKNOWN_SET.replace("KEY", &decode("azE=")),
+                UNKNOWN_SET.replace("KEY", &word_of("k1")),
             ),
             ("flags.yaml", UNKNOWN_F1.to_owned()),
             ("a/flags2.yaml", UNKNOWN_F2.to_owned()),
@@ -431,7 +430,7 @@ async fn flag_sets_load_independently_and_the_first_wins() {
             "flagsets/c-missing-flags.yaml",
             format!(
                 "name: c\napiKeys: [{}]\nflags:\n  - key: nowhere.yaml\n",
-                decode("b3RoZXI=")
+                word_of("other")
             ),
         ),
         // the same name and the same key as the first: it wins both
@@ -439,7 +438,7 @@ async fn flag_sets_load_independently_and_the_first_wins() {
             "flagsets/d-twin.yaml",
             format!(
                 "name: tenant\napiKeys: [{}]\nflags:\n  - key: flags-b.yaml\n",
-                decode(TENANT)
+                word_of(TENANT)
             ),
         ),
         // the same name again, naming a flag file that is not there: it takes nothing from the first
@@ -447,7 +446,7 @@ async fn flag_sets_load_independently_and_the_first_wins() {
             "flagsets/e-twin-missing.yaml",
             format!(
                 "name: tenant\napiKeys: [{}]\nflags:\n  - key: nowhere-either.yaml\n",
-                decode(TENANT)
+                word_of(TENANT)
             ),
         ),
         ("flags-a.yaml", FLAGS_A.to_owned()),
@@ -465,10 +464,10 @@ async fn flag_sets_load_independently_and_the_first_wins() {
     );
     let snapshot = prepared.registry.load();
     assert_eq!(
-        snapshot.resolve(&decode(TENANT)).map(|s| s.flags.len()),
+        snapshot.resolve(&word_of(TENANT)).map(|s| s.flags.len()),
         Some(9)
     );
-    assert!(snapshot.resolve(&decode("b3RoZXI=")).is_none());
+    assert!(snapshot.resolve(&word_of("other")).is_none());
     assert_eq!(prepared.status.readiness(), Readiness::Ready("degraded"));
 }
 
@@ -573,7 +572,7 @@ async fn the_poll_loop_applies_changes_one_tick_at_a_time() {
     assert_eq!(
         registry
             .load()
-            .resolve(&decode(TENANT))
+            .resolve(&word_of(TENANT))
             .map(|s| s.flags.len()),
         Some(9)
     );
@@ -586,7 +585,7 @@ async fn the_poll_loop_applies_changes_one_tick_at_a_time() {
     assert_eq!(
         registry
             .load()
-            .resolve(&decode(TENANT))
+            .resolve(&word_of(TENANT))
             .map(|s| s.flags.len()),
         Some(9)
     );
@@ -595,7 +594,7 @@ async fn the_poll_loop_applies_changes_one_tick_at_a_time() {
     assert_eq!(
         registry
             .load()
-            .resolve(&decode(TENANT))
+            .resolve(&word_of(TENANT))
             .map(|s| s.flags.len()),
         Some(1)
     );
@@ -612,7 +611,7 @@ async fn queries_are_parsed_at_load_and_not_by_requests_or_unchanged_passes() {
         loaded > 0,
         "the flag file has rules, they were parsed at load"
     );
-    let key = decode(TENANT);
+    let key = word_of(TENANT);
     for _ in 0..50 {
         let response = rig
             .client

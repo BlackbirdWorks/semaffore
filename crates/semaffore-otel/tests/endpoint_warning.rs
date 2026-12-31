@@ -5,6 +5,7 @@ pub mod common;
 
 use rstest::rstest;
 use semaffore_otel::{OtelError, OtelTracer, RuntimeMetrics, Settings};
+use semaffore_testhelpers::word_of;
 
 fn settings(endpoint: &str) -> Settings {
     Settings {
@@ -13,28 +14,22 @@ fn settings(endpoint: &str) -> Settings {
     }
 }
 
-/// The user, the password and the token of the endpoints, base64.
-const USER: &str = "cHJvYmUtdXNlcg==";
-const ENCODED_WORD: &str = "cHJvYmUtcGFzcw==";
-const ENCODED_SAMPLE: &str = "cHJvYmUtdG9rZW4=";
-
-fn decoded(encoded: &str) -> String {
-    let bytes =
-        base64::Engine::decode(&base64::engine::general_purpose::STANDARD, encoded).unwrap();
-    String::from_utf8(bytes).unwrap()
-}
+/// The words of the user, the password and the token of the endpoints.
+const USER_WORDS: &str = "probe user";
+const PHRASE_WORDS: &str = "probe phrase";
+const SAMPLE_WORDS: &str = "probe sample";
 
 fn with_user_information() -> String {
     let (user, pass, token) = (
-        decoded(USER),
-        decoded(ENCODED_WORD),
-        decoded(ENCODED_SAMPLE),
+        word_of(USER_WORDS),
+        word_of(PHRASE_WORDS),
+        word_of(SAMPLE_WORDS),
     );
     format!("http://{user}:{pass}@bad host/x?token={token}")
 }
 
 fn with_an_open_bracket() -> String {
-    format!("http://[bad/x?token={}", decoded(ENCODED_SAMPLE))
+    format!("http://[bad/x?token={}", word_of(SAMPLE_WORDS))
 }
 
 #[rstest]

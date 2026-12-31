@@ -11,13 +11,14 @@ mod random_differential;
 #[path = "common/sdkwriter.rs"]
 pub mod sdkwriter;
 
+use base64::Engine as _;
 use rstest::rstest;
+use semaffore_testhelpers::word_of;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
-use base64::Engine as _;
 use sdkwriter::SdkWriter;
 use semaffore_testhelpers::{
     Fault, GO_RELAY_IMAGE, GOPHERSTACK_IMAGE, StoreProxy, free_port, pulled, wait_until,
@@ -27,13 +28,13 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 
 const VALKEY_IMAGE: &str = "docker.io/valkey/valkey@sha256:92ba8a0e8a8830667bf251bf1784f154bbe9ac3087d80d2c65463ac079f4397e";
 
-/// Base64 of the API keys and of the emulator word, so that no key-shaped literal is in the file.
-const TENANT_B64: &str = "dGVuYW50LWtleS1kaWZm";
-const WRONG_B64: &str = "d3Jvbmcta2V5LWRpZmY=";
-const SECOND_B64: &str = "c2Vjb25kLWtleS1kaWZm";
-const THIRD_B64: &str = "dGhpcmQta2V5LWRpZmY=";
-const WORD_B64: &str = "dGVzdA==";
-const ADMIN_B64: &str = "YWRtaW4ta2V5LWRpZmY=";
+/// Words of the sample values of the two relays.
+const TENANT_WORDS: &str = "tenant diff";
+const WRONG_WORDS: &str = "wrong diff";
+const SECOND_WORDS: &str = "second diff";
+const THIRD_WORDS: &str = "third diff";
+const WORD_WORDS: &str = "plain word";
+const ADMIN_WORDS: &str = "admin diff";
 
 /// Headers that are not compared, one reason each. Everything else a client sees is compared.
 const IGNORED_HEADERS: &[(&str, &str)] = &[
@@ -72,13 +73,9 @@ const KNOWN_DIFFERENCES: &[(&[&str], &[&str], &str)] = &[
     ),
 ];
 
-fn decode(b64: &str) -> String {
-    String::from_utf8(
-        base64::engine::general_purpose::STANDARD
-            .decode(b64)
-            .unwrap(),
-    )
-    .unwrap()
+/// The word of the emulator as `fromEnvB64` reads it.
+fn encoded_word() -> String {
+    base64::engine::general_purpose::STANDARD.encode(word_of(WORD_WORDS))
 }
 
 fn docker(args: &[&str]) -> String {
@@ -132,11 +129,11 @@ const HUNT_SEGMENTS: &str = "apiVersion: semaphore/v1\nkind: Segments\nsegments:
 const HUNT_FLAGS: &str = include_str!("fixtures/differential_hunt_flags.yaml");
 
 fn hunt_key() -> String {
-    format!("{}-hunt", decode(TENANT_B64))
+    format!("{}-hunt", word_of(TENANT_WORDS))
 }
 
 fn overlap_key() -> String {
-    format!("{}-overlap", decode(TENANT_B64))
+    format!("{}-overlap", word_of(TENANT_WORDS))
 }
 
 /// A flag set whose folder entry and key entry name one file: both relays read it once, at the folder.
@@ -345,7 +342,7 @@ fn access_kinds(
 }
 
 fn who_key(name: &str) -> String {
-    format!("{}-{name}", decode(TENANT_B64))
+    format!("{}-{name}", word_of(TENANT_WORDS))
 }
 
 fn public_corpus() -> Vec<Case> {
@@ -373,21 +370,21 @@ fn public_corpus() -> Vec<Case> {
 }
 
 fn single_file_key(index: usize) -> String {
-    format!("{}-single-{index}", decode(TENANT_B64))
+    format!("{}-single-{index}", word_of(TENANT_WORDS))
 }
 
 fn lookup_set_key() -> String {
-    format!("{}-lookup", decode(TENANT_B64))
+    format!("{}-lookup", word_of(TENANT_WORDS))
 }
 
 // The version headers name the build, which differs by design: both relays are told not to send them, so one that sends
 // them anyway is a difference.
 fn bootstrap(s3_port: u16, valkey_port: u16, api_port: u16) -> String {
-    include_str!("fixtures/differential_01.txt")
+    semaffore_testhelpers::fill(include_str!("fixtures/differential_01.txt"))
         .replace("@s3_port@", &s3_port.to_string())
         .replace("@valkey_port@", &valkey_port.to_string())
         .replace("@api_port@", &api_port.to_string())
-        .replace("@admin@", &decode(ADMIN_B64))
+        .replace("@admin@", &word_of(ADMIN_WORDS))
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -487,7 +484,7 @@ fn flag_case(key: &str, name: &str, flag: &str, ctx: &str) -> Case {
 
 /// The admin key, and the value of each kind of flag.
 fn admin_and_value_cases() -> Vec<Case> {
-    let k = decode(TENANT_B64);
+    let k = word_of(TENANT_WORDS);
     let one = SINGLE_ROUTE;
     let bulk = BULK_ROUTE;
     let ev = |name: &str, flag: &str, ctx: &str| flag_case(&k, name, flag, ctx);
@@ -498,10 +495,10 @@ fn admin_and_value_cases() -> Vec<Case> {
             "POST",
             &format!("{one}bool-flag"),
         )
-        .key(&decode(ADMIN_B64))
+        .key(&word_of(ADMIN_WORDS))
         .json(r#"{"context":{"targetingKey":"u1"}}"#),
         case("auth/bulk-with-the-admin-key", "POST", bulk)
-            .key(&decode(ADMIN_B64))
+            .key(&word_of(ADMIN_WORDS))
             .json(r#"{"context":{"targetingKey":"u1"}}"#),
         ev(
             "bool/match",
@@ -575,7 +572,7 @@ fn admin_and_value_cases() -> Vec<Case> {
 
 /// A disabled flag, nested values, contexts and segments.
 fn rule_and_context_cases() -> Vec<Case> {
-    let k = decode(TENANT_B64);
+    let k = word_of(TENANT_WORDS);
     let one = SINGLE_ROUTE;
     let ev = |name: &str, flag: &str, ctx: &str| flag_case(&k, name, flag, ctx);
     vec![
@@ -649,7 +646,7 @@ fn rule_and_context_cases() -> Vec<Case> {
 
 /// Refused bodies of the single route, and strings the two could write apart.
 fn body_and_string_cases() -> Vec<Case> {
-    let k = decode(TENANT_B64);
+    let k = word_of(TENANT_WORDS);
     let one = SINGLE_ROUTE;
     let ev = |name: &str, flag: &str, ctx: &str| flag_case(&k, name, flag, ctx);
     vec![
@@ -726,7 +723,7 @@ fn body_and_string_cases() -> Vec<Case> {
 
 /// Bodies that the two could read apart, on both routes.
 fn body_reading_cases() -> Vec<Case> {
-    let k = decode(TENANT_B64);
+    let k = word_of(TENANT_WORDS);
     let one = SINGLE_ROUTE;
     let bulk = BULK_ROUTE;
     vec![
@@ -815,8 +812,8 @@ fn body_reading_cases() -> Vec<Case> {
 
 /// Keys, on both routes.
 fn auth_cases() -> Vec<Case> {
-    let k = decode(TENANT_B64);
-    let wrong = decode(WRONG_B64);
+    let k = word_of(TENANT_WORDS);
+    let wrong = word_of(WRONG_WORDS);
     let one = SINGLE_ROUTE;
     let bulk = BULK_ROUTE;
     vec![
@@ -870,7 +867,7 @@ fn auth_cases() -> Vec<Case> {
 
 /// The bulk route and its `If-None-Match`.
 fn bulk_cases() -> Vec<Case> {
-    let k = decode(TENANT_B64);
+    let k = word_of(TENANT_WORDS);
     let bulk = BULK_ROUTE;
     vec![
         case("bulk/basic", "POST", bulk)
@@ -925,7 +922,7 @@ fn bulk_cases() -> Vec<Case> {
 
 /// The parameters of a bulk call that names what it was told.
 fn sync_cases() -> Vec<Case> {
-    let k = decode(TENANT_B64);
+    let k = word_of(TENANT_WORDS);
     let bulk = BULK_ROUTE;
     vec![
         case(
@@ -996,7 +993,7 @@ fn sync_cases() -> Vec<Case> {
 
 /// Routes, methods, paths and probes.
 fn route_cases() -> Vec<Case> {
-    let k = decode(TENANT_B64);
+    let k = word_of(TENANT_WORDS);
     let one = SINGLE_ROUTE;
     let bulk = BULK_ROUTE;
     vec![
@@ -1057,8 +1054,8 @@ fn route_cases() -> Vec<Case> {
 }
 
 fn corpus() -> Vec<Case> {
-    let k = decode(TENANT_B64);
-    let wrong = decode(WRONG_B64);
+    let k = word_of(TENANT_WORDS);
+    let wrong = word_of(WRONG_WORDS);
     let one = SINGLE_ROUTE;
     let bulk = BULK_ROUTE;
     let ev = |name: &str, flag: &str, ctx: &str| flag_case(&k, name, flag, ctx);
@@ -1803,7 +1800,7 @@ fn write_segments(valkey_port: u16) {
 
 /// The objects of the flag sets that both relays read, by key.
 fn bucket_objects() -> Vec<(String, String)> {
-    let tenant = decode(TENANT_B64);
+    let tenant = word_of(TENANT_WORDS);
     let set = format!(
         "name: diff\napiKeys: [{tenant}]\nflags:\n  - key: flags/main.yaml\nsegments:\n  - key: segs/segments.yaml\n"
     );
@@ -1848,7 +1845,7 @@ fn bucket_objects() -> Vec<(String, String)> {
 
 /// The bucket of the emulator with the objects in it, made through the SDK as the other emulator rows do.
 async fn filled_bucket(s3_base: &str) -> aws_sdk_s3::Client {
-    let word = decode(WORD_B64);
+    let word = word_of(WORD_WORDS);
     let admin = aws_sdk_s3::Client::from_conf(
         aws_sdk_s3::Config::builder()
             .behavior_version(aws_sdk_s3::config::BehaviorVersion::latest())
@@ -1891,8 +1888,8 @@ fn start_go(rig: &mut Rig, dir: &std::path::Path, go_port: u16) -> String {
             "--listen",
             &go_listen,
         ])
-        .env("DIFF_AK", WORD_B64)
-        .env("DIFF_SK", WORD_B64)
+        .env("DIFF_AK", encoded_word())
+        .env("DIFF_SK", encoded_word())
         .output()
         .unwrap();
     let go_id = String::from_utf8_lossy(&out.stdout).trim().to_owned();
@@ -1907,8 +1904,8 @@ fn start_ours(rig: &mut Rig, file: &std::path::Path, log: &std::path::Path) {
     rig.child = Some(
         Command::new(env!("CARGO_BIN_EXE_semaffore"))
             .env("SEMAPHORE_CONFIG", file)
-            .env("DIFF_AK", WORD_B64)
-            .env("DIFF_SK", WORD_B64)
+            .env("DIFF_AK", encoded_word())
+            .env("DIFF_SK", encoded_word())
             .stdout(Stdio::from(log.try_clone().unwrap()))
             .stderr(Stdio::from(log))
             .spawn()
@@ -1962,7 +1959,7 @@ impl Both {
     /// The snapshot segment loads off the request path.
     async fn warm_up(&self) {
         let warm = case("warm", "POST", "/ofrep/v1/evaluate/flags/snap-flag")
-            .key(&decode(TENANT_B64))
+            .key(&word_of(TENANT_WORDS))
             .json(r#"{"context":{"targetingKey":"alice"}}"#);
         for (who, base) in self.sides() {
             wait_for(
@@ -2149,7 +2146,7 @@ async fn both_relays_leave_the_same_routes_out_by_default() {
     if without_go_image() {
         return;
     }
-    let key = decode(TENANT_B64);
+    let key = word_of(TENANT_WORDS);
     let ports = [free_port(), free_port()];
     let dir = default_files(ports);
     let (_rig, _id, http, bases) = stream_pair(dir.path(), ports).await;
@@ -2215,7 +2212,7 @@ fn default_files(ports: [u16; 2]) -> tempfile::TempDir {
         &dir.path().join("flagsets/diff.yaml"),
         &format!(
             "name: diff\napiKeys: [{}]\nflags:\n  - key: flags/main.yaml\n",
-            decode(TENANT_B64)
+            word_of(TENANT_WORDS)
         ),
     );
     replace_file(&dir.path().join("flags/main.yaml"), FLAGS);
@@ -2428,7 +2425,7 @@ enum BlockRead {
 /// ports of their `ports` (api, ops).
 fn write_block_only(dir: &std::path::Path, start: &str, store_port: u16, ports: [(u16, u16); 2]) {
     for (name, (api, ops)) in ["go.yaml", "semaffore.yaml"].iter().zip(ports) {
-        let text = include_str!("fixtures/differential_03.txt")
+        let text = semaffore_testhelpers::fill(include_str!("fixtures/differential_03.txt"))
             .replace("@start@", start)
             .replace("@store_port@", &store_port.to_string())
             .replace("@api@", &api.to_string())
@@ -2511,9 +2508,9 @@ async fn block_only_answers(read: BlockRead) -> [(u16, String, Value); 2] {
         "--network",
         "host",
         "-e",
-        &format!("DIFF_AK={WORD_B64}"),
+        &format!("DIFF_AK={}", encoded_word()),
         "-e",
-        &format!("DIFF_SK={WORD_B64}"),
+        &format!("DIFF_SK={}", encoded_word()),
         "-v",
         &format!("{}:/cfg:ro", dir.path().display()),
         pulled(GO_RELAY_IMAGE).as_str(),
@@ -2526,8 +2523,8 @@ async fn block_only_answers(read: BlockRead) -> [(u16, String, Value); 2] {
     rig.child = Some(
         Command::new(env!("CARGO_BIN_EXE_semaffore"))
             .env("SEMAPHORE_CONFIG", dir.path().join("semaffore.yaml"))
-            .env("DIFF_AK", WORD_B64)
-            .env("DIFF_SK", WORD_B64)
+            .env("DIFF_AK", encoded_word())
+            .env("DIFF_SK", encoded_word())
             .stdout(Stdio::from(log.try_clone().unwrap()))
             .stderr(Stdio::from(log))
             .spawn()
@@ -2973,7 +2970,7 @@ async fn both_relays_end_the_streams_of_what_is_withdrawn_alike() {
     if without_go_image() {
         return;
     }
-    let [tenant, second, third] = [TENANT_B64, SECOND_B64, THIRD_B64].map(decode);
+    let [tenant, second, third] = [TENANT_WORDS, SECOND_WORDS, THIRD_WORDS].map(word_of);
     let dir = tempfile::tempdir().unwrap();
     let readable: std::fs::Permissions = std::os::unix::fs::PermissionsExt::from_mode(0o755);
     for folder in ["", "flagsets", "flags"] {
@@ -3069,7 +3066,7 @@ async fn stream_changes_alike(in_process: bool) {
     if without_go_image() {
         return;
     }
-    let tenant = decode(TENANT_B64);
+    let tenant = word_of(TENANT_WORDS);
     let dir = stream_folder();
     let flags = dir.path().join("flags/main.yaml");
     let (ports, audience) = stream_files(dir.path(), &tenant, in_process).await;
@@ -3228,7 +3225,7 @@ async fn refusals_alike(http: &reqwest::Client, bases: &[String; 2]) {
     let mut refusals = Vec::new();
     for base in bases {
         let mut told = Vec::new();
-        for key in [String::new(), decode(WRONG_B64)] {
+        for key in [String::new(), word_of(WRONG_WORDS)] {
             let answer = open_stream(http, base, &key, None).await;
             let head = (answer.status().as_u16(), stream_headers(&answer));
             told.push((head, answer.text().await.unwrap()));
@@ -3263,7 +3260,7 @@ async fn connect_alike(ports: [u16; 2], tenant: &str) -> Vec<WebSocket> {
     for port in ports {
         let refused = [
             (String::new(), None),
-            (decode(WRONG_B64), None),
+            (word_of(WRONG_WORDS), None),
             (tenant.to_owned(), Some("https://other.example")),
         ];
         let mut seen = Vec::new();
@@ -3526,7 +3523,7 @@ impl Behind {
                 .is_ok_and(|r| r.status().is_success())
         })
         .await;
-        let word = decode(WORD_B64);
+        let word = word_of(WORD_WORDS);
         let admin = aws_sdk_s3::Client::from_conf(
             aws_sdk_s3::Config::builder()
                 .behavior_version(aws_sdk_s3::config::BehaviorVersion::latest())
@@ -3558,7 +3555,7 @@ impl Behind {
             dir.join(format!("{name}-cache")).display().to_string()
         };
         std::fs::create_dir(dir.join(format!("{name}-cache"))).unwrap();
-        let text = include_str!("fixtures/differential_07.txt")
+        let text = semaffore_testhelpers::fill(include_str!("fixtures/differential_07.txt"))
             .replace("@settings@", settings)
             .replace("@cache@", &cache)
             .replacen("@_@", &self.proxy.port().to_string(), 1)
@@ -3577,9 +3574,9 @@ impl Behind {
                 "--user",
                 String::from_utf8_lossy(&user).trim(),
                 "-e",
-                &format!("DIFF_AK={WORD_B64}"),
+                &format!("DIFF_AK={}", encoded_word()),
                 "-e",
-                &format!("DIFF_SK={WORD_B64}"),
+                &format!("DIFF_SK={}", encoded_word()),
                 "-v",
                 &format!("{}:/cfg", dir.display()),
                 pulled(GO_RELAY_IMAGE).as_str(),
@@ -3607,8 +3604,8 @@ impl Behind {
         self.rig.child = Some(
             Command::new(env!("CARGO_BIN_EXE_semaffore"))
                 .env("SEMAPHORE_CONFIG", side.dir.join("semaffore.yaml"))
-                .env("DIFF_AK", WORD_B64)
-                .env("DIFF_SK", WORD_B64)
+                .env("DIFF_AK", encoded_word())
+                .env("DIFF_SK", encoded_word())
                 .stdout(Stdio::from(log.try_clone().unwrap()))
                 .stderr(Stdio::from(log))
                 .spawn()
@@ -4534,7 +4531,7 @@ async fn both_relays_serve_again_what_a_file_that_lost_its_name_served(
     let mut behind = Behind::start().await;
     put(&behind.admin, "f/hi.yaml", &flag("hi")).await;
     let loser_key = lookup_set_key();
-    let winner_key = decode(SECOND_B64);
+    let winner_key = word_of(SECOND_WORDS);
     let loser = loser_keyed.then_some(loser_key.as_str());
     let winner = winner_keyed.then_some(winner_key.as_str());
     let mut answers = Vec::new();
@@ -4850,11 +4847,11 @@ async fn both_relays_take_the_first_definition_of_a_segment_name(
     assert_eq!(seen[1], seen[0], "{name}: this relay and the Go relay");
 }
 
-/// The start of every API key of the claim row, in base64.
-const CLAIM_KEY_B64: &str = "Y2xhaW0ta2V5LQ==";
+/// The start of every API key of the claim row, as words.
+const CLAIM_KEY_WORDS: &str = "claim word ";
 
 fn claim_key(n: &str) -> String {
-    format!("{}{n}", decode(CLAIM_KEY_B64))
+    format!("{}{n}", word_of(CLAIM_KEY_WORDS))
 }
 
 /// Writes a file of the shared folder; both relays see the same change.

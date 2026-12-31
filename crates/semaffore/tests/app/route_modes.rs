@@ -2,6 +2,7 @@
 //! providers that evaluate in process only with `server.inProcessEvaluation`; each change stream by its own switch.
 //! A route that is off answers as a path that no relay has.
 
+use semaffore_testhelpers::word_of;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -11,16 +12,14 @@ use crate::schema::assert_matches;
 use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::http::{Method, Request, StatusCode};
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
 use rstest::rstest;
 use semaffore_core::{Registry, Status};
 use semaffore_http::{AppState, MainService, ops_router, router};
 use semaffore_testhelpers::{FixedClock, capture_logs, install_logs};
 use tower::ServiceExt as _;
 
-/// A key of no flag set, in base64.
-const KEY: &str = "cm91dGUtbW9kZXMta2V5";
+/// The words of a key of no flag set.
+const KEY: &str = "route modes";
 const HEAD: &str = "version: 2\nflags: {sources: [{connection: fs, key: a.json}]}\nconnections:\n  fs: {type: file, path: flags}\n";
 const NOT_APPLIED: &str = "server.collector is not applied";
 
@@ -88,7 +87,7 @@ impl Relay {
             .uri(path)
             .header("content-type", "application/json");
         if key {
-            request = request.header("x-api-key", STANDARD.decode(KEY).unwrap());
+            request = request.header("x-api-key", word_of(KEY).into_bytes());
         }
         let response = self
             .main

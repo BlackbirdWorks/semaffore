@@ -11,7 +11,7 @@ use semaffore_config::ConfigError;
     None
 )]
 #[case::web_identity(
-    "{type: webIdentity, roleArn: r, tokenFile: t, stsEndpoint: 'http://h:1'}",
+    "{type: webIdentity, roleArn: r, tokenFile: /t, stsEndpoint: 'http://h:1'}",
     None
 )]
 #[case::not_a_url(

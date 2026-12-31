@@ -1,6 +1,7 @@
 //! The `config` object of `GET /info` against the objects the Go relay served in the same states
 //! (`fixtures/info_config`), and the counters behind it.
 
+use semaffore_testhelpers::word_of;
 use semaffore_testhelpers::write_file;
 
 use crate::schema::assert_matches;
@@ -10,8 +11,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::time::Duration;
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
 use jiff::Timestamp;
 use rstest::rstest;
 use semaffore_config::ApiKey;
@@ -84,7 +83,7 @@ impl Source for Steered {
 }
 
 fn set_file(name: &str, key: &str, flags: &str) -> String {
-    let secret = String::from_utf8(STANDARD.decode(key).unwrap()).unwrap();
+    let secret = word_of(key);
     format!("name: {name}\napiKeys: [{secret}]\nflags:\n  - {flags}\n")
 }
 
@@ -169,7 +168,7 @@ impl Relay {
     async fn start(setup: Setup) -> Self {
         let dir = tempfile::tempdir().unwrap();
         write_file(dir.path(), "f.yaml", FLAG_A);
-        let key = STANDARD.encode("key-one");
+        let key = String::from("key-one");
         let mut set = set_file("s", &key, "{key: f.yaml}");
         if let Some(segments) = &setup.segments {
             write_file(dir.path(), "seg.yaml", segments);
@@ -179,7 +178,7 @@ impl Relay {
         let mut set_sources = vec![source("control", "flagsets/")];
         if setup.two {
             write_file(dir.path(), "g.yaml", OTHER);
-            let key = STANDARD.encode("key-two");
+            let key = String::from("key-two");
             let text = set_file("t", &key, "{connection: second, key: g.yaml}");
             write_file(dir.path(), "more/t.yaml", &text);
             set_sources.push(source("second", "more/"));
@@ -413,7 +412,7 @@ async fn info_config_is_semaphores_through_the_life_of_a_flag_file() {
     let relay = Relay::start(Setup::default()).await;
     let flags = "f.yaml";
     let set = "flagsets/s.yaml";
-    let encoded = STANDARD.encode("key-one");
+    let encoded = String::from("key-one");
     let good_set = set_file("s", &encoded, "{key: f.yaml}");
     let steps: [Step<'_>; 7] = [
         ("fresh", None, fixture!("fresh")),
@@ -543,7 +542,7 @@ async fn refused_requests_and_cache_saves_are_counted() {
 #[rstest]
 #[tokio::test]
 async fn an_admin_key_collision_is_told_on_the_flag_set_as_semaphore_tells_it() {
-    let opened = STANDARD.decode(STANDARD.encode("key-one")).unwrap();
+    let opened = b"key-one".to_vec();
     let admin = ApiKey::from(String::from_utf8(opened).unwrap());
     let relay = Relay::start(Setup {
         two: true,
@@ -598,17 +597,13 @@ fn sums(config: &Value) -> (Value, BTreeMap<String, [Value; 4]>) {
     (config["flagSources"]["contentChecksum"].clone(), objects)
 }
 
-fn decoded(key: &str) -> String {
-    String::from_utf8(STANDARD.decode(key).unwrap()).unwrap()
-}
-
-// The first API key of the set, base64.
-const FIRST: &str = "a2V5LW9uZQ==";
-// The key the set is rotated to, longer than the first, base64.
-const ROTATED: &str = "a2V5LXJvdGF0ZWQtbG9uZ2Vy";
+// The first API key of the set.
+const FIRST: &str = "key-one";
+// The key the set is rotated to, longer than the first.
+const ROTATED: &str = "rotated longer";
 
 struct Rotation {
-    /// The API key of the flag set file after the change, in base64.
+    /// The API key of the flag set file after the change.
     key: &'static str,
     flags: &'static str,
     /// The kinds of the objects whose checksums change.
@@ -619,7 +614,7 @@ struct Rotation {
 
 async fn change_and_compare(relay: &Relay, case: &Rotation) {
     let before = relay.config().await;
-    assert_eq!(relay.status_of(&decoded(FIRST)).await, 200);
+    assert_eq!(relay.status_of(&word_of(FIRST)).await, 200);
     write_file(relay.dir.path(), "f.yaml", case.flags);
     write_file(
         relay.dir.path(),
@@ -646,12 +641,12 @@ async fn change_and_compare(relay: &Relay, case: &Rotation) {
         "generation"
     );
     assert_eq!(
-        relay.status_of(&decoded(case.key)).await,
+        relay.status_of(&word_of(case.key)).await,
         200,
         "the key of the file"
     );
     assert_eq!(
-        relay.status_of(&decoded(FIRST)).await,
+        relay.status_of(&word_of(FIRST)).await,
         case.first_key,
         "the first key"
     );
@@ -685,7 +680,7 @@ async fn the_reason_of_a_repeated_api_key_holds_no_hash_of_it() {
     let logged = capture_logs();
     let relay = Relay::start(Setup::default()).await;
     // the first API key
-    let key = decoded("a2V5LW9uZQ==");
+    let key = word_of("key-one");
     write_file(
         relay.dir.path(),
         "flagsets/s.yaml",
@@ -872,7 +867,7 @@ async fn config_after(
     let mut set_sources = Vec::new();
     for (file, segments) in sets {
         let (place, name) = file.split_once('/').unwrap();
-        let key = STANDARD.encode(format!("key-{name}"));
+        let key = format!("key-{name}");
         let named: Vec<String> = segments
             .iter()
             .map(|key| format!("{{connection: control, key: {key}}}"))
@@ -1091,11 +1086,7 @@ async fn a_reload_takes_the_first_definition_and_tells_a_conflict_once() {
     write_file(dir.path(), "y.yaml", &segments_with("beta", "b"));
     let text = format!(
         "{}segments: [{{connection: control, key: x.yaml}}, {{connection: control, key: y.yaml}}]\n",
-        set_file(
-            "s",
-            &STANDARD.encode("key-s"),
-            "{connection: control, key: f.yaml}"
-        )
+        set_file("s", "key-s", "{connection: control, key: f.yaml}")
     );
     write_file(dir.path(), "flagsets/s.yaml", &text);
     let sources: BTreeMap<String, Arc<dyn Source>> = ["control", "flagsets"]
@@ -1262,7 +1253,7 @@ fn steps_over(dir: &Path) -> (Steps, Arc<Registry>) {
 
 fn listed(segments: &str) -> String {
     let flags = "{connection: control, key: f.yaml}";
-    let set = set_file("s", &STANDARD.encode("key-s"), flags);
+    let set = set_file("s", "key-s", flags);
     format!("{set}{segments}")
 }
 
@@ -1367,7 +1358,7 @@ fn listing_both(dir: &Path, count: usize) {
     for at in 0..count {
         let set = set_file(
             &format!("s{at:02}"),
-            &STANDARD.encode(format!("key-{at:02}")),
+            &format!("key-{at:02}"),
             "{connection: control, key: f.yaml}",
         );
         write_file(
@@ -1446,7 +1437,7 @@ async fn the_bound_on_the_conflict_lines_is_over_all_flag_sets() {
         write_file(dir.path(), &format!("{set}.yaml"), &twice(names));
         let text = set_file(
             set,
-            &STANDARD.encode(format!("key-{set}")),
+            &format!("key-{set}"),
             "{connection: control, key: f.yaml}",
         );
         write_file(
@@ -1517,7 +1508,7 @@ async fn info_stays_bounded_while_a_thousand_flag_sets_come_and_go() {
     for round in 0..ROUNDS {
         let added = round.saturating_mul(EACH)..round.saturating_add(1).saturating_mul(EACH);
         for n in added.clone() {
-            let key = STANDARD.encode(format!("key-{n:04}"));
+            let key = format!("key-{n:04}");
             let text = set_file(&name(n), &key, "{key: f.yaml}");
             write_file(
                 relay.dir.path(),
@@ -1556,9 +1547,9 @@ async fn info_stays_bounded_while_a_thousand_flag_sets_come_and_go() {
     relay.stop().await;
 }
 
-/// The key of the flag set of these rows, and one of no flag set, in base64.
-const KEY_ONE: &str = "a2V5LW9uZQ==";
-const KEY_NONE: &str = "a2V5LW5vbmU=";
+/// The key of the flag set of these rows, and one of no flag set.
+const KEY_ONE: &str = "key-one";
+const KEY_NONE: &str = "key-none";
 
 /// What an evaluation request of these tests asks with.
 const CONTEXT: &str = r#"{"context":{"targetingKey":"u"}}"#;
@@ -1626,7 +1617,7 @@ async fn the_answers_of_a_running_relay_match_its_document(
         None => client.get(url),
     };
     if let Some(key) = key {
-        let key = String::from_utf8(STANDARD.decode(key).unwrap()).unwrap();
+        let key = word_of(key);
         request = request.bearer_auth(key);
     }
 

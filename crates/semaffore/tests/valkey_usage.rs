@@ -14,6 +14,7 @@ pub mod valkey_docker;
 use rstest::rstest;
 use semaffore_testhelpers::NoWait;
 use semaffore_testhelpers::free_port;
+use semaffore_testhelpers::word_of;
 use std::os::unix::fs::PermissionsExt as _;
 use std::process::Command as Process;
 use std::sync::Arc;
@@ -32,8 +33,8 @@ use tokio::net::{TcpListener, TcpStream};
 
 static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
-/// The API key of the flag set, base64 so that no secret-looking literal is in the file.
-const TENANT: &str = "dGVuYW50LWtleQ==";
+/// The words of the API key of the flag set.
+const TENANT: &str = "tenant caller";
 const FLAGS: &str = "alpha:\n  variations: {a: A, b: B}\n  defaultRule: {name: default, variation: a}\nbeta:\n  variations: {a: A, b: B}\n  defaultRule: {name: default, variation: b}\n";
 
 /// The instant of the answers: 2099-12-31T23:59:59Z, the last second of an hour and of a day (so a wrong bucket edge
@@ -133,7 +134,7 @@ impl Relay {
 
     /// Like `start`, with the flags of the flag set.
     async fn with(exporter_port: u16, at: i64, flags: &str) -> Self {
-        let key = String::from_utf8(base64_decode(TENANT)).unwrap();
+        let key = word_of(TENANT);
         let set = format!("name: tenant\napiKeys: [{key}]\nflags:\n  - key: flags.yaml\n");
         Self::with_set(exporter_port, at, flags, &set).await
     }
@@ -145,7 +146,7 @@ impl Relay {
 
     /// The relay with two exporters, each on a connection of its own.
     async fn pair(ports: [u16; 2], at: i64) -> Self {
-        let key = String::from_utf8(base64_decode(TENANT)).unwrap();
+        let key = word_of(TENANT);
         let set = format!("name: tenant\napiKeys: [{key}]\nflags:\n  - key: flags.yaml\n");
         Self::build(ports[0], Some(ports[1]), at, FLAGS, &set).await
     }
@@ -234,10 +235,7 @@ impl Relay {
         let mut request = self
             .http
             .post(format!("{}{path}", self.base))
-            .header(
-                "X-API-Key",
-                String::from_utf8(base64_decode(TENANT)).unwrap(),
-            )
+            .header("X-API-Key", word_of(TENANT))
             .header("Content-Type", "application/json")
             .body(body.to_owned());
         if let Some(tag) = none_match {
@@ -306,13 +304,6 @@ async fn the_commands_of_the_usage_exporter_are_timed() {
     relay.flusher.flush(&ManualWaiter::new()).await;
     assert!(timer.0.load(Ordering::SeqCst) > 0);
     relay.stop().await;
-}
-
-fn base64_decode(text: &str) -> Vec<u8> {
-    use base64::Engine;
-    base64::engine::general_purpose::STANDARD
-        .decode(text)
-        .unwrap()
 }
 
 /// The usage keys of the tenant on a server: the three kinds, counted by `HGET` and `ZSCORE`.
@@ -1062,7 +1053,7 @@ async fn info_tells_of_segments_exporters_and_unknown_fields_as_semaphore_does(
     seed_the_sets(&server);
     let dir = segment_files();
     // a second flag set of the same segments file: one binding for both
-    let key = String::from_utf8(base64_decode(TENANT)).unwrap();
+    let key = word_of(TENANT);
     std::fs::write(
         dir.path().join("flagsets/t.yaml"),
         format!(

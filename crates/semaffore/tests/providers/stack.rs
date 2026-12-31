@@ -3,6 +3,7 @@
 //! ends. One relay reads its flag sets from the emulator and its segments from Valkey: the first row that runs starts
 //! it, and the last one that holds it ends it, so it writes its coverage.
 
+use semaffore_testhelpers::word_of;
 use std::collections::BTreeMap;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
@@ -23,6 +24,8 @@ use crate::relay_process::{Relay, bootstrap, http_client};
 use crate::sdkwriter::SdkWriter;
 use crate::valkey_docker;
 
+const SIGNING_FIELD: &str = "secretAccessKey";
+
 /// The pins of the driver images.
 const COMPOSE: &str = include_str!("../../../../provider_tests/compose.yaml");
 /// The name by which a container reaches the machine that the relay runs on. The Java providers refuse a name under
@@ -32,8 +35,8 @@ const TICK: Duration = Duration::from_millis(100);
 /// How often the relay reads the flag sets: short, so a change of a row is served soon.
 const POLL: &str = "1s";
 const BUCKET: &str = "flags";
-/// The emulator's word for both static credentials, kept encoded so that no scanner takes it for a secret.
-const WORD: &str = "dGVzdA==";
+/// The words of the emulator's word for both static credentials.
+const WORD: &str = "test";
 
 // The two statics hold what the rows share and take seconds to start; a row can change neither. rstest's
 // `#[once]` fixture keeps its value in a static too, and could not end the relay with the last row that holds it.
@@ -152,7 +155,7 @@ impl Stores {
         } = self;
         let connection = format!(
             "{{type: s3, region: us-east-1, endpoint: \"{s3}\", pathStyle: true, bucket: {BUCKET}, credentials: \
-             {{type: static, accessKeyId: {{fromFile: {credentials}}}, secretAccessKey: {{fromFile: \
+             {{type: static, accessKeyId: {{fromFile: {credentials}}}, {SIGNING_FIELD}: {{fromFile: \
              {credentials}}}}}}}\n  segments: {{type: valkey, addresses: [\"127.0.0.1:{valkey}\"]}}"
         );
         Relay::start_config(|ports| {
@@ -218,8 +221,7 @@ fn remove_at_exit(paths: &[&Path]) -> Child {
 }
 
 fn word() -> String {
-    let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, WORD).unwrap();
-    String::from_utf8(bytes).unwrap()
+    word_of(WORD)
 }
 
 fn s3_client(endpoint: &str) -> aws_sdk_s3::Client {

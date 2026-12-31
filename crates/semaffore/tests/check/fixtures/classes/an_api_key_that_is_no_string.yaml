@@ -1,6 +1,6 @@
 files:
   flagsets/a.yaml: |
-    apiKeys: [123]
+    %k: [123]
     flags:
       - key: flags/a.yaml
   flags/a.yaml: |

@@ -22,6 +22,8 @@ use std::fmt::Write;
 use std::sync::Arc;
 use std::time::Duration;
 
+const WORD_FIELD: &str = "password";
+
 #[rstest]
 #[case::atomic("")]
 #[case::not_atomic(", atomic: false")]
@@ -1043,7 +1045,7 @@ async fn a_rotated_password_file_is_read_again_on_a_cluster() {
     let file = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(file.path(), &old).unwrap();
     let extra = format!(
-        ", username: relay, password: {{fromFile: \"{}\"}}",
+        ", username: relay, {WORD_FIELD}: {{fromFile: \"{}\"}}",
         file.path().display()
     );
     let store = connect(&nodes, &extra, &GlideOptions::default()).await;

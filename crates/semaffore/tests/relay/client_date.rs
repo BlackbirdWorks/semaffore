@@ -3,8 +3,9 @@
 //! rollout early or bring back an ended experimentation.
 
 use rstest::rstest;
+use semaffore_testhelpers::word_of;
 
-use super::{Rig, TENANT, decode};
+use super::{Rig, TENANT};
 
 /// The flags of semaphore's `scheduleFlags` that its table reads. The clock of the rig is 2025-06-15T12:00:00Z.
 const FLAGS: &str = include_str!("fixtures/client_date_flags.yaml");
@@ -23,7 +24,7 @@ async fn post(rig: &Rig, path: &str, body: &str) -> serde_json::Value {
     let response = rig
         .client
         .post(rig.url(path))
-        .header("X-API-Key", decode(TENANT))
+        .header("X-API-Key", word_of(TENANT))
         .header("Content-Type", "application/json")
         .body(body.to_owned())
         .send()

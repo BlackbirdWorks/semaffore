@@ -1,32 +1,17 @@
 //! The counts for operators as the relay process exports them: the wiring of the listeners, the flag sources, the usage
 //! ledger and the segment stores to the metrics.
 
-use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::Stdio;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
+use crate::metrics_collector::{Exports, collect, series};
 use axum::Router;
-use axum::body::Bytes;
-use axum::extract::State;
-use axum::http::Uri;
-use opentelemetry_proto::tonic::collector::metrics::v1::ExportMetricsServiceRequest;
-use opentelemetry_proto::tonic::metrics::v1::{NumberDataPoint, metric::Data, number_data_point};
-use prost::Message as _;
 use semaffore_testhelpers::{free_port, signal_target, test_timeout, wait_until};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpStream;
 use tokio::process::{Child, Command};
-
-/// The bodies of the metric exports, oldest first.
-type Exports = Arc<Mutex<Vec<Bytes>>>;
-
-async fn collect(State(exports): State<Exports>, uri: Uri, body: Bytes) {
-    if uri.path() == "/v1/metrics" {
-        exports.lock().unwrap().push(body);
-    }
-}
 
 /// A public flag set with a lookup segment and a usage exporter, both on a store that nothing serves, an API listener
 /// and an ops listener with TLS.
@@ -77,44 +62,6 @@ fn relay(site: &Path, log: &Path) -> Child {
         .kill_on_drop(true)
         .spawn()
         .unwrap()
-}
-
-/// The last value of each whole-number series, under `name attribute,values`.
-fn series(exports: &[Bytes]) -> BTreeMap<String, i64> {
-    exports
-        .iter()
-        .map(|body| ExportMetricsServiceRequest::decode(body.clone()).unwrap())
-        .flat_map(|request| request.resource_metrics)
-        .flat_map(|resource| resource.scope_metrics)
-        .flat_map(|scope| scope.metrics)
-        .flat_map(|metric| {
-            let points = match metric.data {
-                Some(Data::Gauge(gauge)) => gauge.data_points,
-                Some(Data::Sum(sum)) => sum.data_points,
-                _ => Vec::new(),
-            };
-            points
-                .into_iter()
-                .filter_map(move |point| one(&metric.name, point))
-        })
-        .collect()
-}
-
-fn one(name: &str, point: NumberDataPoint) -> Option<(String, i64)> {
-    let Some(number_data_point::Value::AsInt(value)) = point.value else {
-        return None;
-    };
-    let words: Vec<String> = point
-        .attributes
-        .into_iter()
-        .filter_map(|attribute| match attribute.value?.value? {
-            opentelemetry_proto::tonic::common::v1::any_value::Value::StringValue(text) => {
-                Some(text)
-            }
-            _ => None,
-        })
-        .collect();
-    Some((format!("{name} {}", words.join(",")), value))
 }
 
 #[tokio::test(flavor = "multi_thread")]

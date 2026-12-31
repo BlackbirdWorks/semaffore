@@ -2,14 +2,15 @@
 
 use rstest::rstest;
 use semaffore_testhelpers::LogBuffer;
+use semaffore_testhelpers::word_of;
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
 use semaffore::wire::from_bootstrap;
 use semaffore_config::{Bootstrap, Overrides};
 
-/// The password of the connection, base64.
-const ENCODED_WORD: &str = "c3RvcmUtcGFzc3dvcmQ=";
+const WORD_FIELD: &str = "password";
+
+/// The words of the password of the connection.
+const PLAIN_WORD: &str = "store password";
 const WARNING: &str = "password is sent without TLS";
 
 struct PasswordWithoutCase {
@@ -20,29 +21,29 @@ struct PasswordWithoutCase {
 
 #[rstest]
 #[case::password_no_tls_block(PasswordWithoutCase {
-    connection: ", password: {fromEnv: STORE_WORD}",
+    connection: ", %w: {fromEnv: STORE_WORD}",
     exporter: false,
     want: 1,
 })]
 #[case::user_and_password_tls_off(PasswordWithoutCase {
-    connection: ", username: relay, password: {fromEnv: STORE_WORD}, tls: {enable: false}",
+    connection: ", username: relay, %w: {fromEnv: STORE_WORD}, tls: {enable: false}",
     exporter: false,
     want: 1,
 })]
 #[case::also_used_by_an_exporter(PasswordWithoutCase {
-    connection: ", password: {fromEnv: STORE_WORD}",
+    connection: ", %w: {fromEnv: STORE_WORD}",
     exporter: true,
     want: 1,
 })]
 #[case::password_over_tls(PasswordWithoutCase {
-    connection: ", password: {fromEnv: STORE_WORD}, tls: {enable: true}",
+    connection: ", %w: {fromEnv: STORE_WORD}, tls: {enable: true}",
     exporter: false,
     want: 0,
 })]
 #[case::no_password(PasswordWithoutCase { connection: "", exporter: false, want: 0 })]
 #[tokio::test]
 async fn a_password_without_tls_is_warned_about_once(#[case] case: PasswordWithoutCase) {
-    let password = String::from_utf8(STANDARD.decode(ENCODED_WORD).unwrap()).unwrap();
+    let password = word_of(PLAIN_WORD);
     let given = password.clone();
     let var = move |name: &str| (name == "STORE_WORD").then(|| given.clone());
     let root = tempfile::tempdir().unwrap();
@@ -62,7 +63,7 @@ async fn a_password_without_tls_is_warned_about_once(#[case] case: PasswordWitho
          seg-store: {{type: valkey, addresses: ['127.0.0.1:1']{}}}\n\
          flags: {{sources: [{{connection: fs, key: a.json}}]}}\n{exporter}",
         root.path().display(),
-        case.connection,
+        case.connection.replace("%w", WORD_FIELD),
     );
     let bootstrap = Bootstrap::from_yaml_with(&text, &Overrides::default()).unwrap();
     let built = from_bootstrap(&bootstrap, &var, None).await;

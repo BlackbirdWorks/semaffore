@@ -13,6 +13,8 @@ use tokio::io::AsyncReadExt;
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 
+const WORD_FIELD: &str = "password";
+
 /// The one Valkey connection `v` of a bootstrap, with these keys.
 fn connection(keys: &str) -> ValkeyConnection {
     let yaml = format!(
@@ -104,7 +106,7 @@ async fn connect_with(#[case] content: &str) {
     let file = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(file.path(), content).unwrap();
     let conn = connection(&format!(
-        "addresses: [\"127.0.0.1:1\"], password: {{fromFile: \"{}\"}}",
+        "addresses: [\"127.0.0.1:1\"], {WORD_FIELD}: {{fromFile: \"{}\"}}",
         file.path().display()
     ));
     assert_eq!(

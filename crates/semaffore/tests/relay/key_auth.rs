@@ -9,13 +9,14 @@
 
 use reqwest::header::HeaderValue;
 use rstest::rstest;
+use semaffore_testhelpers::word_of;
 use serde_json::Value;
 
-use crate::{Rig, decode};
+use crate::Rig;
 
-const K1: &str = "azE=";
-const K2: &str = "azI=";
-const WRONG: &str = "d3Jvbmc=";
+const K1: &str = "k1";
+const K2: &str = "k2";
+const WRONG: &str = "wrong";
 
 const GOOD: &str = "f:\n  variations:\n    a: 1\n  defaultRule:\n    variation: a\n";
 const OTHER: &str = "g:\n  variations:\n    a: 2\n  defaultRule:\n    variation: a\n";
@@ -40,8 +41,8 @@ fn set(name: &str, file: &str, keys: Option<&str>) -> String {
 }
 
 fn files(state: &str) -> Vec<(&'static str, String)> {
-    let k1 = decode(K1);
-    let k2 = decode(K2);
+    let k1 = word_of(K1);
+    let k2 = word_of(K2);
     let good = ("good.yaml", GOOD.to_owned());
     let other = ("good2.yaml", OTHER.to_owned());
     let bad = ("bad.yaml", BAD.to_owned());
@@ -127,9 +128,9 @@ fn bearer(token: &[u8]) -> (&'static str, Vec<u8>) {
 fn key_of(label: &str) -> Option<(&'static str, Vec<u8>)> {
     let x_api_key = |value: Vec<u8>| Some(("X-Api-Key", value));
     match label {
-        "k1" => x_api_key(decode(K1).into_bytes()),
-        "k2" => x_api_key(decode(K2).into_bytes()),
-        "wrong" => x_api_key(decode(WRONG).into_bytes()),
+        "k1" => x_api_key(word_of(K1).into_bytes()),
+        "k2" => x_api_key(word_of(K2).into_bytes()),
+        "wrong" => x_api_key(word_of(WRONG).into_bytes()),
         "blank" => x_api_key(b"   ".to_vec()),
         "utf8" => x_api_key(UTF8_KEY.to_vec()),
         "latin1" => x_api_key(LATIN1_KEY.to_vec()),
@@ -264,11 +265,11 @@ async fn every_state_answers_what_the_go_relay_answers() {
 /// A key that is sent is never answered 200 unless a served flag set has it; the 401 bodies are the fixed texts and
 /// quote nothing of the request.
 #[rstest]
-#[case::a_wrong_key(decode(WRONG))]
+#[case::a_wrong_key(word_of(WRONG))]
 #[case::the_start_of_a_key("k".to_owned())]
-#[case::a_key_with_more_after(format!("{}x", decode(K1)))]
-#[case::a_key_in_capitals(decode(K1).to_uppercase())]
-#[case::a_key_with_more_before(format!("x{}", decode(K1)))]
+#[case::a_key_with_more_after(format!("{}x", word_of(K1)))]
+#[case::a_key_in_capitals(word_of(K1).to_uppercase())]
+#[case::a_key_with_more_before(format!("x{}", word_of(K1)))]
 #[case::the_word_default("default".to_owned())]
 #[case::a_star("*".to_owned())]
 #[tokio::test]
@@ -308,7 +309,7 @@ async fn the_key_of_one_set_never_reads_another(
     #[case] want: Option<&str>,
 ) {
     let rig = Rig::start(&files("two-sets"), "").await;
-    let got = ask(&rig, route, Some(("X-Api-Key", decode(key)))).await;
+    let got = ask(&rig, route, Some(("X-Api-Key", word_of(key)))).await;
     assert_eq!(got.status, status, "{}", got.body);
     assert_eq!((got.status == 200).then_some(got.want.as_str()), want);
     rig.stop().await;
@@ -356,7 +357,7 @@ async fn only_a_public_set_serves_no_key(
 async fn no_key_reaches_a_log() {
     let sink = crate::capture();
     let rig = Rig::start(&files("two-sets"), "").await;
-    let sent = [decode(K1), decode(K2), decode(WRONG)];
+    let sent = [word_of(K1), word_of(K2), word_of(WRONG)];
     for key in &sent {
         for route in ["single", "bulk"] {
             ask(&rig, route, Some(("X-Api-Key", key.clone()))).await;

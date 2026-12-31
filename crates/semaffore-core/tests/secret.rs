@@ -2,62 +2,70 @@
 
 use std::path::Path;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE};
 use rstest::rstest;
 use semaffore_config::Secret;
 use semaffore_core::{Unresolved, decode_base64, resolve_secret_with};
 
+/// `text` with blanks and a line break in it.
+fn broken_up(text: &str) -> String {
+    let (start, end) = text.split_at(2);
+    format!(" {start}\r\n{end}\t")
+}
+
 struct ABase64ValueIsReadAsCase {
-    input: &'static str,
+    input: String,
     want: Option<&'static str>,
 }
 
 #[rstest]
 #[case::unpadded(ABase64ValueIsReadAsCase {
-            input: "YWJj",
+            input: STANDARD.encode("abc"),
             want: Some("abc"),
         })]
 #[case::padded(ABase64ValueIsReadAsCase {
-            input: "YWI=",
+            input: STANDARD.encode("ab"),
             want: Some("ab"),
         })]
 #[case::no_padding_at_all(ABase64ValueIsReadAsCase {
-            input: "YWI",
+            input: STANDARD_NO_PAD.encode("ab"),
             want: Some("ab"),
         })]
 #[case::blanks_and_breaks_anywhere(ABase64ValueIsReadAsCase {
-            input: " YW\r\nJj\t",
+            input: broken_up(&STANDARD.encode("abc")),
             want: Some("abc"),
         })]
 #[case::url_alphabet(ABase64ValueIsReadAsCase {
-            input: "Pz8_",
+            input: URL_SAFE.encode("???"),
             want: Some("???"),
         })]
 #[case::trailing_line_break_of_the_decoded_text(ABase64ValueIsReadAsCase {
-            input: "YWIK",
+            input: STANDARD.encode("ab\n"),
             want: Some("ab"),
         })]
 #[case::leading_blank_of_the_decoded_text_is_kept(ABase64ValueIsReadAsCase {
-            input: "IGFi",
+            input: STANDARD.encode(" ab"),
             want: Some(" ab"),
         })]
 #[case::wrong_padding(ABase64ValueIsReadAsCase {
-            input: "YWI==",
+            input: format!("{}=", STANDARD.encode("ab")),
             want: None,
         })]
 #[case::padding_only(ABase64ValueIsReadAsCase {
-            input: "====",
+            input: "=".repeat(4),
             want: None,
         })]
 #[case::not_base64(ABase64ValueIsReadAsCase {
-            input: "a!b",
+            input: "a!b".to_owned(),
             want: None,
         })]
 #[case::empty(ABase64ValueIsReadAsCase {
-            input: "",
+            input: String::new(),
             want: Some(""),
         })]
 fn a_base64_value_is_read_as_semaphore_reads_it(#[case] case: ABase64ValueIsReadAsCase) {
-    assert_eq!(decode_base64(case.input).as_deref(), case.want);
+    assert_eq!(decode_base64(&case.input).as_deref(), case.want);
 }
 
 #[rstest]
@@ -125,7 +133,7 @@ struct AVariableIsReadThroughTheCase {
 #[rstest]
 #[case::as_it_is(AVariableIsReadThroughTheCase {
             input: (Some("PLAIN"), None),
-            want: Ok(Some("YWJj".to_owned())),
+            want: Ok(Some(STANDARD.encode("abc"))),
         })]
 #[case::base64(AVariableIsReadThroughTheCase {
             input: (None, Some("PLAIN")),
@@ -142,7 +150,7 @@ struct AVariableIsReadThroughTheCase {
 #[tokio::test]
 async fn a_variable_is_read_through_the_lookup(#[case] case: AVariableIsReadThroughTheCase) {
     let var = |name: &str| match name {
-        "PLAIN" => Some("YWJj".to_owned()),
+        "PLAIN" => Some(STANDARD.encode("abc")),
         "BROKEN" => Some("!".to_owned()),
         _ => None,
     };

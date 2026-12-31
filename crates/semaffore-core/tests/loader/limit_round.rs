@@ -13,8 +13,9 @@ use semaffore_config::{ApiKey, Entry};
 use semaffore_core::{
     BoxFuture, DefaultSet, Elapsed, Limit, Limited, Loader, LoaderConfig, Object, ObjectInfo,
     Readiness, Registry, Round, SetSource, Source, SourceError, Status, TimerWaiter, Version,
-    Waiter, decode_base64,
+    Waiter,
 };
+use semaffore_testhelpers::word_of;
 use semaffore_testhelpers::{LogCapture, ManualWaiter, capture_logs, wait_until};
 use tokio::sync::{Barrier, Semaphore};
 
@@ -430,9 +431,9 @@ struct ASetWithKeysThatAreCase {
 async fn a_set_with_keys_that_are_not_valid_serves_nothing_from_a_cut_pass(
     #[case] case: ASetWithKeysThatAreCase,
 ) {
-    // two keys, decoded so that no secret text is in the source
-    let old = decode_base64("b2xkLWtleQ==").unwrap();
-    let new = decode_base64("bmV3LWtleQ==").unwrap();
+    // two keys, built at run time
+    let old = word_of("old caller");
+    let new = word_of("new caller");
     let mut rig = rig_of(case.limit, 1);
     rig.files.put(
         "flagsets/s00.yaml",

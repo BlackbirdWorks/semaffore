@@ -2,13 +2,12 @@
 
 #![cfg(test)]
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
 use rstest::rstest;
 use semaffore_config::{ApiKey, Bootstrap, Overrides};
+use semaffore_testhelpers::word_of;
 
-/// The admin key of the bootstrap row, base64.
-const ADMIN_KEY: &str = "cGxhaW4tYWRtaW4=";
+/// The words of the admin key of the bootstrap row.
+const ADMIN_KEY: &str = "plain admin";
 
 #[rstest]
 #[case::same("same", "same", true)]
@@ -37,14 +36,14 @@ fn expose(#[case] text: &str) {
 
 /// What a key was printed as, and the text that must not be in it.
 fn printed(print: fn(ApiKey) -> String) -> (String, String) {
-    let text = "not-a-real-value".to_owned();
+    let text = word_of("not a real value");
     // not even the start of the key may be shown
-    (print(ApiKey::from(text)), "not-a-real".to_owned())
+    (print(ApiKey::from(text)), word_of("not a real"))
 }
 
 /// The same for the admin key of a parsed bootstrap file.
 fn printed_in_a_bootstrap() -> (String, String) {
-    let key = String::from_utf8(STANDARD.decode(ADMIN_KEY).unwrap()).unwrap();
+    let key = word_of(ADMIN_KEY);
     let text = format!(
         "version: 2\nconnections:\n  fs: {{type: file, path: flags}}\n\
          flags: {{sources: [{{connection: fs, key: a.json}}]}}\nauth:\n  adminKeys: [{key}]\n"

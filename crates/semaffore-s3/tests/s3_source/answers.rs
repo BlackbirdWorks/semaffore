@@ -136,6 +136,34 @@ async fn stats(#[case] settings: &str, #[case] failures: usize, #[case] want: (u
     assert_eq!((stats.gets(), stats.requests(), stats.retries()), want);
 }
 
+#[rstest]
+#[case::throttled_with_a_wait("Retry-After: 30\r\n", 1)]
+#[case::throttled_without_one("", 0)]
+#[case::a_wait_of_zero("Retry-After: 0\r\n", 0)]
+#[case::a_date_in_the_past("Retry-After: Fri, 04 Jan 1980 00:00:00 GMT\r\n", 0)]
+#[case::an_unreadable_value("Retry-After: soon\r\n", 0)]
+#[tokio::test]
+async fn the_counters_tell_the_waits_that_were_asked_for(#[case] header: &str, #[case] want: u64) {
+    let (endpoint, _requests) = server(vec![answer(503, header, SLOW_DOWN)]).await;
+    let store = source(&endpoint, "    retry: {maxAttempts: 1}\n").await;
+    assert!(store.read("f.json").await.is_err());
+    assert_eq!(store.stats().holds(), want);
+}
+
+/// An operation is counted before its first attempt starts, so one that has sent nothing yet must take nothing from the
+/// retries: here a read of an empty key, which the SDK refuses before any attempt.
+#[tokio::test]
+async fn an_operation_with_no_attempt_takes_nothing_from_the_retries() {
+    let steps = vec![answer(500, "", ""), answer(200, "ETag: \"e\"\r\n", "{}")];
+    let (endpoint, _requests) = server(steps).await;
+    let store = source(&endpoint, "").await;
+    store.read("f.json").await.unwrap();
+    assert!(store.read("").await.is_err());
+    let stats = store.stats();
+    assert_eq!((stats.gets(), stats.requests(), stats.retries()), (2, 2, 1));
+}
+
+const SLOW_DOWN: &str = "<Error><Code>SlowDown</Code></Error>";
 const DENIED: &str = "<Error><Code>AccessDenied</Code></Error>";
 const NOTHING: &str = "<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>";
 

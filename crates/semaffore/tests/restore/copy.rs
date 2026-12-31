@@ -3,10 +3,11 @@
 use super::{
     Arc, BTreeMap, Break, Bucket, Cache, FLAG, KEY_AAA, KEY_BBB, Loader, LoaderConfig,
     ManualWaiter, PANICS, PollSettings, ROOT, Readiness, Registry, Schedule, SetSource, Source,
-    SourceError, Spread, Status, Waiter, empty, key_of, loader, lock, look, not_listed, put,
-    refused, run, run_lanes, source, strings, test_timeout, unparsable, watch,
+    SourceError, Spread, Status, Waiter, empty, loader, lock, look, not_listed, put, refused, run,
+    run_lanes, source, strings, test_timeout, unparsable, watch,
 };
 use rstest::rstest;
+use semaffore_testhelpers::word_of;
 
 fn broken_block(files: &Bucket) {
     put(files, "d/g.yaml", "f: [");
@@ -106,7 +107,7 @@ async fn the_copy_of_the_flags_block_is_not_restored_under_other_sources(
     #[case] path: &str,
     #[case] fallback: &str,
 ) {
-    let [old, new] = [KEY_AAA, KEY_BBB].map(key_of);
+    let [old, new] = [KEY_AAA, KEY_BBB].map(word_of);
     let (files, cache) = source(false);
     put(&files, "d/g.yaml", FLAG);
     *lock(&files.default_keys) = vec![old.clone()];

@@ -7,8 +7,6 @@ mod rows {
     use std::sync::{Arc, Barrier, Mutex, PoisonError};
     use std::time::Duration;
 
-    use base64::Engine;
-    use base64::prelude::BASE64_STANDARD;
     use futures_util::FutureExt;
     use rstest::rstest;
     use semaffore_config::Streams;
@@ -17,13 +15,13 @@ mod rows {
     use semaffore_stream::limiter::{
         Caller, Caps, Jitter, Limiter, PerReason, PerTransport, Reason, Slot, Stats, Transport,
     };
-    use semaffore_testhelpers::{ManualTicker, capture_logs};
+    use semaffore_testhelpers::{ManualTicker, capture_logs, word_of};
 
-    const KEY_A: &str = "a2V5LWE=";
-    const KEY_B: &str = "a2V5LWI=";
+    const KEY_A: &str = "caller a";
+    const KEY_B: &str = "caller b";
 
-    fn decoded(key: &str) -> Vec<u8> {
-        BASE64_STANDARD.decode(key).expect("base64")
+    fn caller_of(key: &str) -> Vec<u8> {
+        word_of(key).into_bytes()
     }
 
     fn fixed(value: f64) -> Jitter {
@@ -182,7 +180,7 @@ mod rows {
         let limiter = limiter(yaml);
         let mut held = Vec::new();
         for step in asks {
-            let key = decoded(if step.key == "-" { "" } else { step.key });
+            let key = caller_of(if step.key == "-" { "" } else { step.key });
             let caller = match step.key {
                 "-" => Caller::Unscoped,
                 "" => Caller::Anonymous,
@@ -269,7 +267,7 @@ mod rows {
             Arc::new(ManualTicker::default()),
             fixed(0.0),
         ));
-        let key = decoded(KEY_A);
+        let key = caller_of(KEY_A);
         let (held, start) = (AtomicUsize::new(0), Barrier::new(THREADS));
         std::thread::scope(|scope| {
             for _ in 0..THREADS {
@@ -311,7 +309,7 @@ mod rows {
             Arc::<Millis>::clone(&clock),
             semaffore_stream::limiter::random_jitter(),
         ));
-        let key = decoded(KEY_A);
+        let key = caller_of(KEY_A);
         let _held = limiter
             .acquire(Transport::Sse, Caller::Keyed(&key))
             .expect("open");
@@ -735,7 +733,7 @@ mod rows {
     #[rstest]
     fn every_stream_gives_its_share_back() {
         let limiter = limiter("maxConnections: 8");
-        let (a, b) = (decoded(KEY_A), decoded(KEY_B));
+        let (a, b) = (caller_of(KEY_A), caller_of(KEY_B));
         let callers = [
             Caller::Keyed(&a),
             Caller::Keyed(&b),

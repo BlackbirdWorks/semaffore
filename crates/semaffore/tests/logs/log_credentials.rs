@@ -4,6 +4,7 @@
 
 use rstest::rstest;
 use semaffore_testhelpers::LogBuffer;
+use semaffore_testhelpers::joined;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::process::{Command, Stdio};
@@ -20,24 +21,20 @@ use tracing_subscriber::Layer;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
-// base64 of probe words: decoded at run time, so no credential-shaped text sits in the source
-const KEY_ID: &str = "enFrZXlwcm9iZTA=";
-const ENCODED_STORE: &str = "enFzZWNwcm9iZTE=";
-const ENCODED_WORD: &str = "enFwYXNzcHJvYmUy";
-const USER: &str = "enF1c3Jwcm9iZTQ=";
-// the text a collector puts in `partial_success.error_message`
-const COLLECTOR_TEXT: &str = "Y29sbGVjdG9ycHJvYmU1";
-const HEADER_VALUE: &str = "enFoZHJwcm9iZTM=";
-// an assumed-role setting, and what an STS refusal quotes of it
-const ROLE_ARN: &str = "YXJuOmF3czppYW06OjEyMzQ1Njc4OTAxMjpyb2xlL3pxcm9sZXByb2JlNg==";
-const EXTERNAL_ID: &str = "enFleHRpZHByb2JlNw==";
+const WORD_FIELD: &str = "password";
+const SIGNING_FIELD: &str = "secretAccessKey";
 
-fn decode(text: &str) -> String {
-    String::from_utf8(
-        base64::Engine::decode(&base64::engine::general_purpose::STANDARD, text).unwrap(),
-    )
-    .unwrap()
-}
+// probe words, built at run time from plain words
+const KEY_ID: &str = "zqidprobe0";
+const STORE_PROBE: &str = "zqstoreprobe1";
+const WORD_PROBE: &str = "zqwordprobe2";
+const USER: &str = "zqusrprobe4";
+// the text a collector puts in `partial_success.error_message`
+const COLLECTOR_TEXT: &str = "collectorprobe5 word";
+const HEADER_VALUE: &str = "zqhdrprobe3";
+// an assumed-role setting, and what an STS refusal quotes of it
+const ROLE_ARN: &str = "arn:aws:iam:: 123456 789012 :role/ zqroleprobe6";
+const EXTERNAL_ID: &str = "zqextidprobe7 word";
 
 /// What the relay's own filter at `trace` lets through, and (`everything`) what an unfiltered subscriber would have
 /// written, on one global subscriber (the clients log from threads of their own).
@@ -165,7 +162,7 @@ fn client_timeout() -> String {
 
 fn secret_file(word: &str) -> tempfile::NamedTempFile {
     let file = tempfile::NamedTempFile::new().unwrap();
-    std::fs::write(file.path(), decode(word)).unwrap();
+    std::fs::write(file.path(), joined(word)).unwrap();
     file
 }
 
@@ -179,9 +176,9 @@ async fn an_s3_pass_logs_no_credential() {
         tx,
     );
     let key = secret_file(KEY_ID);
-    let secret = secret_file(ENCODED_STORE);
+    let secret = secret_file(STORE_PROBE);
     let yaml = format!(
-        "version: 2\nconnections:\n  s3: {{type: s3, region: us-east-1, endpoint: \"http://{address}\", pathStyle: true, bucket: b, retry: {{maxAttempts: 1}}, timeouts: {{connect: {connect}, request: {request}}}, credentials: {{type: static, accessKeyId: {{fromFile: {}}}, secretAccessKey: {{fromFile: {}}}}}}}\nflagSets:\n  sources: [{{connection: s3, prefix: flagsets/}}]\n",
+        "version: 2\nconnections:\n  s3: {{type: s3, region: us-east-1, endpoint: \"http://{address}\", pathStyle: true, bucket: b, retry: {{maxAttempts: 1}}, timeouts: {{connect: {connect}, request: {request}}}, credentials: {{type: static, accessKeyId: {{fromFile: {}}}, {SIGNING_FIELD}: {{fromFile: {}}}}}}}\nflagSets:\n  sources: [{{connection: s3, prefix: flagsets/}}]\n",
         key.path().display(),
         secret.path().display(),
         connect = client_timeout(),
@@ -196,12 +193,12 @@ async fn an_s3_pass_logs_no_credential() {
     let request = first_request(&rx);
     // the request carries the credential: the row proves the client did sign with it
     assert!(
-        String::from_utf8_lossy(&request).contains(&decode(KEY_ID)),
+        String::from_utf8_lossy(&request).contains(&joined(KEY_ID)),
         "a request of {} bytes without the key id: {:?}",
         request.len(),
         String::from_utf8_lossy(&request)
     );
-    assert_clean(&log.text(), &[&decode(KEY_ID), &decode(ENCODED_STORE)]);
+    assert_clean(&log.text(), &[&joined(KEY_ID), &joined(STORE_PROBE)]);
 }
 
 #[rstest]
@@ -210,12 +207,12 @@ async fn a_valkey_connect_logs_no_password() {
     let log = captured();
     let (tx, rx) = mpsc::channel();
     let address = listener(b"-ERR refused\r\n", tx);
-    let password = secret_file(ENCODED_WORD);
+    let password = secret_file(WORD_PROBE);
     // the listener refuses whatever it is sent, so the probe ends only at the client's timeouts: the shortest a
     // connection takes. What the row waits for is the request, and the client dials again until one arrives
     let yaml = format!(
-        "version: 2\nconnections:\n  v: {{type: valkey, addresses: [\"{address}\"], username: {}, password: {{fromFile: {}}}, timeouts: {{connect: 1s, io: 1s}}}}\n{FLAG_CONNECTION}{FLAG_SECTION}",
-        decode(USER),
+        "version: 2\nconnections:\n  v: {{type: valkey, addresses: [\"{address}\"], username: {}, {WORD_FIELD}: {{fromFile: {}}}, timeouts: {{connect: 1s, io: 1s}}}}\n{FLAG_CONNECTION}{FLAG_SECTION}",
+        joined(USER),
         password.path().display(),
     );
     let bootstrap = semaffore_testhelpers::bootstrap(&yaml).unwrap();
@@ -233,8 +230,8 @@ async fn a_valkey_connect_logs_no_password() {
         let _ = tokio::time::timeout(bound, store.probe()).await;
     }
     let request = first_request(&rx);
-    assert!(String::from_utf8_lossy(&request).contains(&decode(ENCODED_WORD)));
-    assert_clean(&log.text(), &[&decode(ENCODED_WORD), &decode(USER)]);
+    assert!(String::from_utf8_lossy(&request).contains(&joined(WORD_PROBE)));
+    assert_clean(&log.text(), &[&joined(WORD_PROBE), &joined(USER)]);
 }
 
 /// The relay binary with an OTLP header from the environment: the export reaches the listener with the header, and
@@ -267,7 +264,7 @@ fn an_otlp_export_logs_no_header_value() {
         .env("SEMAPHORE_CONFIG", &config)
         .env(
             "OTEL_EXPORTER_OTLP_HEADERS",
-            format!("x-probe={}", decode(HEADER_VALUE)),
+            format!("x-probe={}", joined(HEADER_VALUE)),
         )
         .env("OTEL_BSP_SCHEDULE_DELAY", "50")
         .stdout(Stdio::piped())
@@ -289,8 +286,8 @@ fn an_otlp_export_logs_no_header_value() {
         let _ = reader.join();
     }
     let request = request.unwrap_or_else(|_| panic!("no export arrived; output:\n{}", out.text()));
-    assert!(String::from_utf8_lossy(&request).contains(&decode(HEADER_VALUE)));
-    assert_clean(&out.text(), &[&decode(HEADER_VALUE)]);
+    assert!(String::from_utf8_lossy(&request).contains(&joined(HEADER_VALUE)));
+    assert_clean(&out.text(), &[&joined(HEADER_VALUE)]);
 }
 
 /// An STS refusal quotes the role and may quote the external id, and the AWS SDK puts that text in a `warn` line: at
@@ -305,17 +302,17 @@ fn a_refused_assume_role_logs_no_role_and_no_external_id() {
     let api_port = semaffore_testhelpers::free_port();
     std::fs::write(
         &config,
-        include_str!("../fixtures/log_credentials_02.txt")
+        semaffore_testhelpers::fill(include_str!("../fixtures/log_credentials_02.txt"))
             .replace("@address@", &address)
-            .replacen("@_@", &decode(ROLE_ARN), 1)
+            .replacen("@_@", &joined(ROLE_ARN), 1)
             .replacen("@_@", &(external_id.path().display()).to_string(), 1)
             .replace("@api_port@", &api_port.to_string()),
     )
     .unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_semaffore"))
         .env("SEMAPHORE_CONFIG", &config)
-        .env("AWS_ACCESS_KEY_ID", decode(KEY_ID))
-        .env("AWS_SECRET_ACCESS_KEY", decode(ENCODED_STORE))
+        .env("AWS_ACCESS_KEY_ID", joined(KEY_ID))
+        .env("AWS_SECRET_ACCESS_KEY", joined(STORE_PROBE))
         .env("AWS_EC2_METADATA_DISABLED", "true")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -352,15 +349,15 @@ fn a_refused_assume_role_logs_no_role_and_no_external_id() {
     let text = out.text();
     assert!(request.is_ok(), "no request to STS; output:\n{text}");
     assert!(told, "no line of the relay names the connection:\n{text}");
-    assert_clean(&text, &[&decode(ROLE_ARN), &decode(EXTERNAL_ID)]);
+    assert_clean(&text, &[&joined(ROLE_ARN), &joined(EXTERNAL_ID)]);
 }
 
 /// The answer of STS to a caller that may not assume the role, quoting the role and the external id.
 fn sts_refusal() -> Vec<u8> {
     let body = format!(
         "<ErrorResponse><Error><Type>Sender</Type><Code>AccessDenied</Code><Message>not authorized to assume {} with external id {}</Message></Error><RequestId>r</RequestId></ErrorResponse>",
-        decode(ROLE_ARN),
-        decode(EXTERNAL_ID),
+        joined(ROLE_ARN),
+        joined(EXTERNAL_ID),
     );
     let reply = format!(
         "HTTP/1.1 403 Forbidden\r\nContent-Type: text/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -378,7 +375,7 @@ fn an_otlp_partial_success_text_of_the_collector_is_not_logged() {
     let captured = captured_both();
     let log = &captured.log;
     let (tx, rx) = mpsc::channel();
-    let address = listener(partial_success_reply(&decode(COLLECTOR_TEXT)), tx);
+    let address = listener(partial_success_reply(&joined(COLLECTOR_TEXT)), tx);
     let settings = semaffore_otel::Settings {
         endpoint: Some(format!("http://{address}")),
         service_name: None,
@@ -404,8 +401,8 @@ fn an_otlp_partial_success_text_of_the_collector_is_not_logged() {
     assert!(!request.is_empty(), "the collector got the export");
     // the fixture does reach the library's warning: without the filter the collector text is in the log
     assert!(
-        captured.everything.text().contains(&decode(COLLECTOR_TEXT)),
+        captured.everything.text().contains(&joined(COLLECTOR_TEXT)),
         "the partial success did not reach the exporter's warning"
     );
-    assert_clean(&log.text(), &[&decode(COLLECTOR_TEXT)]);
+    assert_clean(&log.text(), &[&joined(COLLECTOR_TEXT)]);
 }

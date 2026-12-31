@@ -1,12 +1,13 @@
 //! Fixture replay: the recorded answers of semaphore (`internal/relay/corehttp/testdata/fixtures/answers`) are the
 //! oracle. Requests are the rows of semaphore's `server_test.go` (OFREP routes only), served over the same flag files.
 
+use semaffore_testhelpers::word_of;
 use std::collections::BTreeMap;
 
 use rstest::rstest;
 use serde_json::Value;
 
-use crate::{ADMIN, TENANT, UNKNOWN, decode, standard};
+use crate::{ADMIN, TENANT, UNKNOWN, standard};
 
 const VIP: &str = r#"{"context":{"targetingKey":"u","tier":"vip"}}"#;
 
@@ -45,7 +46,7 @@ fn one(name: &'static str, flag: &str, body: &str) -> Case {
         name,
         path: format!("/ofrep/v1/evaluate/flags/{flag}"),
         body: body.to_owned(),
-        headers: key(&decode(TENANT)),
+        headers: key(&word_of(TENANT)),
         marker: Marker::No,
     }
 }
@@ -55,7 +56,7 @@ fn bulk(name: &'static str, body: &str, marker: Marker) -> Case {
         name,
         path: "/ofrep/v1/evaluate/flags".to_owned(),
         body: body.to_owned(),
-        headers: key(&decode(TENANT)),
+        headers: key(&word_of(TENANT)),
         marker,
     }
 }
@@ -142,7 +143,7 @@ fn evaluation_cases() -> Vec<Case> {
 
 /// Keys in each header and form that the relay reads or refuses.
 fn auth_cases() -> Vec<Case> {
-    let tenant = decode(TENANT);
+    let tenant = word_of(TENANT);
     let body = r#"{"context":{"targetingKey":"u"}}"#;
     let auth_case = |name: &'static str, headers: Vec<(&'static str, String)>| Case {
         name,
@@ -171,31 +172,31 @@ fn auth_cases() -> Vec<Case> {
             "auth-X-API-Key-wins-over-authorization",
             vec![
                 ("X-Api-Key", tenant.clone()),
-                ("Authorization", format!("Bearer {}", decode(UNKNOWN))),
+                ("Authorization", format!("Bearer {}", word_of(UNKNOWN))),
                 json(),
             ],
         ),
         auth_case(
             "auth-bad-X-API-Key-wins-over-authorization",
             vec![
-                ("X-Api-Key", decode(UNKNOWN)),
+                ("X-Api-Key", word_of(UNKNOWN)),
                 ("Authorization", format!("Bearer {tenant}")),
                 json(),
             ],
         ),
         auth_case("auth-no-key", vec![json()]),
         auth_case("auth-empty-key", key("")),
-        auth_case("auth-unknown-key", key(&decode(UNKNOWN))),
+        auth_case("auth-unknown-key", key(&word_of(UNKNOWN))),
         auth_case(
             "auth-unknown-bearer",
-            auth(format!("Bearer {}", decode(UNKNOWN))),
+            auth(format!("Bearer {}", word_of(UNKNOWN))),
         ),
-        auth_case("auth-admin-key", key(&decode(ADMIN))),
+        auth_case("auth-admin-key", key(&word_of(ADMIN))),
         Case {
             name: "auth-unknown-key-on-bulk",
             path: "/ofrep/v1/evaluate/flags".to_owned(),
             body: body.to_owned(),
-            headers: key(&decode(UNKNOWN)),
+            headers: key(&word_of(UNKNOWN)),
             marker: Marker::No,
         },
     ]

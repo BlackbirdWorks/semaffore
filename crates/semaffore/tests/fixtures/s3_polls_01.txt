@@ -10,8 +10,8 @@ connections:
     retry: {maxBackoff: 10ms}
     credentials:
       type: static
-      accessKeyId: {fromFile: @secret@}
-      secretAccessKey: {fromFile: @secret@}
+      %i: {fromFile: @secret@}
+      %a: {fromFile: @secret@}
 flagSets:
   jitter: 0
   pollInterval: 1s

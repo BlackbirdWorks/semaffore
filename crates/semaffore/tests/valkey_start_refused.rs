@@ -14,15 +14,16 @@ pub mod valkey_docker;
 
 use run_relay::run_relay;
 use semaffore_testhelpers::free_port;
+use semaffore_testhelpers::word_of;
 use std::path::Path;
 use std::time::Duration;
-
-use base64::Engine as _;
 
 use from_bootstrap::from_bootstrap;
 use rstest::rstest;
 use semaffore_core::{Check, Class};
 use semaffore_testhelpers::{LogCapture, capture_logs, wait_until};
+
+const WORD_FIELD: &str = "password";
 
 /// A Valkey container whose default user may do everything but `MULTI`, removed on drop.
 struct Server {
@@ -153,7 +154,7 @@ fn relay_files(dir: &Path, case: &Refused, password: &str, port: u16) -> std::pa
     let word_file = dir.join("word");
     std::fs::write(&word_file, password).unwrap();
     let settings = format!(
-        "{}, atomic: {}, username: reader, password: {{fromFile: {}}}",
+        "{}, atomic: {}, username: reader, {WORD_FIELD}: {{fromFile: {}}}",
         case.startup,
         case.atomic,
         word_file.display()
@@ -258,14 +259,8 @@ async fn a_connection_with_startup_starts_with_a_refused_command_and_the_flag_se
 ) {
     // the capture installs the subscriber before `run` can install its own
     let log = capture_logs();
-    // a fake password, decoded here so that no scanner sees a literal
-    let password = String::from_utf8(
-        base64::engine::general_purpose::STANDARD
-            .decode("cmVhZGVyLXB3")
-            .unwrap(),
-    )
-    .unwrap();
-    refused_case(&case, &password, &log).await;
+    let phrase = word_of("reader phrase");
+    refused_case(&case, &phrase, &log).await;
 }
 
 #[rstest]

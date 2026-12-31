@@ -4,10 +4,10 @@ use super::{
     ApiKey, Arc, AtomicBool, AtomicUsize, BoxFuture, Bucket, Cache, DefaultSet, Duration, Entry,
     FLAG, KEY_AAA, KEY_BBB, Loader, ManualWaiter, Ordering, PollSettings, Registry, ReloadedPlaces,
     SAVE_FAILS, SAVE_PANICS, Schedule, SetRecord, SetSource, SnapshotCache, Spread, Status, Waiter,
-    capture_logs, down, key_of, loader, lock, put, run, run_lanes, saved_keys, source,
-    test_timeout, watch,
+    capture_logs, down, loader, lock, put, run, run_lanes, saved_keys, source, test_timeout, watch,
 };
 use rstest::rstest;
+use semaffore_testhelpers::word_of;
 
 /// The passes over which saves are counted.
 const PASSES: u64 = 20;
@@ -146,10 +146,10 @@ async fn a_smaller_copy_that_cannot_be_saved_is_tried_again(#[case] wrong: usize
 #[case::the_whole_block(None)]
 #[tokio::test]
 async fn a_key_removed_by_a_reload_leaves_the_refused_copy(#[case] after: Option<&str>) {
-    let after = after.map(key_of);
+    let after = after.map(word_of);
     let (files, cache) = source(false);
     put(&files, "d/g.yaml", FLAG);
-    *lock(&files.default_keys) = vec![key_of(KEY_AAA), key_of(KEY_BBB)];
+    *lock(&files.default_keys) = vec![word_of(KEY_AAA), word_of(KEY_BBB)];
     run(&files, &cache, "d/g.yaml").await;
     lock(&files.fails).insert("d/typo.yaml", down);
 
@@ -199,10 +199,10 @@ impl SnapshotCache for Gated {
 async fn a_reload_during_a_save_is_followed_after_its_sender_is_gone(
     #[case] stopped_during_save: bool,
 ) {
-    let second = key_of(KEY_BBB);
+    let second = word_of(KEY_BBB);
     let (files, cache) = source(false);
     put(&files, "d/g.yaml", FLAG);
-    *lock(&files.default_keys) = vec![key_of(KEY_AAA), second.clone()];
+    *lock(&files.default_keys) = vec![word_of(KEY_AAA), second.clone()];
     run(&files, &cache, "d/g.yaml").await;
     lock(&files.fails).insert("d/typo.yaml", down);
     // new content, so that the writer saves
