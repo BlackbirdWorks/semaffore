@@ -144,26 +144,33 @@ async fn lookups_sent(nodes: &[Server]) -> u64 {
     calls_of(nodes, &["multi", "smismember", "exists"]).await
 }
 
+/// The calls, the refused ones included, that one line of `INFO commandstats` counts for one of `commands`.
+fn calls_in(line: &str, commands: &[&str]) -> u64 {
+    let Some((name, counts)) = line
+        .strip_prefix("cmdstat_")
+        .and_then(|line| line.split_once(':'))
+    else {
+        return 0;
+    };
+    if !commands.contains(&name) {
+        return 0;
+    }
+    let mut sent = 0_u64;
+    for count in counts.trim().split(',') {
+        if let Some(("calls" | "rejected_calls", n)) = count.split_once('=') {
+            sent = sent.saturating_add(n.parse().unwrap());
+        }
+    }
+    sent
+}
+
 /// The calls of these commands that the nodes have counted so far, the refused ones included.
 async fn calls_of(nodes: &[Server], commands: &[&str]) -> u64 {
     let mut sent = 0_u64;
     for node in nodes {
         let info = node.cli(&["INFO", "commandstats"]).await;
         for line in info.lines() {
-            let Some((name, counts)) = line
-                .strip_prefix("cmdstat_")
-                .and_then(|line| line.split_once(':'))
-            else {
-                continue;
-            };
-            if !commands.contains(&name) {
-                continue;
-            }
-            for count in counts.trim().split(',') {
-                if let Some(("calls" | "rejected_calls", n)) = count.split_once('=') {
-                    sent = sent.saturating_add(n.parse().unwrap());
-                }
-            }
+            sent = sent.saturating_add(calls_in(line, commands));
         }
     }
     sent
@@ -610,6 +617,37 @@ fn member_key(name: &str) -> String {
     format!("semaphore:segment:{name}:alice")
 }
 
+/// One lookup set of each layout, plain and with `missingKey: unknown`, in the slots of each of two nodes, with
+/// `alice` stored in it: the names and the document of the segments.
+async fn store_one_of_each(nodes: &[Server]) -> (Vec<String>, String) {
+    let mut names = Vec::new();
+    let mut segments = String::from("apiVersion: semaphore/v1\nkind: Segments\nsegments:\n");
+    for (node, slots) in [("seed", 0..=SEED_SLOTS_END), ("dead", 10923..=16383)] {
+        for (layout, key) in LAYOUTS {
+            for (checked, missing) in [("plain", ""), ("checked", ", missingKey: unknown")] {
+                let name = name_in(slots.clone(), &format!("{node}-{layout}-{checked}-"), key);
+                writeln!(
+                    segments,
+                    "  - {{name: {name}, connection: v, mode: lookup, layout: {layout}{missing}, lru: {{enabled: false}}}}"
+                )
+                .unwrap();
+                let (write, value) = if layout == "set" {
+                    ("SADD", "alice")
+                } else {
+                    ("SET", "1")
+                };
+                nodes
+                    .first()
+                    .unwrap()
+                    .cli(&["-c", write, &key(&name), value])
+                    .await;
+                names.push(name);
+            }
+        }
+    }
+    (names, segments)
+}
+
 /// A stopped node leaves slots uncovered and every node answers `CLUSTERDOWN`. semaphore answers each segment's
 /// `onError` at once, and so does this relay: a node client does not send a transaction again. Nothing is held or
 /// cached, so each request reads the store. Every timeout of a lookup is a minute, the longest there is, and the answer
@@ -625,28 +663,7 @@ fn member_key(name: &str) -> String {
 async fn a_cluster_that_is_down_answers_as_semaphore_does() {
     // the nodes call a stopped one failed after this; the default of 15 s is all wait
     let nodes = cluster_with(&[["cluster-node-timeout", "2000"]]).await;
-    let mut names = Vec::new();
-    let mut segments = String::from("apiVersion: semaphore/v1\nkind: Segments\nsegments:\n");
-    for (node, slots) in [("seed", 0..=SEED_SLOTS_END), ("dead", 10923..=16383)] {
-        for (layout, key) in LAYOUTS {
-            for (checked, missing) in [("plain", ""), ("checked", ", missingKey: unknown")] {
-                let name = name_in(slots.clone(), &format!("{node}-{layout}-{checked}-"), key);
-                writeln!(
-                    segments,
-                    "  - {{name: {name}, connection: v, mode: lookup, layout: {layout}{missing}, lru: {{enabled: false}}}}"
-                )
-                .unwrap();
-                let write = if layout == "set" { "SADD" } else { "SET" };
-                let value = if layout == "set" { "alice" } else { "1" };
-                nodes
-                    .first()
-                    .unwrap()
-                    .cli(&["-c", write, &key(&name), value])
-                    .await;
-                names.push(name);
-            }
-        }
-    }
+    let (names, segments) = store_one_of_each(&nodes).await;
     let connection = format!(
         "{{type: valkey, addresses: [\"{}\"], lookupTimeout: 1m, timeouts: {{connect: 1m, io: 1m}}}}",
         nodes.first().unwrap().address()

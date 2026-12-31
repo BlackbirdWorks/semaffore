@@ -2962,6 +2962,59 @@ async fn subscribed(
     (streams, sockets)
 }
 
+/// Writes the flag set `name` of the folder of both relays, `keys` being its line of who may read it.
+fn declare_set(dir: &std::path::Path, name: &str, keys: &str) {
+    replace_file(
+        &dir.join(format!("flagsets/{name}.yaml")),
+        &format!("name: {name}\n{keys}flags:\n  - key: flags/main.yaml\n"),
+    );
+}
+
+/// Takes away what `what` names from the flag sets.
+fn withdraw(dir: &std::path::Path, what: &str, tenant: &str, third: &str) {
+    match what {
+        "removed key" => declare_set(dir, "diff", &format!("apiKeys: [{tenant}]\n")),
+        "removed flag set" => std::fs::remove_file(dir.join("flagsets/gone.yaml")).unwrap(),
+        _ => declare_set(dir, "open", &format!("apiKeys: [{third}]\n")),
+    }
+}
+
+/// Waits until both relays answer a subscription with `key` again.
+async fn wait_for_subscriptions(
+    http: &reqwest::Client,
+    bases: &[String; 2],
+    key: &str,
+    what: &str,
+) {
+    for base in bases {
+        wait_for(
+            &format!("{what}: again at {base}"),
+            String::new,
+            async || {
+                let answer = subscription(http, base, key).send().await;
+                answer.is_ok_and(|answer| answer.status().is_success())
+            },
+        )
+        .await;
+    }
+}
+
+/// What one relay still sent until the end: the stream, and the messages and close code of the socket.
+type Heard = (String, (Vec<String>, Option<u16>));
+
+/// What each of the two relays still sent, the Go relay first.
+async fn heard(streams: Vec<Blocks>, sockets: Vec<WebSocket>, what: &str) -> [Heard; 2] {
+    let mut told = Vec::new();
+    for (blocks, socket) in streams.into_iter().zip(sockets) {
+        told.push((
+            rest_of(blocks, what).await,
+            rest_of_socket(socket, what).await,
+        ));
+    }
+    told.try_into()
+        .unwrap_or_else(|_| panic!("{what}: two relays"))
+}
+
 /// Both relays over one folder: a removed key, a removed flag set and a withdrawn public set end the streams they held,
 /// with the same bytes on both, and a socket is closed with the code of a relay that goes away.
 #[rstest]
@@ -2982,15 +3035,13 @@ async fn both_relays_end_the_streams_of_what_is_withdrawn_alike() {
         &dir.path().join("flags/main.yaml"),
         "f:\n  variations: {a: 1, b: 2}\n  defaultRule: {variation: a}\n",
     );
-    let set = |name: &str, keys: &str| {
-        replace_file(
-            &dir.path().join(format!("flagsets/{name}.yaml")),
-            &format!("name: {name}\n{keys}flags:\n  - key: flags/main.yaml\n"),
-        );
-    };
-    set("diff", &format!("apiKeys: [{tenant}, {second}]\n"));
-    set("gone", &format!("apiKeys: [{third}]\n"));
-    set("open", "public: true\n");
+    declare_set(
+        dir.path(),
+        "diff",
+        &format!("apiKeys: [{tenant}, {second}]\n"),
+    );
+    declare_set(dir.path(), "gone", &format!("apiKeys: [{third}]\n"));
+    declare_set(dir.path(), "open", "public: true\n");
     let ports = [free_port(), free_port()];
     let host = dir.path().display().to_string();
     for (name, root, port) in [
@@ -3013,23 +3064,9 @@ async fn both_relays_end_the_streams_of_what_is_withdrawn_alike() {
         let mut attempt = 1;
         loop {
             let (streams, sockets) = subscribed(&http, (&bases, ports), key, what).await;
-            match what {
-                "removed key" => set("diff", &format!("apiKeys: [{tenant}]\n")),
-                "removed flag set" => {
-                    std::fs::remove_file(dir.path().join("flagsets/gone.yaml")).unwrap();
-                }
-                _ => set("open", &format!("apiKeys: [{third}]\n")),
-            }
-            let mut told = Vec::new();
-            for (blocks, socket) in streams.into_iter().zip(sockets) {
-                told.push((
-                    rest_of(blocks, what).await,
-                    rest_of_socket(socket, what).await,
-                ));
-            }
-            let [(go_events, (go_texts, go_code)), (events, (texts, code))] = &told[..] else {
-                panic!("{what}: two relays");
-            };
+            withdraw(dir.path(), what, &tenant, &third);
+            let [(go_events, (go_texts, go_code)), (events, (texts, code))] =
+                &heard(streams, sockets, what).await;
             assert_eq!((events, texts), (go_events, go_texts), "{what}");
             assert_eq!(*code, Some(1001), "{what}: the close code");
             // semaphore `threadSafeConn.Close` sends the close frame only when no write is in progress, and it pings
@@ -3040,21 +3077,17 @@ async fn both_relays_end_the_streams_of_what_is_withdrawn_alike() {
             }
             attempt = attempt.saturating_add(1);
             match what {
-                "removed key" => set("diff", &format!("apiKeys: [{tenant}, {second}]\n")),
-                "removed flag set" => set("gone", &format!("apiKeys: [{third}]\n")),
-                _ => set("open", "public: true\n"),
+                "removed key" => declare_set(
+                    dir.path(),
+                    "diff",
+                    &format!("apiKeys: [{tenant}, {second}]\n"),
+                ),
+                "removed flag set" => {
+                    declare_set(dir.path(), "gone", &format!("apiKeys: [{third}]\n"));
+                }
+                _ => declare_set(dir.path(), "open", "public: true\n"),
             }
-            for base in &bases {
-                wait_for(
-                    &format!("{what}: again at {base}"),
-                    String::new,
-                    async || {
-                        let answer = subscription(&http, base, key).send().await;
-                        answer.is_ok_and(|answer| answer.status().is_success())
-                    },
-                )
-                .await;
-            }
+            wait_for_subscriptions(&http, &bases, key, what).await;
         }
     }
 }

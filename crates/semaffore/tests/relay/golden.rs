@@ -163,6 +163,21 @@ async fn single_evaluations_agree_with_the_golden_file(
     rig.stop().await;
 }
 
+/// Whether an item of a bulk answer says what the golden row does.
+fn agrees(item: &Value, want: &Value) -> bool {
+    if want["reason"] == "ERROR" {
+        return item["reason"] == "ERROR" && item["errorCode"] == want["errorCode"];
+    }
+    let want_value = if want["reason"] == "DISABLED" {
+        Value::Null
+    } else {
+        want["value"].clone()
+    };
+    item["variant"] == want["variation"]
+        && item["reason"].as_str() == Some(reason(want["reason"].as_str().unwrap()))
+        && numbers_equal(item.get("value").unwrap_or(&Value::Null), &want_value)
+}
+
 #[rstest]
 #[case::golden(
     include_str!("../../../semaffore-eval/tests/golden/contexts.jsonl"),
@@ -213,20 +228,7 @@ async fn bulk_evaluations_agree_with_the_golden_file(
         for want in wants {
             compared = compared.saturating_add(1);
             let item = items.get(want["flag"].as_str().unwrap());
-            let ok = item.is_some_and(|item| {
-                if want["reason"] == "ERROR" {
-                    item["reason"] == "ERROR" && item["errorCode"] == want["errorCode"]
-                } else {
-                    let want_value = if want["reason"] == "DISABLED" {
-                        Value::Null
-                    } else {
-                        want["value"].clone()
-                    };
-                    item["variant"] == want["variation"]
-                        && item["reason"].as_str() == Some(reason(want["reason"].as_str().unwrap()))
-                        && numbers_equal(item.get("value").unwrap_or(&Value::Null), &want_value)
-                }
-            });
+            let ok = item.is_some_and(|item| agrees(item, want));
             if !ok {
                 bad.push(format!("{want}\n   got {item:?}"));
             }
