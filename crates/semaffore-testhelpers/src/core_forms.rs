@@ -115,7 +115,7 @@ pub fn stamp_at(set: &FlagSetState, at: Timestamp) -> Option<String> {
 ///
 /// ```
 /// let set = semaffore_testhelpers::segment_flag_set("f: {variations: {a: 1}, defaultRule: {variation: a}}");
-/// assert_eq!(set.name(), "one");
+/// assert_eq!(set.name, "one");
 /// ```
 #[must_use]
 pub fn segment_flag_set(yaml: &str) -> FlagSetState {

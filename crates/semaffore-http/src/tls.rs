@@ -228,7 +228,7 @@ impl CertSource {
     /// use semaffore_http::CertSource;
     ///
     /// # tokio::runtime::Builder::new_current_thread().enable_all().build()?.block_on(async {
-    /// let text = "version: 2\nserver: {listeners: [{address: ':1', protocols: [h2]}]}\n";
+    /// let text = "version: 2\nserver: {listeners: [{address: ':1', protocols: [h2]}]}\nconnections: {fs: {type: file, path: .}}\nflags: {sources: [{connection: fs, key: a.json}]}\n";
     /// let bootstrap = Bootstrap::from_yaml_with(text, &Default::default())?;
     /// let block = bootstrap.server.listener(Role::Api).and_then(|(_, l)| l.tls_block());
     /// let block = block.ok_or("no tls block")?;

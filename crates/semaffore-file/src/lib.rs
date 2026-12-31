@@ -67,7 +67,7 @@ impl FileSource {
     /// use semaffore_core::Monotonic;
     /// use semaffore_file::FileSource;
     ///
-    /// let text = "version: 2\nconnections:\n  one: {type: file, path: .}\n";
+    /// let text = "version: 2\nconnections:\n  one: {type: file, path: .}\nflags: {sources: [{connection: one, key: a.json}]}\n";
     /// let bootstrap = Bootstrap::from_yaml_with(text, &Default::default())?;
     /// let Some(Connection::File(file)) = bootstrap.connections.get("one") else {
     ///     return Err("not a file connection".into());

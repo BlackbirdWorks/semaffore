@@ -154,8 +154,8 @@ impl FlushSettings {
     /// ```
     /// use semaffore_usage::FlushSettings;
     ///
-    /// let text = "version: 2\nconnections: {v: {type: valkey, addresses: ['localhost:6379']}}\n\
-    ///     exporters: {u: {kind: valkey, eventType: usage, connection: v}}\n";
+    /// let text = "version: 2\nconnections: {v: {type: valkey, addresses: ['localhost:6379']}, fs: {type: file, path: .}}\n\
+    ///     exporters: {u: {kind: valkey, eventType: usage, connection: v}}\nflags: {sources: [{connection: fs, key: a.json}]}\n";
     /// let bootstrap = semaffore_config::Bootstrap::from_yaml_with(text, &Default::default())?;
     /// let settings = FlushSettings::from_exporter(&bootstrap.exporters["u"])?;
     /// assert_eq!(settings, FlushSettings::default());

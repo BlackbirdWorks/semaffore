@@ -39,7 +39,9 @@ fn untouched() -> Taken {
 }
 
 fn read(segments: &str) -> Result<Bootstrap, ConfigError> {
-    semaffore_testhelpers::bootstrap(&format!("version: 2\n{segments}"))
+    semaffore_testhelpers::bootstrap(&format!(
+        "version: 2\nconnections: {{fs: {{type: file, path: .}}}}\nflags: {{sources: [{{connection: fs, key: a.json}}]}}\n{segments}"
+    ))
 }
 
 fn tuned() -> BreakerTuning {

@@ -62,8 +62,8 @@ impl Layout {
     /// [`InvalidPrefix`] as [`Self::new`].
     ///
     /// ```
-    /// # let text = "version: 2\nconnections: {v: {type: valkey, addresses: ['localhost:6379']}}\n\
-    /// #     exporters: {u: {kind: valkey, eventType: usage, connection: v, keyPrefix: mine}}\n";
+    /// # let text = "version: 2\nconnections: {v: {type: valkey, addresses: ['localhost:6379']}, fs: {type: file, path: .}}\n\
+    /// #     exporters: {u: {kind: valkey, eventType: usage, connection: v, keyPrefix: mine}}\nflags: {sources: [{connection: fs, key: a.json}]}\n";
     /// # let bootstrap = semaffore_config::Bootstrap::from_yaml_with(text, &Default::default())?;
     /// use semaffore_valkey::Layout;
     ///
@@ -178,8 +178,8 @@ impl Retention {
     /// ```
     /// use semaffore_valkey::{Layout, Retention};
     ///
-    /// let text = "version: 2\nconnections: {v: {type: valkey, addresses: ['localhost:6379']}}\n\
-    ///     exporters: {u: {kind: valkey, eventType: usage, connection: v}}\n";
+    /// let text = "version: 2\nconnections: {v: {type: valkey, addresses: ['localhost:6379']}, fs: {type: file, path: .}}\n\
+    ///     exporters: {u: {kind: valkey, eventType: usage, connection: v}}\nflags: {sources: [{connection: fs, key: a.json}]}\n";
     /// let bootstrap = semaffore_config::Bootstrap::from_yaml_with(text, &Default::default())?;
     /// let exporter = &bootstrap.exporters["u"];
     /// assert_eq!(Retention::from_exporter(exporter)?, Retention::default());

@@ -40,7 +40,7 @@ impl Settings {
     /// use semaffore_core::Monotonic;
     /// use semaffore_http::Settings;
     ///
-    /// let text = "version: 2\nserver: {versionHeader: false}\n";
+    /// let text = "version: 2\nserver: {versionHeader: false}\nconnections: {fs: {type: file, path: .}}\nflags: {sources: [{connection: fs, key: a.json}]}\n";
     /// let bootstrap = Bootstrap::from_yaml_with(text, &Default::default())?;
     /// let settings = Settings::from_bootstrap(
     ///     &bootstrap,
@@ -94,7 +94,7 @@ impl SpanEntries {
     /// use semaffore_config::Bootstrap;
     /// use semaffore_http::SpanEntries;
     ///
-    /// let bootstrap = Bootstrap::from_yaml_with("version: 2\n", &Default::default())?;
+    /// let bootstrap = Bootstrap::from_yaml_with("version: 2\nconnections: {fs: {type: file, path: .}}\nflags: {sources: [{connection: fs, key: a.json}]}\n", &Default::default())?;
     /// assert_eq!(SpanEntries::from_bootstrap(&bootstrap), SpanEntries::default());
     /// # Ok::<(), semaffore_config::ConfigError>(())
     /// ```
