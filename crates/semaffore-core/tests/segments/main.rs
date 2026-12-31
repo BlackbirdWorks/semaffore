@@ -26,6 +26,7 @@ mod refused_schedule;
 mod schedule;
 mod segment_lines;
 mod segments;
+mod probe_plan;
 mod setup;
 mod store_check;
 
