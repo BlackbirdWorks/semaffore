@@ -127,6 +127,8 @@ struct Script {
     during_gap: Option<Arc<Recovery<Key>>>,
     failed_late: AtomicBool,
     asked: Mutex<Vec<&'static str>>,
+    /// The nodes asked about are no longer the store's once the slots were read again.
+    gone: bool,
 }
 
 impl Script {
@@ -199,6 +201,9 @@ impl Lifeline<Key> for Script {
         self.note("reload");
         Box::pin(async {})
     }
+    fn serves(&self, _: usize) -> bool {
+        !self.gone
+    }
     fn report(&self, _: Note) {}
 }
 
@@ -225,6 +230,7 @@ async fn the_reconnect_runs(
         during_gap: late_failure.then(|| Arc::clone(&recovery)),
         failed_late: AtomicBool::new(false),
         asked: Mutex::default(),
+        gone: false,
     };
     claim.run(&script).await;
     let did = script
@@ -233,6 +239,33 @@ async fn the_reconnect_runs(
         .unwrap_or_else(PoisonError::into_inner)
         .join(" ");
     assert_eq!((did.as_str(), recovery.succeeded()), (asked, counted));
+}
+
+/// A counted node that a slot read dropped is never served again: it is forgotten, so served lookups have nothing
+/// left to look up.
+#[rstest]
+#[case::still_a_node(false, 1)]
+#[case::dropped_by_the_slot_read(true, 0)]
+#[tokio::test]
+async fn a_served_lookup_looks_only_while_a_node_is_noted(
+    #[case] gone: bool,
+    #[case] looked: usize,
+) {
+    let recovery = Arc::new(Recovery::default());
+    recovery.heard(["a"], one_node, Some);
+    let script = Script {
+        cluster: true,
+        probed: Mutex::new([Some(Probed::Answered)].into()),
+        gone,
+        ..Script::default()
+    };
+    claims(&recovery, LOST, true).unwrap().run(&script).await;
+    let asked = AtomicUsize::new(0);
+    recovery.served(["b"], |_| {
+        asked.fetch_add(1, Ordering::SeqCst);
+        1
+    });
+    assert_eq!(asked.load(Ordering::SeqCst), looked);
 }
 
 /// How the store of [`Traffic`] behaves.
