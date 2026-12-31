@@ -44,9 +44,8 @@ const W3C_FIELDS: &[&str] = &["baggage", "traceparent", "tracestate"];
 #[case::none_produces_no_fields(Some("none"), &[])]
 #[case::unknown_propagator_skipped_while_known_kept(Some("b3,unknown_prop"), &["b3"])]
 #[case::case_and_whitespace_insensitive_with_dedup(Some(" B3 , BAGGAGE , b3 "), &["b3", "baggage"])]
-#[case::none_disables_propagators(Some("none"), &[])]
 #[case::mixed_case_spaces_duplicates_and_unknown_ignored(Some(" B3 , b3, unknown , TRACECONTEXT , "), &["b3", "traceparent", "tracestate"])]
-#[case::empty_defaults_to_w3c_tracecontext_and_baggage(Some("   "), &["baggage", "traceparent", "tracestate"])]
+#[case::blank_defaults_to_w3c_tracecontext_and_baggage(Some("   "), &["baggage", "traceparent", "tracestate"])]
 fn propagator_fields(#[case] spec: Option<&str>, #[case] want: &[&str]) {
     assert_eq!(semaffore_otel::propagator_fields(spec), want);
 }
