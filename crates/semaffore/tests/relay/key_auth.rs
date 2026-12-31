@@ -23,6 +23,7 @@ const BAD: &str = "f:\n  variations:\n    a: 1\n  defaultRule:\n    variation: z
 
 const ROWS: &str = include_str!("../fixtures/auth_states.jsonl");
 
+const SCHEME_AND_BLANKS: &str = "Bearer    ";
 const UNAUTHORIZED: &str = r#"{"message":"Unauthorized"}"#;
 const MISSING: &str = r#"{"message":"missing value in request header"}"#;
 
@@ -326,7 +327,7 @@ async fn only_a_public_set_serves_no_key(
     #[case] public: bool,
     #[values(
         Some(("X-Api-Key", "   ")),
-        Some(("Authorization", "Bearer    ")),
+        Some(("Authorization", SCHEME_AND_BLANKS)),
         None
     )]
     header: Option<(&str, &str)>,
