@@ -131,7 +131,7 @@ async fn the_id_of_a_change_is_of_one_configuration() {
             Arc::default(),
         )
     };
-    let registry = Registry::new();
+    let registry = Registry::default();
     let feed = Arc::new(ChangeFeed::new());
     registry.tell_changes(Arc::<ChangeFeed>::clone(&feed));
     registry.store(snapshot_of(vec![set("2000-01-01T00:00:00Z")]));
@@ -165,7 +165,7 @@ async fn no_event_of_an_earlier_date_follows_the_state_a_client_resumed_at(
     #[case] caught_up: bool,
     #[case] earlier_waits: bool,
 ) {
-    let registry = Registry::new();
+    let registry = Registry::default();
     let feed = Arc::new(ChangeFeed::new());
     registry.tell_changes(Arc::<ChangeFeed>::clone(&feed));
     registry.store(snapshot_of(Vec::new()));
@@ -218,7 +218,7 @@ fn dated() -> Result<FlagSetState, Box<dyn std::error::Error>> {
 
 #[tokio::test]
 async fn a_panic_in_the_publisher_does_not_stop_the_later_changes() {
-    let registry = Registry::new();
+    let registry = Registry::default();
     let feed = Arc::new(ChangeFeed::new());
     registry.tell_changes(Arc::<ChangeFeed>::clone(&feed));
     let serve = |version: &str| {

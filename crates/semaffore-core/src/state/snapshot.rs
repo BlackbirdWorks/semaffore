@@ -311,7 +311,7 @@ impl Snapshot {
     /// ```
     /// use semaffore_core::{Registry, Snapshot};
     ///
-    /// let registry = Registry::new();
+    /// let registry = Registry::default();
     /// registry.store(Snapshot::default());
     /// let first = registry.load().number();
     /// registry.store(Snapshot::default());
@@ -442,7 +442,7 @@ impl Snapshot {
     /// ```
     /// use semaffore_core::Registry;
     ///
-    /// let snapshot = Registry::new().load();
+    /// let snapshot = Registry::default().load();
     /// assert!(!snapshot.routes_to(snapshot.key_id("example"), "a"));
     /// ```
     ///

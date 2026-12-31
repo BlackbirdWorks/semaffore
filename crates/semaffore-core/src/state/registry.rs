@@ -143,12 +143,6 @@ impl Default for Registry {
 }
 
 impl Registry {
-    /// An empty registry.
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
     /// A registry whose flag set keys lose to `admin`, as semaphore's admin keys win; `status` reads degraded while a
     /// key collides.
     #[must_use]
@@ -174,7 +168,7 @@ impl Registry {
     /// use semaffore_core::InlineLimits;
     /// use semaffore_core::Registry;
     ///
-    /// let registry = Registry::new();
+    /// let registry = Registry::default();
     /// registry.follow_members(InlineLimits::default());
     /// assert!(!registry.retell_members());
     /// ```
@@ -235,7 +229,7 @@ impl Registry {
     /// use semaffore_core::UsageLedger;
     ///
     /// let (first, second) = (Arc::new(UsageLedger::new()), Arc::new(UsageLedger::new()));
-    /// let registry = Registry::new();
+    /// let registry = Registry::default();
     /// registry.count_into(Arc::clone(&first));
     /// registry.count_into(Arc::clone(&second));
     /// let (name, version) = ("a".to_owned(), "1".to_owned());
@@ -268,7 +262,7 @@ impl Registry {
     /// use semaffore_core::ChangeFeed;
     /// use semaffore_core::{Registry, Snapshot};
     ///
-    /// let registry = Registry::new();
+    /// let registry = Registry::default();
     /// registry.tell_changes(Arc::new(ChangeFeed::new()));
     /// registry.store(Snapshot::default());
     /// assert_eq!(registry.publications().differences, 0);
@@ -323,7 +317,7 @@ impl Registry {
     ///
     /// use semaffore_core::Registry;
     ///
-    /// let registry = Registry::new();
+    /// let registry = Registry::default();
     /// let owners = Arc::strong_count(&registry.load());
     /// let peeked = registry.peek();
     /// assert_eq!(Arc::strong_count(&registry.load()), owners);
@@ -361,7 +355,7 @@ impl Registry {
     /// ```
     /// use semaffore_core::{Registry, Snapshot};
     ///
-    /// let registry = Registry::new();
+    /// let registry = Registry::default();
     /// registry.store(Snapshot::default());
     /// assert_eq!(registry.publications().snapshots, 1);
     /// ```

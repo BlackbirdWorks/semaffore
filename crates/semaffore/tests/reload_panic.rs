@@ -79,7 +79,7 @@ async fn a_panic_in_a_reload_refuses_it_whole_and_the_next_one_applies(
         },
         ReloadTarget {
             sources,
-            registry: Arc::new(Registry::new()),
+            registry: Arc::new(Registry::default()),
             status: Arc::clone(&status),
             clock: Arc::<PanickingClock>::clone(&clock),
         },
@@ -140,7 +140,7 @@ async fn a_panic_after_the_settings_changed_leaves_them_applied_and_not_rejected
     let running = Bootstrap::from_yaml_with(FILE, &Overrides::default()).unwrap();
     let (sources, places) = watch::channel(ReloadedPlaces::default());
     let status = Arc::new(Status::new());
-    let registry = Arc::new(Registry::new());
+    let registry = Arc::new(Registry::default());
     let mut reloader = Reloader::new(
         ReloadFile {
             config: Arc::from(config.as_path()),

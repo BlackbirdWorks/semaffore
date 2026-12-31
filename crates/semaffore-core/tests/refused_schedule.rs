@@ -305,7 +305,7 @@ async fn run(
         throttled_reads: AtomicUsize::new(0),
     });
     let source: Arc<dyn Source> = Arc::<Store>::clone(&store);
-    let registry = Arc::new(Registry::new());
+    let registry = Arc::new(Registry::default());
     let status = Arc::new(Status::new());
     let loader = Loader::new(
         config,

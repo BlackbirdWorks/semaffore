@@ -99,7 +99,7 @@ async fn a_pass_prepares_the_dates_that_follow() {
         default_set: None,
     };
     let clock = Arc::new(AtomicI64::new(day(1).as_second()));
-    let registry = Arc::new(Registry::new());
+    let registry = Arc::new(Registry::default());
     let mut loader = semaffore_testhelpers::Steps::new(
         Loader::new(
             config,

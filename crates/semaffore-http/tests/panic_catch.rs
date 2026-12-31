@@ -24,7 +24,7 @@ use semaffore_testhelpers::capture_logs;
 use tower::{Service, ServiceExt, service_fn};
 
 fn state() -> AppState {
-    app_state(Arc::new(Registry::new()), Settings::default())
+    app_state(Arc::new(Registry::default()), Settings::default())
 }
 
 /// The answer of `service` to one request that carries a marker in its path and headers.

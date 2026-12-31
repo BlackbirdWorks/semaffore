@@ -48,7 +48,7 @@ struct Rig {
 impl Rig {
     fn new() -> Self {
         let rig = Self {
-            registry: Registry::new(),
+            registry: Registry::default(),
             feed: Arc::new(ChangeFeed::new()),
             failures: Arc::default(),
         };
@@ -331,9 +331,9 @@ fn a_key_identifier_holds_for_the_publications_of_its_registry() {
             Arc::new(RuleFailureLog::new(Arc::default())),
         )]
     };
-    let registry = Registry::new();
+    let registry = Registry::default();
     let id = registry.load().key_id(&key);
-    let other = Registry::new();
+    let other = Registry::default();
     other.store(snapshot_of(sets()));
     for (name, snapshot) in [
         ("made on its own", snapshot_of(sets())),

@@ -62,7 +62,7 @@ async fn relay(server: &str) -> Relay {
     let mut parts = from_bootstrap(&bootstrap, &|_| None).await.unwrap();
     semaffore::streaming::prepare(&bootstrap, &mut parts.settings);
     let state = AppState {
-        registry: Arc::new(Registry::new()),
+        registry: Arc::new(Registry::default()),
         status: Arc::new(Status::new()),
         clock: Arc::new(FixedClock::epoch()),
         settings: Arc::new(parts.settings),

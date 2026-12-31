@@ -298,7 +298,7 @@ impl FlagSetState {
     /// use semaffore_core::{FlagSetState, Registry, Snapshot};
     /// use semaffore_core::UsageLedger;
     ///
-    /// let registry = Registry::new();
+    /// let registry = Registry::default();
     /// registry.count_into(Arc::new(UsageLedger::new()));
     /// let set = || {
     ///     FlagSetState::shared(

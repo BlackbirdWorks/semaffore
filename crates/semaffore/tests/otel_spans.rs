@@ -290,7 +290,7 @@ async fn a_panicking_route_is_a_500_and_its_span_ends_with_an_error() {
         .ok()
         .and_then(|bytes| String::from_utf8(bytes).ok())
         .unwrap();
-    let registry = Arc::new(Registry::new());
+    let registry = Arc::new(Registry::default());
     registry.store(snapshot_of(vec![semaffore_testhelpers::flag_set(
         "set0".to_owned(),
         vec![semaffore_config::ApiKey::from(api_key.clone())],
@@ -689,7 +689,7 @@ async fn segment_background_spans_are_roots_with_connection_attribute() {
         Arc::new(AtomicU64::new(0)),
     )
     .with_segments(BTreeMap::new(), Some(SegmentsHandle(Arc::clone(&segments))));
-    let registry = Arc::new(Registry::new());
+    let registry = Arc::new(Registry::default());
     registry.store(snapshot_of(vec![set_state]));
 
     run_one_meta_pass(registry, Arc::clone(&shared_tracer)).await;
@@ -889,7 +889,7 @@ async fn one_set_loader(dir: &std::path::Path) -> semaffore_core::Loader {
     semaffore_core::Loader::new(
         parts.loader,
         parts.sources,
-        Arc::new(Registry::new()),
+        Arc::new(Registry::default()),
         Arc::new(semaffore_core::Status::new()),
     )
 }
@@ -950,7 +950,7 @@ async fn a_pass_that_is_cut_has_the_cancelled_result() {
         semaffore_core::Loader::new(
             parts.loader,
             parts.sources,
-            Arc::new(Registry::new()),
+            Arc::new(Registry::default()),
             Arc::new(semaffore_core::Status::new()),
         )
         .with_tracer(Arc::new(OtelTracer::with_simple_exporter(
@@ -989,7 +989,7 @@ async fn a_pass_abandoned_at_its_bound_is_a_failed_pass() {
     let loader = semaffore_core::Loader::new(
         parts.loader,
         parts.sources,
-        Arc::new(Registry::new()),
+        Arc::new(Registry::default()),
         Arc::new(semaffore_core::Status::new()),
     )
     .with_tracer(Arc::new(OtelTracer::with_simple_exporter(
@@ -1451,7 +1451,7 @@ async fn a_schedule_tick_has_a_root_span_only_when_it_found_a_change() {
         "1".to_owned(),
         Arc::default(),
     );
-    let registry = Registry::new();
+    let registry = Registry::default();
     let feed = Arc::new(ChangeFeed::new());
     registry.tell_changes(Arc::<ChangeFeed>::clone(&feed));
     registry.store(snapshot_of(vec![set]));

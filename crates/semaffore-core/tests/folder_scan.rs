@@ -249,7 +249,7 @@ impl Rig {
         if let Some(other) = other {
             sources.insert("d".to_owned(), source_of(other));
         }
-        let registry = Arc::new(Registry::new());
+        let registry = Arc::new(Registry::default());
         let config = LoaderConfig {
             unusable: BTreeMap::default(),
             set_sources: vec![SetSource {
