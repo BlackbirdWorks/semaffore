@@ -55,5 +55,5 @@ flowchart TB
 
 ## Testing & links
 
-- Unit, contract, and emulator tests: `tests/valkey_store/data_contract.rs` (golden rows from `tools/golden/data_contract`), `tests/valkey_store/deadline.rs`, `tests/dial.rs`, `tests/layout.rs`, `tests/store.rs`, `tests/errors.rs`, `tests/slots.rs`, `tests/recovery.rs`, `tests/reply.rs`, `tests/shards.rs`, `tests/valkey.rs` (the rig) with `tests/valkey/` (one module for each surface).
+- Unit, contract, and emulator tests. A type's tables are split by binary only where a binary is needed: `tests/store.rs` (`ValkeyStore` with no server, so it runs without the `emulator` feature), `tests/valkey/store/` (`ValkeyStore` against a real server; `probe.rs` holds `probe` and the start check), `tests/reply.rs` and `tests/revival.rs` (their own log capture, against scripted servers). The others: `tests/valkey_store/data_contract.rs` (golden rows from `tools/golden/data_contract`), `tests/valkey_store/deadline.rs`, `tests/dial.rs`, `tests/layout.rs`, `tests/errors.rs`, `tests/slots.rs`, `tests/recovery.rs`, `tests/shards.rs`, `tests/valkey.rs` (the rig) with `tests/valkey/` (one module for each surface).
 - Repo architecture docs: [docs/dev/architecture.md](../../docs/dev/architecture.md#segments) · [docs/dev/README.md](../../docs/dev/README.md).

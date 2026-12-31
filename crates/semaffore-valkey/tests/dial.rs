@@ -10,10 +10,8 @@ use std::time::Duration;
 use rstest::rstest;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
-use semaffore_config::{Connection, ValkeyConnection};
 use semaffore_core::{Class, TlsFault};
-use semaffore_valkey::{Dial, GlideOptions, Roots, SystemRoots};
-use semaffore_valkey::{ValkeyBuildError, ValkeyStore};
+use semaffore_valkey::{Dial, Roots, SystemRoots};
 use tokio::net::TcpListener;
 
 const BOUND: Duration = Duration::from_secs(5);
@@ -199,58 +197,6 @@ async fn class_with_dead_and_live_addresses() {
     assert_eq!(class_at(&dial, dead_address).await, Some(Class::Refused));
     let none = dial.class_with(async { Ok(Vec::new()) }).await;
     assert_eq!(none, Some(Class::Dns));
-}
-
-/// The one Valkey connection `v` of a bootstrap, with these keys.
-fn connection(keys: &str) -> ValkeyConnection {
-    let yaml = format!(
-        "version: 2\nconnections:\n  v: {{type: valkey, {keys}}}\n  fs: {{type: file, path: flags}}\nflags: {{sources: [{{connection: fs, key: a.json}}]}}\n"
-    );
-    let bootstrap = semaffore_testhelpers::bootstrap(&yaml).unwrap();
-    let Some(Connection::Valkey(conn)) = bootstrap.connections.get("v") else {
-        panic!("no valkey connection");
-    };
-    conn.clone()
-}
-
-async fn build_error(conn: &ValkeyConnection) -> ValkeyBuildError {
-    ValkeyStore::connect_with("v", conn, &GlideOptions::default(), &|_| None)
-        .await
-        .unwrap_err()
-}
-
-/// The GLIDE client checks the certificate against the address host and has no setting for another name, so a
-/// `tls.serverName` is refused instead of being ignored.
-#[rstest]
-#[tokio::test]
-async fn connect_with_a_tls_server_name() {
-    let conn = connection(
-        "addresses: [\"127.0.0.1:6379\"], tls: {enable: true, serverName: cache.example.internal}",
-    );
-    let err = build_error(&conn).await;
-    assert!(
-        matches!(err, ValkeyBuildError::NotSupported(_, what) if what.starts_with("tls.serverName")),
-        "{err}"
-    );
-}
-
-/// A password file that holds nothing must never become a login without a password (semaphore refuses the start).
-#[rstest]
-#[case::nothing("")]
-#[case::a_line_break("\n")]
-#[case::white_space(" \t \n")]
-#[tokio::test]
-async fn connect_with(#[case] content: &str) {
-    let file = tempfile::NamedTempFile::new().unwrap();
-    std::fs::write(file.path(), content).unwrap();
-    let conn = connection(&format!(
-        "addresses: [\"127.0.0.1:1\"], password: {{fromFile: \"{}\"}}",
-        file.path().display()
-    ));
-    assert_eq!(
-        build_error(&conn).await.to_string(),
-        "connection \"v\": password: secret cannot be resolved: the value is empty"
-    );
 }
 
 /// A server whose own self-signed certificate is the CA bundle (`openssl req -x509`, which sets the CA mark unless told

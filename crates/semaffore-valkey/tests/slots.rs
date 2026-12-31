@@ -40,3 +40,44 @@ fn slot_groups(#[case] commands: &[&str], #[case] sizes: &[usize]) {
         .collect();
     assert_eq!(got, sizes);
 }
+
+#[rstest]
+fn slot_groups_of_probe_commands() {
+    let words = |parts: &[&str]| parts.iter().map(|p| (*p).to_owned()).collect::<Vec<_>>();
+    // known slots: `foo` 12182, `bar` 5061; a hash tag decides the slot, so the two `{user1000}` keys share one
+    assert_eq!(semaffore_valkey::slot_of("foo"), 12182);
+    assert_eq!(semaffore_valkey::slot_of("bar"), 5061);
+    assert_eq!(
+        semaffore_valkey::slot_of("{user1000}.following"),
+        semaffore_valkey::slot_of("{user1000}.followers")
+    );
+    let commands = vec![
+        words(&["EXISTS", "foo"]),
+        words(&["EXISTS", "{user1000}.following"]),
+        words(&["SMISMEMBER", "bar", "init-probe"]),
+        words(&["EXISTS", "{user1000}.followers"]),
+    ];
+    let groups = semaffore_valkey::slot_groups(&commands);
+    let keys: Vec<Vec<&str>> = groups
+        .iter()
+        .map(|group| {
+            group
+                .iter()
+                .filter_map(|words| words.get(1).map(String::as_str))
+                .collect()
+        })
+        .collect();
+    let slot_order = {
+        let mut slots = vec![
+            (semaffore_valkey::slot_of("foo"), vec!["foo"]),
+            (semaffore_valkey::slot_of("bar"), vec!["bar"]),
+            (
+                semaffore_valkey::slot_of("{user1000}.following"),
+                vec!["{user1000}.following", "{user1000}.followers"],
+            ),
+        ];
+        slots.sort_by_key(|(slot, _)| *slot);
+        slots.into_iter().map(|(_, keys)| keys).collect::<Vec<_>>()
+    };
+    assert_eq!(keys, slot_order);
+}

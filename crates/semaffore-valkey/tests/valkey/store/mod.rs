@@ -1,11 +1,16 @@
-//! One table for each method of `ValkeyStore` that needs a server.
+//! One table for each method of `ValkeyStore` that needs a server; the tables of `probe`, with the scenarios of the
+//! start check, are in `probe.rs`.
 
 use crate::replica::{primary_and_replica, read_only};
-use crate::{DEFS, Server, segments, state};
+use crate::{DEFS, Server, cluster, connect, segments, state};
 use rstest::rstest;
-use semaffore_testhelpers::test_timeout;
-use semaffore_valkey::{ValkeyStore, WriteError};
+use semaffore_core::{Store, default_key};
+use semaffore_testhelpers::{test_timeout, wait_until};
+use semaffore_valkey::{GlideOptions, ValkeyStore, WriteError, slot_of};
 use std::sync::Arc;
+use std::time::Duration;
+
+mod probe;
 
 async fn up(store: &ValkeyStore) {
     assert!(semaffore_testhelpers::wait_up(test_timeout(), async || store.ping().await).await);
@@ -109,17 +114,42 @@ async fn transaction_enabled(#[case] extra: &str, #[case] denied: &[&str], #[cas
     assert_eq!(store.transaction_enabled(), want);
 }
 
-/// No try is counted unless the transaction was refused.
+/// The tries that ended after `lookups` evaluations, with the next try due at once. A refused transaction is answered
+/// by a plain call; the call after it starts the one try.
 #[rstest]
-#[case::allowed("")]
-#[case::atomic_false(", atomic: false")]
+#[case::allowed("", &[], 2, 0)]
+#[case::atomic_false(", atomic: false", &["-multi", "-exec"], 2, 0)]
+#[case::refused_and_no_call_after_it("", &["-multi", "-exec"], 1, 0)]
+#[case::refused_and_tried_by_the_next_call("", &["-multi", "-exec"], 2, 1)]
 #[tokio::test]
-async fn transaction_tries(#[case] extra: &str) {
+async fn transaction_tries(
+    #[case] extra: &str,
+    #[case] denied: &[&str],
+    #[case] lookups: u64,
+    #[case] want: u64,
+) {
     let server = Server::start("tries").await;
-    let store = server.store_with(extra).await;
+    for command in denied {
+        server.cli(&["ACL", "SETUSER", "default", command]);
+    }
+    let options = GlideOptions {
+        transaction_recheck: Some(Duration::ZERO),
+        ..GlideOptions::default()
+    };
+    let store = connect(&[server.address()], extra, &options).await;
     up(&store).await;
-    state(&segments(Arc::clone(&store), DEFS), "s", "alice").await;
-    assert_eq!(store.transaction_tries(), 0);
+    let segments = segments(Arc::clone(&store), DEFS);
+    segments.declare_uses();
+    for nth in 0..lookups {
+        state(&segments, "s", &format!("user{nth}")).await;
+    }
+    // the try runs in the background
+    let ended = wait_until(Duration::from_millis(20), async || {
+        store.transaction_tries() >= want
+    })
+    .await;
+    assert!(ended, "the try did not end");
+    assert_eq!(store.transaction_tries(), want);
 }
 
 #[rstest]
@@ -169,4 +199,42 @@ async fn node_remakes_running(#[case] gone: bool) {
         let _ = store.ping().await;
     }
     assert_eq!(store.node_remakes_running(), 0);
+}
+
+/// The node that owns the slot of the key is silent or not: a silent one has its client made again.
+#[rstest]
+#[case::every_node_answers(false, 0)]
+#[case::a_silent_node(true, 1)]
+#[tokio::test(flavor = "multi_thread")]
+async fn node_remakes_running_in_a_cluster(#[case] silent: bool, #[case] want: usize) {
+    let (servers, nodes) = cluster("remaking").await;
+    let store = connect(
+        &nodes,
+        ", timeouts: {connect: 120s}",
+        &GlideOptions::default(),
+    )
+    .await;
+    up(&store).await;
+    let key = default_key("", "held", semaffore_config::Layout::Set);
+    // `--cluster create` deals the slots in order
+    let owner = match slot_of(&key) {
+        0..=5460 => 0,
+        5461..=10922 => 1,
+        _ => 2,
+    };
+    servers[owner].cli(&["-c", "SADD", &key, "alice"]);
+    assert!(store.members(&key).await.unwrap().is_some());
+    if silent {
+        servers[owner].signal("pause");
+    }
+    let seen = wait_until(Duration::from_millis(200), async || {
+        let _answer = store.members(&key).await;
+        store.node_remakes_running() == want
+    })
+    .await;
+    assert!(seen, "the count never was {want}");
+    assert_eq!(store.node_remakes_running(), want);
+    if silent {
+        servers[owner].signal("unpause");
+    }
 }

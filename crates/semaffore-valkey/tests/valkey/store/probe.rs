@@ -12,7 +12,7 @@ use semaffore_core::{
 use semaffore_rules::SegmentState;
 use semaffore_testhelpers::capture_logs;
 use semaffore_testhelpers::{free_port, test_timeout, wait_until};
-use semaffore_valkey::{GlideError, GlideOptions, slot_of};
+use semaffore_valkey::GlideOptions;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -345,79 +345,6 @@ async fn the_start_check_classifies_a_refused_login_as_auth() {
     );
 }
 
-/// A host name that holds a word of another class decides nothing: every text shape with every such name.
-#[rstest]
-#[case::refused(
-    GlideError::Connection,
-    "Connection refused (os error 111) HOST:6379",
-    Class::Refused
-)]
-#[case::wrapped_refusal(
-    GlideError::Connection,
-    "Standalone connect failed - IoError: Received error for address `HOST:6379`: Connection refused (os error 111)",
-    Class::Refused
-)]
-#[case::timed_out(
-    GlideError::Request,
-    "Standalone connect failed - IoError: Received error for address `HOST:6379`: timed out\n",
-    Class::Timeout
-)]
-#[case::failed_lookup(
-    GlideError::Connection,
-    "Standalone connect failed - IoError: Received error for address `HOST:6379`: failed to lookup address information: Name or service not known",
-    Class::Dns
-)]
-fn the_classifier_is_not_steered_by_the_host_name(
-    #[case] kind: fn(String) -> GlideError,
-    #[case] text: &str,
-    #[case] want: Class,
-    #[values("tls-cache", "dns-01", "ssl-proxy", "noauth-db", "wrongpass")] host: &str,
-) {
-    let err = kind(text.replace("HOST", host));
-    assert_eq!(semaffore_valkey::classify_check(&err), want);
-}
-
-/// The classifier on the TEXT shapes of the client's errors. Go (`connectcheck.Classify`) decides by error type; the
-/// client gives one flattened text, so the rows pin that the decision reads the kind and the START of the message
-/// and never a word inside it, nor the address the relay supplied: a host named `tls-cache`, `dns-01`, `ssl-proxy`,
-/// `noauth-db` or `wrongpass` is class `refused` for a refused connection, as Go's `ECONNREFUSED` is.
-#[rstest]
-#[case::wrongpass(
-    GlideError::Request("WRONGPASS invalid username-password pair or user is disabled.".to_owned()),
-    Class::Auth
-)]
-#[case::noauth(
-    GlideError::Request("NOAUTH Authentication required.".to_owned()),
-    Class::Auth
-)]
-#[case::noauth_at_the_connect(
-    GlideError::Request("Standalone connect failed - IoError: Received error for address `h:6379`: NOAUTH: HELLO must be called".to_owned()),
-    Class::Auth
-)]
-#[case::noperm(
-    GlideError::Request("NOPERM User u has no permissions to run the 'get' command".to_owned()),
-    Class::Permission
-)]
-#[case::something_else(
-    GlideError::Request("something else".to_owned()),
-    Class::Other
-)]
-// the words that used to decide are only words
-#[case::words_that_are_only_words(
-    GlideError::Request("the tls dns ssl certificate handshake timeout".to_owned()),
-    Class::Other
-)]
-#[case::the_timeout_kind(
-    GlideError::Timeout("x".to_owned()),
-    Class::Timeout
-)]
-fn the_classifier_decides_by_kind_and_not_by_words_in_the_address(
-    #[case] err: GlideError,
-    #[case] want: Class,
-) {
-    assert_eq!(semaffore_valkey::classify_check(&err), want);
-}
-
 /// A listener that accepts connections and never answers (the port is read back from the bound listener).
 async fn silent_listener() -> (u16, tokio::task::JoinHandle<()>) {
     let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -546,7 +473,7 @@ async fn aim(target: Target, extra: &str) -> (Held, String, String) {
     Check::Failed(Class::Permission, "SMISMEMBER")
 )]
 #[tokio::test]
-async fn the_start_check_classes_of_real_errors(
+async fn probe_classes_of_real_errors(
     #[case] target: Target,
     #[case] extra: &str,
     #[case] want: Check,
@@ -589,7 +516,7 @@ async fn the_start_check_classes_of_real_errors(
     Check::Failed(Class::Tls(TlsFault::CaAsServer), "")
 )]
 #[tokio::test]
-async fn a_server_certificate_with_and_without_the_ca_mark(
+async fn probe_of_a_server_certificate(
     #[case] tag: &str,
     #[case] material: tempfile::TempDir,
     #[case] want: Check,
@@ -661,47 +588,6 @@ async fn the_start_check_of_the_metadata(
     assert_eq!(segments.meta_of("a").is_some(), followed);
     assert_eq!(segments.refresh().await, 0);
     assert_eq!(state(&segments, "a", "alice").await.0, SegmentState::Member);
-}
-
-#[rstest]
-fn the_probe_commands_of_a_cluster_are_grouped_by_the_slot_of_their_key() {
-    let words = |parts: &[&str]| parts.iter().map(|p| (*p).to_owned()).collect::<Vec<_>>();
-    // known slots: `foo` 12182, `bar` 5061; a hash tag decides the slot, so the two `{user1000}` keys share one
-    assert_eq!(slot_of("foo"), 12182);
-    assert_eq!(slot_of("bar"), 5061);
-    assert_eq!(
-        slot_of("{user1000}.following"),
-        slot_of("{user1000}.followers")
-    );
-    let commands = vec![
-        words(&["EXISTS", "foo"]),
-        words(&["EXISTS", "{user1000}.following"]),
-        words(&["SMISMEMBER", "bar", "init-probe"]),
-        words(&["EXISTS", "{user1000}.followers"]),
-    ];
-    let groups = semaffore_valkey::slot_groups(&commands);
-    let keys: Vec<Vec<&str>> = groups
-        .iter()
-        .map(|group| {
-            group
-                .iter()
-                .filter_map(|words| words.get(1).map(String::as_str))
-                .collect()
-        })
-        .collect();
-    let slot_order = {
-        let mut slots = vec![
-            (slot_of("foo"), vec!["foo"]),
-            (slot_of("bar"), vec!["bar"]),
-            (
-                slot_of("{user1000}.following"),
-                vec!["{user1000}.following", "{user1000}.followers"],
-            ),
-        ];
-        slots.sort_by_key(|(slot, _)| *slot);
-        slots.into_iter().map(|(_, keys)| keys).collect::<Vec<_>>()
-    };
-    assert_eq!(keys, slot_order);
 }
 
 /// The dial spans of a store, each as `name error.type` when it ends.
