@@ -79,11 +79,19 @@ use semaffore_config::ApiKey;
 use sha2::{Digest, Sha256};
 
 use crate::{
-    ratelimit::Limit,
+    ratelimit::{Limit, Monotonic},
     state::{FlagSetState, Snapshot},
 };
 
 /// The checksum and size of a content.
+///
+/// # Examples
+///
+/// ```
+/// use semaffore_core::ContentDigest;
+///
+/// assert_eq!(ContentDigest::of(b"flags"), ContentDigest::of(b"flags"));
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ContentDigest {
     checksum: String,
@@ -91,6 +99,12 @@ pub struct ContentDigest {
 }
 
 /// What the merge of the places counted, between passes.
+///
+/// # Examples
+///
+/// ```
+/// assert_eq!(semaffore_core::Counter::default().generation(), 0);
+/// ```
 #[derive(Debug, Default)]
 pub struct Counter {
     report: LoadReport,
@@ -155,6 +169,15 @@ pub struct ServedObject {
 
 impl ServedObject {
     /// The flag file `key` of `connection` (semaphore `objectName`).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_core::{ContentDigest, ServedObject};
+    ///
+    /// let object = ServedObject::flags("main", "a.yaml", &ContentDigest::of(b"a"), (2, 1));
+    /// assert_eq!((object.flags, object.rejected), (2, 1));
+    /// ```
     #[must_use]
     pub fn flags(
         connection: &str,
@@ -169,6 +192,15 @@ impl ServedObject {
     }
 
     /// The segments file `key` of `connection`; its count is the segments it defines.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_core::{ContentDigest, ServedObject};
+    ///
+    /// let object = ServedObject::segments(("main", "s.yaml"), &ContentDigest::of(b"s"), 3);
+    /// assert_eq!((object.flags, object.rejected), (3, 0));
+    /// ```
     #[must_use]
     pub fn segments(
         (connection, key): (&str, &str),
@@ -199,6 +231,15 @@ impl ServedObject {
     }
 
     /// The flag set file `key` of `connection`, under semaphore's name and key of its document (`setObjectName`).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_core::{ContentDigest, ServedObject};
+    ///
+    /// let object = ServedObject::flag_set("main", "sets/a.yaml", &ContentDigest::of(b"a"));
+    /// assert!(object.name.starts_with("s-"));
+    /// ```
     #[must_use]
     pub fn flag_set(connection: &str, key: &str, digest: &ContentDigest) -> Self {
         let place = sha256_hex(format!("{connection}/{key}").as_bytes());
@@ -222,6 +263,14 @@ fn short(text: &str, length: usize) -> &str {
 
 impl ContentDigest {
     /// The checksum and size of `body`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_core::ContentDigest;
+    ///
+    /// assert_ne!(ContentDigest::of(b"a"), ContentDigest::of(b"b"));
+    /// ```
     #[must_use]
     pub fn of(body: &[u8]) -> Self {
         Self {
@@ -275,6 +324,12 @@ pub struct UnreadFiles {
 }
 
 /// Longest list of problems that the log names at one time (semaphore: `maxProblems`).
+///
+/// # Examples
+///
+/// ```
+/// assert_eq!(semaffore_core::MAX_PROBLEMS, 20);
+/// ```
 pub const MAX_PROBLEMS: usize = 20;
 
 /// What one lane found in its last pass.
@@ -477,6 +532,31 @@ pub struct RequestLimit {
     pub limit: Arc<Limit>,
 }
 
+impl RequestLimit {
+    /// The limit of a connection that has `maxRequestsPerSecond`; zero is no limit.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_core::RequestLimit;
+    ///
+    /// assert!(RequestLimit::configured("main", Some(0)).is_none());
+    /// let limit = RequestLimit::configured("main", Some(5));
+    /// assert_eq!(limit.map(|limit| limit.max_per_second), Some(5));
+    /// ```
+    #[must_use]
+    pub fn configured(name: &str, configured: Option<i64>) -> Option<Self> {
+        let per_second = configured
+            .filter(|limit| *limit > 0)
+            .map(|limit| u32::try_from(limit).unwrap_or(u32::MAX))?;
+        Some(Self {
+            connection: name.to_owned(),
+            max_per_second: per_second,
+            limit: Arc::new(Limit::new(per_second, Arc::new(Monotonic::start()))),
+        })
+    }
+}
+
 /// The names of [`Tally::withdrawn`] that are kept (semaphore `DefaultWithdrawnCap`).
 const MAX_WITHDRAWN: usize = 256;
 
@@ -498,12 +578,29 @@ fn cap_withdrawn(withdrawn: &mut BTreeMap<String, u64>) {
 
 impl Counter {
     /// Which publication of what is served this is.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// assert_eq!(semaffore_core::Counter::default().generation(), 0);
+    /// ```
     #[must_use]
     pub const fn generation(&self) -> u64 {
         self.report.tally.generation
     }
 
     /// Count the end of a pass of one place.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_core::Counter;
+    ///
+    /// let mut counter = Counter::default();
+    /// counter.pass(true, None);
+    /// // a pass is no publication
+    /// assert_eq!(counter.generation(), 0);
+    /// ```
     pub const fn pass(&mut self, complete: bool, now: Option<Timestamp>) {
         let tally = &mut self.report.tally;
         if complete {
@@ -517,6 +614,16 @@ impl Counter {
 
     /// Take what is served now; a change of it starts a new generation. `kept` says that `snapshot` is the one of the
     /// last call: with the same files too, only what the places say of themselves is new.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_core::{Counter, PlaceReport, Snapshot};
+    ///
+    /// let mut counter = Counter::default();
+    /// let report = counter.serve((&Snapshot::default(), false), PlaceReport::default(), None);
+    /// assert!(report.sets.is_empty());
+    /// ```
     pub fn serve(
         &mut self,
         (snapshot, kept): (&Snapshot, bool),

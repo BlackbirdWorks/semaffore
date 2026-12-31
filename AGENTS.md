@@ -37,14 +37,14 @@ the crate graph (a core crate does not depend on an adapter, so a wrong import d
 
 - Core, no store, HTTP or AWS client: `semaffore-config` (documents), `semaffore-rules` (query language),
   `semaffore-eval` (flag evaluation), `semaffore-yaml` (safe pull parser over `libyaml-rs`, used by
-  `semaffore-config`), `semaffore-core` (ports `Source`, `Store`, `Ticker`, `Waiter`; loader, poller,
+  `semaffore-config`), `semaffore-core` (ports `Source`, `Store`, `Ticker`, `Waiter`;
   segment resolver with LRU, readiness, snapshot swap; tokio only for `sync`, `time`, `fs`, `select!`),
   `semaffore-usage` (usage ledger and flush),
   `semaffore-segments` (segment watcher and held-set refresh),
   `semaffore-loader` (loader, lanes, poll loop, config-sync checks),
   `semaffore-stream` (the cap on open change streams, its shares and the drain; no HTTP type).
-- Adapters, each depends on `semaffore-core` (http also on eval): `semaffore-file`, `semaffore-s3` (AWS SDK),
-  `semaffore-valkey` (the official GLIDE client), `semaffore-http` (axum: OFREP routes, probes, key authentication).
+- Adapters, each depends on `semaffore-core` (http also on eval and usage,
+  as `semaffore-otel` is): `semaffore-file`, `semaffore-s3` (AWS SDK), `semaffore-valkey` (the official GLIDE client), `semaffore-http` (axum: OFREP routes, probes, key authentication).
 - Wiring: the `semaffore` crate (`wire.rs`: bootstrap to adapters, startup modes; `app.rs` and `app/`: run and shutdown order).
   Its `tests/` hold the end-to-end tests; test doubles of the ports live in the tests of the crate that owns the port.
 
@@ -68,11 +68,12 @@ Add an adapter in five steps (a name such as `foo` stands for the new one):
      (`connection.rs`), and out of `NOT_YET_TYPES` and `semaphore_serves` (`connection/unsupported.rs`). The compiler
      does not name these.
    - `crates/semaffore/src/wire.rs`: `build_foo`, which returns `Built`, and its arm in `build`; the arm in
-     `exporter_target` that refuses or takes it as an exporter's connection; a `WireError` variant for its build error.
+     `exporter_target` (`wire/exporters.rs`) that refuses or takes it as an exporter's connection; a
+     `WireError` variant for its build error.
    - The root `Cargo.toml` (`members`, step 1) and `crates/semaffore/Cargo.toml`.
    - An exporter also changes: `semaffore-config/src/bootstrap/exporters.rs` (an `ExporterKind` variant and any new key of
      `Exporter`), `rules.rs` (`exporters` and `exporter_bounds` hold the rules and texts of the valkey kind only),
-     `ignored.rs` (take its name out of `UNSERVED_EXPORTERS`) and `wire.rs` (`build_foo_usage_sink` and its arm in
+     `ignored.rs` (take its name out of `UNSERVED_EXPORTERS`), `wire/exporters.rs` (`build_foo_usage_sink`) and `wire.rs` (its arm in
      `usage_exporters`).
 5. Test the adapter alone against the real service or an emulator (feature `emulator`), with the port rows of
    `semaffore_testhelpers::conformance` (`source`, `store` or `usage_sink`), and through `wire` end to end.
@@ -259,7 +260,7 @@ meet the rule yet and new and changed code must.
   pure getters; from now on on every such new item). **`#[non_exhaustive]`** goes on a public error enum or config
   struct that no other workspace crate matches or constructs exhaustively, and never on a type that they do: it would
   force a `_` arm there (rule 16). The error enums and config structs of `config`, `rules`, `http`, `otel`, `s3`
-  and `valkey` follow this; in `core` `SourceError`, `UsageError`, `InitError` and `RefreshError` do, and in
+  and `valkey` follow this; in `core` `InitError` does, in `loader` `RefreshError` does, and in
   `semaffore` `RunError` and `WireError` do.
 - **Errors:** lower-case messages without a trailing full stop; `#[source]` and `#[from]` keep the chain; no stringly
   errors (a `String` as the error type) and no `Box<dyn Error>` in a library crate (none of either today).

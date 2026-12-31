@@ -14,10 +14,10 @@ use semaffore_config::{
     S3Connection, Startup, ValkeyConnection, printable, valid_name,
 };
 use semaffore_core::{
-    BoxFuture, Command, Members, Registry, Reply, Source, Status, Store, StoreError,
+    BoxFuture, Command, Members, Registry, Reply, SegmentSetup, Source, Status, Store, StoreError,
 };
 use semaffore_file::FileSource;
-use semaffore_loader::{Finding, Loader, Severity};
+use semaffore_loader::{Finding, Loader, LoaderConfig, Severity};
 use semaffore_otel::Variables;
 use semaffore_s3::S3BuildError;
 use semaffore_valkey::ValkeyBuildError;
@@ -961,10 +961,14 @@ async fn folder_findings(
     let status = Arc::new(Status::new());
     let admin = plain_admin_keys(bootstrap);
     let registry = Arc::new(Registry::guarded(admin, Arc::clone(&status)));
-    let config = wire::loader_config(bootstrap);
+    let config = LoaderConfig::from_bootstrap(bootstrap);
     let loader = Loader::new(config, sources, registry, Arc::clone(&status))
         .with_clock(Arc::new(WallClock))
-        .with_segments(wire::segment_setup(bootstrap, stores, BTreeMap::new()));
+        .with_segments(SegmentSetup::from_bootstrap(
+            bootstrap,
+            stores,
+            BTreeMap::new(),
+        ));
     let mut loader = bounded(
         loader,
         wire::max_objects(bootstrap),

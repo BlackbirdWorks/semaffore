@@ -210,12 +210,25 @@ const MAX_HOST_NAME_BYTES: usize = 253;
 
 /// A DNS name of labels of at most 63 letters, digits and hyphens, with an optional wildcard first label (`hostNameRE`).
 fn valid_host_name(host: &str) -> bool {
-    if host.len() > MAX_HOST_NAME_BYTES {
-        return false;
-    }
-    let name = host.strip_prefix("*.").unwrap_or(host);
-    !name.is_empty()
-        && name.split('.').all(|label| {
+    host.len() <= MAX_HOST_NAME_BYTES && is_dns_name(host.strip_prefix("*.").unwrap_or(host))
+}
+
+/// A DNS name of at most 253 bytes, of labels of at most 63 letters, digits and hyphens, none of which starts or ends
+/// with a hyphen.
+///
+/// # Examples
+///
+/// ```
+/// use semaffore_config::is_dns_name;
+///
+/// assert!(is_dns_name("relay.example.com"));
+/// assert!(!is_dns_name("*.example.com"));
+/// ```
+#[must_use]
+pub fn is_dns_name(host: &str) -> bool {
+    host.len() <= MAX_HOST_NAME_BYTES
+        && !host.is_empty()
+        && host.split('.').all(|label| {
             !label.is_empty()
                 && label.len() <= 63
                 && !label.starts_with('-')

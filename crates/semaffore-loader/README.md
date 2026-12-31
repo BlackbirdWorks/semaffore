@@ -9,6 +9,15 @@ flag sources that clients ask for. The ports, the published state and what reque
 - **Depended on by**: `semaffore`, `semaffore-testhelpers`.
 - **Excludes**: store clients, HTTP, and direct environment/clock globals.
 
+```mermaid
+flowchart LR
+  Bin["semaffore (wiring)"] --> Poll["poll/ (passes, backoff)"]
+  Poll --> Lanes["lanes.rs, supervisor.rs"]
+  Lanes --> Loader["loader/ (listing, parse, publish)"]
+  Loader --> Core["semaffore-core (Source port, Registry, Status)"]
+  Loader --> Docs["semaffore-config, semaffore-eval, semaffore-rules"]
+```
+
 ## Architecture decisions & module map
 
 - **Loader resilience & safety**:

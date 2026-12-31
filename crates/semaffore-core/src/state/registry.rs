@@ -15,6 +15,12 @@ use crate::{
 };
 
 /// What is warned of a skipped definition of a segment name; `check` says the same words.
+///
+/// # Examples
+///
+/// ```
+/// assert!(semaffore_core::DEFINED_TWICE.contains("defined twice"));
+/// ```
 pub const DEFINED_TWICE: &str =
     "a segment name is defined twice: the first definition stands, the later one is not loaded";
 
@@ -315,6 +321,17 @@ impl Registry {
     }
 
     /// Count what a merge kept and made, and publish the snapshot it made, if it made one.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_core::{Registry, Snapshot};
+    ///
+    /// let registry = Registry::default();
+    /// let followed = registry.load().follow(std::iter::empty(), Default::default());
+    /// registry.advance(followed);
+    /// assert_eq!(registry.load().sets().count(), 0);
+    /// ```
     pub fn advance(&self, followed: Followed) {
         let Followed {
             next,

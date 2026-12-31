@@ -32,3 +32,15 @@ fn log_filter(
 ) {
     assert_eq!(app::log_filter(level).would_enable(target, &event), want);
 }
+
+// the filter matches a target by its prefix, so `semaffore` alone would let these log: the rows above cannot tell that
+// a crate has no directive of its own
+#[rstest]
+#[case::usage("semaffore_usage")]
+#[case::segments("semaffore_segments")]
+#[case::loader("semaffore_loader")]
+fn log_filter_names(#[case] krate: &str) {
+    let filter = app::log_filter(Level::DEBUG);
+    let named = filter.iter().find(|(target, _)| *target == krate);
+    assert_eq!(named.map(|(_, level)| level), Some(Level::DEBUG.into()));
+}

@@ -417,6 +417,17 @@ fn pass_task() -> Option<tokio::task::Id> {
 
 impl PassTrace {
     /// `work`, for a task of its own, still under the pass of the task that calls this.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_core::PassTrace;
+    ///
+    /// # tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {
+    /// let task = tokio::spawn(PassTrace::of_this_pass(async { 1 }));
+    /// assert_eq!(task.await.unwrap(), 1);
+    /// # });
+    /// ```
     pub fn of_this_pass<F: Future>(work: F) -> impl Future<Output = F::Output> {
         PASS_TASK.scope(pass_task(), work)
     }

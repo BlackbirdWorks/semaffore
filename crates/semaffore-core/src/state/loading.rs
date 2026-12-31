@@ -23,6 +23,16 @@ pub struct SetSource {
 
 impl SetSource {
     /// Whether the flag set file `key` of `connection` is one that the source looks at.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_core::SetSource;
+    ///
+    /// let source = SetSource { connection: "main".to_owned(), prefix: "sets/".to_owned() };
+    /// assert!(source.covers("main", "sets/a.yaml"));
+    /// assert!(!source.covers("main", "other/a.yaml"));
+    /// ```
     #[must_use]
     pub fn covers(&self, connection: &str, key: &str) -> bool {
         self.connection == connection && key.starts_with(&self.prefix)
@@ -44,6 +54,20 @@ pub struct DefaultSet {
 
 impl DefaultSet {
     /// What tells which files the block reads: every entry with the connection it resolves to.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_core::DefaultSet;
+    ///
+    /// let block = |connection: &str| DefaultSet {
+    ///     sources: Vec::new(),
+    ///     segments: Vec::new(),
+    ///     api_keys: Vec::new(),
+    ///     connection: connection.to_owned(),
+    /// };
+    /// assert_eq!(block("main").definition_id(), block("main").definition_id());
+    /// ```
     #[must_use]
     pub fn definition_id(&self) -> String {
         <dyn SnapshotCache>::definition_id(&self.sources, &self.segments, &self.connection)
@@ -51,6 +75,20 @@ impl DefaultSet {
 
     /// The saved copies of the flag set `default` that are refused for their definition, or are public while the block
     /// has keys, under the keys of the block now.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_core::DefaultSet;
+    ///
+    /// let block = DefaultSet {
+    ///     sources: Vec::new(),
+    ///     segments: Vec::new(),
+    ///     api_keys: Vec::new(),
+    ///     connection: "main".to_owned(),
+    /// };
+    /// assert!(block.refused_copies(&[]).is_empty());
+    /// ```
     #[must_use]
     pub fn refused_copies(&self, records: &[Arc<SetRecord>]) -> Vec<Arc<SetRecord>> {
         let id = self.definition_id();

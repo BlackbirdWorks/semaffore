@@ -1,14 +1,15 @@
 //! The publication of snapshots. Keys are made at run time and never told.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use rstest::rstest;
 use semaffore_config::{ApiKey, Layout};
 use semaffore_core::{
-    ChangeFeed, Due, FlagSetState, InlineLimits, Publications, Registry, SegmentSetup, Segments,
-    SegmentsHandle, Snapshot, Status, Store, Transport, default_key,
+    ChangeFeed, Due, FlagSetState, InlineLimits, Publications, Registry, RetainCounters,
+    SegmentSetup, Segments, SegmentsHandle, SetCounters, Snapshot, Status, Store, Transport,
+    default_key,
 };
 use semaffore_eval::{Queries, RuleFailure};
 use semaffore_testhelpers::{
@@ -34,6 +35,42 @@ fn set(name: &str, value: u8) -> FlagSetState {
 
 fn snapshot(value: u8) -> Snapshot {
     snapshot_of(vec![set("one", value)])
+}
+
+/// A flag set name and its flag keys, as asked of the ledger.
+type Asked = (String, Vec<String>);
+
+/// A second [`RetainCounters`]: it keeps what it was asked for.
+#[derive(Debug, Default)]
+struct Retained(Mutex<Vec<Asked>>);
+
+impl RetainCounters for Retained {
+    fn retain(&self, set: &str, flags: &mut dyn Iterator<Item = &str>) -> Arc<SetCounters> {
+        let names: Vec<String> = flags.map(str::to_owned).collect();
+        let counters = SetCounters::new(set, names.iter().map(String::as_str), |_| Arc::default());
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((set.to_owned(), names));
+        Arc::new(counters)
+    }
+}
+
+#[rstest]
+#[case::the_snapshot_served_is_counted_at_once(true)]
+#[case::a_later_publication_is_counted(false)]
+fn count_into(#[case] stored_first: bool) {
+    let registry = Registry::default();
+    let ledger = Arc::new(Retained::default());
+    if stored_first {
+        registry.store(snapshot(1));
+    }
+    registry.count_into(Arc::clone(&ledger));
+    if !stored_first {
+        registry.store(snapshot(1));
+    }
+    let asked = ledger.0.lock().unwrap_or_else(PoisonError::into_inner);
+    assert_eq!(*asked, [("one".to_owned(), vec!["f".to_owned()])]);
 }
 
 /// Whether the key of `word` leads to a flag set.

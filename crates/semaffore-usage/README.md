@@ -5,8 +5,17 @@ The usage ledger and the flusher that hands the usage counts to the sinks.
 ## Dependency boundary
 
 - **Depends on**: `semaffore-core` (counters, `UsageSink` port, `Waiter`, tracing types), `semaffore-eval` (`Clock`), `jiff`, `tokio` (`macros`, `sync`, `time`), `tracing`.
-- **Depended on by**: `semaffore`, `semaffore-testhelpers`.
+- **Depended on by**: `semaffore`, `semaffore-http`, `semaffore-otel`, `semaffore-testhelpers`.
 - **Excludes**: store clients, HTTP, and task spawns (the binary runs each flusher).
+
+```mermaid
+flowchart LR
+  Http["semaffore-http"] --> Usage["semaffore-usage (ledger, flushers)"]
+  OTel["semaffore-otel"] --> Usage
+  Bin["semaffore (runs the flushers)"] --> Usage
+  Usage --> Core["semaffore-core (counters, UsageSink port)"]
+  Usage --> Eval["semaffore-eval (Clock)"]
+```
 
 ## Module map
 

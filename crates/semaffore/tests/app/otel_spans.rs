@@ -268,7 +268,7 @@ const PANIC_ROUTE_KEY: &str = "panic route";
 #[rstest]
 #[tokio::test]
 async fn a_panicking_route_is_a_500_and_its_span_ends_with_an_error() {
-    use semaffore_http::{AppState, MainService, Settings as HttpSettings};
+    use semaffore_http::{AppState, MainService};
 
     let exporter = InMemorySpanExporter::default();
     let tracer = Arc::new(OtelTracer::with_simple_exporter(
@@ -291,7 +291,7 @@ async fn a_panicking_route_is_a_500_and_its_span_ends_with_an_error() {
         clock: Arc::new(semaffore_testhelpers::FixedClock(
             jiff::Timestamp::UNIX_EPOCH,
         )),
-        settings: Arc::new(HttpSettings::default()),
+        settings: Arc::new(semaffore_http::Settings::default()),
     };
     let routes = Router::new().route(
         "/ofrep/v1/evaluate/flags/{flagKey}",

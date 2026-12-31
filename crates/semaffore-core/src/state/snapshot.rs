@@ -11,15 +11,22 @@ use semaffore_config::{ApiKey, constant_time_eq};
 use semaffore_eval::Queries;
 use semaffore_rules::SegmentTerm;
 
-use super::flag_set::{Counted, WholeTerms};
 use super::{Collisions, FlagEntry, FlagMap, FlagSetState, PUBLIC_NAME};
 use crate::{
-    changes::ConfigIdentity, changes::ContentSum, changes::ContentTag, inprocess::AwaitedSegments,
-    inprocess::Captured, inprocess::InProcessForms, inprocess::InlineLimits, inprocess::Looked,
-    pretag::PreTags, rulefail::RuleFailureLog, scheduled::Dates, usage::RetainCounters,
+    changes::ConfigIdentity, changes::ContentTag, inprocess::Captured, inprocess::InlineLimits,
+    inprocess::Looked, rulefail::RuleFailureLog, usage::RetainCounters,
 };
 
 /// What a merge makes of the snapshot that is served ([`Snapshot::follow`]).
+///
+/// # Examples
+///
+/// ```
+/// use semaffore_core::{Followed, Snapshot};
+///
+/// let Followed { rebuilt, .. } = Snapshot::default().follow(std::iter::empty(), Default::default());
+/// assert_eq!(rebuilt, 0);
+/// ```
 #[derive(Debug)]
 pub struct Followed {
     /// The snapshot to publish; none when the served one says all of it already.
@@ -113,6 +120,15 @@ impl Snapshot {
     /// place that decides it: with the same state objects, in the same public order, and the same dates there is
     /// nothing to publish. A changed snapshot shares the state object of each flag set that did not change, so
     /// comparing the pointers of two snapshots names the flag sets that did.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_core::Snapshot;
+    ///
+    /// let followed = Snapshot::default().follow(std::iter::empty(), Default::default());
+    /// assert_eq!((followed.reused, followed.rebuilt), (0, 0));
+    /// ```
     pub fn follow<'a>(
         &self,
         sets: impl Iterator<Item = &'a FlagSetState>,
@@ -233,26 +249,28 @@ impl Snapshot {
 
     /// The public flag set of one keyless set: it has the same flags, so they are shared and not copied.
     fn public_of_one(set: &FlagSetState, failures: Arc<RuleFailureLog>) -> FlagSetState {
+        let content = (Arc::clone(&set.flags), Arc::clone(&set.queries));
         FlagSetState {
-            name: PUBLIC_NAME.to_owned(),
-            api_keys: Vec::new(),
-            flags: Arc::clone(&set.flags),
             rejected: set.rejected,
-            queries: Arc::clone(&set.queries),
-            version: set.version.clone(),
             terms: Arc::clone(&set.terms),
-            segments: None,
             shared_segments: set.segments.clone(),
-            failures,
-            record: None,
-            pre_tags: PreTags::default(),
-            forms: InProcessForms::default(),
-            counters: Counted::default(),
-            whole_terms: WholeTerms::default(),
-            awaited: AwaitedSegments::default(),
-            content: ContentSum::default(),
-            dates: Dates::default(),
+            ..Self::unkeyed(content, set.version.clone(), failures)
         }
+    }
+
+    /// A public flag set over `content`, with no segments and nothing made of it yet.
+    fn unkeyed(
+        content: (Arc<FlagMap>, Arc<Queries>),
+        version: String,
+        failures: Arc<RuleFailureLog>,
+    ) -> FlagSetState {
+        FlagSetState::shared(
+            PUBLIC_NAME.to_owned(),
+            Vec::new(),
+            content,
+            version,
+            failures,
+        )
     }
 
     /// The public flag set of several keyless sets: the first definition of a flag key wins.
@@ -278,26 +296,12 @@ impl Snapshot {
             queries.merge(set.queries.as_ref());
             version.push_str(&set.version);
         }
+        // a collect fills the map nodes that the inserts left half empty
+        let flags = Arc::new(flags.into_iter().collect());
         FlagSetState {
-            name: PUBLIC_NAME.to_owned(),
-            api_keys: Vec::new(),
-            // a collect fills the map nodes that the inserts left half empty
-            flags: Arc::new(flags.into_iter().collect()),
             rejected: sets.iter().map(|set| set.rejected).sum(),
-            queries: Arc::new(queries),
-            version,
             terms: Arc::new(terms),
-            segments: None,
-            shared_segments: None,
-            failures,
-            record: None,
-            pre_tags: PreTags::default(),
-            forms: InProcessForms::default(),
-            counters: Counted::default(),
-            whole_terms: WholeTerms::default(),
-            awaited: AwaitedSegments::default(),
-            content: ContentSum::default(),
-            dates: Dates::default(),
+            ..Self::unkeyed((flags, Arc::new(queries)), version, failures)
         }
     }
 

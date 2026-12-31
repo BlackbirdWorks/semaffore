@@ -6,6 +6,7 @@
 //! Go to Rust map: `internal/relay/flagsource` and `flagruntime` -> [`Loader`], [`run_lanes`], [`Polling`];
 //! `configsync` -> [`BoundedCheck`].
 
+mod bootstrap;
 mod lanes;
 mod loader;
 mod poll;

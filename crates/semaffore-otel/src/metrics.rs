@@ -13,6 +13,7 @@ use opentelemetry_sdk::metrics::{PeriodicReader, SdkMeterProvider};
 use semaffore_config::Tracing;
 use semaffore_core::{CallTimer, EventIntake, Stores, SystemTicker, Ticker, TimedCall};
 use semaffore_stream::limiter::{Limiter, Reason, Transport};
+use tokio::runtime;
 
 use crate::{BUILD_FAILED, OtelError, ShutdownError, Variables, resource, tracer::Settings};
 
@@ -121,7 +122,7 @@ impl RuntimeMetrics {
     ///
     /// # Errors
     /// [`OtelError::Exporter`] when the exporter cannot be built, [`OtelError::Metrics`] for an instrument.
-    pub fn otlp(settings: &Settings, runtime: &tokio::runtime::Handle) -> Result<Self, OtelError> {
+    pub fn otlp(settings: &Settings, runtime: &runtime::Handle) -> Result<Self, OtelError> {
         let timeout = crate::timeout_of("METRICS", &settings.variables);
         let (client, observed) = crate::http_client(settings.ca_pem.as_deref(), timeout)?;
         let mut builder = MetricExporter::builder()
@@ -160,7 +161,7 @@ impl RuntimeMetrics {
         settings: &Settings,
         exporter: E,
         interval: Option<Duration>,
-        runtime: &tokio::runtime::Handle,
+        runtime: &runtime::Handle,
     ) -> Result<Self, OtelError> {
         let mut reader = PeriodicReader::builder(exporter);
         if let Some(interval) = interval {
@@ -177,42 +178,36 @@ impl RuntimeMetrics {
         let meter = provider.meter("semaffore.runtime");
         process_instruments(&meter);
         // the stable tokio metrics only: the rest need `tokio_unstable`, which this build does not set
-        let handle = runtime.clone();
-        meter
-            .u64_observable_gauge("tokio.runtime.workers")
-            .with_unit("{thread}")
-            .with_description("Worker threads of the tokio runtime")
-            .with_callback(move |observer| {
-                observer.observe(
-                    u64::try_from(handle.metrics().num_workers()).unwrap_or(u64::MAX),
-                    &[],
-                );
-            })
-            .build();
-        let handle = runtime.clone();
-        meter
-            .u64_observable_gauge("tokio.runtime.alive_tasks")
-            .with_unit("{task}")
-            .with_description("Tasks that were spawned and have not finished")
-            .with_callback(move |observer| {
-                observer.observe(
-                    u64::try_from(handle.metrics().num_alive_tasks()).unwrap_or(u64::MAX),
-                    &[],
-                );
-            })
-            .build();
-        let handle = runtime.clone();
-        meter
-            .u64_observable_gauge("tokio.runtime.global_queue_depth")
-            .with_unit("{task}")
-            .with_description("Tasks in the global queue of the tokio runtime")
-            .with_callback(move |observer| {
-                observer.observe(
-                    u64::try_from(handle.metrics().global_queue_depth()).unwrap_or(u64::MAX),
-                    &[],
-                );
-            })
-            .build();
+        let gauge = |name, unit, description, read: fn(&runtime::RuntimeMetrics) -> usize| {
+            let handle = runtime.clone();
+            meter
+                .u64_observable_gauge(name)
+                .with_unit(unit)
+                .with_description(description)
+                .with_callback(move |observer| {
+                    let value = read(&handle.metrics());
+                    observer.observe(u64::try_from(value).unwrap_or(u64::MAX), &[]);
+                })
+                .build();
+        };
+        gauge(
+            "tokio.runtime.workers",
+            "{thread}",
+            "Worker threads of the tokio runtime",
+            runtime::RuntimeMetrics::num_workers,
+        );
+        gauge(
+            "tokio.runtime.alive_tasks",
+            "{task}",
+            "Tasks that were spawned and have not finished",
+            runtime::RuntimeMetrics::num_alive_tasks,
+        );
+        gauge(
+            "tokio.runtime.global_queue_depth",
+            "{task}",
+            "Tasks in the global queue of the tokio runtime",
+            runtime::RuntimeMetrics::global_queue_depth,
+        );
         Ok(Self {
             provider,
             export_timeout: crate::DEFAULT_EXPORT_TIMEOUT,

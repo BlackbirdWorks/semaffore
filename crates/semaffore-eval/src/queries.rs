@@ -44,20 +44,24 @@ fn rule_queries(rule: &Rule) -> Option<&str> {
         .filter(|text| !text.is_empty())
 }
 
+/// The query text of every rule of the flag, scheduled steps included.
+fn rule_texts(flag: &Flag) -> impl Iterator<Item = &str> {
+    let steps = flag.scheduled_rollout.iter().flatten();
+    flag.default_rule
+        .iter()
+        .chain(flag.targeting.iter().flatten())
+        .chain(steps.clone().flat_map(|s| s.default_rule.iter()))
+        .chain(steps.flat_map(|s| s.targeting.iter().flatten()))
+        .filter_map(rule_queries)
+}
+
 impl Queries {
     /// The queries of `flags`, including the rules of their scheduled steps, parsed now.
     #[must_use]
     pub fn for_flags<'a>(flags: impl IntoIterator<Item = &'a Flag>) -> Self {
         let mut queries = Self::default();
         for flag in flags {
-            let steps = flag.scheduled_rollout.iter().flatten();
-            let rules = flag
-                .default_rule
-                .iter()
-                .chain(flag.targeting.iter().flatten())
-                .chain(steps.clone().flat_map(|s| s.default_rule.iter()))
-                .chain(steps.flat_map(|s| s.targeting.iter().flatten()));
-            for text in rules.filter_map(rule_queries) {
+            for text in rule_texts(flag) {
                 queries.add(text);
             }
         }
@@ -68,15 +72,8 @@ impl Queries {
     /// without repeats.
     #[must_use]
     pub fn segment_terms(&self, flag: &Flag) -> Vec<SegmentTerm> {
-        let steps = flag.scheduled_rollout.iter().flatten();
-        let rules = flag
-            .default_rule
-            .iter()
-            .chain(flag.targeting.iter().flatten())
-            .chain(steps.clone().flat_map(|s| s.default_rule.iter()))
-            .chain(steps.flat_map(|s| s.targeting.iter().flatten()));
         let mut out: Vec<SegmentTerm> = Vec::new();
-        for query in rules.filter_map(rule_queries).filter_map(|t| self.get(t)) {
+        for query in rule_texts(flag).filter_map(|t| self.get(t)) {
             for term in &query.terms {
                 if !out.contains(term) {
                     out.push(term.clone());
@@ -104,15 +101,7 @@ impl Queries {
 
     /// The part of this set that the rules of `flag` use, shared and not parsed again.
     pub(crate) fn of_flag(&self, flag: &Flag) -> Self {
-        let steps = flag.scheduled_rollout.iter().flatten();
-        let rules = flag
-            .default_rule
-            .iter()
-            .chain(flag.targeting.iter().flatten())
-            .chain(steps.clone().flat_map(|s| s.default_rule.iter()))
-            .chain(steps.flat_map(|s| s.targeting.iter().flatten()));
-        let parsed = rules
-            .filter_map(rule_queries)
+        let parsed = rule_texts(flag)
             .filter_map(|text| Some((text.to_owned(), self.shared(text)?)))
             .collect();
         Self { parsed, parses: 0 }

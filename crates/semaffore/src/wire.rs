@@ -1,35 +1,39 @@
 //! From the bootstrap file to the parts of a running relay.
 
+mod settings;
+pub(crate) use settings::settings_of;
+pub(crate) use settings::span_entries;
+
+mod exporters;
+use exporters::ExporterTarget;
+use exporters::build_valkey_usage_sink;
+use exporters::exporter_targets;
+use exporters::flush_settings;
+use exporters::usage_prefix;
+use exporters::usage_retention;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::Duration;
 
 use semaffore_config::{
-    AdminKey, ApiKey, Bootstrap, BreakerSettings, Connection, DEFAULT_CONFIG_SYNC_MIN_INTERVAL,
-    Entry, ExporterKind, FileConnection, Listener, Protocol, PublicUrl, Role, S3Connection, Secret,
-    Startup, Tls, ValkeyConnection, shown_name,
+    AdminKey, ApiKey, Bootstrap, Connection, DEFAULT_CONFIG_SYNC_MIN_INTERVAL, FileConnection,
+    Listener, Protocol, Role, S3Connection, Secret, Startup, Tls, ValkeyConnection, shown_name,
 };
 use thiserror::Error;
 
 use semaffore_core::{
-    Awaited, BreakerTuning, CallBound, ConnStates, DEFAULT_CALL_TIMEOUT, DefaultSet, InProcess,
-    InlineLimits, Limit, Limited, Lookup, Monotonic, Normalize, PassTrace, ReloadedPlaces,
-    RequestLimit, SegmentSetup, SetSource, SharedTracer, ShownEnrichment, Source, Store,
-    SystemTicker, TimerWaiter, UsageSink,
+    Awaited, Limited, Lookup, PassTrace, RequestLimit, SegmentSetup, SharedTracer, Source, Store,
 };
 use semaffore_file::{FileSource, StateDir};
 use semaffore_http::Connections;
-use semaffore_http::SpanEntries;
-use semaffore_http::{
-    ApiDocs, CertSource, Identity, Redacted, SelfSignedSpec, TlsError, TlsSettings,
-};
-use semaffore_http::{ListenerConnections, Settings, StoreWait};
+use semaffore_http::Settings;
+use semaffore_http::{CertSource, Identity, Redacted, SelfSignedSpec, TlsError, TlsSettings};
 use semaffore_loader::{Loader, LoaderConfig, PollSettings};
 use semaffore_s3::{S3BuildError, S3Source, S3Stats};
-use semaffore_usage::{FlushSettings, Flusher, RetrySettings, UsageLedger};
+use semaffore_usage::{Flusher, UsageLedger};
 use semaffore_valkey::{DialTracer, GlideOptions, ValkeyBuildError, ValkeyStore};
-use semaffore_valkey::{Layout, Retention, ValkeyUsageSink};
 
 /// The address of the client API when the bootstrap file names none (semaphore `DefaultAPIAddress`).
 pub const DEFAULT_ADDRESS: &str = semaffore_config::DEFAULT_API_ADDRESS;
@@ -166,21 +170,6 @@ pub async fn admin_keys(bootstrap: &Bootstrap, var: &Lookup) -> Result<Vec<ApiKe
     Ok(keys)
 }
 
-/// The `prefix` of a setting as every later use sees it: a folder.
-fn folder(prefix: Option<&String>) -> Option<String> {
-    let mut prefix = prefix.cloned();
-    prefix.iter_mut().for_each(semaffore_config::as_folder);
-    prefix
-}
-
-fn entry(connection: &str, key: Option<&String>, prefix: Option<&String>) -> Entry {
-    Entry {
-        connection: Some(connection.to_owned()),
-        key: key.cloned(),
-        prefix: folder(prefix),
-    }
-}
-
 /// `server.configSync.minInterval`, default 1s (the validation bounds it).
 fn config_sync_interval(bootstrap: &Bootstrap) -> Duration {
     bootstrap
@@ -191,18 +180,6 @@ fn config_sync_interval(bootstrap: &Bootstrap) -> Duration {
             DEFAULT_CONFIG_SYNC_MIN_INTERVAL,
             semaffore_config::Duration::get,
         )
-}
-
-/// The limit of a connection that has `maxRequestsPerSecond`; zero is no limit.
-fn request_limit(name: &str, configured: Option<i64>) -> Option<RequestLimit> {
-    let per_second = configured
-        .filter(|limit| *limit > 0)
-        .map(|limit| u32::try_from(limit).unwrap_or(u32::MAX))?;
-    Some(RequestLimit {
-        connection: name.to_owned(),
-        max_per_second: per_second,
-        limit: Arc::new(Limit::new(per_second, Arc::new(Monotonic::start()))),
-    })
 }
 
 /// What the adapter of one connection gives the relay; a part it cannot give is absent.
@@ -268,7 +245,8 @@ async fn build(
         Connection::File(file) => build_file(name, file),
         Connection::S3(s3) => build_s3(name, s3, pass_trace, var).await,
         Connection::Valkey(valkey) => {
-            build_valkey((name, valkey), call_timeout(bootstrap), options, var).await
+            let timeout = SegmentSetup::call_timeout_of(bootstrap);
+            build_valkey((name, valkey), timeout, options, var).await
         }
         Connection::Unsupported => Ok(Built::default()),
     }
@@ -281,7 +259,7 @@ fn build_file(name: &str, file: &FileConnection) -> Result<Built, WireError> {
         .clone()
         .ok_or_else(|| WireError::NoPath(name.to_owned()))?;
     let source = FileSource::new(path);
-    let limit = request_limit(name, file.max_requests_per_second);
+    let limit = RequestLimit::configured(name, file.max_requests_per_second);
     let source: Arc<dyn Source> = match &limit {
         Some(limit) => Arc::new(Limited::behind(source, Arc::clone(&limit.limit))),
         None => Arc::new(source),
@@ -304,7 +282,7 @@ async fn build_s3(
         .await?
         .with_pass_trace(pass_trace.clone());
     // the limit counts every page of a listing and every read of the connection
-    let limit = request_limit(name, s3.max_requests_per_second);
+    let limit = RequestLimit::configured(name, s3.max_requests_per_second);
     if let Some(limit) = &limit {
         source = source.with_limit(Arc::clone(&limit.limit));
     }
@@ -565,7 +543,7 @@ pub async fn from_bootstrap(
             stores.insert(name.clone(), built.store);
         }
     }
-    let loader = loader_config(bootstrap);
+    let loader = LoaderConfig::from_bootstrap(bootstrap);
     let server = &bootstrap.server;
     let address = api_address(bootstrap)?;
     let settings = settings_of(
@@ -613,7 +591,7 @@ pub async fn from_bootstrap(
             .shutdown
             .and_then(|s| s.timeout)
             .map_or(DEFAULT_SHUTDOWN_TIMEOUT, semaffore_config::Duration::get),
-        segment_setup: segment_setup(bootstrap, stores, prefixes),
+        segment_setup: SegmentSetup::from_bootstrap(bootstrap, stores, prefixes),
         waits: gates.waits,
         checks: gates.checks,
         exporter_connections: bootstrap
@@ -633,24 +611,6 @@ pub(crate) fn max_objects(bootstrap: &Bootstrap) -> Option<usize> {
     usize::try_from(max).ok()
 }
 
-/// The set sources of the `flagSets` block, in order.
-fn set_sources(bootstrap: &Bootstrap) -> Vec<SetSource> {
-    let mut out: Vec<SetSource> = Vec::new();
-    for s in bootstrap.flag_sets.iter().flat_map(|block| &block.sources) {
-        // an unset prefix is the whole connection. A `key` never reaches here: the validation refuses it for every
-        // connection that holds flag files
-        let next = SetSource {
-            connection: s.connection.clone(),
-            prefix: folder(s.prefix.as_ref()).unwrap_or_default(),
-        };
-        // semaphore `normalize`: two spellings of one folder are one source
-        if !out.contains(&next) {
-            out.push(next);
-        }
-    }
-    out
-}
-
 /// The loader with the cache directory of the bootstrap file, when it names one.
 #[must_use]
 pub fn with_cache(loader: Loader, dir: Option<String>) -> Loader {
@@ -661,184 +621,6 @@ pub fn with_cache(loader: Loader, dir: Option<String>) -> Loader {
         ))),
         None => loader,
     }
-}
-
-/// The places of the bootstrap file: the set sources and the flag set of the `flags` block.
-pub(crate) fn places(bootstrap: &Bootstrap) -> ReloadedPlaces {
-    let default_set = bootstrap.flags.as_ref().map(|flags| DefaultSet {
-        segments: flags
-            .segments
-            .iter()
-            .map(|e| entry(&e.connection, e.key.as_ref(), e.prefix.as_ref()))
-            .collect(),
-        sources: flags
-            .sources
-            .iter()
-            .map(|e| entry(&e.connection, e.key.as_ref(), e.prefix.as_ref()))
-            .collect(),
-        api_keys: flags.api_keys.clone(),
-        connection: String::new(),
-    });
-    ReloadedPlaces {
-        set_sources: set_sources(bootstrap),
-        default_set,
-    }
-}
-
-/// The flag sets and the default set the loader reads.
-pub(crate) fn loader_config(bootstrap: &Bootstrap) -> LoaderConfig {
-    let ReloadedPlaces {
-        set_sources,
-        default_set,
-    } = places(bootstrap);
-    LoaderConfig {
-        unusable: bootstrap.unusable_connections.clone(),
-        set_sources,
-        default_set,
-    }
-}
-
-/// The settings of the HTTP surface from the bootstrap file.
-pub(crate) fn settings_of(
-    bootstrap: &Bootstrap,
-    usage: Option<Arc<UsageLedger>>,
-) -> Result<Settings, WireError> {
-    let server = &bootstrap.server;
-    let defaults = Settings::default();
-    Ok(Settings {
-        max_body_bytes: server
-            .evaluation
-            .and_then(|e| e.max_body_size)
-            .map_or(defaults.max_body_bytes, semaffore_config::ByteSize::bytes),
-        allow_context_date_time: server.allow_context_date_time.unwrap_or(true),
-        version_header: server.version_header.unwrap_or(true),
-        disable_semaphore_metadata: bootstrap.evaluation.disable_semaphore_metadata,
-        context_enrichment: Arc::new(enrichment_of(&bootstrap.evaluation)?),
-        in_process: in_process(bootstrap)?,
-        api_docs: api_docs(bootstrap),
-        usage,
-        span_entries: Arc::new(span_entries(bootstrap)),
-        store_wait: Arc::new(store_wait(bootstrap)),
-        snapshot_wait: Arc::new(start_wait(bootstrap)),
-        collector: semaffore_http::CollectLimits {
-            body_bytes: server.collector.max_body_size(),
-            events: server.collector.max_events(),
-        },
-        connections: ListenerConnections {
-            api: connections_of(bootstrap, Role::Api),
-            ops: connections_of(bootstrap, Role::Ops),
-        },
-        ..defaults
-    })
-}
-
-/// `segments.waitForStores` (default true), bounded by the start bound.
-fn store_wait(bootstrap: &Bootstrap) -> StoreWait {
-    let off = bootstrap
-        .segments
-        .as_ref()
-        .is_some_and(|segments| segments.wait_for_stores == Some(false));
-    if off {
-        return StoreWait::off();
-    }
-    start_wait(bootstrap)
-}
-
-/// A wait of the readiness that ends at the start bound.
-fn start_wait(bootstrap: &Bootstrap) -> StoreWait {
-    StoreWait::new(
-        bootstrap
-            .start_timeout
-            .map_or(DEFAULT_START_TIMEOUT, semaffore_config::Duration::get),
-        Arc::new(Monotonic::start()),
-    )
-}
-
-/// `observability.tracing.spanAttributes`, empty when unset.
-pub(crate) fn span_entries(bootstrap: &Bootstrap) -> SpanEntries {
-    let lists = bootstrap
-        .observability
-        .tracing
-        .as_ref()
-        .and_then(|tracing| tracing.span_attributes.as_ref());
-    let Some(lists) = lists else {
-        return SpanEntries::default();
-    };
-    SpanEntries {
-        request_headers: lists.request_headers.clone(),
-        flag_metadata: lists.flag_metadata.clone(),
-        refused_headers: lists.refused_headers.clone(),
-    }
-}
-
-/// `server.ops.swagger`, when it is enabled.
-fn api_docs(bootstrap: &Bootstrap) -> Option<ApiDocs> {
-    let swagger = bootstrap.server.ops.as_ref()?.swagger.as_ref()?;
-    let listener = api_address(bootstrap)
-        .ok()
-        .and_then(|address| {
-            address
-                .rsplit_once(':')
-                .map(|(_, port)| format!("port {port}"))
-        })
-        .unwrap_or_default();
-    swagger.enabled.then(|| ApiDocs {
-        // an empty one is unset, as the check of the file and semaphore read it; a checked file has no other that is
-        // refused here
-        public_url: swagger
-            .public_url
-            .as_deref()
-            .and_then(|url| PublicUrl::new(url).ok()),
-        listener,
-    })
-}
-
-/// What the flag configuration shows, when `server.inProcessEvaluation` turns its route on.
-fn in_process(bootstrap: &Bootstrap) -> Result<Option<Arc<InProcess>>, WireError> {
-    let setting = &bootstrap.server.in_process_evaluation;
-    if !setting.enabled() {
-        return Ok(None);
-    }
-    let shown = configured_enrichment(&bootstrap.evaluation)?;
-    let bound = |value: u64| usize::try_from(value).unwrap_or(usize::MAX);
-    Ok(Some(Arc::new(InProcess {
-        enrichment: ShownEnrichment::new(&shown).map_err(|_| WireError::Enrichment)?,
-        limits: InlineLimits {
-            segment_ids: bound(setting.max_inlined_segment_ids()),
-            segment_bytes: bound(setting.max_inlined_segment_bytes()),
-            flag_bytes: bound(setting.max_inlined_flag_bytes()),
-            flag_set_bytes: bound(setting.max_inlined_flag_set_bytes()),
-        },
-    })))
-}
-
-/// `evaluation.contextEnrichment` as JSON attributes.
-fn configured_enrichment(
-    evaluation: &semaffore_config::Evaluation,
-) -> Result<serde_json::Map<String, serde_json::Value>, WireError> {
-    evaluation
-        .context_enrichment
-        .iter()
-        .map(|(key, value)| {
-            let json = serde_json::to_value(value).map_err(|_| WireError::Enrichment)?;
-            Ok((key.clone(), json))
-        })
-        .collect()
-}
-
-/// [`configured_enrichment`], with the environment under `env` when it is not empty (Go
-/// `flagruntime.newEnrichment`).
-fn enrichment_of(
-    evaluation: &semaffore_config::Evaluation,
-) -> Result<serde_json::Map<String, serde_json::Value>, WireError> {
-    let mut values = configured_enrichment(evaluation)?;
-    if let Some(environment) = evaluation.environment.as_deref().filter(|e| !e.is_empty()) {
-        values.insert(
-            "env".to_owned(),
-            serde_json::Value::String(environment.to_owned()),
-        );
-    }
-    Ok(values)
 }
 
 /// The bound of one request of the exporter's connection when the connection sets none (Go `cloudtimeout.Default`, the
@@ -892,179 +674,6 @@ async fn usage_exporters(
     Ok((!flushers.is_empty()).then_some((ledger, flushers)))
 }
 
-/// An exporter and the connection it writes to.
-struct ExporterTarget<'a> {
-    name: &'a str,
-    exporter: &'a semaffore_config::Exporter,
-    connection: &'a str,
-    valkey: &'a ValkeyConnection,
-}
-
-/// The exporters of the file, in name order, each with its connection.
-fn exporter_targets(
-    bootstrap: &Bootstrap,
-) -> impl Iterator<Item = Result<ExporterTarget<'_>, WireError>> {
-    bootstrap
-        .exporters
-        .iter()
-        .map(|(name, exporter)| exporter_target(bootstrap, name, exporter))
-}
-
-fn exporter_target<'a>(
-    bootstrap: &'a Bootstrap,
-    name: &'a str,
-    exporter: &'a semaffore_config::Exporter,
-) -> Result<ExporterTarget<'a>, WireError> {
-    let fail = |what: &'static str| WireError::Exporter(name.to_owned(), what);
-    if exporter.event_type.as_deref() != Some("usage") {
-        return Err(fail("eventType must be usage"));
-    }
-    let connection = exporter
-        .connection
-        .as_deref()
-        .ok_or_else(|| fail("connection is required"))?;
-    let ExporterKind::Valkey = exporter.kind;
-    let valkey = match bootstrap.connections.get(connection) {
-        Some(Connection::Valkey(valkey)) => valkey,
-        Some(Connection::File(_) | Connection::S3(_) | Connection::Unsupported) | None => {
-            return Err(fail("connection must name a valkey connection"));
-        }
-    };
-    Ok(ExporterTarget {
-        name,
-        exporter,
-        connection,
-        valkey,
-    })
-}
-
-/// What the buckets of a usage exporter keep and under which keys.
-fn usage_layout(
-    name: &str,
-    exporter: &semaffore_config::Exporter,
-) -> Result<(Retention, Layout), WireError> {
-    Ok((
-        usage_retention(name, exporter)?,
-        usage_prefix(name, exporter)?,
-    ))
-}
-
-/// The buckets of a usage exporter: one of the two kinds at least.
-fn usage_retention(
-    name: &str,
-    exporter: &semaffore_config::Exporter,
-) -> Result<Retention, WireError> {
-    let defaults = Retention::default();
-    let retention = Retention {
-        hourly: bucket(
-            exporter.hourly_buckets,
-            exporter.hourly_retention,
-            defaults.hourly,
-        ),
-        daily: bucket(
-            exporter.daily_buckets,
-            exporter.daily_retention,
-            defaults.daily,
-        ),
-        last_used: exporter
-            .last_used_retention
-            .map_or(defaults.last_used, semaffore_config::DelayOrZero::get),
-    };
-    if retention.hourly.is_zero() && retention.daily.is_zero() {
-        return Err(WireError::Exporter(
-            name.to_owned(),
-            "hourlyBuckets and dailyBuckets cannot both be false",
-        ));
-    }
-    Ok(retention)
-}
-
-/// The keys of a usage exporter, under its `keyPrefix`.
-fn usage_prefix(name: &str, exporter: &semaffore_config::Exporter) -> Result<Layout, WireError> {
-    Layout::new(exporter.key_prefix.as_deref().unwrap_or_default())
-        .map_err(|_| WireError::Exporter(name.to_owned(), "keyPrefix must not hold a brace"))
-}
-
-/// The sink of a `valkey` exporter, on its own client.
-async fn build_valkey_usage_sink(
-    (name, exporter): (&str, &semaffore_config::Exporter),
-    (connection, valkey): (&str, &ValkeyConnection),
-    (dial_tracer, pass_trace): (Option<DialTracer>, PassTrace),
-    var: &Lookup,
-) -> Result<Arc<dyn UsageSink>, WireError> {
-    let (retention, layout) = usage_layout(name, exporter)?;
-    // the exporter's own client: the local endpoint of the segments may be read-only while the writes go elsewhere
-    let options = GlideOptions {
-        default_io_timeout: Some(EXPORTER_TIMEOUT),
-        dial_tracer,
-        pass_trace,
-        ..GlideOptions::default()
-    };
-    let store = ValkeyStore::connect_with(connection, valkey, &options, var).await?;
-    Ok(Arc::new(ValkeyUsageSink::new(
-        store,
-        layout,
-        retention,
-        Box::new(unix_seconds),
-        &instance_id(),
-    )))
-}
-
-/// The flush settings of an exporter entry, defaults of semaphore `bootstrap/defaults.go` for what it leaves out.
-fn flush_settings(
-    name: &str,
-    exporter: &semaffore_config::Exporter,
-) -> Result<FlushSettings, WireError> {
-    let fail = |what: &'static str| WireError::Exporter(name.to_owned(), what);
-    let mut settings = FlushSettings::default();
-    if let Some(interval) = exporter.flush_interval {
-        settings.interval = interval.get();
-    }
-    if let Some(max) = exporter.max_event_in_memory {
-        settings.max_in_memory =
-            usize::try_from(max).map_err(|_| fail("maxEventInMemory is out of range"))?;
-    }
-    if let Some(drain) = exporter.drain_timeout {
-        settings.drain_timeout = drain.get();
-    }
-    if let Some(retry) = exporter.retry {
-        let base = RetrySettings::default();
-        settings.retry = RetrySettings {
-            max_attempts: retry.max_attempts.map_or(Ok(base.max_attempts), |n| {
-                u32::try_from(n).map_err(|_| fail("retry.maxAttempts is out of range"))
-            })?,
-            initial_backoff: retry
-                .initial_backoff
-                .map_or(base.initial_backoff, semaffore_config::Duration::get),
-            max_backoff: retry
-                .max_backoff
-                .map_or(base.max_backoff, semaffore_config::Duration::get),
-            max_elapsed: retry
-                .max_elapsed
-                .map_or(base.max_elapsed, semaffore_config::Duration::get),
-            on_exhausted: match retry.on_exhausted {
-                Some(semaffore_config::OnExhausted::Drop) => semaffore_usage::OnExhausted::Drop,
-                Some(semaffore_config::OnExhausted::Keep) | None => {
-                    semaffore_usage::OnExhausted::Keep
-                }
-            },
-        };
-    }
-    Ok(settings)
-}
-
-/// The retention of a kind of bucket: zero when it is off (Go `retentionOf`).
-fn bucket(
-    on: Option<bool>,
-    set: Option<semaffore_config::Duration>,
-    default: Duration,
-) -> Duration {
-    if on == Some(false) {
-        return Duration::ZERO;
-    }
-    set.map_or(default, semaffore_config::Duration::get)
-}
-
 /// The ops listener (semaphore `corehttp` listener settings: at most one with the role `ops`).
 fn ops_address(bootstrap: &Bootstrap) -> Result<Option<String>, WireError> {
     let mut ops = bootstrap
@@ -1099,88 +708,6 @@ fn api_address(bootstrap: &Bootstrap) -> Result<String, WireError> {
     Ok(first
         .and_then(|l| l.address.clone())
         .unwrap_or_else(|| DEFAULT_ADDRESS.to_owned()))
-}
-
-pub(crate) fn segment_setup(
-    bootstrap: &Bootstrap,
-    stores: BTreeMap<String, Arc<dyn Store>>,
-    prefixes: BTreeMap<String, String>,
-) -> SegmentSetup {
-    SegmentSetup {
-        states: ConnStates::default(),
-        call: CallBound::new(Some(call_timeout(bootstrap)), Arc::new(TimerWaiter))
-            .with_breaker_off(breaker_tuning(bootstrap))
-            .with_breaker(breaker_on(bootstrap).then(|| breaker_tuning(bootstrap)))
-            .with_concurrency(concurrency_limit(bootstrap)),
-        stores,
-        prefixes,
-        clock: Arc::new(SystemTicker::start()),
-        lru: bootstrap.segments.and_then(|s| s.lru),
-        max_id: bootstrap
-            .segments
-            .and_then(|s| s.resolver)
-            .and_then(|r| r.max_id_bytes)
-            .and_then(|n| usize::try_from(n).ok())
-            .unwrap_or(0),
-        normalize: normalize(bootstrap),
-    }
-}
-
-/// `segments.resolver.default.normalize`, none when unset.
-fn normalize(bootstrap: &Bootstrap) -> Normalize {
-    let written = bootstrap
-        .segments
-        .and_then(|s| s.resolver)
-        .and_then(|r| r.default)
-        .and_then(|t| t.normalize);
-    match written {
-        Some(semaffore_config::Normalize::TrimLower) => Normalize::TrimLower,
-        Some(semaffore_config::Normalize::None) | None => Normalize::None,
-    }
-}
-
-/// `segments.resolver.callTimeout`, or its default.
-fn call_timeout(bootstrap: &Bootstrap) -> Duration {
-    bootstrap
-        .segments
-        .and_then(|s| s.resolver)
-        .and_then(|r| r.call_timeout)
-        .map_or(DEFAULT_CALL_TIMEOUT, semaffore_config::Duration::get)
-}
-
-/// The settings of `segments.resolver.default.breaker`.
-fn breaker_tuning(bootstrap: &Bootstrap) -> BreakerTuning {
-    let breaker = default_breaker(bootstrap);
-    BreakerTuning::new(
-        breaker.and_then(|b| b.failures),
-        breaker
-            .and_then(|b| b.cooldown)
-            .map(semaffore_config::Duration::get),
-    )
-}
-
-/// Is the breaker of the default block on? It is unless `enabled: false`.
-fn breaker_on(bootstrap: &Bootstrap) -> bool {
-    default_breaker(bootstrap).and_then(|b| b.enabled) != Some(false)
-}
-
-fn default_breaker(bootstrap: &Bootstrap) -> Option<BreakerSettings> {
-    bootstrap
-        .segments
-        .and_then(|s| s.resolver)
-        .and_then(|r| r.default)
-        .and_then(|d| d.breaker)
-}
-
-/// `segments.resolver.default.concurrency.limit`; `None`, no cap, when unset or 0.
-fn concurrency_limit(bootstrap: &Bootstrap) -> Option<NonZeroUsize> {
-    let limit = bootstrap
-        .segments
-        .and_then(|s| s.resolver)
-        .and_then(|r| r.default)
-        .and_then(|d| d.concurrency)
-        .and_then(|c| c.limit)?;
-    NonZeroUsize::new(usize::try_from(limit).unwrap_or(0))
 }
 
 /// The stores that have a start-up check, by what the connection's `startup` asks of the start.

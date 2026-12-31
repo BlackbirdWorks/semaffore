@@ -289,9 +289,9 @@ fn watch_work(
                             // the check of the store first, then the reads (semaphore `poll`)
                             let read = AssertUnwindSafe(async {
                                 let tracer = pass_tracer.as_ref();
-                                lines
-                                    .0
-                                    .extend(segments.check_lines(&name, checks, tracer).await);
+                                segments
+                                    .check_lines(&name, checks, tracer, &mut lines)
+                                    .await;
                                 segments
                                     .watch_pass_shared((&name, due), tracer, &mut lines, &mut share)
                                     .await;

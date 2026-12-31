@@ -80,11 +80,7 @@ pub fn client_span(trace: &Trace, names: Option<SpanNames>, commands: &[&Command
             })
         })
         .fold(wrapper, usize::saturating_add);
-    let mut span = trace.child(&operation, SpanKind::Client);
-    span.set("db.system", Attr::Str(store.system.to_owned()));
-    span.set("db.operation", Attr::Str(operation));
-    span.set("db.stmt_size", Attr::Int(count(size)));
-    span
+    described(trace, store.system, operation, size)
 }
 
 /// The client span of one send of background work: `commands` are the words of each command sent, and the name and
@@ -119,8 +115,13 @@ pub fn sent_span(trace: &Trace, names: Option<SpanNames>, commands: &[Vec<&str>]
         .chain(around)
         .map(|word| word.len())
         .fold(0, usize::saturating_add);
+    described(trace, store.system, operation, size)
+}
+
+/// The client span named `operation` with the attributes of a send to a store of `system`.
+fn described(trace: &Trace, system: &str, operation: String, size: usize) -> Child {
     let mut span = trace.child(&operation, SpanKind::Client);
-    span.set("db.system", Attr::Str(store.system.to_owned()));
+    span.set("db.system", Attr::Str(system.to_owned()));
     span.set("db.operation", Attr::Str(operation));
     span.set("db.stmt_size", Attr::Int(count(size)));
     span
