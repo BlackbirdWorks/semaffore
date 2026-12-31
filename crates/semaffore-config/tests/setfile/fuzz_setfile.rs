@@ -1,4 +1,4 @@
-//! Property tests of the flag set file readers (`SetFile::from_yaml`, `FuzzDecodeSetFile` in semaphore, and
+//! Property tests of the flag set file readers (`set_file_from_yaml` of the test helpers, `FuzzDecodeSetFile` in semaphore, and
 //! `FlagSetDocument::from_yaml`): no panic, no hang, and a file is read to what it says or refused. A crash found by a
 //! run becomes a row of `REGRESSIONS`.
 

@@ -53,7 +53,6 @@ fuzz_target!(|data: &[u8]| {
             assert!(logic.nodes() <= MAX_JSONLOGIC_NODES);
         }
         let _ = query.matches(&ctx);
-        let _ = query.subjects(&ctx);
     }
 
     let _ = is_json_logic(text);

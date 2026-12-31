@@ -412,7 +412,9 @@ impl RuntimeMetrics {
             .build();
     }
 
-    /// The export timeout configured on the metrics OTLP client and exporter.
+    /// The export timeout configured on the OTLP client and exporter of the metrics, from the
+    /// `OTEL_EXPORTER_OTLP_*TIMEOUT` variables. A caller reads it to size the bound of its shutdown so that one last
+    /// export can end.
     ///
     /// ```
     /// use opentelemetry_sdk::metrics::InMemoryMetricExporter;
