@@ -685,11 +685,19 @@ mod rows {
         let client = client(&authority.pem, running.address, false);
         let request = tokio::spawn(client.get(url(running.address, "/ping")).send());
         // time passes until one is old enough to give way; nothing else is moved by it
-        while running.failures.load(Ordering::Relaxed) == 0 {
-            tokio::time::advance(Duration::from_secs(1)).await;
-            tokio::task::yield_now().await;
-        }
-        let answer = request.await.expect("task").expect("answer");
+        let answered = async {
+            while running.failures.load(Ordering::Relaxed) == 0 {
+                tokio::time::advance(Duration::from_secs(1)).await;
+                tokio::task::yield_now().await;
+            }
+            request.await
+        };
+        // the guard is a thread, so it ends the wait while the clock is held
+        let answer = within_test_timeout("a silent handshake gives way to the client", answered)
+            .await
+            .unwrap()
+            .expect("task")
+            .expect("answer");
         assert_eq!(answer.status(), 200);
         let mut rest = Vec::new();
         let read = oldest.read_to_end(&mut rest).await;
@@ -1875,8 +1883,9 @@ mod rows {
                 .with_max_pending_handshakes(NonZeroUsize::new(bound).expect("a count"))
         })
         .await;
-        // the clock moves only where a silent handshake has to grow old enough to give way
-        let held = (silent > 0).then(hold_clock);
+        // held, so no handshake of a client grows old on a slow machine; the clock moves only where a silent handshake
+        // has to grow old enough to give way
+        let held = hold_clock();
         // open until the row ends
         let _quiet = futures_util::future::join_all(
             (0..silent)
@@ -1889,17 +1898,27 @@ mod rows {
             async move { client.get(url).send().await.map(|answer| answer.status()) }
         });
         let answers = tokio::spawn(futures_util::future::join_all(asks));
-        let mut passed = 0_u8;
-        while silent > 0 && running.failures.load(Ordering::Relaxed) == 0 && !answers.is_finished()
-        {
-            // far past the grace age of a handshake, far short of its time limit
-            if passed < 60 {
-                tokio::time::advance(Duration::from_secs(1)).await;
-                passed = passed.saturating_add(1);
+        let answered = async {
+            let mut passed = 0_u8;
+            while silent > 0
+                && running.failures.load(Ordering::Relaxed) == 0
+                && !answers.is_finished()
+            {
+                // far past the grace age of a handshake, far short of its time limit
+                if passed < 60 {
+                    tokio::time::advance(Duration::from_secs(1)).await;
+                    passed = passed.saturating_add(1);
+                }
+                tokio::task::yield_now().await;
             }
-            tokio::task::yield_now().await;
-        }
-        for status in answers.await.expect("task") {
+            answers.await
+        };
+        // the guard is a thread, so it ends the wait while the clock is held
+        let statuses = within_test_timeout("every client is answered", answered)
+            .await
+            .unwrap()
+            .expect("task");
+        for status in statuses {
             assert_eq!(status.expect("answer"), reqwest::StatusCode::OK);
         }
         assert_eq!(running.failures.load(Ordering::Relaxed), closed);

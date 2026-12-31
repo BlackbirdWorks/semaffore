@@ -80,7 +80,9 @@ async fn store_wait_new(
 }
 
 #[rstest]
-fn store_wait_off() {
-    let got = StoreWait::off();
-    assert!(format!("{got:?}").contains("over: true"));
+#[tokio::test]
+async fn store_wait_off() {
+    let ticker = ManualTicker::default();
+    let got = unready_after(StoreWait::off(), &ticker, Duration::ZERO).await;
+    assert_eq!(got, None);
 }

@@ -918,25 +918,23 @@ mod rows {
     }
 
     #[rstest]
-    #[case::the_names_alone(false, &["f", "g"], "added", "{\"g\":{}}")]
-    #[case::a_deleted_name(false, &[], "deleted", "{\"f\":{}}")]
+    #[case::the_names_alone(
+        false,
+        &["f", "g"],
+        "{\"deleted\":{},\"added\":{\"g\":{}},\"updated\":{}}\n"
+    )]
+    #[case::a_deleted_name(false, &[], "{\"deleted\":{\"f\":{}},\"added\":{},\"updated\":{}}\n")]
     #[case::the_definitions_with_in_process_evaluation(
         true,
         &["f", "g"],
-        "added",
-        "{\"g\":{\"variations\":{\"v\":1},\"defaultRule\":{\"variation\":\"v\"}}}"
+        "{\"deleted\":{},\"added\":{\"g\":{\"variations\":{\"v\":1},\"defaultRule\":{\"variation\":\"v\"}}},\"updated\":{}}\n"
     )]
     #[tokio::test]
-    async fn publish_changes(
-        #[case] in_process: bool,
-        #[case] flags: &[&str],
-        #[case] side: &str,
-        #[case] want: &str,
-    ) {
+    async fn publish_changes(#[case] in_process: bool, #[case] flags: &[&str], #[case] want: &str) {
         let rig = Rig::with(in_process.then(Arc::default));
         let mut client = rig.client(KEY_A).await;
         rig.store(flags, 1, 1);
         let got = next(&mut client).await.expect("a message");
-        assert!(got.contains(&format!("\"{side}\":{want}")), "{got}");
+        assert_eq!(got, want);
     }
 }
