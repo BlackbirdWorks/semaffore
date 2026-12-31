@@ -29,11 +29,28 @@ async fn no_handshake(address: std::net::SocketAddr) {
     drop(closed.expect("closed"));
 }
 
+/// A TLS client that is answered, so the server has finished its handshake.
+async fn handshake(address: std::net::SocketAddr) {
+    // the certificate is made by the listener at its start: nothing to trust it by
+    let client = reqwest::Client::builder()
+        .danger_accept_invalid_certs(true)
+        .timeout(test_timeout())
+        .build()
+        .expect("client");
+    let answer = client
+        .get(format!("https://{address}/"))
+        .send()
+        .await
+        .expect("answered");
+    assert_eq!(answer.status(), reqwest::StatusCode::NOT_FOUND);
+}
+
 #[rstest]
-#[case::one_client_without_tls(1)]
-#[case::three_clients_without_tls(3)]
+#[case::one_client_without_tls(0, 1)]
+#[case::three_clients_without_tls(0, 3)]
+#[case::two_clients_without_tls_after_one_with_tls(1, 2)]
 #[tokio::test]
-async fn failures(#[case] clients: u64) {
+async fn failures(#[case] with_tls: u64, #[case] clients: u64) {
     let settings = TlsSettings {
         name: "api".to_owned(),
         source: CertSource::SelfSigned(SelfSignedSpec::default()),
@@ -58,6 +75,9 @@ async fn failures(#[case] clients: u64) {
             let _ = stopped.await;
         },
     ));
+    for _ in 0..with_tls {
+        handshake(address).await;
+    }
     for _ in 0..clients {
         no_handshake(address).await;
     }

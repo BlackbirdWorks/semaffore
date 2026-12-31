@@ -103,12 +103,15 @@ async fn observe_config_checks(#[case] asks: usize) {
         Duration::ZERO,
     ));
     metrics.observe_config_checks(&check);
+    // calls of one slot may share one check, so each call has its own slot of the one flag set
     let calls: Vec<_> = (0..asks)
-        .map(|_| {
+        .map(|n| {
             let check = Arc::clone(&check);
             tokio::spawn(async move {
                 let name = "a".to_owned();
-                check.check_now(&name, std::slice::from_ref(&name)).await
+                check
+                    .check_now(&n.to_string(), std::slice::from_ref(&name))
+                    .await
             })
         })
         .collect();
@@ -123,17 +126,26 @@ async fn observe_config_checks(#[case] asks: usize) {
 }
 
 #[rstest]
-#[case::one_set_of_two_flags(vec![vec!["first", "second"]], [2, 1, 1])]
-#[case::two_sets(vec![vec!["first", "second", "third"], vec!["fourth"]], [4, 2, 2])]
+#[case::one_set_of_two_flags(vec![vec!["first", "second"]], 0, [2, 1, 1])]
+#[case::two_sets(vec![vec!["first", "second", "third"], vec!["fourth"]], 0, [4, 2, 2])]
+// the counters of the flags stay until a drain, the set that nobody holds is released by the next one
+#[case::a_set_let_go_before_the_next(vec![vec!["first", "second"], vec!["third"]], 1, [3, 1, 2])]
 #[tokio::test(flavor = "multi_thread")]
-async fn observe_usage_ledger(#[case] sets: Vec<Vec<&'static str>>, #[case] want: [u64; 3]) {
+async fn observe_usage_ledger(
+    #[case] sets: Vec<Vec<&'static str>>,
+    #[case] let_go: usize,
+    #[case] want: [u64; 3],
+) {
     let (metrics, exporter) = exporting();
     let ledger = Arc::new(UsageLedger::new());
     metrics.observe_usage_ledger(&ledger);
     let held: Vec<_> = sets
         .iter()
         .enumerate()
-        .map(|(n, flags)| ledger.retain(&n.to_string(), flags.iter().copied()))
+        .filter_map(|(n, flags)| {
+            let counters = ledger.retain(&n.to_string(), flags.iter().copied());
+            (n >= let_go).then_some(counters)
+        })
         .collect();
     let [flags, loaded, registrations] = want;
     assert_eq!(
