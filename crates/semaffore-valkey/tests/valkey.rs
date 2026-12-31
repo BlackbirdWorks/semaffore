@@ -36,7 +36,7 @@ use semaffore_valkey::{GlideOptions, ValkeyStore};
 use semaffore_valkey::{Layout, Retention, ValkeyUsageSink};
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::process::Command as Process;
+use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -46,7 +46,7 @@ const WORD_FIELD: &str = "password";
 const IMAGE: &str = "docker.io/valkey/valkey@sha256:92ba8a0e8a8830667bf251bf1784f154bbe9ac3087d80d2c65463ac079f4397e";
 
 fn docker(args: &[&str]) -> String {
-    let out = Process::new("docker").args(args).output().unwrap();
+    let out = Command::new("docker").args(args).output().unwrap();
     let mut text = String::from_utf8_lossy(&out.stdout).trim().to_owned();
     if args.first() == Some(&"logs") {
         // a container writes its log to both streams, and `docker logs` hands them on as they were
@@ -78,7 +78,7 @@ impl Drop for KillChild {
 }
 
 async fn wait_ready_log(server: &Server, tag: &str) -> Result<(), String> {
-    let mut logs = Process::new("docker")
+    let mut logs = Command::new("docker")
         .args(["logs", "-f", &server.id])
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
@@ -197,7 +197,7 @@ impl Server {
         let tls = server_args.contains(&"--tls-port");
         args.push(if tls { "0" } else { &port_text });
         args.extend_from_slice(server_args);
-        let out = Process::new("docker").args(&args).output().unwrap();
+        let out = Command::new("docker").args(&args).output().unwrap();
         let id = String::from_utf8_lossy(&out.stdout).trim().to_owned();
         if id.is_empty() {
             return Err(format!(
@@ -216,7 +216,7 @@ impl Server {
 
     /// Stops (`stop`) or freezes (`pause`) the container; the server is gone or never answers from then on.
     fn signal(&self, how: &str) {
-        let out = Process::new("docker")
+        let out = Command::new("docker")
             .args([how, &self.id])
             .output()
             .unwrap();
