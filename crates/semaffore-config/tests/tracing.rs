@@ -48,6 +48,10 @@ fn read(tracing: &str) -> Result<Bootstrap, ConfigError> {
     "    spanAttributes: {requestHeaders: [x-a, Cookie]}\n",
     Some("observability.tracing.spanAttributes.requestHeaders[1]")
 )]
+#[case::the_tag_that_a_client_holds(
+    "    spanAttributes: {requestHeaders: [x-a, If-None-Match]}\n",
+    Some("observability.tracing.spanAttributes.requestHeaders[1]")
+)]
 #[case::a_header_with_a_wildcard(
     "    spanAttributes: {requestHeaders: [\"x-*\"]}\n",
     Some("observability.tracing.spanAttributes.requestHeaders[0]")

@@ -41,8 +41,7 @@ fn start_request<'a>(
         user_agent: None,
         http_version: "1.1",
         tls: false,
-        traceparent: None,
-        tracestate: None,
+        headers: &(),
     }
 }
 

@@ -120,7 +120,7 @@ A key that is not on this page is refused. The exceptions are in [Ignored keys](
 | `connections.<name>.requestChecksumCalculation` | `whenSupported`, `whenRequired` | `whenSupported` | AWS SDK checksum mode of requests. |
 | `connections.<name>.responseChecksumValidation` | `whenSupported`, `whenRequired` | `whenSupported` | AWS SDK checksum mode of responses. |
 | `connections.<name>.client` | mapping | none | Client library options as semaphore writes them. S3 applies `retryMode` (`standard` or `adaptive`); Valkey checks them and applies none. |
-| `connections.<name>.startup` | `skip` | `skip` | S3 and file have no start-up check. For Valkey see below. |
+| `connections.<name>.startup` | `skip` | `skip` | S3 is checked once at start (`HeadBucket`), which only logs the result. File has no check. For Valkey see below. |
 | `connections.<name>.credentials` | mapping | default provider chain | S3 credentials. |
 | `connections.<name>.credentials.type` | `chain`, `static`, `assumeRole`, `webIdentity` | `chain` | Provider. |
 | `connections.<name>.credentials.accessKeyId` | secret reference | | `static`: required. |

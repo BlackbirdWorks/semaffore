@@ -33,7 +33,6 @@ tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "rt", 
 tower-service = "0.3"
 tracing.workspace = true
 jiff = { workspace = true, features = ["serde"] }
-lru.workspace = true
 percent-encoding = "2"
 base64.workspace = true
 dashmap = "6"
@@ -48,6 +47,10 @@ utoipa-swagger-ui = { version = "10", default-features = false, features = ["ven
 
 [lints]
 workspace = true
+
+[build-dependencies]
+# the behaviour marker of the bulk tag; already in the tree
+sha2.workspace = true
 
 [dev-dependencies]
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }

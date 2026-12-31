@@ -3,7 +3,7 @@
 use serde::Deserialize;
 
 use crate::error::ConfigError;
-use crate::spanattr::{check_header_name, check_span_header};
+use crate::spanattr::{check_bootstrap_header, check_header_name};
 
 /// Log level.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -193,7 +193,7 @@ impl SpanAttributes {
             }
         }
         for (index, name) in self.request_headers.iter().enumerate() {
-            if let Err(err) = check_span_header(name, &self.refused_headers) {
+            if let Err(err) = check_bootstrap_header(name, &self.refused_headers) {
                 errs.push(invalid("requestHeaders", index, err.to_string()));
             }
         }

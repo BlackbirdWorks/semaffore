@@ -211,6 +211,8 @@ struct Built {
     store: Option<BuiltStore>,
     /// The request limit of the source.
     limit: Option<RequestLimit>,
+    /// The start-up check of a source, which only reports (`startup: skip`, the one value its connection takes).
+    check: Option<Arc<dyn Awaited>>,
 }
 
 /// A segment store and what the relay has to know about it.
@@ -277,8 +279,10 @@ async fn build_s3(
     if let Some(limit) = &limit {
         source = source.with_limit(Arc::clone(&limit.limit));
     }
+    let source = Arc::new(source);
     Ok(Built {
-        source: Some(Arc::new(source)),
+        check: Some(Arc::<S3Source>::clone(&source)),
+        source: Some(source),
         limit,
         ..Built::default()
     })
@@ -504,10 +508,9 @@ pub async fn from_bootstrap(
             var,
         )
         .await?;
-        if let Some(source) = built.source {
-            sources.insert(name.clone(), source);
-        }
+        sources.extend(built.source.map(|source| (name.clone(), source)));
         limits.extend(built.limit);
+        gates.add_source_check(bootstrap, name, built.check);
         if let Some(built) = built.store {
             if built.read_only {
                 read_only.push(name.clone());
@@ -1146,6 +1149,20 @@ fn concurrency_limit(bootstrap: &Bootstrap) -> Option<NonZeroUsize> {
 struct Gates {
     waits: Vec<(String, Arc<dyn Awaited>)>,
     checks: Vec<(String, Arc<dyn Awaited>)>,
+}
+
+impl Gates {
+    /// The check of a flag source, for a connection that flags are read from (semaphore `oneCheckForEachUse`).
+    fn add_source_check(
+        &mut self,
+        bootstrap: &Bootstrap,
+        name: &str,
+        check: Option<Arc<dyn Awaited>>,
+    ) {
+        if let Some(check) = check.filter(|_| bootstrap_reads_flags_from(bootstrap, name)) {
+            self.checks.push((name.to_owned(), check));
+        }
+    }
 }
 
 /// The options of the connections of the segments: where their dials and their background calls are told.

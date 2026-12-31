@@ -120,8 +120,7 @@ fn one_span(tracer: &OtelTracer) {
         user_agent: None,
         http_version: "1.1",
         tls: false,
-        traceparent: None,
-        tracestate: None,
+        headers: &(),
     });
     span.finish(SpanEnd {
         status: Some(200),

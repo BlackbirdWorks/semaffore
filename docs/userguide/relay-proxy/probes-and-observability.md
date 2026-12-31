@@ -33,6 +33,7 @@ Query `GET /info` on the ops listener (`role: ops`):
 - `connections`: `name`, `open`, and `max` for listeners with `maxConnections`.
 - `rules`: `failures`, `overBudget`, `mostSteps`, and `mostNodes` (omitted when all rules are cheap and succeed).
 - `publications`: `snapshots` and `setsRebuilt` counters.
+- `flagsetDigests`: a content digest of each flag set served. Two relays with the same digest hold the same flags and static segments; if they differ, their bulk evaluation `ETag`s differ too.
 - `openTelemetry` and `listeners`: effective telemetry summary and TLS listener certificate info.
 
 ## OpenAPI document
@@ -146,6 +147,7 @@ Span tree highlights:
 
 Semaffore reads and applies:
 - `OTEL_SDK_DISABLED`, `OTEL_SERVICE_NAME`, `OTEL_RESOURCE_ATTRIBUTES`, `OTEL_PROPAGATORS` (`tracecontext`, `baggage`, `b3`, `b3multi`, `none`)
+- A caller's trace is read from the headers of the formats in `OTEL_PROPAGATORS`: `traceparent` for `tracecontext`, `b3` or `X-B3-*` for `b3` and `b3multi` (either of the two reads both). When a request carries more than one format, the one named last wins. A trusted caller's span is the parent; else it is a link.
 - `OTEL_TRACES_EXPORTER`, `OTEL_METRICS_EXPORTER` (`otlp`, `none`)
 - `OTEL_TRACES_SAMPLER`, `OTEL_TRACES_SAMPLER_ARG`
 - `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_TIMEOUT`, `OTEL_EXPORTER_OTLP_HEADERS` (plus `_TRACES_` and `_METRICS_` variants)

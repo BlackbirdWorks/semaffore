@@ -16,7 +16,7 @@ use rstest::rstest;
 use semaffore_config::ApiKey;
 use semaffore_core::{
     CallBound, ConnStates, Coverage, Due, Gather, Ghost, IncompleteSource, LaneEntry, LaneKey,
-    LaneOut, LineDrops, Listing, LoadReport, MetaRead, Normalize, PlaceReport, Registry,
+    LaneOut, LineDrops, Listing, LoadReport, MetaFault, MetaRead, Normalize, PlaceReport, Registry,
     RestoredLane, SdkMeta, SegmentSetup, SegmentsHandle, SetSource, Status, Store, WriterHints,
     meta_key, set_id,
 };
@@ -239,6 +239,7 @@ async fn info_has_the_keys_of_the_model_of_semaphore() {
     report.place.incomplete = vec![IncompleteSource {
         source: "s/a/".to_owned(),
         code: "unavailable",
+        detail: String::new(),
     }];
     report.place.waiting_for = vec!["s/b/".to_owned()];
     report.place.restored_unconfirmed = 1;
@@ -498,6 +499,25 @@ async fn a_lookup_segment_with_no_declared_version_follows_the_metadata_only_wit
     assert_eq!(states["lookups"], json!([row]), "{states}");
 }
 
+/// A hash that cannot be used lists the segment with the reason, an addition of this relay.
+#[rstest]
+#[case::snapshot("snapshot", "snapshots")]
+#[case::lookup("lookup", "lookups")]
+#[tokio::test]
+async fn metadata_that_cannot_be_used_is_told_with_the_segment(
+    #[case] mode: &str,
+    #[case] list: &str,
+) {
+    let yaml = format!("segments:\n  - {{name: s, connection: c, mode: {mode}}}\n");
+    let by_hand = MetaRead::Bad(MetaFault::Missing(vec!["updatedAt", "layout", "mode"]));
+    let states = dynamic_states(&yaml, &[("s", by_hand)]).await;
+    let mut row = json!({"name": "s", "metadataError": "missing updatedAt, layout, mode"});
+    if mode == "lookup" {
+        row["versionSource"] = json!("sdk");
+    }
+    assert_eq!(states[list], json!([row]), "{states}");
+}
+
 /// The last good pass and the last error of each source, and the file of each flag set.
 #[tokio::test]
 async fn each_source_is_told_with_its_passes_and_each_flag_set_with_its_file() {
@@ -556,6 +576,7 @@ async fn the_last_error_of_the_flag_sources_is_all_that_the_last_failed_place_la
             failed.report.incomplete = vec![IncompleteSource {
                 source: format!("s/{prefix}"),
                 code: "unavailable",
+                detail: String::new(),
             }];
         }
         failed.report.unread_connections = unread
@@ -601,6 +622,21 @@ async fn a_pass_cut_at_the_start_bound_is_no_good_pass_of_its_source() {
         ),
         (&json!(0), &json!(1), None)
     );
+}
+
+/// The digest is of the content alone: a second read of the same files shows the same one.
+#[tokio::test]
+async fn info_shows_the_content_digest_of_each_flag_set() {
+    let state = state();
+    let gather = gather(&state, &["a/"]);
+    let read = || answer(vec![entry("one", "a/1.yaml")]);
+    gather.publish(&place("a/"), read());
+    let (_, first) = get(&state, "/info").await;
+    gather.publish(&place("a/"), read());
+    let (_, second) = get(&state, "/info").await;
+    let digest = first["flagsetDigests"]["one"].as_str().map(str::len);
+    assert_eq!(digest, Some(64));
+    assert_eq!(first["flagsetDigests"], second["flagsetDigests"]);
 }
 
 #[tokio::test]

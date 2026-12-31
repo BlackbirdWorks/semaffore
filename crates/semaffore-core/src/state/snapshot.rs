@@ -198,6 +198,7 @@ impl Snapshot {
         for set in named.values().chain(&public) {
             set.whole_terms();
             set.prepare_awaited();
+            set.prepare_tags();
         }
         Self {
             number: 0,

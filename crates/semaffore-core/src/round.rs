@@ -12,12 +12,12 @@ use crate::source::{ObjectInfo, SourceError, Version};
 const WARN_PASSES: u32 = 3;
 
 /// An answer about an object that gave no content: the loader has no cache for it.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 enum Unusable {
     Missing,
     Empty,
     TooLarge,
-    Denied,
+    Denied(SourceError),
 }
 
 /// Whether the last pass of the round came to its end.
@@ -73,8 +73,7 @@ impl Round {
         }
         self.refused = 0;
         self.wanted.clear();
-        self.failed
-            .retain(|_, error| matches!(error, SourceError::Denied));
+        self.failed.retain(|_, error| error.is_denied());
         self.paid = false;
         self.hard = false;
     }
@@ -138,11 +137,11 @@ impl Round {
     #[must_use]
     pub fn answer(&self, connection: &str, key: &str) -> Option<SourceError> {
         let found = self.answers.get(&(connection.to_owned(), key.to_owned()))?;
-        Some(match found {
+        Some(match found.clone() {
             Unusable::Missing => SourceError::NotFound,
             Unusable::Empty => SourceError::Empty,
             Unusable::TooLarge => SourceError::TooLarge,
-            Unusable::Denied => SourceError::Denied,
+            Unusable::Denied(refusal) => refusal,
         })
     }
 
@@ -155,13 +154,16 @@ impl Round {
             SourceError::NotFound => Unusable::Missing,
             SourceError::Empty => Unusable::Empty,
             SourceError::TooLarge => Unusable::TooLarge,
-            SourceError::Denied => Unusable::Denied,
+            SourceError::Denied | SourceError::ListingDenied { .. } => {
+                Unusable::Denied(error.clone())
+            }
             SourceError::BadKey
             | SourceError::RootUnavailable
             | SourceError::Throttled
             | SourceError::StillRunning(_)
             | SourceError::NotStarted
             | SourceError::StartCut
+            | SourceError::Waiting { .. }
             | SourceError::Failed { .. }
             | SourceError::Unseen { .. } => return,
         };
@@ -233,6 +235,7 @@ impl Round {
                 | SourceError::Empty
                 | SourceError::TooLarge
                 | SourceError::Denied
+                | SourceError::ListingDenied { .. }
                 // the request was made
                 | SourceError::StillRunning(_)
                 | SourceError::StartCut,
@@ -246,6 +249,7 @@ impl Round {
             }
             Err(
                 SourceError::Failed { .. }
+                | SourceError::Waiting { .. }
                 | SourceError::Unseen { .. }
                 | SourceError::BadKey
                 | SourceError::RootUnavailable,

@@ -12,8 +12,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use semaffore_core::{
-    BoxFuture, Command, ConnStates, Due, Members, MetaRead, Reply, SegmentSetup, Segments, Store,
-    StoreError, Ticker, Trace,
+    BoxFuture, Command, ConnStates, Due, Members, MetaFault, MetaRead, Reply, SegmentSetup,
+    Segments, Store, StoreError, Ticker, Trace,
 };
 use semaffore_rules::SegmentLookup;
 use semaffore_rules::SegmentStatus;
@@ -132,13 +132,13 @@ async fn a_failed_read_never_ends_a_denial_and_the_wait_keeps_doubling() {
 #[tokio::test]
 async fn a_malformed_hash_is_told_once_across_a_failed_read() {
     let log = capture_logs();
-    let a = store_with("sa", MetaRead::Bad);
+    let a = store_with("sa", MetaRead::Bad(MetaFault::NotAHash));
     let (segments, _) = rig(ONE, &[("a", shared(&a))]);
     pass(&segments).await;
     assert_eq!(log.lines_with("malformed"), 1);
     a.put_meta(&key_of("sa"), MetaRead::Failed);
     pass(&segments).await;
-    a.put_meta(&key_of("sa"), MetaRead::Bad);
+    a.put_meta(&key_of("sa"), MetaRead::Bad(MetaFault::NotAHash));
     pass(&segments).await;
     assert_eq!(
         log.lines_with("malformed"),
