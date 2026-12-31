@@ -455,7 +455,7 @@ struct Entry {
     definition: watch::Sender<Option<DefaultSet>>,
 }
 
-/// The count of the lanes, for a test or a metric.
+/// The count of the lanes (`semaffore.flagsource.lanes` and `semaffore.flagsource.lanes.started`).
 #[derive(Debug, Clone, Default)]
 pub struct LaneCount {
     live: Arc<AtomicUsize>,
@@ -753,7 +753,7 @@ fn in_use(cache: &dyn SnapshotCache) -> bool {
 
 /// Run a lane for each place of `loader` until `stop` turns true; returns when every lane is gone.
 ///
-/// `count` is told how many lanes run.
+/// `count` is told how many lanes run; without it the count of the [`Status`](crate::Status) of the loader is.
 ///
 /// A pass of a place runs at once when a call of `places` asks for one: it wakes the lane of that place and no other.
 /// The first pass and the passes of the schedule never wait for the interval of a place; an asked pass does not move
@@ -829,7 +829,7 @@ pub async fn run_lanes(
     let cache = cache.filter(|cache| in_use(cache.as_ref()) && restored.is_some());
     let restored = restored.unwrap_or_default();
     let (out, mut merged) = mpsc::channel(loader.places().max(1));
-    let count = count.unwrap_or_default();
+    let count = count.unwrap_or_else(|| status.lanes().clone());
     let mut supervisor = Supervisor {
         env,
         spread,

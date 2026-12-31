@@ -14,15 +14,16 @@ use std::time::Duration;
 use jiff::Timestamp;
 use opentelemetry_sdk::metrics::InMemoryMetricExporter;
 use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData, ScopeMetrics};
+use rstest::rstest;
 use semaffore_config::{Layout, MissingKey, SegmentOnError};
 use semaffore_core::{
-    CallBound, ConnStates, Due, FlagSetState, FlushSettings, Flusher, LineDrops, LoadReport,
-    LookupSpec, MAX_FLAG_SERIES, MetaRead, Normalize, PassLines, Registry, SegmentSetup, Segments,
-    SegmentsHandle, SetReport, SourceReport, Status, Store, Stores, TimedCall, Trace, UsageError,
-    UsageLedger,
+    CallBound, ConnStates, Due, FlagSetState, FlushSettings, Flusher, Limit, LineDrops, LoadReport,
+    LookupSpec, MAX_FLAG_SERIES, MetaRead, Monotonic, Normalize, PassLines, Registry, RequestLimit,
+    SegmentSetup, Segments, SegmentsHandle, SetReport, SourceReport, Status, Store, Stores,
+    TimedCall, Trace, UsageError, UsageLedger,
 };
 use semaffore_eval::RuleFailure;
-use semaffore_otel::RuntimeMetrics;
+use semaffore_otel::{CollectorCounts, ListenerCounts, RuntimeMetrics};
 use semaffore_testhelpers::{ManualTicker, ManualWaiter, MemoryStore, MemoryUsageSink};
 
 const EPOCH: FixedClock = FixedClock::epoch();
@@ -31,6 +32,8 @@ const RELAY_NAMES: &[&str] = &[
     "semaffore.flagsets.refused ",
     "semaffore.flagsets.served ",
     "semaffore.flagsource.last_pass.age semaphore.flagsource.source",
+    "semaffore.flagsource.lanes ",
+    "semaffore.flagsource.lanes.started ",
     "semaffore.flagsource.passes semaphore.flagsource.result,semaphore.flagsource.source",
     "semaffore.log.lines.dropped ",
     "semaffore.reloads.rejected ",
@@ -754,4 +757,97 @@ fn assert_event_names(exporter: &InMemoryMetricExporter) {
         "semaffore.segment.unknown semaphore.segment.connection,semaphore.segment.reason",
     ];
     assert_eq!(found, named.map(str::to_owned).into());
+}
+
+fn a_refused_request(metrics: &RuntimeMetrics) {
+    let limit = Arc::new(Limit::new(1, Arc::new(Monotonic::start())));
+    let taken = [limit.take().is_ok(), limit.take().is_ok()];
+    assert_eq!(taken, [true, false], "one request a second");
+    let status = Arc::new(Status::new());
+    status.set_request_limits(vec![RequestLimit {
+        connection: "bucket".to_owned(),
+        max_per_second: 1,
+        limit,
+    }]);
+    metrics.observe_relay(&Arc::new(Registry::default()), &status, Arc::new(EPOCH));
+}
+
+fn a_loaded_flag_set(metrics: &RuntimeMetrics) {
+    let ledger = Arc::new(UsageLedger::new());
+    let held = ledger.retain("main", ["first", "second"].into_iter());
+    metrics.observe_usage_ledger(&ledger);
+    // the counters stay while the flag set does; the ledger keeps them after the test drops its handle
+    drop(held);
+}
+
+fn a_busy_collector(metrics: &RuntimeMetrics) {
+    metrics.observe_collector(|| CollectorCounts {
+        refused: 1,
+        waited: 2,
+        free_bytes: 3,
+        shares: 4,
+        share_writes: 5,
+    });
+}
+
+fn two_listeners(metrics: &RuntimeMetrics) {
+    metrics.observe_listeners(Arc::new(|| {
+        [("api", 7), ("ops", 1)]
+            .map(|(listener, no_delay)| ListenerCounts { listener, no_delay })
+            .to_vec()
+    }));
+}
+
+#[rstest]
+#[case::the_request_limit(
+    a_refused_request,
+    "semaffore.flagsource.requests.",
+    &[("semaffore.flagsource.requests.refused bucket", 1)]
+)]
+#[case::the_usage_ledger(
+    a_loaded_flag_set,
+    "semaffore.usage.ledger.",
+    &[
+        ("semaffore.usage.ledger.flags ", 2),
+        ("semaffore.usage.ledger.registrations ", 1),
+        ("semaffore.usage.ledger.sets ", 1),
+    ]
+)]
+#[case::the_data_collector(
+    a_busy_collector,
+    "semaffore.collector.",
+    &[
+        ("semaffore.collector.budget.free ", 3),
+        ("semaffore.collector.budget.share_writes ", 5),
+        ("semaffore.collector.budget.shares ", 4),
+        ("semaffore.collector.refused ", 1),
+        ("semaffore.collector.waited ", 2),
+    ]
+)]
+#[case::the_listeners(
+    two_listeners,
+    "semaffore.http.server.connections.",
+    &[
+        ("semaffore.http.server.connections.no_delay api", 7),
+        ("semaffore.http.server.connections.no_delay ops", 1),
+    ]
+)]
+#[tokio::test(flavor = "multi_thread")]
+async fn the_counts_of_the_other_parts_are_exported(
+    #[case] observe: fn(&RuntimeMetrics),
+    #[case] prefix: &str,
+    #[case] rows: &[(&str, u64)],
+) {
+    let exporter = InMemoryMetricExporter::default();
+    let metrics = RuntimeMetrics::with_exporter(
+        &common::settings(),
+        exporter.clone(),
+        None,
+        &tokio::runtime::Handle::current(),
+    )
+    .unwrap();
+    observe(&metrics);
+    let mut found = exported(&metrics, &exporter);
+    found.retain(|name, _| name.starts_with(prefix));
+    assert_eq!(found, want(rows));
 }

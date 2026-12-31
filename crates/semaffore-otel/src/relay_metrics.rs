@@ -105,6 +105,7 @@ impl RuntimeMetrics {
         segments(&meter, registry);
         crate::store_metrics::segments(&meter, registry);
         crate::store_metrics::usage(&meter, status);
+        crate::relay_counts::flag_sources(&meter, status);
         log_lines(&meter, status);
     }
 }

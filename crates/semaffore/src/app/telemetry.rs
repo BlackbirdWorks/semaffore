@@ -1,10 +1,15 @@
 //! Telemetry: the log subscriber, the span and metric exporters and the panic log.
 
 use semaffore_config::{Bootstrap, LogFormat, LogLevel, Tracing};
-use semaffore_core::{Monotonic, Registry, SharedTracer, Status, Stores, TimerWaiter};
+use semaffore_core::{
+    BoundedCheck, Monotonic, Registry, SharedTracer, Status, Stores, TimerWaiter,
+};
+use semaffore_http::Budget;
 use semaffore_http::OpenTelemetryInfo;
 use semaffore_http::Settings;
-use semaffore_otel::{OtelError, OtelTracer, RuntimeMetrics, Variables};
+use semaffore_otel::{
+    CollectorCounts, ListenerCounts, OtelError, OtelTracer, RuntimeMetrics, Variables,
+};
 use std::collections::BTreeMap;
 use std::io;
 use std::io::Write as _;
@@ -186,6 +191,39 @@ pub(super) fn report_to(
     {
         metrics.observe_segment_stores(Stores(parts.segment_setup.stores.clone()));
     }
+    if let Some(metrics) = &telemetry.metrics {
+        report_surfaces(metrics, &parts.settings);
+    }
+}
+
+/// The counts of the HTTP surface: the usage ledger and the listeners.
+fn report_surfaces(metrics: &RuntimeMetrics, settings: &Settings) {
+    if let Some(ledger) = &settings.usage {
+        metrics.observe_usage_ledger(ledger);
+    }
+    let connections = settings.connections.clone();
+    metrics.observe_listeners(Arc::new(move || {
+        [("api", &connections.api), ("ops", &connections.ops)]
+            .map(|(listener, connections)| ListenerCounts {
+                listener,
+                no_delay: wide(connections.accepted_without_delay()),
+            })
+            .to_vec()
+    }));
+}
+
+fn collector_counts(budget: &Budget, body_bytes: u64) -> CollectorCounts {
+    CollectorCounts {
+        refused: budget.refused(),
+        waited: budget.waited(),
+        free_bytes: budget.free(body_bytes),
+        shares: wide(budget.shares()),
+        share_writes: budget.rewrites(),
+    }
+}
+
+fn wide(count: usize) -> u64 {
+    u64::try_from(count).unwrap_or(u64::MAX)
 }
 
 /// The state of the relay goes out with its metrics, when these are on.
@@ -237,6 +275,13 @@ pub(super) struct Telemetry {
 }
 
 impl Telemetry {
+    /// Export the checks that clients asked for and that run.
+    pub(super) fn report_config_checks(&self, checks: &Arc<BoundedCheck>) {
+        if let Some(metrics) = &self.metrics {
+            metrics.observe_config_checks(checks);
+        }
+    }
+
     /// Give the HTTP surface what `/info` says of OpenTelemetry, and export the counts that it keeps.
     pub(super) fn attach(&self, settings: &mut Settings) {
         settings.open_telemetry = Some(Arc::new(self.info.clone()));
@@ -245,6 +290,9 @@ impl Telemetry {
             && settings.in_process.is_some()
         {
             metrics.observe_events(Arc::clone(&settings.events));
+            let budget = Arc::clone(&settings.collector_budget);
+            let body_bytes = settings.collector.body_bytes;
+            metrics.observe_collector(move || collector_counts(&budget, body_bytes));
         }
     }
 

@@ -13,6 +13,7 @@ use crate::{
     flush::Flusher,
     report::{LoadReport, RequestLimit},
     segments::Stores,
+    supervisor::LaneCount,
 };
 
 /// What `/readyz` says.
@@ -155,6 +156,7 @@ pub struct Status {
     empty: AtomicBool,
     passes: AtomicU64,
     passes_tx: watch::Sender<u64>,
+    lanes: LaneCount,
     report: ArcSwap<LoadReport>,
     limits: OnceLock<Vec<RequestLimit>>,
     segment_stores: OnceLock<Stores>,
@@ -237,6 +239,7 @@ impl Default for Status {
             empty: AtomicBool::new(true),
             passes: AtomicU64::new(0),
             passes_tx: watch::channel(0).0,
+            lanes: LaneCount::default(),
             report: ArcSwap::default(),
             limits: OnceLock::new(),
             segment_stores: OnceLock::new(),
@@ -656,10 +659,10 @@ impl Status {
         self.passes_tx.subscribe()
     }
 
-    /// The number of passes that ended.
+    /// The lanes of the run, when [`run_lanes`](crate::run_lanes) is not given a count of its own.
     #[must_use]
-    pub fn passes(&self) -> u64 {
-        self.passes.load(Ordering::Acquire)
+    pub const fn lanes(&self) -> &LaneCount {
+        &self.lanes
     }
 
     /// `/readyz`: ready after the first pass that read every source once; a failure after that never unreadies.

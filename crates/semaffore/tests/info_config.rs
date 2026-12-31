@@ -280,7 +280,7 @@ impl Relay {
         // two rounds: a tick may release a lane that already passed in this round
         for _ in 0..2 {
             for _ in 0..self.lanes {
-                let next = self.status.passes().saturating_add(1);
+                let next = self.status.subscribe().borrow().saturating_add(1);
                 self.schedule.tick();
                 self.passed(next).await;
             }
@@ -927,6 +927,9 @@ async fn config_after(
         .await
         .is_ok_and(|waited| waited.is_ok());
     assert!(passed, "the pass did not end");
+    // `run_lanes` was given no count of its own, so the status counts them
+    let counted = (status.lanes().live(), status.lanes().started());
+    assert_eq!(counted, (usize::try_from(lanes).unwrap(), lanes));
     for set in registry.load().sets() {
         let segments = &set.segments.as_ref().unwrap().0;
         segments.refresh().await;

@@ -89,6 +89,10 @@ It times every other request of the main listener, also the ones that traces sam
 | `semaffore.flagsets.refused` | gauge | `{file}` | | Flag set files that cannot be used. | Always |
 | `semaffore.reloads.rejected` | counter | `{reload}` | | Reloads (`SIGHUP`) rejected because an admin key could not be loaded, or ended by an internal fault. Other refused reloads are only in the error log. | Always |
 | `semaffore.rules.failures` | counter | `{failure}` | `semaphore.flagset.name`, `semaphore.flag.name` | Rules that failed to evaluate. The first 100 flags are named; the rest share one series with `otel.metric.overflow`: `true`. | After the first failure |
+| `semaffore.flagsource.lanes` | gauge | `{task}` | | Tasks that read the flag sources and run now. | Always |
+| `semaffore.flagsource.lanes.started` | counter | `{task}` | | Tasks started to read the flag sources. A rise without a reload means a task failed and was started again: check the error log. | Always |
+| `semaffore.flagsource.requests.refused` | counter | `{request}` | `semaphore.flagsource.connection` | Requests not made because `maxRequestsPerSecond` of the connection was reached. A steady rise means the limit is too low for your flag files. | A connection has a request limit |
+| `semaffore.configsync.checks.running` | gauge | `{check}` | | Checks for a newer configuration that clients asked for and that run now. Staying high means reads of the flag source are slow. | Always |
 
 ### Segments
 
@@ -133,7 +137,16 @@ One series for each exporter. `semaphore.exporter.name` is its name in `exporter
 | `semaffore.usage.flushes` | counter | `{flush}` | `semaphore.exporter.name`, `semaphore.exporter.kind`: `valkey` | Writes of usage counts that were started. Not rising while `queued` grows means the exporter is stuck. | An exporter is configured |
 | `semaffore.usage.chunks` | counter | `{chunk}` | `semaphore.exporter.name`, `semaphore.exporter.kind`: `valkey` | Parts of a flush that the store accepted. | An exporter is configured |
 | `semaffore.usage.refused_read_only` | counter | `{flush}` | `semaphore.exporter.name`, `semaphore.exporter.kind`: `valkey` | Flushes refused as read-only. Alert above `0`: the connection points at a replica. | An exporter is configured |
+| `semaffore.usage.ledger.flags` | gauge | `{flag}` | | Flags that have a usage counter. | An exporter is configured |
+| `semaffore.usage.ledger.sets` | gauge | `{set}` | | Sets of usage counters held, one for each loaded flag set. Growing and not coming back means replaced flag sets are still held. | An exporter is configured |
+| `semaffore.usage.ledger.registrations` | counter | `{set}` | | Sets of usage counters made. One is made for each flag set that is loaded or changed. | An exporter is configured |
 | `semaffore.usage.open_attempts` | gauge | `{write}` | `semaphore.exporter.name`, `semaphore.exporter.kind`: `valkey` | Writes with a lost answer, not yet known to be applied or not. Staying above `0` means the store does not answer the check. | An exporter is configured |
+
+### Listeners
+
+| Metric | Kind | Unit | Attributes | Meaning | Exported |
+| --- | --- | --- | --- | --- | --- |
+| `semaffore.http.server.connections.no_delay` | counter | `{connection}` | `semaphore.listener`: `api`, `ops` | Connections accepted that send without delay (`TCP_NODELAY`), as every one should. | Always |
 
 ### Streams
 
@@ -156,6 +169,11 @@ Only when a change stream is turned on. `transport` is `sse` or `websocket`.
 | Metric | Kind | Unit | Attributes | Meaning | Exported |
 | --- | --- | --- | --- | --- | --- |
 | `semaffore.collector.events` | counter | `{event}` | `outcome`: `received`, `ingested`, `invalid`, `not_public`, `oversized` | Events sent to the data collector. `received` counts all of them. | `server.inProcessEvaluation: true` |
+| `semaffore.collector.refused` | counter | `{request}` | | Requests answered 503 because the bytes for request bodies were taken. Alert above `0`: raise `maxBodySize` or add pods. | `server.inProcessEvaluation: true` |
+| `semaffore.collector.waited` | counter | `{request}` | | Requests that waited for other bodies to be decoded. | `server.inProcessEvaluation: true` |
+| `semaffore.collector.budget.free` | gauge | `By` | | Bytes for request bodies that no request holds. | `server.inProcessEvaluation: true` |
+| `semaffore.collector.budget.shares` | gauge | `{share}` | | Flag sets that hold a share of those bytes. | `server.inProcessEvaluation: true` |
+| `semaffore.collector.budget.share_writes` | counter | `{write}` | | Writes of the table of those shares. It rises when a flag set sends for the first time. | `server.inProcessEvaluation: true` |
 
 ### Calls to stores
 

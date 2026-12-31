@@ -551,6 +551,7 @@ fn own_config_checks(
     mut stopped: watch::Receiver<bool>,
 ) -> JoinHandle<()> {
     let checks = config_check(check, telemetry);
+    telemetry.report_config_checks(&checks);
     settings.config_check = Some(Arc::<BoundedCheck>::clone(&checks));
     tokio::spawn(async move {
         // an error is the sender gone, which is a stop too
