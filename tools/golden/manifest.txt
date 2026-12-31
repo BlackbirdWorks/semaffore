@@ -41,7 +41,7 @@ recorded crates/semaffore-eval/tests/golden/flag_matrix_rows.jsonl live/flag_mat
 recorded crates/semaffore/tests/fixtures/if_none_match.jsonl live/http/main.go
 recorded crates/semaffore/tests/fixtures/unauthorized.jsonl live/http/main.go
 recorded crates/semaffore/tests/fixtures/auth_states.jsonl live/http/main.go
-recorded crates/semaffore-http/tests/golden/info_model.json info_model/main.go
+recorded crates/semaffore-http/tests/fixtures/info_model.json info_model/main.go
 recorded crates/semaffore-http/tests/golden/collector_rows.jsonl collector/record_test.go
 recorded crates/semaffore/tests/fixtures/answers/*.txt drift.sh
 recorded crates/semaffore-config/tests/fixtures/flag_file_rows.jsonl live/flag_rows/main.go

@@ -62,7 +62,7 @@ async fn a_read_past_its_bound_is_left_running_and_its_answer_is_applied() {
     assert_eq!(slow_objects_of_info(&rig), serde_json::json!(1));
     // every key that is served now, `slowReads` among them, is one of semaphore's model
     let model: BTreeMap<String, Vec<String>> = serde_json::from_str(include_str!(
-        "../../../semaffore-http/tests/golden/info_model.json"
+        "../../../semaffore-http/tests/fixtures/info_model.json"
     ))
     .unwrap();
     let served = rig.registry.load();

@@ -231,14 +231,14 @@ fn keys(value: &Value) -> BTreeSet<String> {
     value.as_object().expect("object").keys().cloned().collect()
 }
 
-/// The keys against a copy of semaphore's model (`golden/info_model.json`, the properties of `ConfigInfo` and
+/// The keys against a copy of semaphore's model (`fixtures/info_model.json`, the properties of `ConfigInfo` and
 /// `FlagSourceInfo` of its `openapi.json`): a field of semaphore that is left out when empty shows in no recorded
 /// answer.
 #[rstest]
 #[tokio::test]
 async fn info_has_the_keys_of_the_model_of_semaphore() {
     let model: BTreeMap<String, BTreeSet<String>> =
-        serde_json::from_str(include_str!("golden/info_model.json")).expect("model");
+        serde_json::from_str(include_str!("fixtures/info_model.json")).expect("model");
     let state = state();
     state.status.time_out_start();
     let at = Some(jiff::Timestamp::UNIX_EPOCH);
