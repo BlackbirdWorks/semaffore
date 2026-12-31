@@ -44,7 +44,7 @@ async fn served(defined: Defined, entries: &str) -> String {
     );
     let bootstrap = semaffore_testhelpers::bootstrap(&yaml).unwrap();
     let parts = from_bootstrap(&bootstrap, &|_| None).await.unwrap();
-    let registry = Arc::new(Registry::new());
+    let registry = Arc::new(Registry::default());
     let loader = Loader::new(
         parts.loader,
         parts.sources,

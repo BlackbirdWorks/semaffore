@@ -136,12 +136,7 @@ async fn failing_evaluations_are_counted_and_told_within_the_budget_of_each_seco
             .collect();
         let (want_lines, want_count, want_suppressed) = case.want;
         assert_eq!(lines.len(), want_lines, "{}: {told}", case.name);
-        assert_eq!(
-            failures.counter().load(Ordering::Relaxed),
-            want_count,
-            "{}",
-            case.name
-        );
+        assert_eq!(failures.stats().failures, want_count, "{}", case.name);
         assert_eq!(
             told.matches("suppressed=").count(),
             usize::from(want_suppressed.is_some()),
@@ -183,11 +178,7 @@ async fn a_failing_rule_of_a_scheduled_step_is_told() {
             .await
             .unwrap();
     }
-    assert_eq!(
-        failures.counter().load(Ordering::Relaxed),
-        2,
-        "every failure counts"
-    );
+    assert_eq!(failures.stats().failures, 2, "every failure counts");
     let told = log.text();
     assert_eq!(
         told.matches("error while evaluating the jsonlogic query")
@@ -232,7 +223,7 @@ f:
             ("off", Reason::Default),
             "{length}"
         );
-        assert_eq!(failures.counter().load(Ordering::Relaxed), want, "{length}");
+        assert_eq!(failures.stats().failures, want, "{length}");
     }
     let told = log.text();
     assert_eq!(
@@ -347,11 +338,7 @@ async fn the_rules_of_all_flags_share_one_budget() {
         )
         .await;
     }
-    assert_eq!(
-        failures.counter().load(Ordering::Relaxed),
-        6,
-        "every failure counts"
-    );
+    assert_eq!(failures.stats().failures, 6, "every failure counts");
     let told = log.text();
     assert_eq!(
         told.matches("error while evaluating the jsonlogic query")
@@ -386,7 +373,7 @@ async fn a_flag_list_answers_the_named_flags_that_exist_in_key_order(
 /// A publication without a flag gives back its series once all of them are taken.
 #[rstest]
 fn a_removed_flag_gives_back_its_series() {
-    let registry = Registry::new();
+    let registry = Registry::default();
     let log = registry.rule_failure_log();
     let failure = [RuleFailure {
         rule_index: 0,

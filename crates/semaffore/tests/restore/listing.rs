@@ -212,7 +212,7 @@ async fn info_lists_the_first_twenty_unusable_flag_set_files() {
 async fn info_lists_the_files_of_what_is_served(#[case] start: Break, #[case] change: Break) {
     let (files, cache) = source(false);
     start(&files);
-    let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+    let (registry, status) = (Arc::new(Registry::default()), Arc::new(Status::new()));
     let (loader, _) = loader(&files, &cache, "", &registry, &status);
     let (stop, stopped) = watch::channel(false);
     let waiter = Arc::new(ManualWaiter::new());
@@ -305,7 +305,7 @@ async fn a_restore_does_not_wait_for_a_silent_segment_store(#[case] stop_first: 
     files.store.hang();
     lock(&files.down).push("one/");
     let reads = files.store.set_reads();
-    let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+    let (registry, status) = (Arc::new(Registry::default()), Arc::new(Status::new()));
     let (loader, _) = loader(&files, &cache, "", &registry, &status);
     let (stop, stopped) = watch::channel(false);
     let bound = Arc::new(ManualWaiter::new());

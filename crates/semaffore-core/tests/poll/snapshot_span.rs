@@ -297,7 +297,7 @@ async fn a_reload_keeps_the_failure_told_of_a_set_it_takes(
 ) {
     let store = Arc::new(MemoryStore::new());
     let setup = set_up(&store);
-    let registry = Arc::new(Registry::new());
+    let registry = Arc::new(Registry::default());
     store.set_wrong_type(fails_from_the_start);
     let (earlier, failed) = loaded_content(&setup, FIXED).await;
     assert_eq!(failed, usize::from(fails_from_the_start));

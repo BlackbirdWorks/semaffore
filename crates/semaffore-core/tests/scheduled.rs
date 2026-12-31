@@ -37,7 +37,7 @@ fn set() -> Result<FlagSetState, Box<dyn std::error::Error>> {
 }
 
 fn rig() -> Result<(Registry, Arc<ChangeFeed>, ChangeLane), Box<dyn std::error::Error>> {
-    let (registry, feed) = (Registry::new(), Arc::new(ChangeFeed::new()));
+    let (registry, feed) = (Registry::default(), Arc::new(ChangeFeed::new()));
     registry.tell_changes(Arc::<ChangeFeed>::clone(&feed));
     registry.store(snapshot_of(vec![set()?]));
     let lane = feed.subscribe(Transport::Sse);
@@ -273,7 +273,7 @@ fn serve(
         .iter()
         .map(|(name, key)| flag_set(text, name, *key))
         .collect::<Result<Vec<_>, _>>()?;
-    let (registry, feed) = (Registry::new(), Arc::new(ChangeFeed::new()));
+    let (registry, feed) = (Registry::default(), Arc::new(ChangeFeed::new()));
     registry.tell_changes(Arc::<ChangeFeed>::clone(&feed));
     registry.store(snapshot_of(sets));
     let lane = feed.subscribe(Transport::WebSocket);

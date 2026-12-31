@@ -23,7 +23,7 @@ async fn served(root: &Path, rest: &str) -> (Vec<(String, Vec<String>)>, usize) 
     let parts = from_bootstrap(&semaffore_testhelpers::bootstrap(&yaml).unwrap(), &|_| None)
         .await
         .unwrap();
-    let registry = Arc::new(Registry::new());
+    let registry = Arc::new(Registry::default());
     let status = Arc::new(Status::new());
     let loader = Loader::new(
         parts.loader,

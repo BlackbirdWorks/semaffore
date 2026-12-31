@@ -2,6 +2,7 @@
 
 use rstest::rstest;
 use semaffore_config::{Metadata, gojson};
+use semaffore_testhelpers::metadata_value;
 use yaml_serde::Value;
 
 /// The metadata of a flag, and that of its scheduled step, both written as `block`.
@@ -48,9 +49,9 @@ fn metadata_in_the_order_of_the_names(
         assert!(held.values().eq(held.iter().map(|(_, value)| value)));
         assert_eq!(held.iter().next().is_none(), names.is_empty());
         for (name, value) in held.iter() {
-            assert_eq!(held.get(name), Some(value));
+            assert_eq!(metadata_value(&held, name), Some(value));
         }
-        assert_eq!(held.get("missing"), None);
+        assert_eq!(metadata_value(&held, "missing"), None);
     }
 }
 
@@ -86,7 +87,10 @@ fn held_values_keep_no_spare_room(#[case] value: &str) {
     let variations = flag.variations().unwrap();
     let metadata = flag.metadata.as_ref().unwrap();
 
-    for held in [variations.get("a").unwrap(), metadata.get("m").unwrap()] {
+    for held in [
+        variations.get("a").unwrap(),
+        metadata_value(metadata, "m").unwrap(),
+    ] {
         let room = room(held);
         assert_ne!(room, []);
         for (entries, capacity) in room {

@@ -190,7 +190,7 @@ impl Loader {
     ///     }],
     ///     default_set: None,
     /// };
-    /// let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+    /// let (registry, status) = (Arc::new(Registry::default()), Arc::new(Status::new()));
     /// let loader = Loader::new(cfg, BTreeMap::new(), registry, status);
     /// let (gather, mut lanes) = loader.into_lanes();
     /// let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
@@ -315,7 +315,7 @@ impl Loader {
     ///     set_sources: Vec::new(),
     ///     default_set: None,
     /// };
-    /// let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+    /// let (registry, status) = (Arc::new(Registry::default()), Arc::new(Status::new()));
     /// let loader = Loader::new(cfg, BTreeMap::new(), registry, status);
     /// let (gather, lanes) = loader.into_lanes();
     /// // after a pass of a lane was published: keep what the merge serves of it

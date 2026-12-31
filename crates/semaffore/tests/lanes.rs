@@ -650,7 +650,7 @@ impl Rig {
         default_set: Option<DefaultSet>,
         (reads, start): (Option<PerRead>, Option<Duration>),
     ) -> Self {
-        let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+        let (registry, status) = (Arc::new(Registry::default()), Arc::new(Status::new()));
         let schedule = Arc::new(ManualWaiter::new());
         let bound = Arc::new(ManualWaiter::new());
         let clock: Arc<dyn Elapsed> = Arc::new(Monotonic::start());
@@ -5646,7 +5646,7 @@ impl Hand {
 
     /// The same with a time bound per read, which `reads` measures.
     fn bounded(doubles: &[Arc<Double>], reads: Option<Arc<ManualWaiter>>) -> Self {
-        let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+        let (registry, status) = (Arc::new(Registry::default()), Arc::new(Status::new()));
         let store = Arc::new(MemoryStore::new());
         let shared: Arc<dyn Store> = Arc::<MemoryStore>::clone(&store);
         let which: Vec<usize> = (0..doubles.len()).collect();

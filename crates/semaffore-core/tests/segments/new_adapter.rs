@@ -151,7 +151,7 @@ async fn a_new_source_and_store_load_and_evaluate(
         }],
         default_set: None,
     };
-    let registry = Arc::new(Registry::new());
+    let registry = Arc::new(Registry::default());
     let source: Arc<dyn Source> = Arc::new(source);
     let store: Arc<dyn Store> = Arc::new(store);
     let mut loader = semaffore_testhelpers::Steps::new(

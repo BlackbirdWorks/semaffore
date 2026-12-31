@@ -84,7 +84,7 @@ async fn the_whole_relay_serves_segments_from_a_replica_only_endpoint() {
         .await
         .unwrap();
     let store = Arc::clone(parts.segment_setup.stores.get("v").unwrap());
-    let registry = Arc::new(Registry::new());
+    let registry = Arc::new(Registry::default());
     let status = Arc::new(Status::new());
     let mut loader = semaffore_testhelpers::Steps::new(
         Loader::new(
@@ -169,7 +169,7 @@ async fn lookup_state(port: u16) -> (AppState, tempfile::TempDir) {
     ))
     .await
     .unwrap();
-    let registry = Arc::new(Registry::new());
+    let registry = Arc::new(Registry::default());
     let status = Arc::new(Status::new());
     let mut loader = semaffore_testhelpers::Steps::new(
         Loader::new(

@@ -292,7 +292,7 @@ async fn the_segments_of_another_connection_are_not_taken_for_the_served_ones() 
     let mut sources: BTreeMap<String, Arc<dyn Source>> = BTreeMap::new();
     sources.insert("mem".to_owned(), Arc::<Mem>::clone(&mem));
     sources.insert("other".to_owned(), Arc::<Mem>::clone(&other));
-    let registry = Arc::new(Registry::new());
+    let registry = Arc::new(Registry::default());
     let status = Arc::new(Status::new());
     let loader = Loader::new(cfg, sources, Arc::clone(&registry), Arc::clone(&status));
     let mut rig = segments_rig(&mem);
@@ -342,7 +342,7 @@ async fn a_released_build_is_kept_before_the_next_pass_of_its_lane() {
             .into(),
         default_set: None,
     };
-    let registry = Arc::new(Registry::new());
+    let registry = Arc::new(Registry::default());
     let loader = Loader::new(
         cfg,
         BTreeMap::from([("mem".to_owned(), source)]),
@@ -399,7 +399,7 @@ async fn the_stats_of_the_lanes_count_a_shared_parse_once() {
     let mut steps = semaffore_testhelpers::Steps::new(Loader::new(
         cfg,
         BTreeMap::from([("mem".to_owned(), source)]),
-        Arc::new(Registry::new()),
+        Arc::new(Registry::default()),
         Arc::new(Status::new()),
     ));
     assert_eq!(steps.pass().await.sets, 2);

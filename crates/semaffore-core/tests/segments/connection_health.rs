@@ -127,7 +127,7 @@ async fn the_state_of_a_connection_over_shared_files(
             .with_segments(BTreeMap::new(), Some(SegmentsHandle(Arc::clone(segments))))
         })
         .collect();
-    let registry = Arc::new(Registry::new());
+    let registry = Arc::new(Registry::default());
     registry.store(snapshot_of(sets));
     let waiter = Arc::new(ManualWaiter::new());
     let passes = Arc::new(Passes::default());

@@ -122,7 +122,7 @@ impl Rig {
         let parts = Box::pin(from_bootstrap(&bootstrap, &|_| None))
             .await
             .unwrap();
-        let registry = Arc::new(Registry::new());
+        let registry = Arc::new(Registry::default());
         let status = Arc::new(Status::new());
         let loader = semaffore_testhelpers::Steps::new(Loader::new(
             parts.loader,

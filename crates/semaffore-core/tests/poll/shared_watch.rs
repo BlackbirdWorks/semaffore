@@ -66,7 +66,7 @@ impl Rig {
         Self {
             store,
             setup,
-            registry: Arc::new(Registry::new()),
+            registry: Arc::new(Registry::default()),
             clock,
         }
     }

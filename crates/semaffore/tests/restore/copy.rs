@@ -139,7 +139,7 @@ async fn the_run_ends_and_writes_the_copy_however_the_stop_arrives(
     let (files, cache) = source(both);
     // the first save fails, so a later one has to write the copy
     cache.1.send_replace(1);
-    let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+    let (registry, status) = (Arc::new(Registry::default()), Arc::new(Status::new()));
     let (loader, places) = loader(&files, &cache, "", &registry, &status);
     let (stop, stopped) = watch::channel(false);
     let waiter = Arc::new(ManualWaiter::new());
@@ -189,7 +189,7 @@ struct Step {
 #[tokio::test]
 async fn a_source_that_cannot_be_listed_keeps_what_it_published_and_reads_nothing() {
     let (files, _) = source(true);
-    let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+    let (registry, status) = (Arc::new(Registry::default()), Arc::new(Status::new()));
     let shared: Arc<dyn Source> = Arc::<Bucket>::clone(&files);
     let cfg = LoaderConfig {
         unusable: BTreeMap::new(),

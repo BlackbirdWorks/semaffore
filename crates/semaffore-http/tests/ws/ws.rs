@@ -100,7 +100,7 @@ mod rows {
         }
 
         fn with(in_process: Option<Arc<InProcess>>) -> Self {
-            let registry = Arc::new(Registry::new());
+            let registry = Arc::new(Registry::default());
             let feed = Arc::new(ChangeFeed::new());
             registry.tell_changes(Arc::<ChangeFeed>::clone(&feed));
             registry.store(snapshot_of(vec![
@@ -204,7 +204,7 @@ mod rows {
             let snapshot = self.registry.load();
             let set = snapshot.resolve(&key(KEY_A_B64)).expect("a");
             let identity: ConfigIdentity = snapshot.identity(&set);
-            let other = Registry::new();
+            let other = Registry::default();
             let feed = Arc::new(ChangeFeed::new());
             other.tell_changes(Arc::<ChangeFeed>::clone(&feed));
             other.store(snapshot_of(vec![self::set("a", None, &["f"], 1)]));
@@ -763,7 +763,7 @@ mod rows {
     #[rstest]
     #[tokio::test]
     async fn with_the_stream_off_its_path_is_not_found() {
-        let state = app_state(Arc::new(Registry::new()), Settings::default());
+        let state = app_state(Arc::new(Registry::default()), Settings::default());
         let request = axum::extract::Request::get(WS_PATH)
             .body(axum::body::Body::empty())
             .expect("request");

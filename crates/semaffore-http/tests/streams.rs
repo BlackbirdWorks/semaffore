@@ -70,7 +70,7 @@ mod rows {
                 )
             })
             .collect();
-        let registry = Arc::new(Registry::new());
+        let registry = Arc::new(Registry::default());
         registry.store(snapshot_of(sets));
         app_state(registry, Settings::default())
     }

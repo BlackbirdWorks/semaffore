@@ -108,7 +108,7 @@ async fn a_flag_set_file_turned_public_never_serves_what_was_read_under_its_keys
     let logs = capture_logs();
     let mut leaks = Vec::new();
     let (files, cache, open, key) = keyed_files();
-    let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+    let (registry, status) = (Arc::new(Registry::default()), Arc::new(Status::new()));
     let (relay, _) = loader(&files, &cache, "", &registry, &status);
     let mut steps = semaffore_testhelpers::Steps::new(relay);
     steps.pass().await;
@@ -240,7 +240,7 @@ async fn a_public_definition_reads_again_what_a_keyed_build_parsed(
     if !served {
         put(&files, "s.yaml", "segments: [");
     }
-    let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+    let (registry, status) = (Arc::new(Registry::default()), Arc::new(Status::new()));
     let (relay, _) = loader(&files, &cache, "", &registry, &status);
     let mut steps = semaffore_testhelpers::Steps::new(relay);
     steps.pass().await;
@@ -272,7 +272,7 @@ async fn a_cut_public_pass_does_not_take_a_waiting_keyed_build() {
     );
     put(&files, "z.yaml", OTHER);
     put(&files, "one/a.yaml", &format!("apiKeys: [{key}]\n{body}"));
-    let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+    let (registry, status) = (Arc::new(Registry::default()), Arc::new(Status::new()));
     let (relay, _) = loader(&files, &cache, "", &registry, &status);
     let mut steps = semaffore_testhelpers::Steps::new(relay);
     steps.pass().await;
@@ -297,7 +297,7 @@ async fn a_keyed_file_that_yields_to_a_public_one_keeps_its_content() {
     let body = open.strip_prefix("public: true\n").unwrap_or_default();
     let keyed = format!("name: x\napiKeys: [{key}]\n{body}");
     put(&files, "one/a.yaml", &keyed);
-    let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+    let (registry, status) = (Arc::new(Registry::default()), Arc::new(Status::new()));
     let (relay, _) = loader(&files, &cache, "", &registry, &status);
     let mut steps = semaffore_testhelpers::Steps::new(relay);
     steps.pass().await;
@@ -405,7 +405,7 @@ async fn a_public_file_that_takes_a_name_after_a_restart_never_gets_the_keyed_se
 async fn a_public_file_that_took_a_name_never_gets_the_keyed_segments() {
     let (files, _) = named_files();
     let cache = Cache::default();
-    let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+    let (registry, status) = (Arc::new(Registry::default()), Arc::new(Status::new()));
     let (relay, _) = loader(&files, &cache, "", &registry, &status);
     let mut steps = semaffore_testhelpers::Steps::new(relay);
     steps.pass().await;
@@ -436,7 +436,7 @@ async fn a_public_file_that_took_a_name_keeps_its_content_without_the_keyed_segm
     let (files, _) = named_files();
     put(&files, "o.yaml", OTHER);
     let cache = Cache::default();
-    let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+    let (registry, status) = (Arc::new(Registry::default()), Arc::new(Status::new()));
     let (relay, _) = loader(&files, &cache, "", &registry, &status);
     let mut steps = semaffore_testhelpers::Steps::new(relay);
     steps.pass().await;
@@ -479,7 +479,7 @@ async fn a_public_file_that_took_a_name_keeps_its_content_without_the_keyed_segm
 async fn a_public_definition_never_takes_a_kept_flag_file_of_a_keyed_one(#[case] what: Unchanged) {
     let (files, cache, open, _) = keyed_files();
     lock(&files.markers).insert("p/a.yaml", "same");
-    let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+    let (registry, status) = (Arc::new(Registry::default()), Arc::new(Status::new()));
     let (relay, _) = loader(&files, &cache, "", &registry, &status);
     let mut steps = semaffore_testhelpers::Steps::new(relay);
     steps.pass().await;
@@ -504,7 +504,7 @@ async fn a_public_definition_never_takes_a_kept_segments_file_of_a_keyed_one(
     let (files, _) = named_files();
     lock(&files.markers).insert("s.yaml", "same");
     let cache = Cache::default();
-    let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+    let (registry, status) = (Arc::new(Registry::default()), Arc::new(Status::new()));
     let (relay, _) = loader(&files, &cache, "", &registry, &status);
     let mut steps = semaffore_testhelpers::Steps::new(relay);
     steps.pass().await;
@@ -528,7 +528,7 @@ async fn a_public_definition_never_takes_a_kept_segments_file_of_a_keyed_one(
 #[tokio::test]
 async fn a_parse_of_an_abandoned_keyed_pass_never_answers_a_public_read() {
     let (files, cache, open, _) = keyed_files();
-    let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+    let (registry, status) = (Arc::new(Registry::default()), Arc::new(Status::new()));
     let (relay, _) = loader(&files, &cache, "", &registry, &status);
     let mut steps = semaffore_testhelpers::Steps::new(relay);
     steps.pass().await;
@@ -554,7 +554,7 @@ async fn a_parse_of_an_abandoned_keyed_pass_never_answers_a_public_read() {
 async fn a_segments_parse_of_an_abandoned_keyed_pass_never_answers_a_public_read() {
     let (files, _) = named_files();
     let cache = Cache::default();
-    let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+    let (registry, status) = (Arc::new(Registry::default()), Arc::new(Status::new()));
     let (relay, _) = loader(&files, &cache, "", &registry, &status);
     let mut steps = semaffore_testhelpers::Steps::new(relay);
     steps.pass().await;
@@ -591,7 +591,7 @@ async fn a_public_flag_set_turned_keyed_keeps_serving_through_a_failed_flag_file
         .cloned()
         .unwrap_or_default();
     put(&files, "one/a.yaml", &open);
-    let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+    let (registry, status) = (Arc::new(Registry::default()), Arc::new(Status::new()));
     let (relay, _) = loader(&files, &cache, "", &registry, &status);
     let mut steps = semaffore_testhelpers::Steps::new(relay);
     steps.pass().await;

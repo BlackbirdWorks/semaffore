@@ -24,16 +24,20 @@ fn a_drain_hands_over_each_used_flag_and_starts_again() {
     count(&ledger, "a", "g", 95);
     count(&ledger, "b", "f", 80);
     assert_eq!(
-        ledger.drain(),
+        ledger.drain_at(i64::MAX),
         [
             record("a", "f", 2, 100),
             record("a", "g", 1, 95),
             record("b", "f", 1, 80)
         ]
     );
-    assert_eq!(ledger.drain(), [], "counters start again from zero");
+    assert_eq!(
+        ledger.drain_at(i64::MAX),
+        [],
+        "counters start again from zero"
+    );
     count(&ledger, "a", "f", 200);
-    assert_eq!(ledger.drain(), [record("a", "f", 1, 200)]);
+    assert_eq!(ledger.drain_at(i64::MAX), [record("a", "f", 1, 200)]);
 }
 
 #[rstest]
@@ -52,7 +56,7 @@ fn counts_from_many_threads_add_up() {
     for thread in threads {
         thread.join().unwrap();
     }
-    assert_eq!(ledger.drain(), [record("s", "f", 4000, 7)]);
+    assert_eq!(ledger.drain_at(i64::MAX), [record("s", "f", 4000, 7)]);
 }
 
 #[rstest]
@@ -64,7 +68,7 @@ fn a_count_of_the_whole_set_reaches_every_flag_and_a_list_only_the_flags_held() 
     set.count_list(&BTreeSet::new(), 15);
     set.count("ghost", 30);
     assert_eq!(
-        ledger.drain(),
+        ledger.drain_at(i64::MAX),
         [
             record("s", "a", 3, 20),
             record("s", "b", 2, 15),
@@ -83,17 +87,17 @@ fn a_counter_is_dropped_only_when_no_generation_holds_it_and_a_drain_found_it_un
     let new = ledger.retain("s", std::iter::once("a"));
     drop(old);
     assert_eq!(
-        ledger.drain(),
+        ledger.drain_at(i64::MAX),
         [record("s", "a", 1, 1), record("s", "b", 1, 1)],
         "the last counts of the old generation"
     );
-    assert_eq!(ledger.drain(), []);
+    assert_eq!(ledger.drain_at(i64::MAX), []);
     assert_eq!(ledger.counters(), 2, "the window of grace");
-    assert_eq!(ledger.drain(), []);
+    assert_eq!(ledger.drain_at(i64::MAX), []);
     assert_eq!(ledger.counters(), 1, "b is gone, a is held");
     drop(new);
     for _ in 0..2 {
-        assert_eq!(ledger.drain(), []);
+        assert_eq!(ledger.drain_at(i64::MAX), []);
     }
     assert_eq!(ledger.counters(), 0);
 }
@@ -109,7 +113,7 @@ fn reloads_with_no_drain_hold_no_more_counter_sets_and_lose_no_count() {
     // the published set and the one it replaced, which was still held when it was published
     assert_eq!(ledger.sets(), 2);
     assert_eq!(
-        ledger.drain(),
+        ledger.drain_at(i64::MAX),
         [record("s", "a", 100, 1), record("s", "b", 100, 1)]
     );
     assert_eq!(ledger.sets(), 1);
@@ -125,9 +129,9 @@ fn a_drain_beside_a_first_count_never_reads_a_zero_time() {
         let counting = scope.spawn(|| flags.iter().for_each(|flag| set.count(flag, 7)));
         let mut records = Vec::new();
         while !counting.is_finished() {
-            records.extend(ledger.drain());
+            records.extend(ledger.drain_at(i64::MAX));
         }
-        records.extend(ledger.drain());
+        records.extend(ledger.drain_at(i64::MAX));
         records
     });
     assert_eq!(records.len(), flags.len());

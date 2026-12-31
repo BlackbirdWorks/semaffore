@@ -124,7 +124,7 @@ impl Relay {
             },
         };
         let segments = Arc::new(setup.build(&document.segments));
-        let registry = Arc::new(Registry::new());
+        let registry = Arc::new(Registry::default());
         registry.store(snapshot_of(vec![flag_set(case, &segments)]));
         let ticker = Arc::new(ManualTicker::default());
         let status = Arc::new(Status::new());

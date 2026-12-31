@@ -230,7 +230,7 @@ async fn held_pull(loaded: bool, written: &[&'static str]) -> HeldPull {
     if loaded {
         assert_eq!(first.refresh().await, 0);
     }
-    let registry = Arc::new(Registry::new());
+    let registry = Arc::new(Registry::default());
     registry.store(snapshot_of(first));
 
     let (open, gate) = mpsc::channel::<()>();

@@ -209,7 +209,7 @@ async fn the_line_of_held_sets_is_detail_while_the_connection_is_down(
             .prefetch_traced(&[("beta", "u")], &Trace::off())
             .await;
     }
-    let registry = Arc::new(Registry::new());
+    let registry = Arc::new(Registry::default());
     registry.store(snapshot_of(vec![
         semaffore_testhelpers::flag_set(
             "set".to_owned(),
@@ -293,7 +293,7 @@ async fn the_watcher_checks_each_flag_set_at_its_ticks_until_it_passes() {
             .with_segments(BTreeMap::new(), Some(handle.clone()))
         })
         .collect();
-    let registry = Arc::new(Registry::new());
+    let registry = Arc::new(Registry::default());
     registry.store(snapshot_of(sets));
     let waiter = Arc::new(ManualWaiter::new());
     let passes = Arc::new(Passes::default());
@@ -352,7 +352,7 @@ impl Watched {
                 .with_segments(BTreeMap::new(), Some(SegmentsHandle(segments)))
             })
             .collect();
-        let registry = Arc::new(Registry::new());
+        let registry = Arc::new(Registry::default());
         registry.store(snapshot_of(states));
         let waiter = Arc::new(ManualWaiter::new());
         let passes = Arc::new(Passes::default());

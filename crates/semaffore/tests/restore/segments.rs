@@ -39,7 +39,7 @@ async fn restart_providers(
     files: &Arc<Bucket>,
     cache: &Cache,
 ) -> (Option<SegmentsHandle>, Option<SegmentsHandle>) {
-    let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+    let (registry, status) = (Arc::new(Registry::default()), Arc::new(Status::new()));
     let (loader, places) = loader(files, cache, "", &registry, &status);
     files.held.send_replace(true);
     let mut listed = files.listed.subscribe();

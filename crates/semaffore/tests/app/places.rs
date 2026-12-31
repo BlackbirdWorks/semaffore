@@ -35,7 +35,7 @@ async fn a_pass_of_one_place_reads_only_that_place() {
     let parts = from_bootstrap(&semaffore_testhelpers::bootstrap(&yaml).unwrap(), &|_| None)
         .await
         .unwrap();
-    let registry = Arc::new(Registry::new());
+    let registry = Arc::new(Registry::default());
     let mut loader = semaffore_testhelpers::Steps::new(Loader::new(
         parts.loader,
         parts.sources,

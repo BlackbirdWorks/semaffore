@@ -842,7 +842,7 @@ fn start_loop(
     min_interval: Duration,
     poll_interval: Duration,
 ) -> LoopRig {
-    let registry = Arc::new(semaffore_core::Registry::new());
+    let registry = Arc::new(semaffore_core::Registry::default());
     let status = Arc::new(semaffore_core::Status::new());
     let mut source_map: std::collections::BTreeMap<String, Arc<dyn semaffore_core::Source>> =
         std::collections::BTreeMap::new();
@@ -936,7 +936,7 @@ fn start_paused_loop(
     tokio::sync::watch::Sender<bool>,
     JoinHandle<()>,
 ) {
-    let registry = Arc::new(semaffore_core::Registry::new());
+    let registry = Arc::new(semaffore_core::Registry::default());
     let status = Arc::new(semaffore_core::Status::new());
     let mut source_map: std::collections::BTreeMap<String, Arc<dyn semaffore_core::Source>> =
         std::collections::BTreeMap::new();

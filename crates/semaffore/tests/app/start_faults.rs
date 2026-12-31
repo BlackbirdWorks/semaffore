@@ -265,7 +265,7 @@ impl Relay {
         (set_sources, default_set): (Vec<SetSource>, Option<DefaultSet>),
         (cache, ahead_bytes, settings, used): (Option<Saved>, u64, PollSettings, Option<Duration>),
     ) -> Self {
-        let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+        let (registry, status) = (Arc::new(Registry::default()), Arc::new(Status::new()));
         let cfg = LoaderConfig {
             unusable: BTreeMap::new(),
             set_sources,

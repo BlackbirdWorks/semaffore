@@ -192,7 +192,7 @@ impl Relay {
         let flusher = flushers.next().unwrap();
         let second = flushers.next();
         let calls = parts.pass_trace;
-        let registry = Arc::new(Registry::new());
+        let registry = Arc::new(Registry::default());
         let status = Arc::new(Status::new());
         let mut loader = semaffore_testhelpers::Steps::new(Loader::new(
             parts.loader,

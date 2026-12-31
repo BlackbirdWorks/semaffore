@@ -15,7 +15,7 @@ async fn a_refused_cache_directory_is_not_shown_as_in_use() {
     let file = base.path().join("cache");
     std::fs::write(&file, "not a directory").unwrap();
     let (files, cache) = source(false);
-    let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+    let (registry, status) = (Arc::new(Registry::default()), Arc::new(Status::new()));
     let (loader, places) = loader(&files, &cache, "", &registry, &status);
     let loader = loader.with_cache(Box::new(StateDir::new(
         &file,
@@ -116,7 +116,7 @@ impl SnapshotCache for Panics {
 #[tokio::test]
 async fn a_copy_that_panics_does_not_end_the_lanes(#[case] restore: bool, #[case] at_call: bool) {
     let (files, cache) = source(false);
-    let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+    let (registry, status) = (Arc::new(Registry::default()), Arc::new(Status::new()));
     let (loader, _) = loader(&files, &cache, "", &registry, &status);
     let saves = Arc::new(watch::Sender::new(0));
     let loader = loader.with_cache(Box::new(Panics {
@@ -194,7 +194,7 @@ async fn a_restore_that_panics_leaves_the_copy_as_it_is() {
     let (files, cache) = source(true);
     run(&files, &cache, "").await;
     lock(&files.down).push("two/");
-    let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+    let (registry, status) = (Arc::new(Registry::default()), Arc::new(Status::new()));
     let (loader, _) = loader(&files, &cache, "", &registry, &status);
     let loader = loader.with_cache(Box::new(PanicsOnRestore(cache.clone())));
     let (stop, stopped) = watch::channel(false);
@@ -235,7 +235,7 @@ async fn a_restored_stand_in_does_not_make_an_unlistable_place_read_its_files() 
     );
     run(&files, &cache, "").await;
     lock(&files.files).insert("one/a.yaml".to_owned(), "apiKeys: [".to_owned());
-    let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+    let (registry, status) = (Arc::new(Registry::default()), Arc::new(Status::new()));
     let (loader, _) = loader(&files, &cache, "", &registry, &status);
     let (stop, stopped) = watch::channel(false);
     let schedule = Arc::new(ManualWaiter::new());
@@ -335,7 +335,7 @@ async fn a_build_that_is_not_served_keeps_the_saved_copy_of_a_restored_flag_set(
     run(&files, &cache, "").await;
     lock(&files.files).remove("p/f.yaml");
 
-    let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+    let (registry, status) = (Arc::new(Registry::default()), Arc::new(Status::new()));
     let (loader, places) = loader(&files, &cache, "", &registry, &status);
     let places = u64::try_from(places).unwrap_or_default();
     let (stop, stopped) = watch::channel(false);

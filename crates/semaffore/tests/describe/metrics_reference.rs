@@ -236,7 +236,7 @@ async fn exported() -> (Metrics, Words) {
         &tokio::runtime::Handle::current(),
     )
     .unwrap();
-    let registry = Arc::new(Registry::new());
+    let registry = Arc::new(Registry::default());
     let store = segments(&metrics, &registry).await;
     relay(&metrics, &registry);
     streams(&metrics);

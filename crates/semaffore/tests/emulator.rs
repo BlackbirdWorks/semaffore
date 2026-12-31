@@ -282,7 +282,7 @@ async fn rig_creds(setup: Setup<'_>, secret: &str) -> Rig {
     let counters = source.stats();
     let mut sources: BTreeMap<String, Arc<dyn Source>> = BTreeMap::new();
     sources.insert("s3".to_owned(), Arc::new(source));
-    let registry = Arc::new(Registry::new());
+    let registry = Arc::new(Registry::default());
     let status = Arc::new(Status::new());
     let loader = semaffore_testhelpers::Steps::new(Loader::new(
         parts.loader,
@@ -495,7 +495,7 @@ impl Served {
             "",
         );
         let parts = from_bootstrap(&bootstrap, &|_| None).await.unwrap();
-        let registry = Arc::new(Registry::new());
+        let registry = Arc::new(Registry::default());
         let status = Arc::new(Status::new());
         let loader = semaffore_testhelpers::Steps::new(Loader::new(
             parts.loader,
@@ -999,7 +999,7 @@ async fn a_round_under_the_request_limit_ends_in_thirteen_passes() {
             default_set: None,
         },
         BTreeMap::from([("s3".to_owned(), shared)]),
-        Arc::new(Registry::new()),
+        Arc::new(Registry::default()),
         Arc::new(Status::new()),
     ));
     let mut made = Vec::new();

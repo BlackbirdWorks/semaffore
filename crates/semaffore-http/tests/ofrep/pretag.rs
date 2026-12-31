@@ -112,7 +112,7 @@ fn relay_with(yaml: &str) -> Relay {
 }
 
 fn relay_set(yaml: &str, settings: Settings) -> Relay {
-    let registry = Arc::new(Registry::new());
+    let registry = Arc::new(Registry::default());
     registry.store(served(yaml, "user-9"));
     let usage = Arc::new(UsageLedger::new());
     // the handlers are called without the router, which does this for a relay
@@ -994,7 +994,7 @@ async fn a_304_by_the_inputs_counts_usage_as_the_answer_it_replaces(
     let relay = relay();
     let issued = relay.send(ask(body), None).await;
     let counted = |relay: &Relay| -> Vec<(String, i64)> {
-        let drained = relay.usage.drain();
+        let drained = relay.usage.drain_at(i64::MAX);
         let mut counts: Vec<_> = drained.into_iter().map(|r| (r.flag, r.count)).collect();
         counts.sort();
         counts

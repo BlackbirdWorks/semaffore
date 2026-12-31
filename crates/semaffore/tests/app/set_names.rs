@@ -42,7 +42,7 @@ async fn a_flag_set_file_with_a_bad_name_is_not_served(
     let parts = from_bootstrap(&semaffore_testhelpers::bootstrap(&yaml).unwrap(), &|_| None)
         .await
         .unwrap();
-    let registry = Arc::new(Registry::new());
+    let registry = Arc::new(Registry::default());
     let mut loader = semaffore_testhelpers::Steps::new(Loader::new(
         parts.loader,
         parts.sources,

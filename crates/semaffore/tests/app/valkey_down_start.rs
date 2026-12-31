@@ -128,7 +128,7 @@ async fn first_pass(yaml: &str) -> AppState {
     .await
     .unwrap()
     .unwrap();
-    let registry = Arc::new(Registry::new());
+    let registry = Arc::new(Registry::default());
     let status = Arc::new(Status::new());
     status.set_adapters(Stores(parts.segment_setup.stores.clone()), Vec::new());
     let mut loader = semaffore_testhelpers::Steps::new(
