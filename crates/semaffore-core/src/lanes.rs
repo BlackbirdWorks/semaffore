@@ -505,7 +505,7 @@ fn place_name(source: &SetSource) -> String {
 }
 
 /// The name of a place, as `/info` and the metrics say it.
-fn source_name(key: &LaneKey) -> String {
+pub(crate) fn source_name(key: &LaneKey) -> String {
     match key {
         LaneKey::Source(source) => place_name(source),
         // semaphore `BootstrapConnection`
@@ -548,6 +548,28 @@ fn error_of(report: &PlaceReport) -> String {
             ))
         })
         .unwrap_or_else(|| "the pass did not read everything".to_owned())
+}
+
+/// What the answer `out` of a place serves. A build that no merge served was never there to take over: what was served
+/// before it is.
+fn served_of(
+    out: Option<LaneOut>,
+) -> impl Iterator<Item = (Arc<LaneEntry>, Option<jiff::Timestamp>)> {
+    out.into_iter()
+        .flat_map(|out| {
+            let modified = out.modified;
+            out.entries.into_iter().map(move |entry| {
+                let date = modified.get(&entry.name).copied();
+                (entry, date)
+            })
+        })
+        .filter_map(|(entry, date)| match &entry.unkept {
+            Some(unkept) => unkept
+                .kept
+                .as_deref()
+                .map(|(kept, date)| (Arc::new(kept.clone()), *date)),
+            None => Some((entry, date)),
+        })
 }
 
 /// The entry that the place of `prefix` takes over: its copy is restored under that prefix from now on.
@@ -1141,6 +1163,16 @@ impl Gather {
         held
     }
 
+    /// What the merge serves of the place `key`, for a lane that takes the place over.
+    pub(crate) fn served_by(
+        &self,
+        key: &LaneKey,
+    ) -> Vec<(Arc<LaneEntry>, Option<jiff::Timestamp>)> {
+        let mut held = self.held_for(key);
+        held.extend(served_of(self.answer_of(key)));
+        held
+    }
+
     /// The answer the merge holds for the place `key`: what was taken from its lane, under the API keys in force now.
     /// An answer that was dropped is not in it.
     pub(crate) fn answer_of(&self, key: &LaneKey) -> Option<LaneOut> {
@@ -1265,22 +1297,7 @@ impl Gather {
             held.push(kept_held);
         }
         for ((_, out), gone_held) in before.into_iter().flatten() {
-            let served = out.into_iter().flat_map(|out| {
-                let modified = out.modified;
-                out.entries.into_iter().map(move |entry| {
-                    let date = modified.get(&entry.name).copied();
-                    (entry, date)
-                })
-            });
-            // a build that no merge served was never there to take over: what was served before it is
-            let served = served.filter_map(|(entry, date)| match &entry.unkept {
-                Some(unkept) => unkept
-                    .kept
-                    .as_deref()
-                    .map(|(kept, date)| (Arc::new(kept.clone()), *date)),
-                None => Some((entry, date)),
-            });
-            for (entry, date) in served.chain(gone_held) {
+            for (entry, date) in served_of(out).chain(gone_held) {
                 let owner = entry.file.as_ref().and_then(|file| {
                     order.iter().position(|(key, _)| match key {
                         LaneKey::Source(source) => source.covers(&file.0, &file.1),

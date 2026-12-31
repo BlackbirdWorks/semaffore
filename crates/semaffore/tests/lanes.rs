@@ -5,9 +5,14 @@
 //! The sources are in-memory doubles that the test holds, hangs or fails. The schedule and the bound of a pass have
 //! waiters that the test ticks: no real time passes and nothing sleeps. A wait on a pass counts what the double saw.
 
+use opentelemetry_sdk::metrics::InMemoryMetricExporter;
+use opentelemetry_sdk::metrics::data::{
+    AggregatedMetrics, MetricData, ResourceMetrics, ScopeMetrics,
+};
+use opentelemetry_sdk::metrics::data::{GaugeDataPoint, SumDataPoint};
 use rstest::rstest;
 use semaffore_core::{Asked, PassTrace, RefreshError, START_CUT, SharedTracer};
-use semaffore_otel::{OtelTracer, Settings, Variables};
+use semaffore_otel::{OtelTracer, RuntimeMetrics, Settings, Variables};
 use semaffore_testhelpers::snapshot_of;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -25,7 +30,7 @@ use semaffore_core::{
     Version, Waiter, run_lanes, set_id,
 };
 use semaffore_testhelpers::{
-    ManualTicker, ManualWaiter, MemoryStore, capture_logs, test_timeout, wait_until,
+    FixedClock, ManualTicker, ManualWaiter, MemoryStore, capture_logs, test_timeout, wait_until,
 };
 use tokio::sync::{Semaphore, watch};
 use tokio::task::JoinHandle;
@@ -58,6 +63,8 @@ struct Double {
     /// More prefixes whose listing is denied.
     unlisted: Mutex<Vec<&'static str>>,
     panics: AtomicBool,
+    /// Every listing of the flag set files raises a panic that ends the task of its lane ([`Fatal`]).
+    ends: AtomicBool,
     gated: AtomicBool,
     gate: Semaphore,
     /// The listing parks its thread (a synchronous wait, not a task wait) until the test lets it go.
@@ -112,6 +119,18 @@ struct Double {
     unseen_heads: AtomicBool,
     /// The listing of this prefix never answers.
     hang_list: Mutex<Option<&'static str>>,
+}
+
+/// A panic payload whose drop panics again, this many times. The guard of a pass drops the first one and the guard of
+/// the lane loop the second, both outside what they catch: the third ends the task.
+struct Fatal(u8);
+
+impl Drop for Fatal {
+    fn drop(&mut self) {
+        if let Some(left) = self.0.checked_sub(1) {
+            std::panic::resume_unwind(Box::new(Self(left)));
+        }
+    }
 }
 
 /// Notes a read as ended when its future ends.
@@ -187,6 +206,7 @@ impl Double {
             wait: Mutex::new(None),
             unlisted: Mutex::new(Vec::new()),
             panics: AtomicBool::new(false),
+            ends: AtomicBool::new(false),
             gated: AtomicBool::new(false),
             gate: Semaphore::new(0),
         })
@@ -220,6 +240,9 @@ impl Double {
     }
 
     async fn steer(&self) -> Result<(), SourceError> {
+        if self.ends.load(Ordering::SeqCst) {
+            std::panic::resume_unwind(Box::new(Fatal(2)));
+        }
         let panics = self.panics.load(Ordering::SeqCst);
         if panics {
             self.parked.send_modify(|n| *n = n.saturating_add(1));
@@ -711,7 +734,7 @@ impl Rig {
             loader = loader.with_start_timeout(timeout);
         }
         let (stop, stopped) = watch::channel(false);
-        let count = LaneCount::default();
+        let count = status.lanes().clone();
         let task = tokio::spawn({
             let counted = count.clone();
             let (schedule, bound, places) = (
@@ -11177,4 +11200,328 @@ async fn a_wait_past_the_start_deadline_is_told_as_one() {
         ),
         (1, Some(wait))
     );
+}
+
+/// What `/info` lists for a place whose lane task ended and is not started again yet.
+fn no_reader(source: &str) -> IncompleteSource {
+    IncompleteSource {
+        source: source.to_owned(),
+        code: "reader-ended",
+        detail: "the task that reads the source ended; it is started again".to_owned(),
+    }
+}
+
+impl Rig {
+    async fn live(&self, want: usize) {
+        let mut live = self.count.watch_live();
+        let reached = tokio::time::timeout(test_timeout(), live.wait_for(|n| *n == want))
+            .await
+            .is_ok_and(|waited| waited.is_ok());
+        assert!(reached, "{want} lanes never ran at once");
+    }
+
+    async fn waited(&self, want: u64) {
+        let reached = wait_until(Duration::from_millis(1), async || {
+            self.schedule.waits() >= want
+        });
+        assert!(reached.await, "wait {want} on the schedule never began");
+    }
+
+    /// The one lane, which has ended `ends` of its passes before this, ends in its next pass.
+    async fn end_the_lane(&self, double: &Double, passes: u64) {
+        double.ends.store(true, Ordering::SeqCst);
+        self.schedule.tick();
+        self.live(0).await;
+        self.passes(passes).await;
+    }
+
+    /// The restart that is pending is due.
+    fn restart(&self, double: &Double) {
+        double.ends.store(false, Ordering::SeqCst);
+        self.schedule.tick();
+    }
+
+    fn lane_counts(&self) -> (u64, usize) {
+        (self.count.started(), self.count.live())
+    }
+
+    fn missing(&self) -> Vec<IncompleteSource> {
+        self.status.report().place.incomplete.clone()
+    }
+}
+
+/// Data is never stuck: a lane task that a panic ended outside its guards is started again, and until then what it
+/// served stays served and the relay stays ready (semaphore `Readiness.Ready`: once ready it stays ready, `degraded`
+/// while a source is incomplete).
+#[rstest]
+#[tokio::test]
+async fn a_lane_whose_task_ends_is_started_again() {
+    let logs = capture_logs();
+    let double = Double::new(SET, ONE);
+    let rig = Rig::start(&[Arc::clone(&double)]);
+    rig.passes(1).await;
+    rig.end_the_lane(&double, 2).await;
+    assert_eq!(
+        (
+            rig.lane_counts(),
+            rig.flags_of_x(),
+            rig.status.readiness(),
+            rig.missing()
+        ),
+        (
+            (1, 0),
+            Some(1),
+            Readiness::Ready("degraded"),
+            vec![no_reader("c0/sets/")]
+        )
+    );
+    double.put("f.yaml", TWO);
+    rig.restart(&double);
+    rig.passes(3).await;
+    assert_eq!(
+        (
+            rig.lane_counts(),
+            rig.flags_of_x(),
+            rig.status.readiness(),
+            rig.missing()
+        ),
+        ((2, 1), Some(2), Readiness::Ready("serving"), Vec::new())
+    );
+    assert_eq!(
+        (
+            logs.lines_with("panicked outside a pass and ended; it is started again"),
+            logs.lines_with("a flag source has no reader until it is started again")
+        ),
+        (1, 1)
+    );
+    rig.stopped().await;
+}
+
+#[rstest]
+#[tokio::test]
+async fn the_wait_before_a_restart_doubles_up_to_the_poll_interval() {
+    let double = Double::new(SET, ONE);
+    double.ends.store(true, Ordering::SeqCst);
+    let rig = Rig::start(&[Arc::clone(&double)]);
+    for restart in 1..=8 {
+        rig.waited(restart).await;
+        rig.schedule.tick();
+    }
+    rig.waited(9).await;
+    let waits: Vec<u64> = rig
+        .schedule
+        .delays()
+        .iter()
+        .map(Duration::as_secs)
+        .collect();
+    assert_eq!(waits, [1, 2, 4, 8, 16, 32, 60, 60, 60]);
+    assert_eq!(
+        (rig.count.started(), rig.status.readiness()),
+        (9, Readiness::NotReady("flag-source-unread")),
+        "a place that was never read is unread, as after a failed first pass"
+    );
+    rig.stopped().await;
+}
+
+#[rstest]
+#[tokio::test]
+async fn a_pass_that_works_starts_the_wait_before_a_restart_again() {
+    let double = Double::new(SET, ONE);
+    let rig = Rig::start(&[Arc::clone(&double)]);
+    rig.passes(1).await;
+    rig.waited(1).await;
+    rig.end_the_lane(&double, 2).await;
+    rig.waited(2).await;
+    rig.schedule.tick();
+    rig.waited(3).await;
+    rig.restart(&double);
+    // the first pass of the lane that works, then its wait for the next one
+    rig.waited(4).await;
+    rig.live(1).await;
+    rig.end_the_lane(&double, 5).await;
+    rig.waited(5).await;
+    let waits = rig.schedule.delays();
+    assert_eq!(
+        [waits[1], waits[2], waits[4]].map(|wait| wait.as_secs()),
+        [1, 2, 1]
+    );
+    rig.stopped().await;
+}
+
+#[rstest]
+#[tokio::test]
+async fn a_reload_that_removes_a_place_without_a_lane_does_not_bring_it_back() {
+    let (a, b) = (
+        Double::new(SET, ONE),
+        Double::new("name: y\npublic: true\nflags:\n  - key: f.yaml\n", ONE),
+    );
+    let rig = Rig::start_with(&[Arc::clone(&a), Arc::clone(&b)], &[0]);
+    rig.passes(1).await;
+    rig.end_the_lane(&a, 2).await;
+    a.ends.store(false, Ordering::SeqCst);
+    rig.sources.send_replace(vec![source_of(1)]);
+    b.listed(1).await;
+    rig.tick_until("the schedule goes on", || b.lists() >= 3)
+        .await;
+    assert_eq!(
+        (rig.lane_counts(), a.lists(), rig.flags_of_x()),
+        ((2, 1), 2, None)
+    );
+    rig.stopped().await;
+}
+
+#[rstest]
+#[tokio::test]
+async fn the_stop_does_not_wait_for_a_pending_restart() {
+    let double = Double::new(SET, ONE);
+    let rig = Rig::start(&[Arc::clone(&double)]);
+    rig.passes(1).await;
+    rig.end_the_lane(&double, 2).await;
+    rig.stopped().await;
+}
+
+#[rstest]
+#[tokio::test]
+async fn a_check_for_a_place_without_a_lane_ends_at_once() {
+    let double = Double::new(SET, ONE);
+    let rig = Rig::start(&[Arc::clone(&double)]);
+    rig.passes(1).await;
+    let gate = rig.places.get(0).unwrap();
+    let check = async || {
+        tokio::time::timeout(test_timeout(), gate.refresh_for(None))
+            .await
+            .expect("the check ends")
+    };
+    double.ends.store(true, Ordering::SeqCst);
+    assert_eq!(
+        check().await,
+        Err(RefreshError::Pass),
+        "the check whose pass ends the lane"
+    );
+    rig.live(0).await;
+    assert_eq!(
+        check().await,
+        Err(RefreshError::Pass),
+        "a check while there is no lane"
+    );
+    rig.restart(&double);
+    rig.passes(3).await;
+    assert_eq!(check().await, Ok(()), "a check once the lane is back");
+    rig.stopped().await;
+}
+
+/// The lane that is started again holds what the one before served: a source that is down by then takes nothing away.
+#[rstest]
+#[case::the_listing_fails(true)]
+#[case::the_flag_file_cannot_be_read(false)]
+#[tokio::test]
+async fn a_restarted_lane_keeps_what_was_served(#[case] listing: bool) {
+    let double = Double::new(SET, ONE);
+    let rig = Rig::start(&[Arc::clone(&double)]);
+    rig.passes(1).await;
+    rig.end_the_lane(&double, 2).await;
+    if listing {
+        double.fail.store(true, Ordering::SeqCst);
+    } else {
+        double.put("f.yaml", TWO);
+        *double
+            .unreadable
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = vec!["f.yaml"];
+    }
+    rig.restart(&double);
+    rig.passes(3).await;
+    assert_eq!(
+        (rig.flags_of_x(), rig.status.readiness()),
+        (Some(1), Readiness::Ready("degraded"))
+    );
+    rig.stopped().await;
+}
+
+#[rstest]
+#[tokio::test]
+async fn a_place_without_a_lane_leaves_the_others_read() {
+    // flag keys of their own: two public flag sets cannot both serve one
+    let flag = |key: &str| {
+        format!("{key}:\n  variations: {{a: 1}}\n  defaultRule: {{name: d, variation: a}}\n")
+    };
+    let (a, b) = (
+        Double::new(SET, ONE),
+        Double::new(
+            "name: y\npublic: true\nflags:\n  - key: f.yaml\n",
+            &flag("bee"),
+        ),
+    );
+    let rig = Rig::start(&[Arc::clone(&a), Arc::clone(&b)]);
+    rig.passes(2).await;
+    a.ends.store(true, Ordering::SeqCst);
+    b.put("f.yaml", &(flag("bee") + &flag("wasp")));
+    rig.ticks_until("the other place is read", || {
+        rig.serves("y") == Some(2) && rig.count.started() >= 3
+    })
+    .await;
+    assert_eq!(rig.flags_of_x(), Some(1));
+    rig.stopped().await;
+}
+
+/// `semaffore.flagsource.lanes` drops and comes back, `semaffore.flagsource.lanes.started` rises.
+#[rstest]
+#[tokio::test(flavor = "multi_thread")]
+async fn the_metrics_tell_of_a_lane_that_ended_and_was_started_again() {
+    let exporter = InMemoryMetricExporter::default();
+    let settings = Settings {
+        endpoint: None,
+        service_name: None,
+        sampler: None,
+        skip_paths: Vec::new(),
+        trusted_caller: false,
+        version: "test".to_owned(),
+        ca_pem: None,
+        variables: Variables::default(),
+    };
+    let metrics = RuntimeMetrics::with_exporter(
+        &settings,
+        exporter.clone(),
+        None,
+        &tokio::runtime::Handle::current(),
+    )
+    .unwrap();
+    let double = Double::new(SET, ONE);
+    let rig = Rig::start(&[Arc::clone(&double)]);
+    metrics.observe_relay(&rig.registry, &rig.status, Arc::new(FixedClock::epoch()));
+    let lanes = || {
+        exporter.reset();
+        assert!(metrics.meter_provider().force_flush().is_ok());
+        [
+            "semaffore.flagsource.lanes",
+            "semaffore.flagsource.lanes.started",
+        ]
+        .map(|name| exported_count(&exporter, name))
+    };
+    rig.passes(1).await;
+    assert_eq!(lanes(), [Some(1), Some(1)]);
+    rig.end_the_lane(&double, 2).await;
+    assert_eq!(lanes(), [Some(0), Some(1)]);
+    rig.restart(&double);
+    rig.passes(3).await;
+    assert_eq!(lanes(), [Some(1), Some(2)]);
+    rig.stopped().await;
+}
+
+fn exported_count(exporter: &InMemoryMetricExporter, name: &str) -> Option<u64> {
+    let batches = exporter.get_finished_metrics().unwrap_or_default();
+    let mut metrics = batches
+        .iter()
+        .flat_map(ResourceMetrics::scope_metrics)
+        .flat_map(ScopeMetrics::metrics);
+    let metric = metrics.find(|metric| metric.name() == name)?;
+    match metric.data() {
+        AggregatedMetrics::U64(MetricData::Gauge(gauge)) => {
+            gauge.data_points().map(GaugeDataPoint::value).next()
+        }
+        AggregatedMetrics::U64(MetricData::Sum(sum)) => {
+            sum.data_points().map(SumDataPoint::value).next()
+        }
+        _ => None,
+    }
 }
