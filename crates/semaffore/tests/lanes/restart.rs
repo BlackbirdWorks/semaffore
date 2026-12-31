@@ -651,10 +651,18 @@ async fn the_loader_totals_leave_out_the_lane_of_a_keyed_block_that_became_publi
     // the merges and not the parses: the new lane shares a parse of the same bytes that anything still holds, such as
     // an answer of the old lane that is waiting to be dropped
     rig.tick_until("the new lane has built its flags", || {
-        rig.count.started() > lanes && done_by_lanes(&rig)[2] > before[2]
+        rig.count.started() > lanes
+            && done_by_lanes(&rig)[2] > before[2]
+            && rig.registry.load().public().is_some()
     })
     .await;
     assert_eq!(rig.serves("default"), Some(1), "the public block is served");
+    let public = rig.registry.load().public().map(|set| set.flags.len());
+    assert_eq!(
+        public,
+        Some(1),
+        "the public set holds the flag of the block"
+    );
     assert_eq!(held_by_lanes(&rig), (0, 0, 1), "one lane of the block");
     let after = done_by_lanes(&rig);
     assert!(never_down(before, after), "{before:?} then {after:?}");

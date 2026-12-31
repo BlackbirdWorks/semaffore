@@ -18,7 +18,7 @@ use semaffore_core::{
 };
 use semaffore_http::SpanEntries;
 use semaffore_http::Traced;
-use semaffore_http::{AppState, MainService, Settings as ServerSettings, StoreWait, router};
+use semaffore_http::{AppState, MainService, StoreWait, router};
 use semaffore_otel::{OtelTracer, Settings};
 use semaffore_testhelpers::{ManualTicker, MemoryStore};
 use serde_json::json;
@@ -337,7 +337,7 @@ async fn span_attributes(#[case] path: &str, #[case] span: &str, #[case] want: &
     ];
     let mut prepared = Rig::prepare(&files, "").await;
     prepared.loader.pass().await;
-    prepared.state.settings = Arc::new(ServerSettings {
+    prepared.state.settings = Arc::new(semaffore_http::Settings {
         span_entries: Arc::new(SpanEntries {
             request_headers: vec![
                 "X-Tenant".to_owned(),
@@ -348,7 +348,7 @@ async fn span_attributes(#[case] path: &str, #[case] span: &str, #[case] want: &
             flag_metadata: vec!["team".to_owned()],
             refused_headers: vec!["x-internal".to_owned()],
         }),
-        ..ServerSettings::default()
+        ..semaffore_http::Settings::default()
     });
     let exporter = InMemorySpanExporter::default();
     let otel = Arc::new(OtelTracer::with_simple_exporter(
@@ -455,25 +455,25 @@ type Probe = (bool, u16, Option<&'static str>);
 const STORES: Option<&str> = Some("waiting-for-segment-stores");
 const SNAPSHOTS: Option<&str> = Some("waiting-for-snapshot-segments");
 
-fn waiting_for_stores(clock: Arc<ManualTicker>) -> ServerSettings {
-    ServerSettings {
+fn waiting_for_stores(clock: Arc<ManualTicker>) -> semaffore_http::Settings {
+    semaffore_http::Settings {
         store_wait: Arc::new(StoreWait::new(Duration::from_secs(3600), clock)),
-        ..ServerSettings::default()
+        ..semaffore_http::Settings::default()
     }
 }
 
-fn not_waiting_for_stores(_: Arc<ManualTicker>) -> ServerSettings {
-    ServerSettings {
+fn not_waiting_for_stores(_: Arc<ManualTicker>) -> semaffore_http::Settings {
+    semaffore_http::Settings {
         store_wait: Arc::new(StoreWait::off()),
-        ..ServerSettings::default()
+        ..semaffore_http::Settings::default()
     }
 }
 
-fn waiting_for_snapshots(clock: Arc<ManualTicker>) -> ServerSettings {
-    ServerSettings {
+fn waiting_for_snapshots(clock: Arc<ManualTicker>) -> semaffore_http::Settings {
+    semaffore_http::Settings {
         in_process: Some(Arc::new(InProcess::default())),
         snapshot_wait: Arc::new(StoreWait::new(Duration::from_secs(3600), clock)),
-        ..ServerSettings::default()
+        ..semaffore_http::Settings::default()
     }
 }
 
@@ -482,7 +482,7 @@ struct Waits {
     after: DialState,
     mode: &'static str,
     down: bool,
-    settings: fn(Arc<ManualTicker>) -> ServerSettings,
+    settings: fn(Arc<ManualTicker>) -> semaffore_http::Settings,
     /// Time that passes on the injected clock after the wait began.
     passed: Duration,
 }

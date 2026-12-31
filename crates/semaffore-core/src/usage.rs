@@ -129,13 +129,44 @@ pub trait UsageSink: Send + Sync {
 
 /// What makes the counters of the published flag sets (semaphore `usage.Ledger`). The registry calls it at a
 /// publication, never for a request.
+///
+/// # Examples
+///
+/// ```
+/// use std::sync::Arc;
+///
+/// use semaffore_core::{RetainCounters, SetCounters};
+///
+/// /// Counts each flag on its own, and keeps nothing between two publications.
+/// #[derive(Debug)]
+/// struct Fresh;
+///
+/// impl RetainCounters for Fresh {
+///     fn retain(&self, set: &str, flags: &mut dyn Iterator<Item = &str>) -> Arc<SetCounters> {
+///         Arc::new(SetCounters::new(set, flags, |_| Default::default()))
+///     }
+/// }
+///
+/// let counters = Fresh.retain("default", &mut ["a"].into_iter());
+/// assert_eq!(counters.flag_set(), "default");
+/// ```
 pub trait RetainCounters: std::fmt::Debug + Send + Sync {
     /// The counters of the named flags of a flag set; the counter of a flag that an earlier generation held is the
     /// same one.
+    #[must_use]
     fn retain(&self, flag_set: &str, flags: &mut dyn Iterator<Item = &str>) -> Arc<SetCounters>;
 }
 
 /// The counts of an exporter that only go up.
+///
+/// # Examples
+///
+/// ```
+/// use semaffore_core::ExporterCounts;
+///
+/// let counts = ExporterCounts { flushes: 1, ..ExporterCounts::default() };
+/// assert_eq!((counts.flushes, counts.written), (1, 0));
+/// ```
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ExporterCounts {
     /// Flushes made.
@@ -175,16 +206,64 @@ pub struct ExporterState {
 }
 
 /// What `/info` and the metrics ask of an exporter.
+///
+/// # Examples
+///
+/// ```
+/// use semaffore_core::{ExporterCounts, ExporterState, ExporterStatus};
+///
+/// /// An exporter that has not flushed yet.
+/// #[derive(Debug)]
+/// struct Idle;
+///
+/// impl ExporterStatus for Idle {
+///     fn state(&self) -> ExporterState {
+///         ExporterState {
+///             name: "idle".to_owned(),
+///             kind: "none",
+///             last_error: "none",
+///             last_error_at: None,
+///             flush_failures: 0,
+///             queued: 0,
+///             usage_lost: 0,
+///             usage_dropped: 0,
+///             read_only: false,
+///             state: "stopped",
+///         }
+///     }
+///
+///     fn counts(&self) -> ExporterCounts {
+///         ExporterCounts::default()
+///     }
+///
+///     fn open_attempts(&self) -> usize {
+///         0
+///     }
+/// }
+///
+/// assert_eq!((Idle.state().name.as_str(), Idle.open_attempts()), ("idle", 0));
+/// ```
 pub trait ExporterStatus: std::fmt::Debug + Send + Sync {
     /// The exporter as of now.
+    #[must_use]
     fn state(&self) -> ExporterState;
     /// Its counts as of now.
+    #[must_use]
     fn counts(&self) -> ExporterCounts;
     /// Writes whose answer was lost and that are not yet settled or given up.
+    #[must_use]
     fn open_attempts(&self) -> usize;
 }
 
 /// The counter of one flag: the flag sets that hold the flag and the [`RetainCounters`] that made them share it.
+///
+/// # Examples
+///
+/// ```
+/// use semaffore_core::UsageSlot;
+///
+/// assert_eq!(UsageSlot::default().take(7), (0, 7));
+/// ```
 #[derive(Debug, Default)]
 pub struct UsageSlot {
     count: AtomicI64,
@@ -194,6 +273,21 @@ pub struct UsageSlot {
 impl UsageSlot {
     /// Take the uses counted since the last take, and the latest use of them; `before` is the latest use that the
     /// take before this one gave. The count starts again from zero.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    ///
+    /// use semaffore_core::{SetCounters, UsageSlot};
+    ///
+    /// let slot = Arc::new(UsageSlot::default());
+    /// let counters = SetCounters::new("default", ["a"].into_iter(), |_| Arc::clone(&slot));
+    /// counters.count("a", 1_700_000_000);
+    /// assert_eq!(slot.take(0), (1, 1_700_000_000));
+    /// assert_eq!(slot.take(1_700_000_000), (0, 1_700_000_000));
+    /// ```
+    #[must_use]
     pub fn take(&self, before: i64) -> (i64, i64) {
         let count = self.count.swap(0, Ordering::Acquire);
         (count, latest(&self.last, before))
@@ -323,6 +417,21 @@ impl SetCounters {
 
     /// Add the count of the whole answers to every flag, and start that count again. Only the usage ledger calls it,
     /// one call at a time: before a [`UsageSlot::take`] of one of these flags.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    ///
+    /// use semaffore_core::{SetCounters, UsageSlot};
+    ///
+    /// let slot = Arc::new(UsageSlot::default());
+    /// let counters = SetCounters::new("default", ["a"].into_iter(), |_| Arc::clone(&slot));
+    /// counters.count_all(1_700_000_000);
+    /// assert_eq!(slot.take(0), (0, 0));
+    /// counters.fold();
+    /// assert_eq!(slot.take(0), (1, 1_700_000_000));
+    /// ```
     pub fn fold(&self) {
         let whole = self.all.swap(0, Ordering::Acquire);
         if whole == 0 {

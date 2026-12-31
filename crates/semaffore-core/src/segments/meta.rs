@@ -671,6 +671,25 @@ struct Wants {
 }
 
 /// What one pass of a connection has read already, for the bindings that serve the same (semaphore `passShare`).
+///
+/// # Examples
+///
+/// ```
+/// use std::sync::Arc;
+/// use semaffore_core::{Due, PassLines, PassShare, Segments, SystemTicker};
+///
+/// let segments = Segments::new(Arc::new(SystemTicker::start()), 256);
+/// let (mut lines, mut share) = (PassLines::default(), PassShare::default());
+/// # tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {
+/// // one share for the whole pass: each binding of the connection reads with it
+/// for binding in [&segments, &segments] {
+///     let pass = ("audiences", Due::ALL);
+///     let unread = binding.watch_pass_shared(pass, None, &mut lines, &mut share).await;
+///     assert_eq!(unread, 0);
+/// }
+/// # });
+/// assert!(lines.is_empty());
+/// ```
 #[derive(Default)]
 pub struct PassShare {
     /// The read of a version key, by the address of what the lookup segments that follow it share.
@@ -1113,6 +1132,21 @@ impl Segments {
     }
 
     /// [`Segments::watch_pass_lines`] as one binding of a pass that reads for several.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use semaffore_core::{Due, PassLines, PassShare, Segments, SystemTicker};
+    ///
+    /// let segments = Segments::new(Arc::new(SystemTicker::start()), 256);
+    /// let (mut lines, mut share) = (PassLines::default(), PassShare::default());
+    /// # tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {
+    /// let pass = ("audiences", Due::ALL);
+    /// let unread = segments.watch_pass_shared(pass, None, &mut lines, &mut share).await;
+    /// assert_eq!(unread, 0);
+    /// # });
+    /// ```
     pub async fn watch_pass_shared(
         &self,
         (connection, due): (&str, Due),
@@ -1944,6 +1978,7 @@ impl Segments {
     }
 
     /// The connections with a held set that is due, each with the time its longest waiting set became due.
+    #[must_use]
     pub fn held_due(&self) -> Vec<(&str, Duration)> {
         let now = self.clock.elapsed();
         self.used_lookups()

@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use rstest::rstest;
-use semaffore_config::{Connection, Layout as SegmentLayout};
+use semaffore_config::Connection;
 use semaffore_core::{
     CallBound, ConnStates, MetaFault, MetaRead, Normalize, SdkMeta, SegmentSetup, Segments, Store,
     SystemTicker, Trace, UsageRecord, UsageSink, default_key, meta_key, normalize_id,
@@ -220,7 +220,7 @@ fn rows<T: serde::de::DeserializeOwned>(file: &str) -> Vec<T> {
 struct SegmentRow {
     name: String,
     prefix: String,
-    layout: SegmentLayout,
+    layout: semaffore_config::Layout,
     key: Option<String>,
     missing_key: Option<String>,
     ids: Vec<String>,
@@ -238,8 +238,8 @@ fn segment(row: &SegmentRow, mode: &str, store: &Arc<ValkeyStore>) -> Segments {
         "connection": "v",
         "mode": mode,
         "layout": match row.layout {
-            SegmentLayout::Set => "set",
-            SegmentLayout::Keys => "keys",
+            semaffore_config::Layout::Set => "set",
+            semaffore_config::Layout::Keys => "keys",
         },
     });
     if let Some(key) = &row.key {
@@ -303,7 +303,7 @@ async fn a_segment_is_read_with_the_keys_and_commands_of_semaphore(#[case] text:
 
         // a row without both halves must not pass by leaving a check out
         match (row.layout, &row.snapshot, &row.metadata) {
-            (SegmentLayout::Set, Some(snapshot), Some(metadata)) => {
+            (semaffore_config::Layout::Set, Some(snapshot), Some(metadata)) => {
                 let held = segment(row, "snapshot", &store);
                 server.take();
                 held.follow_meta().await;
@@ -311,8 +311,8 @@ async fn a_segment_is_read_with_the_keys_and_commands_of_semaphore(#[case] text:
                 assert_eq!(held.refresh().await, 0, "{row_name}");
                 assert_eq!(&server.take(), snapshot, "{row_name}: snapshot");
             }
-            (SegmentLayout::Keys, None, None) => {}
-            (SegmentLayout::Set | SegmentLayout::Keys, ..) => {
+            (semaffore_config::Layout::Keys, None, None) => {}
+            (semaffore_config::Layout::Set | semaffore_config::Layout::Keys, ..) => {
                 panic!("{row_name}: a set row has a snapshot and metadata, a keys row neither")
             }
         }
@@ -557,8 +557,8 @@ fn semaphores_key_vectors_are_built_as_they_say(#[case] text: &str) {
     assert_eq!(rows.len(), 5);
     for row in rows {
         let layout = match row.layout.as_str() {
-            "set" => SegmentLayout::Set,
-            "keys" => SegmentLayout::Keys,
+            "set" => semaffore_config::Layout::Set,
+            "keys" => semaffore_config::Layout::Keys,
             other => panic!("{}: {other} is no layout", row.name),
         };
         let member = row

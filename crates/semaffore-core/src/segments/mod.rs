@@ -62,7 +62,7 @@ use semaffore_breaker::{Refusal, Turn};
 
 /// The class of the failure of the refresh of one snapshot segment (semaphore `snapshot.Class`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReadClass {
+pub(crate) enum ReadClass {
     /// The store answered about this one set: its key holds a value of another type (semaphore `ClassSet`).
     Set,
     /// The version could not be read.
@@ -74,7 +74,7 @@ pub enum ReadClass {
 /// One failure a pass has to tell, written when the whole pass is over (semaphore `reportErrors`): its level follows
 /// the state of the whole connection then.
 #[derive(Debug)]
-pub enum PassLine {
+pub(crate) enum PassLine {
     /// The check of the store of this [`Store::kind`] failed.
     Check(&'static str, InitError),
     /// The version keys of lookup segments could not be read.
@@ -772,7 +772,7 @@ impl FileId {
 /// PassLines::default().write("audiences", false);
 /// ```
 #[derive(Debug, Default)]
-pub struct PassLines(pub Vec<PassLine>);
+pub struct PassLines(Vec<PassLine>);
 
 impl PassLines {
     /// Write the lines of `connection`: a warning each, or detail while the connection is down (its state line tells
@@ -970,6 +970,17 @@ impl Segments {
 
     /// The bindings that the background work runs on: those of the segments files, or these segments when no file
     /// made them. Two flag sets that list one file give the same binding.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use semaffore_core::{Segments, SystemTicker};
+    ///
+    /// let segments = Arc::new(Segments::new(Arc::new(SystemTicker::start()), 256));
+    /// assert!(Arc::ptr_eq(&segments.bindings()[0], &segments));
+    /// ```
+    #[must_use]
     pub fn bindings(self: &Arc<Self>) -> &[Arc<Self>] {
         if self.units.is_empty() {
             std::slice::from_ref(self)
@@ -998,6 +1009,18 @@ impl Segments {
     /// The watcher does it, and never the drop of a flag set's segments: a request can be their last holder, and it
     /// takes no lock. The counts only fall while the lock is held, so a segment that two holders leave at once is seen
     /// here at the latest.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use semaffore_core::{Segments, SystemTicker};
+    ///
+    /// let segments = Segments::new(Arc::new(SystemTicker::start()), 256);
+    /// // segments that no file made hold what they read for as long as they live
+    /// segments.release_unheld();
+    /// assert!(segments.is_empty());
+    /// ```
     pub fn release_unheld(&self) {
         if !self.shared {
             return;
@@ -1242,22 +1265,36 @@ impl Segments {
         (lookups, failing, total)
     }
 
-    /// [`Segments::ask_store`] as the lines the watcher writes.
+    /// [`Segments::ask_store`] as the lines the watcher writes, added to `lines`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use semaffore_core::{PassLines, Segments, SystemTicker};
+    ///
+    /// let segments = Segments::new(Arc::new(SystemTicker::start()), 256);
+    /// let mut lines = PassLines::default();
+    /// # tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {
+    /// segments.check_lines("audiences", Vec::new(), None, &mut lines).await;
+    /// # });
+    /// assert!(lines.is_empty());
+    /// ```
     pub async fn check_lines(
         &self,
         connection: &str,
         checks: Vec<StoreCheck>,
         tracer: Option<&SharedTracer>,
-    ) -> Vec<PassLine> {
+        lines: &mut PassLines,
+    ) {
         let failed = self.ask_store(connection, checks, tracer).await;
         let kind = self
             .stores
             .get(connection)
             .map_or("custom", |store| store.kind());
-        failed
-            .into_iter()
-            .map(|error| PassLine::Check(kind, error))
-            .collect()
+        lines
+            .0
+            .extend(failed.into_iter().map(|error| PassLine::Check(kind, error)));
     }
 
     /// Asks the store of `connection` what `checks` need, unless that passed before. `checks` are of this connection:

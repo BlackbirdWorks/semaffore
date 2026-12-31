@@ -6,8 +6,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use rstest::rstest;
 use semaffore_config::ApiKey;
 use semaffore_core::{
-    CacheState, Limit, LineDrops, LoadReport, Monotonic, Readiness, Registry, RequestLimit,
-    SetReport, StartCause, Status, Store, Stores,
+    CacheState, ExporterCounts, ExporterState, ExporterStatus, Limit, LineDrops, LoadReport,
+    Monotonic, Readiness, Registry, RequestLimit, SetReport, StartCause, Status, Store, Stores,
 };
 use semaffore_testhelpers::{MemoryStore, flag_set, snapshot_of, within_test_timeout};
 
@@ -363,6 +363,64 @@ fn segment_stores(#[case] set: bool) {
         status.set_adapters(Stores::default(), Vec::new());
     }
     assert_eq!(status.segment_stores().is_some(), set);
+}
+
+/// A second [`ExporterStatus`]: an exporter with a name and nothing flushed.
+#[derive(Debug)]
+struct Idle(&'static str);
+
+impl ExporterStatus for Idle {
+    fn state(&self) -> ExporterState {
+        ExporterState {
+            name: self.0.to_owned(),
+            kind: "idle",
+            last_error: "none",
+            last_error_at: None,
+            flush_failures: 0,
+            queued: 0,
+            usage_lost: 0,
+            usage_dropped: 0,
+            read_only: false,
+            state: "stopped",
+        }
+    }
+
+    fn counts(&self) -> ExporterCounts {
+        ExporterCounts::default()
+    }
+
+    fn open_attempts(&self) -> usize {
+        0
+    }
+}
+
+fn idle(names: &[&'static str]) -> Vec<Arc<dyn ExporterStatus>> {
+    let held = names.iter().map(|&name| {
+        let exporter: Arc<dyn ExporterStatus> = Arc::new(Idle(name));
+        exporter
+    });
+    held.collect()
+}
+
+#[rstest]
+#[case::the_exporters_given_are_the_ones_read(&["a", "b"], None, &["a", "b"])]
+#[case::the_first_exporters_stay(&["a"], Some("b"), &["a"])]
+fn exporters(
+    #[case] first: &[&'static str],
+    #[case] again: Option<&'static str>,
+    #[case] want: &[&str],
+) {
+    let status = Status::new();
+    status.set_adapters(Stores::default(), idle(first));
+    if let Some(name) = again {
+        status.set_adapters(Stores::default(), idle(&[name]));
+    }
+    let held: Vec<String> = status
+        .exporters()
+        .iter()
+        .map(|exporter| exporter.state().name)
+        .collect();
+    assert_eq!(held, want);
 }
 
 fn stores(names: &[&str]) -> Stores {

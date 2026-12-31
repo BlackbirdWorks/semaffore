@@ -411,7 +411,8 @@ impl Status {
 
     /// What the lanes of the loader counted, together, as each last told it after a pass. What is held is that of the
     /// lanes there are; the counts of parses and merges also keep those of the lanes that a reload removed.
-    /// `flag_parses_held` stays zero: every lane reads the one registry.
+    /// `flag_parses_held` stays zero: the lanes share the parses of
+    /// the loader, so no lane's count of them is added.
     ///
     /// ```
     /// use semaffore_core::{LoaderStats, Status};

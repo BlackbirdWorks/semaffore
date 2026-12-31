@@ -9,6 +9,15 @@ The read side, which requests use (`Segments`, the answer cache, the breaker), i
 - **Depended on by**: `semaffore`.
 - **Excludes**: store clients, HTTP, and task spawns (the binary runs each loop).
 
+```mermaid
+flowchart LR
+  Bin["semaffore (runs the loops)"] --> Watch["watch.rs (metadata, snapshots)"]
+  Bin --> Holder["holder.rs (held sets)"]
+  Watch --> Served["served.rs (bindings served)"]
+  Holder --> Served
+  Served --> Core["semaffore-core (Segments, Registry, Waiter)"]
+```
+
 ## Module map
 
 - `watch.rs`: one watcher per connection; reads the metadata and pulls snapshots when they are due.

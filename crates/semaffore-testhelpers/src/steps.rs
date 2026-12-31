@@ -128,7 +128,7 @@ impl Steps {
     /// What the lanes counted, together.
     #[must_use]
     pub fn stats(&self) -> LoaderStats {
-        // every lane reads the one registry: its parses are counted once, not once a lane
+        // every lane shares the loader's parses: they are counted once, not once a lane
         let mut sum = LoaderStats {
             flag_parses_held: self.loader.stats().flag_parses_held,
             ..LoaderStats::default()
