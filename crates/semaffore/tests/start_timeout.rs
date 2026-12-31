@@ -156,8 +156,8 @@ fn line<'a>(text: &'a str, part: &str) -> &'a str {
         .unwrap_or_else(|| panic!("no {part}: {text}"))
 }
 
-/// The made-up marker, base64 as the environment gives it.
-const MARKER_KEY: &str = "marker-value";
+/// The made-up marker, as words: the environment gives it as `fromEnvB64` reads it.
+const MARKER_KEY: &str = "marker value";
 
 /// Semaphore `noteTimeout`: the line of the bound names each unread source with its cause. The start lines and the line
 /// of the bound hold no other content of the bootstrap file and no value of the environment.
@@ -189,7 +189,7 @@ async fn the_line_of_the_bound_names_each_unread_source_and_its_cause(
         let once = config.replace("bucket: b,", "bucket: b, retry: {maxAttempts: 1},");
         std::fs::write(silent.config(), once).unwrap();
     }
-    let (code, text) = run_to_its_end(&silent, MARKER_KEY).await;
+    let (code, text) = run_to_its_end(&silent, &encoded(MARKER_KEY)).await;
     assert_eq!(code, Some(1), "{text}");
     let bound = line(&text, LINE);
     for part in want {
@@ -209,7 +209,8 @@ async fn the_line_of_the_bound_names_each_unread_source_and_its_cause(
     for told in [bound, start, zero] {
         for marker in [
             "marker",
-            MARKER_KEY,
+            &word_of(MARKER_KEY),
+            &encoded(MARKER_KEY),
             &encoded(PLAIN_SAMPLE),
             "127.0.0.1",
             "us-east-1",
