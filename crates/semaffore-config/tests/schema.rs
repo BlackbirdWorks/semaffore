@@ -139,6 +139,35 @@ fn told(document: &str, root: &Node) -> String {
     }
 }
 
+/// Each document; under Miri one of them, the one at `turn`, so that the rows take each shape in turn.
+fn in_turn(documents: [String; 2], turn: usize) -> Vec<String> {
+    let [first, second] = documents;
+    match (cfg!(miri), turn % 2) {
+        (false, _) => vec![first, second],
+        (true, 0) => vec![first],
+        (true, _) => vec![second],
+    }
+}
+
+/// The places below the four roots whose keys are never told.
+fn silent_places(root: &'static Node) -> Vec<Place> {
+    // a key directly in a mapping of settings or of names is told; a secret reference and `auth` tell none
+    places(root)
+        .into_iter()
+        .filter(|at| matches!(at.node, Node::Value | Node::Struct { open: false, .. }))
+        .collect()
+}
+
+/// The walk of the schema still finds its places: the rows below prove nothing over a walk that lost them.
+#[rstest]
+fn the_schema_has_the_places_the_rows_below_walk() {
+    let silent: usize = [BOOTSTRAP, SET_FILE, FLAG_FILE, SEGMENTS_FILE]
+        .into_iter()
+        .map(|root| silent_places(root).len())
+        .sum();
+    assert!(silent > 150, "{silent}");
+}
+
 /// No key written below a setting that takes no mapping of settings is named, however it stands there.
 #[rstest]
 #[case::bootstrap(BOOTSTRAP)]
@@ -154,11 +183,7 @@ fn keys_below_a_value_are_never_told(#[case] root: &'static Node) {
         format!("[[{{{MARK}: {{{MARK}: 1}}}}]]"),
         format!("{{a.b: {{{MARK}: 1, {MARK}: 2}}}}"),
     ];
-    // a key directly in a mapping of settings or of names is told; a secret reference and `auth` tell none
-    let silent: Vec<_> = places(root)
-        .into_iter()
-        .filter(|at| matches!(at.node, Node::Value | Node::Struct { open: false, .. }))
-        .collect();
+    let silent = silent_places(root);
     assert!(!silent.is_empty(), "{root:?}");
     let sampled = semaffore_testhelpers::sample(silent, 4);
     for (at, place) in sampled.into_iter().enumerate() {
@@ -183,14 +208,19 @@ fn keys_below_a_value_are_never_told(#[case] root: &'static Node) {
 
 /// The same below a key that no setting has: its own name is told, and nothing under it.
 #[rstest]
-fn keys_below_a_mistyped_setting_are_never_told(
-    #[values("passwd", "Password", "adminKey", "apikeys", "headers", "secret")] name: &str,
-) {
+#[case::passwd("passwd")]
+#[case::capital_password("Password")]
+#[case::admin_key("adminKey")]
+#[case::apikeys("apikeys")]
+#[case::headers("headers")]
+#[case::secret("secret")]
+fn keys_below_a_mistyped_setting_are_never_told(#[case] name: &str) {
     let twice = format!("{{{MARK}: 1, {MARK}: 2}}");
-    for document in [
+    let documents = [
         format!("{{version: 2, {name}: {twice}}}"),
         format!("{{version: 2, connections: {{v: {{type: valkey, {name}: {twice}}}}}}}"),
-    ] {
+    ];
+    for document in in_turn(documents, name.len()) {
         let told = told(&document, BOOTSTRAP);
         assert!(!told.contains(MARK), "{document}\n{told}");
     }
@@ -198,9 +228,13 @@ fn keys_below_a_mistyped_setting_are_never_told(
 
 /// The same for a connection or an exporter named like a word of the schema.
 #[rstest]
+#[case::password("password")]
+#[case::endpoint("endpoint")]
+#[case::addresses("addresses")]
+#[case::client("client")]
 fn keys_under_schema_words_are_never_told(
     #[values("connections", "exporters", "x.exporters", "x.connections", "a[0]")] name: &str,
-    #[values("password", "endpoint", "addresses", "client")] setting: &str,
+    #[case] setting: &str,
 ) {
     let twice = format!("{{{MARK}: 1, {MARK}: 2}}");
     // the keys directly in a `client` block are option names, which are told
@@ -209,14 +243,15 @@ fn keys_under_schema_words_are_never_told(
     } else {
         twice.clone()
     };
-    for document in [
+    let documents = [
         format!(
             "{{version: 2, connections: {{\"{name}\": {{type: valkey, {setting}: {below}}}}}}}"
         ),
         format!(
             "{{version: 2, server: {{collector: {{connections: {{\"{name}\": {{{setting}: {twice}}}}}}}}}}}"
         ),
-    ] {
+    ];
+    for document in in_turn(documents, name.len().saturating_add(setting.len())) {
         let told = told(&document, BOOTSTRAP);
         assert!(!told.contains(MARK), "{document}\n{told}");
     }
