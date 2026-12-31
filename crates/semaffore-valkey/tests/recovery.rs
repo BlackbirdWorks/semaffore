@@ -6,7 +6,7 @@
 use futures::FutureExt as _;
 use rstest::rstest;
 use semaffore_core::Command;
-use semaffore_valkey::{LoadGate, probe_of, probed, slot_of};
+use semaffore_valkey::{self as valkey, LoadGate, slot_of};
 
 #[rstest]
 #[case::reply(&[], true)]
@@ -14,8 +14,8 @@ use semaffore_valkey::{LoadGate, probe_of, probed, slot_of};
 #[case::moved(&["MOVED"], false)]
 #[case::ask(&["ASK"], false)]
 #[case::cluster_down(&["CLUSTERDOWN"], false)]
-fn what_counts_as_the_store_answers(#[case] codes: &[&str], #[case] answers: bool) {
-    assert_eq!(probed(codes.iter().copied()).answers(), answers);
+fn probed(#[case] codes: &[&str], #[case] answers: bool) {
+    assert_eq!(valkey::probed(codes.iter().copied()).answers(), answers);
 }
 
 fn members(key: &str) -> Command {
@@ -41,11 +41,11 @@ fn exists(key: &str) -> Command {
 #[case::an_empty_tag_in_the_id(exists("semaphore:segment:vip:a{}b"))]
 #[case::braces_after_an_empty_tag(exists("semaphore:segment:vip:{}{x}"))]
 #[case::a_tag_in_the_id(exists("semaphore:segment:vip:{x}y"))]
-fn a_probe_never_sends_a_lookup_of_the_request(#[case] lookup: Command) {
+fn probe_of(#[case] lookup: Command) {
     let key = |command: &Command| match command {
         Command::Members { key, .. } | Command::Exists { key } => key.clone(),
     };
-    let probe = probe_of(&lookup).unwrap();
+    let probe = valkey::probe_of(&lookup).unwrap();
     assert_ne!(probe, lookup);
     assert_eq!(
         std::mem::discriminant(&probe),
@@ -57,7 +57,7 @@ fn a_probe_never_sends_a_lookup_of_the_request(#[case] lookup: Command) {
 
 /// The claim on the read of the slots waits for the read that runs.
 #[rstest]
-fn a_read_of_the_slots_waits_for_the_one_that_runs() {
+fn claim_after_running() {
     let gate = LoadGate::default();
     assert!(gate.claim_now());
     let mut next = Box::pin(gate.claim_after_running());
@@ -65,4 +65,38 @@ fn a_read_of_the_slots_waits_for_the_one_that_runs() {
     gate.finish();
     assert!(next.now_or_never().is_some());
     assert!(!gate.claim_now(), "the one that waited holds it");
+}
+
+#[rstest]
+#[case::moved("MOVED", true)]
+#[case::ask("ASK", true)]
+#[case::cluster_down("CLUSTERDOWN", true)]
+#[case::refused("NOPERM", false)]
+#[case::lower_case("moved", false)]
+fn no_primary(#[case] code: &str, #[case] want: bool) {
+    assert_eq!(valkey::no_primary(code), want);
+}
+
+#[rstest]
+#[case::free(false, true)]
+#[case::held(true, false)]
+fn claim_now(#[case] held: bool, #[case] want: bool) {
+    let gate = LoadGate::default();
+    if held {
+        assert!(gate.claim_now());
+    }
+    assert_eq!(gate.claim_now(), want);
+}
+
+/// Whether the claim is free after it was given back.
+#[rstest]
+#[case::held(true)]
+#[case::not_held(false)]
+fn finish(#[case] held: bool) {
+    let gate = LoadGate::default();
+    if held {
+        assert!(gate.claim_now());
+    }
+    gate.finish();
+    assert!(gate.claim_now());
 }
