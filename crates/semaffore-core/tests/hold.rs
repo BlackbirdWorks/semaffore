@@ -198,7 +198,7 @@ fn two_connections(
     let yaml = "segments:\n  - {name: a1, connection: a, mode: lookup}\n  - {name: a2, connection: a, mode: lookup}\n  - {name: b1, connection: b, mode: lookup}\n";
     let doc = semaffore_testhelpers::segments_document(&semaffore_testhelpers::segments_file(yaml))
         .unwrap();
-    let registry = Arc::new(Registry::new());
+    let registry = Arc::new(Registry::default());
     registry.store(snapshot_of(vec![
         semaffore_testhelpers::flag_set(
             "set".to_owned(),

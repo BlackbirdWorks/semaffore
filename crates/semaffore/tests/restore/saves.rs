@@ -65,7 +65,7 @@ impl Running {
         default_key: &str,
         change: impl FnOnce(Loader) -> Loader,
     ) -> Self {
-        let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+        let (registry, status) = (Arc::new(Registry::default()), Arc::new(Status::new()));
         let (loader, _) = loader(files, cache, default_key, &registry, &status);
         let loader = change(loader);
         let (reload, changed) = watch::channel(ReloadedPlaces::default());
@@ -288,7 +288,7 @@ async fn a_save_that_keeps_failing_is_tried_less_often_than_the_passes(
     #[case] most: usize,
 ) {
     let (files, cache) = source(false);
-    let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+    let (registry, status) = (Arc::new(Registry::default()), Arc::new(Status::new()));
     let saves = Arc::new(AtomicUsize::new(0));
     let (mut loader, _) = loader(&files, &cache, "default", &registry, &status);
     loader = loader.with_cache(Box::new(Failing {
@@ -380,7 +380,7 @@ async fn a_copy_that_holds_a_removed_key_is_saved_at_every_pass(
     if let Some(text) = first_file {
         put(&files, "one/a.yaml", text);
     }
-    let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+    let (registry, status) = (Arc::new(Registry::default()), Arc::new(Status::new()));
     let saves = Arc::new(AtomicUsize::new(0));
     let failing = Arc::new(AtomicBool::new(false));
     let (mut loader, _) = loader(&files, &cache, "", &registry, &status);

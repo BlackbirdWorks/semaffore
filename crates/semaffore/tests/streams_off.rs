@@ -64,7 +64,7 @@ async fn with_sse_and_websocket_off_no_route_and_no_task_exists(
     assert_eq!(settings.sse.is_some(), sse);
     assert_eq!(settings.ws.is_some(), websocket);
     let (_stop, stopped) = watch::channel(false);
-    let registry = Arc::new(Registry::new());
+    let registry = Arc::new(Registry::default());
     let started = start(clients, Members::default(), &registry, None, &stopped);
     assert_eq!(started.len(), tasks);
     started.iter().for_each(JoinHandle::abort);
@@ -211,7 +211,7 @@ async fn wired(server: &str) -> (semaffore_config::Bootstrap, Settings) {
 async fn seen(server: &str) -> Seen {
     let (bootstrap, mut settings) = Box::pin(wired(server)).await;
     let clients = prepare(&bootstrap, &mut settings);
-    let registry = Arc::new(Registry::new());
+    let registry = Arc::new(Registry::default());
     let (stop, stopped) = watch::channel(false);
     let members = Members {
         in_process: settings.in_process.clone(),
@@ -322,7 +322,7 @@ async fn with_both_off_new_snapshot_members_still_move_the_tag() {
     let file = segments_file("segments:\n  - {name: s, connection: m, mode: snapshot}\n");
     let segments = Arc::new(setup.build(&segments_document(&file).expect("segments").segments));
 
-    let registry = Arc::new(Registry::new());
+    let registry = Arc::new(Registry::default());
     let (stop, stopped) = watch::channel(false);
     let follows = Members {
         in_process: Some(Arc::new(InProcess::default())),

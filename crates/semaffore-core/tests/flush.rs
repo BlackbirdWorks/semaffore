@@ -430,7 +430,10 @@ async fn a_parked_chunk_blocks_only_its_own_flag_set() {
         1,
         "set a sends nothing while parked"
     );
-    assert!(ledger.drain().is_empty(), "the ledger was drained");
+    assert!(
+        ledger.drain_at(i64::MAX).is_empty(),
+        "the ledger was drained"
+    );
     assert_eq!(
         flusher.owed_count(),
         2,

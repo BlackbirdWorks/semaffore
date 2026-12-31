@@ -43,7 +43,7 @@ fn runtime() -> &'static tokio::runtime::Runtime {
 fn app() -> &'static MainService<Router> {
     static APP: OnceLock<MainService<Router>> = OnceLock::new();
     APP.get_or_init(|| {
-        let registry = Arc::new(Registry::new());
+        let registry = Arc::new(Registry::default());
         registry.store(snapshot_of(vec![FlagSetState::shared(
             "open".to_owned(),
             Vec::new(),

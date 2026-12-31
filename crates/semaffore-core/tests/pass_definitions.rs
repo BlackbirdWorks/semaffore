@@ -145,7 +145,7 @@ async fn changed_and_unchanged_sets_serve_the_definitions_of_the_files(#[case] s
         default_set: None,
     };
     let source: Arc<dyn Source> = Arc::new(Shared(Arc::clone(&files)));
-    let registry = Arc::new(Registry::new());
+    let registry = Arc::new(Registry::default());
     let loader = Loader::new(
         config,
         BTreeMap::from([("c".to_owned(), source)]),

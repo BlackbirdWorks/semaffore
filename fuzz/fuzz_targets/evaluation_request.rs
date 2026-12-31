@@ -125,7 +125,7 @@ fn flag_set(name: &str, api_keys: Vec<ApiKey>, failures: &Arc<RuleFailureLog>) -
 }
 
 fn relay(public: Option<&'static str>) -> Relay {
-    let registry = Arc::new(Registry::new());
+    let registry = Arc::new(Registry::default());
     let failures = registry.rule_failure_log();
     let mut sets: Vec<FlagSetState> = KEYED
         .iter()
@@ -354,7 +354,7 @@ fn check_failed(status: StatusCode, answer: &Value, used: &[UsageRecord]) {
 
 fn check(relay: &Relay, input: &Input) {
     let (status, headers, body) = answered(relay, input);
-    let used = relay.ledger.drain();
+    let used = relay.ledger.drain_at(i64::MAX);
     let path = input.uri.path();
     // the server routes the cleaned path
     let cleaned = clean_path(path);

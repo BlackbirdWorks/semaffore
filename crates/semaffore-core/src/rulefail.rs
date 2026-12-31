@@ -122,7 +122,7 @@ impl RuleFailureLog {
     ///
     /// let log = RuleFailureLog::new(Default::default());
     /// log.note("main", "flag", &[]);
-    /// assert_eq!(log.counter().load(std::sync::atomic::Ordering::Relaxed), 0);
+    /// assert_eq!(log.stats().failures, 0);
     /// ```
     #[must_use]
     pub fn new(counter: Arc<AtomicU64>) -> Self {
@@ -142,12 +142,6 @@ impl RuleFailureLog {
     pub fn with_clock(mut self, clock: Arc<dyn Elapsed>) -> Self {
         self.clock = clock;
         self
-    }
-
-    /// The counter of failures.
-    #[must_use]
-    pub const fn counter(&self) -> &Arc<AtomicU64> {
-        &self.counter
     }
 
     /// Whether a failure now may be told, and how many the second before left out (semaphore `failureBudget.admit`).

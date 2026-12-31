@@ -39,7 +39,7 @@ fn state(keyed: bool) -> Result<AppState, Box<dyn Error>> {
         "bench".to_owned(),
         Arc::default(),
     );
-    let registry = Arc::new(Registry::new());
+    let registry = Arc::new(Registry::default());
     registry.store(snapshot_of(vec![set]));
     Ok(AppState {
         registry,

@@ -90,7 +90,7 @@ fn relay(files: &Arc<Files>) -> (Steps, Arc<Registry>, Arc<Status>) {
         default_set: None,
     };
     let source: Arc<dyn Source> = Arc::new(Shared(Arc::clone(files)));
-    let registry = Arc::new(Registry::new());
+    let registry = Arc::new(Registry::default());
     let status = Arc::new(Status::new());
     let loader = Loader::new(
         config,

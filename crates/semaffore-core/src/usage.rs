@@ -169,9 +169,9 @@ impl SetCounters {
     /// let ledger = UsageLedger::new();
     /// let counters = ledger.retain("default", ["a", "b"].into_iter());
     /// counters.count_list(&BTreeSet::from(["a".to_owned(), "other".to_owned()]), 1_700_000_000);
-    /// assert_eq!(ledger.drain().len(), 1);
+    /// assert_eq!(ledger.drain_at(i64::MAX).len(), 1);
     /// counters.count_list(&BTreeSet::new(), 1_700_000_001);
-    /// assert_eq!(ledger.drain().len(), 2);
+    /// assert_eq!(ledger.drain_at(i64::MAX).len(), 2);
     /// ```
     pub fn count_list(&self, flags: &BTreeSet<String>, now: i64) {
         if flags.is_empty() {
@@ -284,7 +284,7 @@ impl Book {
 /// counters.count("feature-a", 1_700_000_000);
 /// counters.count_all(1_700_000_005);
 /// assert_eq!(
-///     ledger.drain(),
+///     ledger.drain_at(i64::MAX),
 ///     vec![UsageRecord {
 ///         flag_set: "default".to_owned(),
 ///         flag: "feature-a".to_owned(),
@@ -292,7 +292,7 @@ impl Book {
 ///         last_used: 1_700_000_005,
 ///     }]
 /// );
-/// assert!(ledger.drain().is_empty());
+/// assert!(ledger.drain_at(i64::MAX).is_empty());
 /// ```
 #[derive(Debug, Default)]
 pub struct UsageLedger {
@@ -367,7 +367,7 @@ impl UsageLedger {
     }
 
     /// Number of counter sets the ledger holds: those of the published flag sets, and the dropped ones that the next
-    /// [`Self::retain`] or [`Self::drain`] folds.
+    /// [`Self::retain`] or [`Self::drain_at`] folds.
     ///
     /// # Examples
     ///
@@ -400,12 +400,6 @@ impl UsageLedger {
     #[must_use]
     pub fn registrations(&self) -> u64 {
         self.registrations.load(Ordering::Relaxed)
-    }
-
-    /// [`Self::drain_at`] with no bound on the dates, for a caller that has no clock.
-    #[must_use]
-    pub fn drain(&self) -> Vec<UsageRecord> {
-        self.drain_at(i64::MAX)
     }
 
     /// Hand over every flag used since the last drain, in flag set then flag order, and start the counters and their

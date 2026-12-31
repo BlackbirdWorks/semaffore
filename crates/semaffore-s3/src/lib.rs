@@ -317,36 +317,12 @@ fn adaptive(connection: &S3Connection) -> bool {
 }
 
 impl S3Source {
-    /// The refusals of [`connect`](Self::connect) that need no secret, no file and no network. It calls this first,
-    /// so whoever asks here gets the start's answer.
-    ///
-    /// # Errors
-    /// [`S3BuildError`] for a setting that cannot be used.
+    /// The refusals of [`connect`](Self::connect) that need no secret, no file and no network. The start answers with
+    /// the first: a check tells them all.
     ///
     /// ```
     /// use semaffore_config::{Bootstrap, Connection};
     /// use semaffore_s3::{S3BuildError, S3Source};
-    ///
-    /// let bootstrap = Bootstrap::from_yaml_with(
-    ///     "version: 2\nconnections:\n  one: {type: s3, region: r, bucket: b, client: {retryMode: legacy}}\nflags: {sources: [{connection: one, key: a.yaml}]}\n",
-    ///     &Default::default(),
-    /// )?;
-    /// let Some(Connection::S3(connection)) = bootstrap.connections.get("one") else {
-    ///     return Err("no s3 connection".into());
-    /// };
-    /// let refused = S3Source::rules("one", connection);
-    /// assert!(matches!(refused, Err(S3BuildError::RetryMode(_))));
-    /// # Ok::<(), Box<dyn std::error::Error>>(())
-    /// ```
-    pub fn rules(name: &str, connection: &S3Connection) -> Result<(), S3BuildError> {
-        Self::settings(name, connection).map(|_| ())
-    }
-
-    /// Every refusal of [`S3Source::rules`], whose answer is the first: a check tells them all.
-    ///
-    /// ```
-    /// use semaffore_config::{Bootstrap, Connection};
-    /// use semaffore_s3::S3Source;
     ///
     /// let bootstrap = Bootstrap::from_yaml_with(
     ///     "version: 2\nconnections:\n  one: {type: s3, region: r, bucket: b, caBundleFile: c, client: {retryMode: legacy}}\nflags: {sources: [{connection: one, key: a.yaml}]}\n",
@@ -355,7 +331,8 @@ impl S3Source {
     /// let Some(Connection::S3(connection)) = bootstrap.connections.get("one") else {
     ///     return Err("no s3 connection".into());
     /// };
-    /// assert_eq!(S3Source::faults("one", connection).len(), 2);
+    /// let faults = S3Source::faults("one", connection);
+    /// assert!(matches!(faults.as_slice(), [_, S3BuildError::RetryMode(_)]));
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     #[must_use]

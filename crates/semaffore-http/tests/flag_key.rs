@@ -42,7 +42,7 @@ mod rows {
     async fn ask_bytes(path: &str) -> (StatusCode, Bytes) {
         let flags = semaffore_testhelpers::flags(FLAGS).expect("flags").0;
         let queries = Queries::for_flags(flags.values());
-        let registry = Arc::new(Registry::new());
+        let registry = Arc::new(Registry::default());
         registry.store(snapshot_of(vec![semaffore_testhelpers::flag_set(
             "open".to_owned(),
             Vec::new(),

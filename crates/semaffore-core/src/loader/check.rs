@@ -212,7 +212,7 @@ impl Loader {
     /// let mut loader = Loader::new(
     ///     LoaderConfig::default(),
     ///     BTreeMap::new(),
-    ///     Arc::new(Registry::new()),
+    ///     Arc::new(Registry::default()),
     ///     Arc::new(Status::new()),
     /// );
     /// assert!(loader.check().await.is_empty());
