@@ -143,8 +143,7 @@ impl<'a> Events<'a> {
         mut take: impl FnMut(Event, (usize, usize)) -> Result<bool, E>,
     ) -> Result<(), E> {
         let mut parser = Parser::new(self.text.as_bytes()).map_err(Fault::from)?;
-        let mut anchors = Anchors::default();
-        let mut levels = Levels::default();
+        let mut translation = Translation::default();
         while let Some(Marked {
             event: parsed,
             start,
@@ -154,64 +153,94 @@ impl<'a> Events<'a> {
             let at = place(start);
             // a `key: value` pair in a flow sequence is a mapping without a `{`: it takes neither a flow nor a block level
             let pair = start.index == end.index;
-            let event = match parsed {
-                semaffore_yaml::Event::StreamStart => Event::StreamStart,
-                semaffore_yaml::Event::StreamEnd => Event::StreamEnd,
-                semaffore_yaml::Event::DocumentStart { version } => {
-                    if version.is_some_and(|version| version != (1, 1)) {
-                        return Err(Fault::Syntax(INCOMPATIBLE, Some(at)).into());
-                    }
-                    Event::DocumentStart
-                }
-                semaffore_yaml::Event::DocumentEnd => Event::DocumentEnd(start.index),
-                semaffore_yaml::Event::Alias { anchor } => {
-                    Event::Alias(anchors.ids.get(&anchor).copied().unwrap_or(0))
-                }
-                semaffore_yaml::Event::Scalar {
-                    anchor,
-                    tag,
-                    value,
-                    style,
-                } => {
-                    if style == ScalarStyle::Plain
-                        && value.contains('?')
-                        && let Some(problem) = levels.question_mark()
-                    {
-                        return Err(Fault::Syntax(problem, Some(at)).into());
-                    }
-                    Event::Scalar(value, style, anchors.define(anchor), tag)
-                }
-                semaffore_yaml::Event::SequenceStart { anchor, tag, style } => {
-                    let level = if style == CollectionStyle::Flow {
-                        Level::Flow(SEQUENCE_PROBLEM)
-                    } else {
-                        Level::Block
-                    };
-                    levels.open(level)?;
-                    Event::SequenceStart(anchors.define(anchor), tag)
-                }
-                semaffore_yaml::Event::MappingStart { anchor, tag, style } => {
-                    let level = match style {
-                        CollectionStyle::Flow if pair => Level::Pair,
-                        CollectionStyle::Flow => Level::Flow(MAPPING_PROBLEM),
-                        CollectionStyle::Block => Level::Block,
-                    };
-                    levels.open(level)?;
-                    Event::MappingStart(anchors.define(anchor), tag)
-                }
-                semaffore_yaml::Event::SequenceEnd => {
-                    levels.close();
-                    Event::SequenceEnd
-                }
-                semaffore_yaml::Event::MappingEnd => {
-                    levels.close();
-                    Event::MappingEnd
-                }
-            };
+            let event = translation.event(parsed, (start.index, at), pair)?;
             let end = matches!(event, Event::StreamEnd);
             if !take(event, at)? || end {
                 break;
             }
+        }
+        Ok(())
+    }
+}
+
+/// What the events before say about the next one.
+#[derive(Default)]
+struct Translation {
+    anchors: Anchors,
+    levels: Levels,
+}
+
+impl Translation {
+    /// The event of the tree for one of the parser, which starts at the byte and place `start`.
+    fn event(
+        &mut self,
+        parsed: semaffore_yaml::Event,
+        (index, at): (usize, (usize, usize)),
+        pair: bool,
+    ) -> Result<Event, Fault> {
+        Ok(match parsed {
+            semaffore_yaml::Event::StreamStart => Event::StreamStart,
+            semaffore_yaml::Event::StreamEnd => Event::StreamEnd,
+            semaffore_yaml::Event::DocumentStart { version } => {
+                if version.is_some_and(|version| version != (1, 1)) {
+                    return Err(Fault::Syntax(INCOMPATIBLE, Some(at)));
+                }
+                Event::DocumentStart
+            }
+            semaffore_yaml::Event::DocumentEnd => Event::DocumentEnd(index),
+            semaffore_yaml::Event::Alias { anchor } => {
+                Event::Alias(self.anchors.ids.get(&anchor).copied().unwrap_or(0))
+            }
+            semaffore_yaml::Event::Scalar {
+                anchor,
+                tag,
+                value,
+                style,
+            } => {
+                self.plain_scalar(&value, style, at)?;
+                Event::Scalar(value, style, self.anchors.define(anchor), tag)
+            }
+            semaffore_yaml::Event::SequenceStart { anchor, tag, style } => {
+                let level = if style == CollectionStyle::Flow {
+                    Level::Flow(SEQUENCE_PROBLEM)
+                } else {
+                    Level::Block
+                };
+                self.levels.open(level)?;
+                Event::SequenceStart(self.anchors.define(anchor), tag)
+            }
+            semaffore_yaml::Event::MappingStart { anchor, tag, style } => {
+                let level = match style {
+                    CollectionStyle::Flow if pair => Level::Pair,
+                    CollectionStyle::Flow => Level::Flow(MAPPING_PROBLEM),
+                    CollectionStyle::Block => Level::Block,
+                };
+                self.levels.open(level)?;
+                Event::MappingStart(self.anchors.define(anchor), tag)
+            }
+            semaffore_yaml::Event::SequenceEnd => {
+                self.levels.close();
+                Event::SequenceEnd
+            }
+            semaffore_yaml::Event::MappingEnd => {
+                self.levels.close();
+                Event::MappingEnd
+            }
+        })
+    }
+
+    /// The `?` that `yaml.v3` refuses in a plain scalar of a flow collection.
+    fn plain_scalar(
+        &self,
+        value: &str,
+        style: ScalarStyle,
+        at: (usize, usize),
+    ) -> Result<(), Fault> {
+        if style == ScalarStyle::Plain
+            && value.contains('?')
+            && let Some(problem) = self.levels.question_mark()
+        {
+            return Err(Fault::Syntax(problem, Some(at)));
         }
         Ok(())
     }
@@ -239,25 +268,27 @@ pub(super) fn read_ahead(text: &str, end: usize) -> Result<(), Fault> {
                 }
             }
             Ok(_) => return Ok(()),
-            Err(fault) => {
-                // libyaml resolves whether a token starts a key before it gives it, so its fault can lie past the
-                // tokens `yaml.v3` reads: what stands before the faulty one says whether they were all there
-                let Some(mark) = fault.start else {
-                    return Err(Fault::Syntax(fault.problem, None));
-                };
-                // a key that found no `:` is itself one of the tokens read
-                let wanted = if fault.problem == NO_COLON {
-                    AHEAD - 1
-                } else {
-                    AHEAD
-                };
-                return if written_past(text, mark.index, end, wanted)? {
-                    Ok(())
-                } else {
-                    Err(Fault::Syntax(fault.problem, Some(place(mark))))
-                };
-            }
+            Err(fault) => return fault_ahead(text, end, fault),
         }
+    }
+}
+
+/// libyaml resolves whether a token starts a key before it gives it, so its fault can lie past the tokens `yaml.v3`
+/// reads: what stands before the faulty one says whether they were all there.
+fn fault_ahead(text: &str, end: usize, fault: semaffore_yaml::TokenFault) -> Result<(), Fault> {
+    let Some(mark) = fault.start else {
+        return Err(Fault::Syntax(fault.problem, None));
+    };
+    // a key that found no `:` is itself one of the tokens read
+    let wanted = if fault.problem == NO_COLON {
+        AHEAD - 1
+    } else {
+        AHEAD
+    };
+    if written_past(text, mark.index, end, wanted)? {
+        Ok(())
+    } else {
+        Err(Fault::Syntax(fault.problem, Some(place(mark))))
     }
 }
 
