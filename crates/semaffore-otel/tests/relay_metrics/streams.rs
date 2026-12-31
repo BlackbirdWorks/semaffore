@@ -1,10 +1,12 @@
 //! The metrics of the change streams.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use opentelemetry_sdk::metrics::InMemoryMetricExporter;
-use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData, ScopeMetrics};
+use opentelemetry_sdk::metrics::data::{
+    AggregatedMetrics, GaugeDataPoint, MetricData, ResourceMetrics, ScopeMetrics,
+};
 use rstest::rstest;
 use semaffore_core::Monotonic;
 use semaffore_otel::{RuntimeMetrics, StreamCounts, TransportCounts, WebSocketCounts};
@@ -110,4 +112,91 @@ async fn the_counts_of_the_streams_are_exported() {
         .map(|(name, value)| (name.to_owned(), value))
         .collect();
     assert_eq!(found, want);
+}
+
+/// The exporter after one export of the metrics that `observe` set up.
+fn exported_after(observe: impl FnOnce(&RuntimeMetrics)) -> InMemoryMetricExporter {
+    let exporter = InMemoryMetricExporter::default();
+    let metrics = RuntimeMetrics::with_exporter(
+        &crate::common::settings(),
+        exporter.clone(),
+        None,
+        &tokio::runtime::Handle::current(),
+    )
+    .unwrap();
+    observe(&metrics);
+    metrics.meter_provider().force_flush().unwrap();
+    exporter
+}
+
+#[rstest]
+#[case::no_cap(None, 0)]
+#[case::a_cap(Some(5), 5)]
+#[tokio::test(flavor = "multi_thread")]
+async fn observe_streams(#[case] max: Option<u64>, #[case] want: u64) {
+    let caps = Caps {
+        max,
+        ..Caps::default()
+    };
+    let limiter = Arc::new(Limiter::new(
+        caps,
+        Arc::new(Monotonic::start()),
+        random_jitter(),
+    ));
+    let exporter = exported_after(|metrics| metrics.observe_streams(&limiter));
+    let found: Vec<u64> = exporter
+        .get_finished_metrics()
+        .unwrap()
+        .iter()
+        // the first export: dropping the metrics exports once more
+        .take(1)
+        .flat_map(ResourceMetrics::scope_metrics)
+        .flat_map(ScopeMetrics::metrics)
+        .filter(|metric| metric.name() == "semaphore.streams.max")
+        .filter_map(|metric| match metric.data() {
+            AggregatedMetrics::U64(MetricData::Gauge(gauge)) => {
+                gauge.data_points().map(GaugeDataPoint::value).next()
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(found, [want]);
+}
+
+#[rstest]
+#[case::nothing_served(None, false, &[])]
+#[case::sse_only(Some(1), false, &["semaphore.streams.start_write_errors"])]
+#[case::websocket_only(
+    None,
+    true,
+    &[
+        "semaphore.streams.websocket.closed",
+        "semaphore.streams.websocket.flagsets",
+        "semaphore.streams.websocket.writes",
+    ]
+)]
+#[tokio::test(flavor = "multi_thread")]
+async fn observe_stream_clients(
+    #[case] start_write_errors: Option<u64>,
+    #[case] websocket: bool,
+    #[case] want: &[&str],
+) {
+    let counts = StreamCounts {
+        transports: Vec::new(),
+        start_write_errors,
+        websocket: websocket.then(WebSocketCounts::default),
+    };
+    let exporter = exported_after(|metrics| {
+        metrics.observe_stream_clients(Arc::new(move || counts.clone()));
+    });
+    let names: BTreeSet<String> = exporter
+        .get_finished_metrics()
+        .unwrap()
+        .iter()
+        .flat_map(ResourceMetrics::scope_metrics)
+        .flat_map(ScopeMetrics::metrics)
+        .filter(|metric| metric.name().starts_with("semaphore.streams."))
+        .map(|metric| metric.name().to_owned())
+        .collect();
+    assert_eq!(names.iter().map(String::as_str).collect::<Vec<_>>(), want);
 }
