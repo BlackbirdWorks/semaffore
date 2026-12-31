@@ -209,13 +209,14 @@ proptest! {
 
 #[rstest]
 fn the_go_corpus_and_the_go_rows_never_panic() {
-    let seed = include_str!("../fuzz_seeds/FuzzNewEvaluator-4ec6141365b8462e");
+    let seed = include_str!("../fixtures/fuzz_seeds/FuzzNewEvaluator-4ec6141365b8462e");
     let mut texts: Vec<String> = gofuzz::bytes(seed)
         .into_iter()
         .map(|b| String::from_utf8_lossy(&b).into_owned())
         .collect();
     assert_eq!(texts.len(), 1, "the Go corpus entry has one value");
-    let rows: Vec<Value> = serde_json::from_str(include_str!("../go_evaluate_rows.json")).unwrap();
+    let rows: Vec<Value> =
+        serde_json::from_str(include_str!("../fixtures/go_evaluate_rows.json")).unwrap();
     texts.extend(
         rows.iter()
             .filter_map(|r| r["query"].as_str().map(str::to_owned)),
@@ -246,7 +247,7 @@ fn the_text_seeds_of_the_fuzz_target_parse() {
         "/../../fuzz/corpus/rule_expression"
     );
     let go = gofuzz::bytes(include_str!(
-        "../fuzz_seeds/FuzzNewEvaluator-4ec6141365b8462e"
+        "../fixtures/fuzz_seeds/FuzzNewEvaluator-4ec6141365b8462e"
     ));
     let mut seen = 0_usize;
     for entry in std::fs::read_dir(dir).unwrap() {

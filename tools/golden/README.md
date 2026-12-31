@@ -27,7 +27,7 @@ The rows of `go_corpus_rows.json` were last recorded at semaphore `2ec9cb502`.
 `numbers/main.go` compares context numbers with number literals, the context read as the relay reads a request body.
 It is its own module, pinned to the semaphore version of the rows in the tree. Usage, from `tools/golden/numbers`:
 
-    GOWORK=off go run . > ../../../crates/semaffore-rules/tests/go_number_rows.json
+    GOWORK=off go run . > ../../../crates/semaffore-rules/tests/fixtures/go_number_rows.json
 
 `cargo test -p semaffore-rules --test eval go_number_rows::` asserts every row.
 
@@ -37,7 +37,7 @@ It is its own module, pinned to the semaphore version of the rows in the tree. U
 whether the text parses as written, whether its one-line form parses, and the answers for a few contexts. Usage (run it
 from a scratch module that replaces the semaphore module with the semaphore tree, which is only read):
 
-    GOWORK=off go run . > <semaffore>/crates/semaffore-rules/tests/rule_text_rows.json
+    GOWORK=off go run . > <semaffore>/crates/semaffore-rules/tests/fixtures/rule_text_rows.json
 
 `cargo test -p semaffore-rules --test parse` and `--test query parse::` assert every field.
 
@@ -104,8 +104,8 @@ of `semaffore-testhelpers/src/rulecase/differential.rs`. The first line
 of a recorded file names the semaphore version. A recorded file is an input too: its cases are answered again. Usage,
 from `tools/golden/jsonlogic`, into another file that then takes the place of the recorded one:
 
-    GOWORK=off go run . < ../../../crates/semaffore-rules/tests/jsonlogic_generated_rows.jsonl > <rows>
-    GOWORK=off go run . < ../../../crates/semaffore-rules/tests/jsonlogic_corpus.jsonl > <rows>
+    GOWORK=off go run . < ../../../crates/semaffore-rules/tests/fixtures/jsonlogic_generated_rows.jsonl > <rows>
+    GOWORK=off go run . < ../../../crates/semaffore-rules/tests/fixtures/jsonlogic_corpus.jsonl > <rows>
 
 After a change of the generator, run the test once (it writes `jsonlogic_inputs.jsonl` into the target's `tmp` directory
 and names it) and take that file as the input. A larger count or another seed, recorded the same way, searches for new
@@ -179,14 +179,14 @@ share on a Valkey server:
   `unsupported`, with the number of the format when it is one). The settings of the writer are read from the fields and
   compared with the relay's.
 
-`crates/semaffore-valkey/tests/golden/contract/v1/` holds copies of semaphore's own contract vectors
+`crates/semaffore-valkey/tests/fixtures/golden/contract/v1/` holds copies of semaphore's own contract vectors
 (`sdk/v1/segments/testdata/contract/v1`: `ids`, `keys`, `meta`, `usage`), replayed by the same test; `drift.sh` compares them.
 - `usage.jsonl`: counts and the commands of the Go usage exporter, the retentions note first. `INSTANCE` stands for the
   random name of an exporter.
 
 Usage, from `tools/golden/data_contract`:
 
-    GOWORK=off go run . ../../../crates/semaffore-valkey/tests/golden/data_contract
+    GOWORK=off go run . ../../../crates/semaffore-valkey/tests/fixtures/golden/data_contract
 
 `cargo test -p semaffore-valkey --test valkey_store data_contract::` compares each row with what this relay puts on the wire.
 
@@ -206,7 +206,7 @@ the test lists each row that it judges unlike semaphore under a named reason.
 ## Drift
 
 `differential.sh` compares the engine with the library on the inputs of the fuzz target `jsonlogic_differential`, and
-with `--record` writes `crates/semaffore-rules/tests/jsonlogic_fuzz_rows.jsonl` again (see `fuzz/README.md`).
+with `--record` writes `crates/semaffore-rules/tests/fixtures/jsonlogic_fuzz_rows.jsonl` again (see `fuzz/README.md`).
 
 `drift.sh [version]` records every row that a tool of this directory makes, and compares the copied answers of
 semaphore, at another semaphore version (`main` when left out); the nightly workflow runs it. It needs Go and Python 3,

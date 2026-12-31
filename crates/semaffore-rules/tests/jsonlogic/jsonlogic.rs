@@ -34,7 +34,7 @@ fn run(query: &str, attrs: &Value, key: &str) -> Result<bool, String> {
 const ERR: &str = "jsonlogic: the rule cannot be applied to the context";
 
 #[rstest]
-#[case::jsonlogic_rows(include_str!("../jsonlogic_rows.json"))]
+#[case::jsonlogic_rows(include_str!("../fixtures/jsonlogic_rows.json"))]
 fn operators_follow_the_library(#[case] text: &str) {
     let rows: Vec<Value> = serde_json::from_str(text).unwrap();
     let mut failures = Vec::new();

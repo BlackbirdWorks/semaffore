@@ -144,7 +144,7 @@ fn read_spread(body: &str, keep: usize) -> Option<(Vec<Value>, usize)> {
 }
 
 #[rstest]
-#[case::go_corpus_rows(include_str!("../go_corpus_rows.json"))]
+#[case::go_corpus_rows(include_str!("../fixtures/go_corpus_rows.json"))]
 fn go_corpus_rows(#[case] text: &str) {
     let (rows, total) = read_rows(text).unwrap();
     if semaffore_testhelpers::corpus_sample().is_none() {

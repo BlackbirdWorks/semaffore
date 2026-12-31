@@ -270,7 +270,7 @@ fn segment(row: &SegmentRow, mode: &str, store: &Arc<ValkeyStore>) -> Segments {
 /// Go `redisproto.DefaultKey` and `MetaKey`, and the commands of `valkeysegment` for a lookup, a snapshot and the
 /// metadata.
 #[rstest]
-#[case::segments(include_str!("../golden/data_contract/segments.jsonl"))]
+#[case::segments(include_str!("../fixtures/golden/data_contract/segments.jsonl"))]
 #[tokio::test]
 async fn a_segment_is_read_with_the_keys_and_commands_of_semaphore(#[case] text: &str) {
     let rows: Vec<SegmentRow> = rows(text);
@@ -321,7 +321,7 @@ async fn a_segment_is_read_with_the_keys_and_commands_of_semaphore(#[case] text:
 
 /// Go `redisproto.DecodeMetaReply`: what the reader makes of a metadata hash.
 #[rstest]
-#[case::metadata(include_str!("../golden/data_contract/metadata.jsonl"))]
+#[case::metadata(include_str!("../fixtures/golden/data_contract/metadata.jsonl"))]
 #[tokio::test]
 async fn a_metadata_hash_is_read_as_semaphore_reads_it(#[case] text: &str) {
     #[derive(serde::Deserialize)]
@@ -396,7 +396,7 @@ struct UsageRow {
 
 /// Go `valkeyexporter`: the retentions note and the transaction of the first flush of a connection.
 #[rstest]
-#[case::usage(include_str!("../golden/data_contract/usage.jsonl"))]
+#[case::usage(include_str!("../fixtures/golden/data_contract/usage.jsonl"))]
 #[tokio::test]
 async fn usage_is_written_with_the_keys_and_commands_of_semaphore(#[case] text: &str) {
     let rows: Vec<UsageRow> = rows(text);
@@ -449,7 +449,7 @@ async fn usage_is_written_with_the_keys_and_commands_of_semaphore(#[case] text: 
 /// semaphore's own contract vectors (`sdk/v1/segments/testdata/contract/v1/meta.jsonl`, copied from `960b05e8e`): the
 /// Valkey rows of the metadata hash.
 #[rstest]
-#[case::meta(include_str!("../golden/contract/v1/meta.jsonl"))]
+#[case::meta(include_str!("../fixtures/golden/contract/v1/meta.jsonl"))]
 fn semaphores_metadata_vectors_are_read_as_they_say(#[case] text: &str) {
     #[derive(serde::Deserialize)]
     #[serde(rename_all = "camelCase")]
@@ -540,7 +540,7 @@ fn vectors<T: serde::de::DeserializeOwned>(text: &str) -> Vec<T> {
 
 /// `keys.jsonl` of the same vectors: the member key of a definition with no key of its own, and its metadata key.
 #[rstest]
-#[case::keys(include_str!("../golden/contract/v1/keys.jsonl"))]
+#[case::keys(include_str!("../fixtures/golden/contract/v1/keys.jsonl"))]
 fn semaphores_key_vectors_are_built_as_they_say(#[case] text: &str) {
     #[derive(serde::Deserialize)]
     #[serde(rename_all = "camelCase")]
@@ -576,7 +576,7 @@ fn semaphores_key_vectors_are_built_as_they_say(#[case] text: &str) {
 
 /// `usage.jsonl` of the same vectors: the keys of the usage store.
 #[rstest]
-#[case::usage(include_str!("../golden/contract/v1/usage.jsonl"))]
+#[case::usage(include_str!("../fixtures/golden/contract/v1/usage.jsonl"))]
 fn semaphores_usage_key_vectors_are_built_as_they_say(#[case] text: &str) {
     #[derive(serde::Deserialize)]
     #[serde(rename_all = "camelCase")]
@@ -621,7 +621,7 @@ fn semaphores_usage_key_vectors_are_built_as_they_say(#[case] text: &str) {
 /// the rows of raw bytes that are not cannot be asked (semaphore keeps them under `none` and refuses them under
 /// `trimLower`).
 #[rstest]
-#[case::ids(include_str!("../golden/contract/v1/ids.jsonl"))]
+#[case::ids(include_str!("../fixtures/golden/contract/v1/ids.jsonl"))]
 fn semaphores_id_vectors_are_normalised_as_they_say(#[case] text: &str) {
     #[derive(serde::Deserialize)]
     #[serde(rename_all = "camelCase")]

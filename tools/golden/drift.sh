@@ -118,7 +118,7 @@ tree_tool() {
 }
 
 config="$root/crates/semaffore-config/tests/fixtures/golden"
-rules="$root/crates/semaffore-rules/tests"
+rules="$root/crates/semaffore-rules/tests/fixtures"
 relay="$root/crates/semaffore/tests/fixtures"
 http="$root/crates/semaffore-http/tests/fixtures"
 eval_rows="$root/crates/semaffore-eval/tests/fixtures/golden"
@@ -134,13 +134,13 @@ files_tool urls
 compare "$config/urls.jsonl" "$new/urls.jsonl"
 files_tool data_contract
 for file in segments.jsonl metadata.jsonl usage.jsonl; do
-  compare "$root/crates/semaffore-valkey/tests/golden/data_contract/$file" "$new/$file"
+  compare "$root/crates/semaffore-valkey/tests/fixtures/golden/data_contract/$file" "$new/$file"
 done
 
 # semaphore's own contract vectors, copied beside the rows
 vectors="$tree/sdk/v1/segments/testdata/contract/v1"
 for file in ids.jsonl keys.jsonl meta.jsonl usage.jsonl; do
-  compare "$root/crates/semaffore-valkey/tests/golden/contract/v1/$file" "$vectors/$file"
+  compare "$root/crates/semaffore-valkey/tests/fixtures/golden/contract/v1/$file" "$vectors/$file"
 done
 
 into "$new/numbers" module_tool numbers

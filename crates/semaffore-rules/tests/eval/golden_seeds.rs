@@ -12,15 +12,15 @@ use sha2::{Digest, Sha256};
 
 /// The golden files of this crate that hold rules: an array of rows, or a row on each line.
 const FILES: &[&str] = &[
-    include_str!("../go_corpus_rows.json"),
-    include_str!("../go_evaluate_rows.json"),
-    include_str!("../go_number_rows.json"),
-    include_str!("../jsonlogic_corpus.jsonl"),
-    include_str!("../jsonlogic_fuzz_rows.jsonl"),
-    include_str!("../jsonlogic_generated_rows.jsonl"),
-    include_str!("../jsonlogic_known_rows.jsonl"),
-    include_str!("../jsonlogic_rows.json"),
-    include_str!("../rule_text_rows.json"),
+    include_str!("../fixtures/go_corpus_rows.json"),
+    include_str!("../fixtures/go_evaluate_rows.json"),
+    include_str!("../fixtures/go_number_rows.json"),
+    include_str!("../fixtures/jsonlogic_corpus.jsonl"),
+    include_str!("../fixtures/jsonlogic_fuzz_rows.jsonl"),
+    include_str!("../fixtures/jsonlogic_generated_rows.jsonl"),
+    include_str!("../fixtures/jsonlogic_known_rows.jsonl"),
+    include_str!("../fixtures/jsonlogic_rows.json"),
+    include_str!("../fixtures/rule_text_rows.json"),
 ];
 
 fn rows(text: &str) -> Vec<Value> {

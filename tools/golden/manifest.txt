@@ -4,20 +4,20 @@
 recorded crates/semaffore/tests/fixtures/segment_ids/ids.jsonl segment_ids/main.go
 recorded crates/semaffore/tests/fixtures/segment_ids/code_points.jsonl segment_ids/main.go
 recorded crates/semaffore-config/tests/fixtures/golden/urls.jsonl urls/main.go
-recorded crates/semaffore-valkey/tests/golden/data_contract/segments.jsonl data_contract/main.go
-recorded crates/semaffore-valkey/tests/golden/data_contract/metadata.jsonl data_contract/main.go
-recorded crates/semaffore-valkey/tests/golden/data_contract/usage.jsonl data_contract/main.go
-recorded crates/semaffore-valkey/tests/golden/contract/v1/ids.jsonl drift.sh
-recorded crates/semaffore-valkey/tests/golden/contract/v1/keys.jsonl drift.sh
-recorded crates/semaffore-valkey/tests/golden/contract/v1/meta.jsonl drift.sh
-recorded crates/semaffore-valkey/tests/golden/contract/v1/usage.jsonl drift.sh
-recorded crates/semaffore-rules/tests/go_number_rows.json numbers/main.go
-recorded crates/semaffore-rules/tests/jsonlogic_generated_rows.jsonl jsonlogic/main.go
-recorded crates/semaffore-rules/tests/jsonlogic_corpus.jsonl jsonlogic/main.go
-recorded crates/semaffore-rules/tests/jsonlogic_fuzz_rows.jsonl jsonlogic/main.go
-recorded crates/semaffore-rules/tests/jsonlogic_known_rows.jsonl jsonlogic/main.go
-recorded crates/semaffore-rules/tests/go_evaluate_rows.json jsonlogic/rows.go
-recorded crates/semaffore-rules/tests/jsonlogic_rows.json jsonlogic/rows.go
+recorded crates/semaffore-valkey/tests/fixtures/golden/data_contract/segments.jsonl data_contract/main.go
+recorded crates/semaffore-valkey/tests/fixtures/golden/data_contract/metadata.jsonl data_contract/main.go
+recorded crates/semaffore-valkey/tests/fixtures/golden/data_contract/usage.jsonl data_contract/main.go
+recorded crates/semaffore-valkey/tests/fixtures/golden/contract/v1/ids.jsonl drift.sh
+recorded crates/semaffore-valkey/tests/fixtures/golden/contract/v1/keys.jsonl drift.sh
+recorded crates/semaffore-valkey/tests/fixtures/golden/contract/v1/meta.jsonl drift.sh
+recorded crates/semaffore-valkey/tests/fixtures/golden/contract/v1/usage.jsonl drift.sh
+recorded crates/semaffore-rules/tests/fixtures/go_number_rows.json numbers/main.go
+recorded crates/semaffore-rules/tests/fixtures/jsonlogic_generated_rows.jsonl jsonlogic/main.go
+recorded crates/semaffore-rules/tests/fixtures/jsonlogic_corpus.jsonl jsonlogic/main.go
+recorded crates/semaffore-rules/tests/fixtures/jsonlogic_fuzz_rows.jsonl jsonlogic/main.go
+recorded crates/semaffore-rules/tests/fixtures/jsonlogic_known_rows.jsonl jsonlogic/main.go
+recorded crates/semaffore-rules/tests/fixtures/go_evaluate_rows.json jsonlogic/rows.go
+recorded crates/semaffore-rules/tests/fixtures/jsonlogic_rows.json jsonlogic/rows.go
 recorded crates/semaffore-config/tests/fixtures/golden/flag_json.jsonl flag_json/main.go
 recorded crates/semaffore-http/tests/fixtures/flag_routes_vectors/inprocess_segments.jsonl inprocess_segments/record_test.go
 recorded crates/semaffore-http/tests/fixtures/flag_routes_vectors/flag_change.json inprocess_segments/record_test.go
@@ -26,8 +26,8 @@ recorded crates/semaffore-http/tests/fixtures/flag_routes_vectors/flag_configura
 recorded crates/semaffore-http/tests/fixtures/flag_routes_vectors/tags.txt inprocess_segments/record_test.go
 recorded crates/semaffore/tests/fixtures/change_feed/rows.json change_feed/record_test.go
 recorded crates/semaffore-http/tests/fixtures/request_body_rows.json body/main.go
-recorded crates/semaffore-rules/tests/rule_text_rows.json text/main.go
-recorded crates/semaffore-rules/tests/go_corpus_rows.json rows/main.go
+recorded crates/semaffore-rules/tests/fixtures/rule_text_rows.json text/main.go
+recorded crates/semaffore-rules/tests/fixtures/go_corpus_rows.json rows/main.go
 recorded crates/semaffore-eval/tests/fixtures/golden/validation_rows.json validate/main.go
 recorded crates/semaffore-config/tests/fixtures/golden/segments_reader.jsonl segments_reader/main.go
 recorded crates/semaffore-config/tests/fixtures/golden/valkey_client.jsonl valkey_client/main.go
@@ -86,7 +86,7 @@ hand crates/semaffore-config/tests/fixtures/fuzz_seeds/FuzzParseConfig-159b86cba
 hand crates/semaffore-config/tests/fixtures/fuzz_seeds/FuzzSegmentsDocument-empty-static-members fuzz corpus seeds: input that a recorder or a test reads; holds no answer of semaphore
 hand crates/semaffore-eval/tests/fixtures/fuzz_seeds/FuzzPercentageRollout-2faecd1ecdc11932 fuzz corpus seeds: input that a recorder or a test reads; holds no answer of semaphore
 hand crates/semaffore-http/tests/fixtures/fuzz_seeds/FuzzCollectEvalData_Handle-d60fa5b208d0bb12 fuzz corpus seeds: input that a recorder or a test reads; holds no answer of semaphore
-hand crates/semaffore-rules/tests/fuzz_seeds/FuzzNewEvaluator-4ec6141365b8462e fuzz corpus seeds: input that a recorder or a test reads; holds no answer of semaphore
+hand crates/semaffore-rules/tests/fixtures/fuzz_seeds/FuzzNewEvaluator-4ec6141365b8462e fuzz corpus seeds: input that a recorder or a test reads; holds no answer of semaphore
 hand crates/semaffore-eval/tests/fixtures/engine/*.yaml one flag per file that a case of the engine tests loads; input written by hand, holds no answer of semaphore
 hand crates/semaffore-eval/tests/fixtures/enrichment/*.yaml one flag per file that a case of the enrichment tests loads; input written by hand, holds no answer of semaphore
 hand crates/semaffore-eval/tests/fixtures/prepared/*.yaml one flag per file that a case of the PreparedFlag tables loads; input written by hand, holds no answer of semaphore

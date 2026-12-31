@@ -14,7 +14,7 @@ use semaffore_testhelpers::rulecase::differential;
 use serde_json::{Map, Value};
 
 static ROWS: LazyLock<HashMap<String, Value>> = LazyLock::new(|| {
-    include_str!("../../crates/semaffore-rules/tests/jsonlogic_fuzz_rows.jsonl")
+    include_str!("../../crates/semaffore-rules/tests/fixtures/jsonlogic_fuzz_rows.jsonl")
         .lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
         .filter(|row| row.get("rule").is_some())

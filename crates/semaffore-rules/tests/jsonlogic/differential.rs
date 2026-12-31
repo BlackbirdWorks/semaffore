@@ -47,7 +47,7 @@ fn fuzz_inputs_answer_as_the_library() {
     }
 
     let text = std::env::var("SEMAFFORE_FUZZ_ROWS").map_or_else(
-        |_| include_str!("../jsonlogic_fuzz_rows.jsonl").to_owned(),
+        |_| include_str!("../fixtures/jsonlogic_fuzz_rows.jsonl").to_owned(),
         |path| std::fs::read_to_string(path).unwrap(),
     );
     let mut lines = text.lines();
@@ -105,7 +105,7 @@ fn known_differences_are_as_listed() {
         },
     ];
     let context = json!({ "a": true, "l": [1, 2] });
-    let recorded: Vec<Value> = include_str!("../jsonlogic_known_rows.jsonl")
+    let recorded: Vec<Value> = include_str!("../fixtures/jsonlogic_known_rows.jsonl")
         .lines()
         .skip(1)
         .map(|line| serde_json::from_str(line).unwrap())
