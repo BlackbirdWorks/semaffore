@@ -74,7 +74,7 @@ because each job waits for a runner of its own; a check is a step (or a group of
 | `task deny` | checks (deny; needs cargo-deny) |
 | `task secrets-check` | checks (secrets; needs gitleaks, [toolkit](https://github.com/BlackbirdWorks/toolkit), and `jq`) |
 | `task build-release` | build (vectors, then build) |
-| `task coverage` | the tests instrumented, and the coverage floor in ci-ok (needs cargo-llvm-cov, [toolkit](https://github.com/BlackbirdWorks/toolkit) v0.3.1 and Docker) |
+| `task coverage` | the tests instrumented, and the coverage floor in ci-ok (needs cargo-llvm-cov, [toolkit](https://github.com/BlackbirdWorks/toolkit) v0.2.4 and Docker) |
 | `task workflows-check` | checks (actionlint, zizmor) |
 | `task docs-build` | checks (docs-build; needs Node.js 22 and npm) |
 | `task release-check` | none (configuration check) |

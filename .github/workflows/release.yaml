@@ -102,8 +102,8 @@ concurrency:
 env:
   # The toolkit release every toolkit action downloads, and the SHA-256 of its checksums.txt.
   # To update both: docs/dev/releasing.md, "The toolkit pin".
-  TOOLKIT_VERSION: v0.3.1
-  TOOLKIT_CHECKSUMS_SHA256: d6068c1d23f08ac70cefb62810e4af62dc2ccce385995a80304232c7aa148d51
+  TOOLKIT_VERSION: v0.2.4
+  TOOLKIT_CHECKSUMS_SHA256: 497e8715b25b86ed061c344569c91953f29cc6a2477b484dc51e1ad83aeca4fd
   # cosign: the version that signs and verifies (v3 writes the bundle format). GoReleaser is pinned in
   # .github/tools.yaml, with zig, cargo-zigbuild and cargo-about.
   COSIGN_VERSION: "v3.1.5"
@@ -143,7 +143,7 @@ jobs:
           persist-credentials: false
       - name: Compute the version and decide what the run does
         id: plan
-        uses: BlackbirdWorks/toolkit/actions/release-plan@d4fee7ed9ea09d4e47a0f6ae90217ce846c06b0214781ca65d26ad86035d4b51 # v0.3.1
+        uses: BlackbirdWorks/toolkit/actions/release-plan@8c6349c636b1f73b2ceb50a779798b39d3964c02ec4e0f7b0622d7bd00c65eb4 # v0.2.4
         with:
           version: ${{ env.TOOLKIT_VERSION }}
           checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
@@ -156,7 +156,7 @@ jobs:
           require-on-main: "true"
       - name: Install toolkit
         if: steps.plan.outputs.dry-run == 'false'
-        uses: BlackbirdWorks/toolkit/actions/setup@d4fee7ed9ea09d4e47a0f6ae90217ce846c06b0214781ca65d26ad86035d4b51 # v0.3.1
+        uses: BlackbirdWorks/toolkit/actions/setup@8c6349c636b1f73b2ceb50a779798b39d3964c02ec4e0f7b0622d7bd00c65eb4 # v0.2.4
         with:
           version: ${{ env.TOOLKIT_VERSION }}
           checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
@@ -195,7 +195,7 @@ jobs:
           fetch-depth: 1
           persist-credentials: false # the API calls below take the token from the environment
       - name: Install toolkit
-        uses: BlackbirdWorks/toolkit/actions/setup@d4fee7ed9ea09d4e47a0f6ae90217ce846c06b0214781ca65d26ad86035d4b51 # v0.3.1
+        uses: BlackbirdWorks/toolkit/actions/setup@8c6349c636b1f73b2ceb50a779798b39d3964c02ec4e0f7b0622d7bd00c65eb4 # v0.2.4
         with:
           version: ${{ env.TOOLKIT_VERSION }}
           checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
@@ -256,7 +256,7 @@ jobs:
         run: |
           [[ "$(git rev-parse HEAD)" == "$COMMIT" ]] || { echo "::error::the checkout is not the planned commit $COMMIT"; exit 1; }
       - name: Install the release tools
-        uses: BlackbirdWorks/toolkit/actions/tool-install@d4fee7ed9ea09d4e47a0f6ae90217ce846c06b0214781ca65d26ad86035d4b51 # v0.3.1
+        uses: BlackbirdWorks/toolkit/actions/tool-install@8c6349c636b1f73b2ceb50a779798b39d3964c02ec4e0f7b0622d7bd00c65eb4 # v0.2.4
         with:
           version: ${{ env.TOOLKIT_VERSION }}
           checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
@@ -273,7 +273,7 @@ jobs:
           rustup component add llvm-tools-preview
           cargo install --locked cargo-auditable --version "$AUDITABLE_VERSION"
       - name: Install toolkit
-        uses: BlackbirdWorks/toolkit/actions/setup@d4fee7ed9ea09d4e47a0f6ae90217ce846c06b0214781ca65d26ad86035d4b51 # v0.3.1
+        uses: BlackbirdWorks/toolkit/actions/setup@8c6349c636b1f73b2ceb50a779798b39d3964c02ec4e0f7b0622d7bd00c65eb4 # v0.2.4
         with:
           version: ${{ env.TOOLKIT_VERSION }}
           checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
@@ -421,7 +421,7 @@ jobs:
         run: |
           [[ "$(git rev-parse HEAD)" == "$COMMIT" ]] || { echo "::error::the checkout is not the planned commit $COMMIT"; exit 1; }
       - name: Install GoReleaser (no compiler, no cargo)
-        uses: BlackbirdWorks/toolkit/actions/tool-install@d4fee7ed9ea09d4e47a0f6ae90217ce846c06b0214781ca65d26ad86035d4b51 # v0.3.1
+        uses: BlackbirdWorks/toolkit/actions/tool-install@8c6349c636b1f73b2ceb50a779798b39d3964c02ec4e0f7b0622d7bd00c65eb4 # v0.2.4
         with:
           version: ${{ env.TOOLKIT_VERSION }}
           checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
@@ -436,7 +436,7 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Install toolkit
-        uses: BlackbirdWorks/toolkit/actions/setup@d4fee7ed9ea09d4e47a0f6ae90217ce846c06b0214781ca65d26ad86035d4b51 # v0.3.1
+        uses: BlackbirdWorks/toolkit/actions/setup@8c6349c636b1f73b2ceb50a779798b39d3964c02ec4e0f7b0622d7bd00c65eb4 # v0.2.4
         with:
           version: ${{ env.TOOLKIT_VERSION }}
           checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
@@ -551,7 +551,7 @@ jobs:
         run: |
           [[ "$(git rev-parse HEAD)" == "$COMMIT" ]] || { echo "::error::the checkout is not the planned commit $COMMIT"; exit 1; }
       - name: Install toolkit
-        uses: BlackbirdWorks/toolkit/actions/setup@d4fee7ed9ea09d4e47a0f6ae90217ce846c06b0214781ca65d26ad86035d4b51 # v0.3.1
+        uses: BlackbirdWorks/toolkit/actions/setup@8c6349c636b1f73b2ceb50a779798b39d3964c02ec4e0f7b0622d7bd00c65eb4 # v0.2.4
         with:
           version: ${{ env.TOOLKIT_VERSION }}
           checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
@@ -586,7 +586,7 @@ jobs:
           LICENCE: ${{ runner.temp }}/licence
         run: cp "$LICENCE/THIRD_PARTY_LICENSES.txt" release/THIRD_PARTY_LICENSES.txt
       - name: Install GoReleaser (no compiler, no cargo)
-        uses: BlackbirdWorks/toolkit/actions/tool-install@d4fee7ed9ea09d4e47a0f6ae90217ce846c06b0214781ca65d26ad86035d4b51 # v0.3.1
+        uses: BlackbirdWorks/toolkit/actions/tool-install@8c6349c636b1f73b2ceb50a779798b39d3964c02ec4e0f7b0622d7bd00c65eb4 # v0.2.4
         with:
           version: ${{ env.TOOLKIT_VERSION }}
           checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
@@ -717,7 +717,7 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
       - name: Install toolkit
-        uses: BlackbirdWorks/toolkit/actions/setup@d4fee7ed9ea09d4e47a0f6ae90217ce846c06b0214781ca65d26ad86035d4b51 # v0.3.1
+        uses: BlackbirdWorks/toolkit/actions/setup@8c6349c636b1f73b2ceb50a779798b39d3964c02ec4e0f7b0622d7bd00c65eb4 # v0.2.4
         with:
           version: ${{ env.TOOLKIT_VERSION }}
           checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
@@ -823,7 +823,7 @@ jobs:
       packages: write # tag the verified digest, move the image tags
     steps:
       - name: Install toolkit
-        uses: BlackbirdWorks/toolkit/actions/setup@d4fee7ed9ea09d4e47a0f6ae90217ce846c06b0214781ca65d26ad86035d4b51 # v0.3.1
+        uses: BlackbirdWorks/toolkit/actions/setup@8c6349c636b1f73b2ceb50a779798b39d3964c02ec4e0f7b0622d7bd00c65eb4 # v0.2.4
         with:
           version: ${{ env.TOOLKIT_VERSION }}
           checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
@@ -873,7 +873,7 @@ jobs:
       packages: write # list and delete the staging package version
     steps:
       - name: Install toolkit
-        uses: BlackbirdWorks/toolkit/actions/setup@d4fee7ed9ea09d4e47a0f6ae90217ce846c06b0214781ca65d26ad86035d4b51 # v0.3.1
+        uses: BlackbirdWorks/toolkit/actions/setup@8c6349c636b1f73b2ceb50a779798b39d3964c02ec4e0f7b0622d7bd00c65eb4 # v0.2.4
         with:
           version: ${{ env.TOOLKIT_VERSION }}
           checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
@@ -898,7 +898,7 @@ jobs:
     permissions: {}
     steps:
       - name: Install toolkit
-        uses: BlackbirdWorks/toolkit/actions/setup@d4fee7ed9ea09d4e47a0f6ae90217ce846c06b0214781ca65d26ad86035d4b51 # v0.3.1
+        uses: BlackbirdWorks/toolkit/actions/setup@8c6349c636b1f73b2ceb50a779798b39d3964c02ec4e0f7b0622d7bd00c65eb4 # v0.2.4
         with:
           version: ${{ env.TOOLKIT_VERSION }}
           checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}

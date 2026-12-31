@@ -15,8 +15,8 @@ concurrency:
 env:
   # The toolkit release every toolkit action downloads, and the SHA-256 of its checksums.txt.
   # To update both: docs/dev/releasing.md, "The toolkit pin".
-  TOOLKIT_VERSION: v0.3.1
-  TOOLKIT_CHECKSUMS_SHA256: d6068c1d23f08ac70cefb62810e4af62dc2ccce385995a80304232c7aa148d51
+  TOOLKIT_VERSION: v0.2.4
+  TOOLKIT_CHECKSUMS_SHA256: 497e8715b25b86ed061c344569c91953f29cc6a2477b484dc51e1ad83aeca4fd
 
 jobs:
   # Claude reads and returns text. Its token cannot write; the `comment` job posts.
@@ -97,7 +97,7 @@ jobs:
       pull-requests: write
     steps:
       - name: Install toolkit
-        uses: BlackbirdWorks/toolkit/actions/setup@d4fee7ed9ea09d4e47a0f6ae90217ce846c06b0214781ca65d26ad86035d4b51 # v0.3.1
+        uses: BlackbirdWorks/toolkit/actions/setup@8c6349c636b1f73b2ceb50a779798b39d3964c02ec4e0f7b0622d7bd00c65eb4 # v0.2.4
         with:
           version: ${{ env.TOOLKIT_VERSION }}
           checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}

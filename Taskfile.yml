@@ -14,7 +14,7 @@ tasks:
     cmds:
       - cargo build --locked --release -p semaffore
   pgo:
-    desc: Release binary optimised with a fresh profile into target/pgo (needs toolkit v0.3.1, Docker, aws CLI, llvm-tools-preview)
+    desc: Release binary optimised with a fresh profile into target/pgo (needs toolkit v0.2.4, Docker, aws CLI, llvm-tools-preview)
     cmds:
       - >-
         toolkit rust pgo profile --package semaffore --workload .github/pgo-workload.yaml
@@ -45,7 +45,7 @@ tasks:
     cmds:
       - cargo test --locked --workspace -j 3
   coverage:
-    desc: Line coverage of all tests into lcov.info (the CI test jobs and the coverage floor of ci-ok; needs cargo-llvm-cov, toolkit v0.3.1 on PATH and Docker)
+    desc: Line coverage of all tests into lcov.info (the CI test jobs and the coverage floor of ci-ok; needs cargo-llvm-cov, toolkit v0.2.4 on PATH and Docker)
     cmds:
       - mkdir -p target/coverage
       # the differential and SDK data tests skip themselves without the image of the Go relay (the digest of `GO_RELAY_IMAGE` in
@@ -71,7 +71,7 @@ tasks:
     cmds:
       - cargo test --locked -p semaffore --features emulator --test providers
   fuzz-smoke:
-    desc: Short cargo-fuzz smoke run across every target (CI job fuzz; needs the nightly of fuzz/nightly-toolchain, cargo-fuzz and toolkit v0.3.1)
+    desc: Short cargo-fuzz smoke run across every target (CI job fuzz; needs the nightly of fuzz/nightly-toolchain, cargo-fuzz and toolkit v0.2.4)
     cmds:
       - RUSTUP_TOOLCHAIN="$(grep -v '^#' fuzz/nightly-toolchain)" toolkit fuzz run --lang rust --config fuzz/targets.yaml --keep-dir fuzz/kept --seconds 10
   complexity:
