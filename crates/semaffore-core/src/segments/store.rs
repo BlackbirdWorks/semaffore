@@ -324,6 +324,26 @@ pub trait Store: Send + Sync {
         0
     }
 
+    /// Sends of lookup calls to the store, each try counted: more than the calls of the lookups means retries.
+    fn lookup_sends(&self) -> u64 {
+        0
+    }
+
+    /// Whether lookups run in a transaction now; false after the store refused one and until a try succeeds.
+    fn transaction_enabled(&self) -> bool {
+        true
+    }
+
+    /// Tries of a refused transaction that have ended.
+    fn transaction_tries(&self) -> u64 {
+        0
+    }
+
+    /// Clients of single nodes that are being made again.
+    fn node_remakes_running(&self) -> usize {
+        0
+    }
+
     /// Run all commands in ONE round trip. The outer result is the whole call, the inner ones one per command.
     fn round_trip<'a>(
         &'a self,

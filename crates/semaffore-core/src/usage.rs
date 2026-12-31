@@ -114,6 +114,11 @@ pub trait UsageSink: Send + Sync {
 
     /// Exporter kind for telemetry (`semaphore.exporter.kind`, Go `bootstrap.ExporterValkey`).
     fn kind(&self) -> &'static str;
+
+    /// Writes whose answer was lost and that are not yet settled or given up.
+    fn open_attempts(&self) -> usize {
+        0
+    }
 }
 
 #[derive(Debug, Default)]

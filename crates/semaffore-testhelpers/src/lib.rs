@@ -17,6 +17,7 @@ mod port;
 mod proptest_cases;
 pub mod rulecase;
 mod sample;
+mod segment_stats;
 mod signal;
 mod spread;
 mod steps;
@@ -38,6 +39,7 @@ pub use helpers::{NoSpan, announced, count, lookup_spec, segment_setup, segments
 pub use logs::{LogBuffer, LogCapture, capture_all_logs, capture_logs, install_logs};
 pub use port::free_port;
 pub use sample::sample;
+pub use segment_stats::{SegmentStats, segment_stats};
 pub use signal::signal_target;
 pub use spread::spread_lines;
 pub use steps::Steps;

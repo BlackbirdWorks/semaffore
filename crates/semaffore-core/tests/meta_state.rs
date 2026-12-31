@@ -5,6 +5,7 @@
 #![cfg(test)]
 
 use semaffore_testhelpers::announced;
+use semaffore_testhelpers::segment_stats;
 use semaffore_testhelpers::watch_pass;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -82,10 +83,10 @@ async fn a_denied_read_on_one_connection_leaves_the_other_followed() {
     assert_eq!(segments.meta_of("sb").unwrap().meta.version, Some(1));
     assert_eq!(segments.meta_of("sa"), None);
     // `b` pulls on a new version (one load of its own), `a` is read in full at every refresh
-    let loads = segments.stats().snapshot_loads;
+    let loads = segment_stats(&segments).snapshot_loads;
     b.put_meta(&key_of("sb"), announced(2));
     pass(&segments).await;
-    assert_eq!(segments.stats().snapshot_loads, loads + 2);
+    assert_eq!(segment_stats(&segments).snapshot_loads, loads + 2);
     assert_eq!(segments.meta_of("sb").unwrap().meta.version, Some(2));
 }
 
@@ -335,7 +336,11 @@ async fn a_sibling_flag_set_reads_in_full_while_the_connection_denies_the_metada
     // the writer's user loses HMGET: the first flag set sees the denial, the second does not read the metadata now
     store.put_meta(&key_of("sa"), MetaRead::Denied);
     assert_eq!(pass(&first).await, 0);
-    let loads = second.stats().snapshot_loads;
+    let loads = segment_stats(&second).snapshot_loads;
     assert_eq!(pass(&second).await, 0);
-    assert_eq!(second.stats().snapshot_loads, loads + 1, "read in full");
+    assert_eq!(
+        segment_stats(&second).snapshot_loads,
+        loads + 1,
+        "read in full"
+    );
 }

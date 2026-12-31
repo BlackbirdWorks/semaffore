@@ -7,6 +7,7 @@
 
 use rstest::rstest;
 use semaffore_testhelpers::announced;
+use semaffore_testhelpers::segment_stats;
 use semaffore_testhelpers::snapshot_of;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -170,7 +171,7 @@ async fn a_declared_snapshot_version_is_followed_with_no_flag_pass() {
     let registry = Arc::new(Registry::default());
     let segments = publish(&registry, &setup(&store), SNAPSHOT).await;
     assert_eq!(segments.refresh().await, 0, "the first load");
-    assert_eq!(segments.stats().snapshot_loads, 1);
+    assert_eq!(segment_stats(&segments).snapshot_loads, 1);
     let run = Run::start(&registry).await;
     assert!(
         run.waiter
@@ -186,10 +187,10 @@ async fn a_declared_snapshot_version_is_followed_with_no_flag_pass() {
     assert_eq!(ask(&segments, "s", "bob").await, NotMember, "not due yet");
     run.advance(1).await;
     assert_eq!(ask(&segments, "s", "bob").await, Member);
-    assert_eq!(segments.stats().snapshot_loads, 2);
+    assert_eq!(segment_stats(&segments).snapshot_loads, 2);
     // an unchanged version pulls nothing
     run.advance(10).await;
-    assert_eq!(segments.stats().snapshot_loads, 2);
+    assert_eq!(segment_stats(&segments).snapshot_loads, 2);
     // the flag pass does not read the key any more
     let reads = store.watched().len();
     assert_eq!(segments.refresh().await, 0);
@@ -220,10 +221,10 @@ async fn a_lookup_with_a_declared_version_key_drops_its_cache_on_a_bump() {
     store.remove_version("ver");
     run.advance(10).await;
     assert_eq!(ask(&segments, "s", "alice").await, Member);
-    let trips = segments.stats().round_trips;
+    let trips = segment_stats(&segments).round_trips;
     run.advance(10).await;
     assert_eq!(ask(&segments, "s", "alice").await, Member);
-    assert_eq!(segments.stats().round_trips, trips, "dropped once");
+    assert_eq!(segment_stats(&segments).round_trips, trips, "dropped once");
     run.end().await;
 }
 
@@ -338,20 +339,20 @@ async fn a_snapshot_with_no_version_is_pulled_in_full_each_interval_by_the_watch
     let registry = Arc::new(Registry::default());
     let segments = publish(&registry, &setup(&store), yaml).await;
     assert_eq!(segments.refresh().await, 0);
-    assert_eq!(segments.stats().snapshot_loads, 1);
+    assert_eq!(segment_stats(&segments).snapshot_loads, 1);
     let run = Run::start(&registry).await;
     store.put_set(SET, &["alice", "bob"]);
     run.advance(49).await;
     assert_eq!(
-        segments.stats().snapshot_loads,
+        segment_stats(&segments).snapshot_loads,
         2,
         "the first poll pulled, 5 s is not due"
     );
     run.advance(1).await;
-    assert_eq!(segments.stats().snapshot_loads, 3, "pulled at 5 s");
+    assert_eq!(segment_stats(&segments).snapshot_loads, 3, "pulled at 5 s");
     assert_eq!(ask(&segments, "s", "bob").await, Member);
     run.advance(50).await;
-    assert_eq!(segments.stats().snapshot_loads, 4, "and again");
+    assert_eq!(segment_stats(&segments).snapshot_loads, 4, "and again");
     run.end().await;
 }
 
@@ -367,14 +368,14 @@ async fn a_snapshot_with_convention_metadata_is_pulled_when_the_version_bumps() 
     let run = Run::start(&registry).await;
     run.advance(100).await;
     assert_eq!(
-        segments.stats().snapshot_loads,
+        segment_stats(&segments).snapshot_loads,
         1,
         "the version did not change"
     );
     store.put_set(SET, &["alice", "bob"]);
     store.put_meta(&key, announced(2));
     run.advance(50).await;
-    assert_eq!(segments.stats().snapshot_loads, 2);
+    assert_eq!(segment_stats(&segments).snapshot_loads, 2);
     assert_eq!(ask(&segments, "s", "bob").await, Member);
     run.end().await;
 }

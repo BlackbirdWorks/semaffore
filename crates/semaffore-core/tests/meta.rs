@@ -5,6 +5,7 @@
 
 use rstest::rstest;
 use semaffore_testhelpers::announced;
+use semaffore_testhelpers::segment_stats;
 use semaffore_testhelpers::segments_on;
 use semaffore_testhelpers::watch_pass;
 use std::sync::Arc;
@@ -46,16 +47,16 @@ async fn a_snapshot_pulls_again_when_the_metadata_version_changes() {
     store.put_meta(META, announced(1));
     let (segments, _) = segments_on(SNAPSHOT, &store);
     assert_eq!(pass(&segments).await, 0);
-    assert_eq!(segments.stats().snapshot_loads, 1);
+    assert_eq!(segment_stats(&segments).snapshot_loads, 1);
     // the same version: no pull, even though the set changed
     store.put_set(SET, &["alice", "dora"]);
     assert_eq!(pass(&segments).await, 0);
-    assert_eq!(segments.stats().snapshot_loads, 1);
+    assert_eq!(segment_stats(&segments).snapshot_loads, 1);
     assert_eq!(ask(&segments, "s", "dora").await, NotMember);
     // a new version: pulled
     store.put_meta(META, announced(2));
     assert_eq!(pass(&segments).await, 0);
-    assert_eq!(segments.stats().snapshot_loads, 2);
+    assert_eq!(segment_stats(&segments).snapshot_loads, 2);
     assert_eq!(ask(&segments, "s", "dora").await, Member);
     // the same counter with another time of change (a record written again) is a change too
     store.put_meta(
@@ -69,7 +70,7 @@ async fn a_snapshot_pulls_again_when_the_metadata_version_changes() {
         }),
     );
     assert_eq!(pass(&segments).await, 0);
-    assert_eq!(segments.stats().snapshot_loads, 3);
+    assert_eq!(segment_stats(&segments).snapshot_loads, 3);
 }
 
 #[tokio::test]
@@ -80,7 +81,7 @@ async fn no_metadata_is_unmanaged_and_behaves_as_before() {
     // absent: read in full at every refresh (a snapshot with no version)
     assert_eq!(pass(&segments).await, 0);
     assert_eq!(pass(&segments).await, 0);
-    assert_eq!(segments.stats().snapshot_loads, 2);
+    assert_eq!(segment_stats(&segments).snapshot_loads, 2);
     assert_eq!(segments.meta_of("s"), None);
     // only the pending mark (written for the first time): nothing announced, pulled every time
     store.put_meta(
@@ -94,12 +95,12 @@ async fn no_metadata_is_unmanaged_and_behaves_as_before() {
         }),
     );
     assert_eq!(pass(&segments).await, 0);
-    assert_eq!(segments.stats().snapshot_loads, 3);
+    assert_eq!(segment_stats(&segments).snapshot_loads, 3);
     assert!(segments.meta_of("s").unwrap().meta.pending);
     // a hash that cannot be decoded is read as absent
     store.put_meta(META, MetaRead::Bad(MetaFault::NotAHash));
     assert_eq!(pass(&segments).await, 0);
-    assert_eq!(segments.stats().snapshot_loads, 4);
+    assert_eq!(segment_stats(&segments).snapshot_loads, 4);
     assert_eq!(segments.meta_of("s"), None);
 }
 
@@ -138,11 +139,11 @@ async fn a_declared_version_wins_over_the_convention(
     // and it is no version: a change of it alone drops nothing and pulls nothing
     store.put_set(SET, &["bob"]);
     store.put_meta(META, announced(2));
-    let loads = segments.stats().snapshot_loads;
+    let loads = segment_stats(&segments).snapshot_loads;
     assert_eq!(pass(&segments).await, 0);
     // a snapshot with a fixed value is read in full at every pass
     if !fixed_snapshot {
-        assert_eq!(segments.stats().snapshot_loads, loads);
+        assert_eq!(segment_stats(&segments).snapshot_loads, loads);
         assert_eq!(ask(&segments, "s", "alice").await, Member);
     }
 }
@@ -192,7 +193,7 @@ async fn all_segments_of_a_connection_are_read_in_one_call() {
     for round in 1..=3_u64 {
         assert_eq!(pass(&segments).await, 0);
         assert_eq!(store.meta_calls(), round);
-        assert_eq!(segments.stats().meta_reads, round);
+        assert_eq!(segment_stats(&segments).meta_reads, round);
     }
 }
 
@@ -204,27 +205,27 @@ async fn a_lookup_forgets_its_answers_when_the_version_changes() {
     let (segments, _) = segments_on(LOOKUP, &store);
     pass(&segments).await;
     assert_eq!(ask(&segments, "s", "alice").await, Member);
-    let trips = segments.stats().round_trips;
+    let trips = segment_stats(&segments).round_trips;
     // cached: no call, also after a refresh that reads the same version
     pass(&segments).await;
     assert_eq!(ask(&segments, "s", "alice").await, Member);
-    assert_eq!(segments.stats().round_trips, trips);
+    assert_eq!(segment_stats(&segments).round_trips, trips);
     // the writer removes alice and announces: the next answer is read again
     store.put_set(SET, &["bob"]);
     store.put_meta(META, announced(2));
     pass(&segments).await;
     assert_eq!(ask(&segments, "s", "alice").await, NotMember);
-    assert_eq!(segments.stats().round_trips, trips + 1);
+    assert_eq!(segment_stats(&segments).round_trips, trips + 1);
     // a followed version that is gone drops the answers once
     store.put_set(SET, &["alice"]);
     store.remove_meta(META);
     pass(&segments).await;
     assert_eq!(ask(&segments, "s", "alice").await, Member);
-    let trips = segments.stats().round_trips;
+    let trips = segment_stats(&segments).round_trips;
     pass(&segments).await;
     assert_eq!(ask(&segments, "s", "alice").await, Member);
     assert_eq!(
-        segments.stats().round_trips,
+        segment_stats(&segments).round_trips,
         trips,
         "unmanaged: ttl bounds it"
     );
@@ -264,11 +265,11 @@ async fn a_denied_read_turns_the_following_off_and_tries_again_later() {
     let (segments, clock) = segments_on(SNAPSHOT, &store);
     assert_eq!(pass(&segments).await, 0);
     assert_eq!(store.meta_calls(), 1);
-    assert_eq!(segments.stats().snapshot_loads, 1);
+    assert_eq!(segment_stats(&segments).snapshot_loads, 1);
     // off: no read, the snapshot is read in full every refresh
     assert_eq!(pass(&segments).await, 0);
     assert_eq!(store.meta_calls(), 1);
-    assert_eq!(segments.stats().snapshot_loads, 2);
+    assert_eq!(segment_stats(&segments).snapshot_loads, 2);
     // after a minute it is tried; still denied: the wait doubles
     clock.advance(Duration::from_secs(60));
     pass(&segments).await;
@@ -314,7 +315,7 @@ async fn an_unsupported_format_keeps_the_last_snapshot_and_is_told_once_until_it
             "round {round}"
         );
     }
-    assert_eq!(segments.stats().snapshot_loads, 1, "not pulled");
+    assert_eq!(segment_stats(&segments).snapshot_loads, 1, "not pulled");
     let told = |line: &str| logs.text().matches(line).count();
     assert_eq!(told("a segment uses an unsupported metadata format"), 1);
     store.put_meta(META, announced(2));

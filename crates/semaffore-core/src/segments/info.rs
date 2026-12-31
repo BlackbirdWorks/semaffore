@@ -1,6 +1,7 @@
 //! What `GET /info` says of the dynamic segments: plain reads of what is held, no call to a store.
 
-use super::meta::UNKNOWN_REASONS;
+use super::meta::{StoreCalls, UNKNOWN_REASONS};
+use std::borrow::Borrow;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
@@ -128,11 +129,15 @@ pub struct Bindings {
     listed: HashSet<(usize, usize)>,
     held_members: usize,
     lookups: Vec<LookupEntries>,
+    snapshot_sets: usize,
+    member_lists: u64,
 }
 
 impl Bindings {
     /// Add the segments of one flag set.
     pub fn add(&mut self, segments: &Segments) {
+        // one count for all flag sets of a relay, so the largest seen is it
+        self.member_lists = self.member_lists.max(segments.states.member_lists());
         self.live.extend(
             segments
                 .checks
@@ -183,6 +188,12 @@ impl Bindings {
             if self.counted.insert(Arc::as_ptr(&snap.set).addr()) {
                 let into = self.snapshots.entry(snap.spec.connection.clone());
                 snap.count(into.or_default());
+                self.snapshot_sets = self.snapshot_sets.saturating_add(
+                    super::lock(&snap.set.generations)
+                        .iter()
+                        .filter(|set| set.strong_count() > 0)
+                        .count(),
+                );
             }
         }
     }
@@ -214,6 +225,31 @@ impl Bindings {
     #[must_use]
     pub const fn held_members(&self) -> usize {
         self.held_members
+    }
+
+    /// How many sets of snapshot segments are in memory: one for each loaded segment, more while something keeps a set
+    /// that a newer one replaced.
+    ///
+    /// ```
+    /// use semaffore_core::Bindings;
+    ///
+    /// assert_eq!(Bindings::default().snapshot_sets(), 0);
+    /// ```
+    #[must_use]
+    pub const fn snapshot_sets(&self) -> usize {
+        self.snapshot_sets
+    }
+
+    /// How many lists of members were made for the rules that are evaluated in the client, since the relay started.
+    ///
+    /// ```
+    /// use semaffore_core::Bindings;
+    ///
+    /// assert_eq!(Bindings::default().member_lists(), 0);
+    /// ```
+    #[must_use]
+    pub const fn member_lists(&self) -> u64 {
+        self.member_lists
     }
 
     /// The cache of each lookup segment, one that flag sets share once for each breaker it has, in no order.
@@ -402,6 +438,8 @@ pub struct ConnectionCounts {
     pub unsupported_format: u64,
     /// Lookups refused by the cap on the calls of the connection (`segments.resolver.default.concurrency`).
     pub refused: u64,
+    /// What the relay asked of the store.
+    pub calls: StoreCalls,
     unknown: [u64; 5],
     transitions: [u64; 3],
 }
@@ -427,16 +465,17 @@ impl ConnectionCounts {
 /// ```
 /// use semaffore_core::connection_counts;
 ///
-/// assert!(connection_counts(std::iter::empty()).is_empty());
+/// assert!(connection_counts(std::iter::empty::<&semaffore_core::Segments>()).is_empty());
 /// ```
 #[must_use]
-pub fn connection_counts<'a>(
-    sets: impl IntoIterator<Item = &'a Arc<Segments>>,
+pub fn connection_counts<'a, S: Borrow<Segments> + 'a>(
+    sets: impl IntoIterator<Item = &'a S>,
 ) -> BTreeMap<String, ConnectionCounts> {
     let mut found: BTreeMap<String, ConnectionCounts> = BTreeMap::new();
     let mut seen = HashSet::new();
     let mut unsupported: HashSet<(&str, &str)> = HashSet::new();
     for segments in sets {
+        let segments: &Segments = segments.borrow();
         for (name, seg) in &segments.lookups {
             let counts = entry(&mut found, &seg.spec.connection, &seg.state);
             if seg.unsupported.load(Ordering::Acquire) {
@@ -477,5 +516,6 @@ fn entry<'a>(
     (counts.lookups, counts.cache_hits, counts.store_errors) = state.counts();
     (counts.unknown, counts.transitions) = state.event_counts();
     counts.refused = state.refused_count();
+    counts.calls = state.store_calls();
     counts
 }

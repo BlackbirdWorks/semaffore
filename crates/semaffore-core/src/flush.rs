@@ -717,6 +717,12 @@ impl Flusher {
         Arc::clone(&self.stats)
     }
 
+    /// The writes of the sink whose answer was lost and that are not yet settled, see [`UsageSink::open_attempts`].
+    #[must_use]
+    pub fn open_attempts(&self) -> usize {
+        self.sink.open_attempts()
+    }
+
     /// The settings the flusher was built with: what the `retry` block and the other keys of the exporter entry came
     /// to, so that an operator's values can be checked without a store that fails.
     ///

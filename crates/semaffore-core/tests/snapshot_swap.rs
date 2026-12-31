@@ -2,6 +2,7 @@
 
 #![cfg(test)]
 
+use semaffore_testhelpers::segment_stats;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -117,7 +118,7 @@ async fn a_set_installed_again_is_counted_once() {
     store.put_version("ver", "2");
     assert_eq!(watch_pass(&segments, "a", Due::ALL, None).await, 0);
 
-    assert_eq!(segments.member_generations(), 1);
+    assert_eq!(segment_stats(&segments).snapshot_sets, 1);
 }
 
 /// A set read that is answered in the poll that asks for it: when [`Counted::reads`] has risen, the pass that read it
@@ -327,7 +328,7 @@ fn a_set_forgotten_while_it_is_compared_is_not_installed(
             .await
             .unwrap();
 
-        assert_eq!(again.member_generations(), 0);
+        assert_eq!(segment_stats(&again).snapshot_sets, 0);
         assert_eq!(state_of_alice(&again).await, Unknown);
         assert_eq!(again.refresh().await, 0);
         assert_eq!(state_of_alice(&again).await, read_anew);
@@ -365,7 +366,7 @@ fn a_first_load_forgotten_while_it_is_compared_is_read_anew(
             .unwrap();
 
         assert_eq!((failed, state_of_alice(&again).await), (0, want));
-        assert_eq!(again.member_generations(), 1);
+        assert_eq!(segment_stats(&again).snapshot_sets, 1);
         held.stop.send(true).unwrap();
         held.watcher.await.unwrap();
     });
