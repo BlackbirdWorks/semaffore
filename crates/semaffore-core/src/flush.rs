@@ -1226,11 +1226,7 @@ impl Flusher {
                 }
             }
         }
-        // nothing was cut: no flag set has a place to come back to
-        if !cut {
-            resume.chunk.clear();
-        }
-        *self.resume.lock().unwrap_or_else(PoisonError::into_inner) = resume;
+        self.keep_resume(resume, cut);
         later.extend(
             chunks
                 .iter()
@@ -1240,6 +1236,15 @@ impl Flusher {
         );
         self.hand_back(later);
         unreached
+    }
+
+    /// Keep where the next flush starts.
+    fn keep_resume(&self, mut resume: Resume, cut: bool) {
+        // nothing was cut: no flag set has a place to come back to
+        if !cut {
+            resume.chunk.clear();
+        }
+        *self.resume.lock().unwrap_or_else(PoisonError::into_inner) = resume;
     }
 
     /// Put the flag set the last flush did not get to first, and each flag set that was cut at the chunk it was cut
@@ -1374,6 +1379,62 @@ impl Flusher {
         }
     }
 
+    /// One try of one chunk: the question about an attempt whose answer was lost, then the write unless that attempt
+    /// may still apply. `Ok` when the chunk is settled and counted.
+    async fn try_once(
+        &self,
+        chunk: &[UsageRecord],
+        index: usize,
+        (lost, ask_until): (&mut Option<AttemptId>, &mut Option<Instant>),
+        pass: &mut Pass,
+    ) -> Result<(), UsageError> {
+        let mut failed = UsageError::Unavailable;
+        if let Some(id) = *lost {
+            let until = *ask_until.get_or_insert_with(|| pass.half());
+            match self.settle(id, until, pass).await {
+                Settlement::Applied => {
+                    self.accepted(chunk);
+                    return Ok(());
+                }
+                Settlement::Expired => {
+                    self.unconfirmed(chunk);
+                    return Ok(());
+                }
+                Settlement::NotApplied => *lost = None,
+                Settlement::Unknown => failed = UsageError::Lost(id),
+            }
+        }
+        if lost.is_none() {
+            let overrun = pass.deadline.checked_add(OVERRUN).unwrap_or(pass.deadline);
+            let write = self.sink.export_by(chunk, index, pass.deadline);
+            match tokio::time::timeout_at(overrun, write)
+                .await
+                .unwrap_or(Err(UsageError::Unavailable))
+            {
+                Ok(()) => {
+                    self.accepted(chunk);
+                    return Ok(());
+                }
+                Err(err) => failed = err,
+            }
+        }
+        Err(failed)
+    }
+
+    /// Stop the flush for a store that takes no writes: the chunk goes back and is owed.
+    fn stop_read_only(&self, chunk: &[UsageRecord], pass: &mut Pass) -> Sent {
+        self.stats.read_only.fetch_add(1, Ordering::Relaxed);
+        if !self.read_only.swap(true, Ordering::Relaxed) {
+            tracing::warn!(
+                exporter = %self.name,
+                "the usage exporter's connection points at a read-only endpoint (a replica): nothing is written; point the exporter's connection at a writable endpoint; counts stay owed until then"
+            );
+        }
+        self.hand_back([chunk]);
+        pass.read_only = true;
+        Sent::Stop
+    }
+
     /// Send one chunk with the retry. Says whether the flush goes on (`Done`), goes on without this flag set (`Parked`) or stops (`Stop`: the chunk and the rest stay owed).
     ///
     /// A chunk whose answer was lost is never sent again before the store is asked whether it was applied
@@ -1393,49 +1454,14 @@ impl Flusher {
         // all questions about this chunk share one part of the time
         let mut ask_until = None;
         loop {
-            let mut failed = UsageError::Unavailable;
-            if let Some(id) = lost {
-                let until = *ask_until.get_or_insert_with(|| pass.half());
-                match self.settle(id, until, pass).await {
-                    Settlement::Applied => {
-                        self.accepted(chunk);
-                        return Sent::Done;
-                    }
-                    Settlement::Expired => {
-                        self.unconfirmed(chunk);
-                        return Sent::Done;
-                    }
-                    Settlement::NotApplied => lost = None,
-                    Settlement::Unknown => failed = UsageError::Lost(id),
-                }
-            }
-            if lost.is_none() {
-                let overrun = pass.deadline.checked_add(OVERRUN).unwrap_or(pass.deadline);
-                let write = self.sink.export_by(chunk, index, pass.deadline);
-                match tokio::time::timeout_at(overrun, write)
-                    .await
-                    .unwrap_or(Err(UsageError::Unavailable))
-                {
-                    Ok(()) => {
-                        self.accepted(chunk);
-                        return Sent::Done;
-                    }
-                    Err(err) => failed = err,
-                }
-            }
+            let tried = self
+                .try_once(chunk, index, (&mut lost, &mut ask_until), pass)
+                .await;
+            let Err(failed) = tried else {
+                return Sent::Done;
+            };
             match failed {
-                UsageError::ReadOnly => {
-                    self.stats.read_only.fetch_add(1, Ordering::Relaxed);
-                    if !self.read_only.swap(true, Ordering::Relaxed) {
-                        tracing::warn!(
-                            exporter = %self.name,
-                            "the usage exporter's connection points at a read-only endpoint (a replica): nothing is written; point the exporter's connection at a writable endpoint; counts stay owed until then"
-                        );
-                    }
-                    self.hand_back([chunk]);
-                    pass.read_only = true;
-                    return Sent::Stop;
-                }
+                UsageError::ReadOnly => return self.stop_read_only(chunk, pass),
                 UsageError::PartlyRefused(lost) => {
                     // applied: never sent again; only the refused uses are lost
                     let lost = lost.clamp(0, total);

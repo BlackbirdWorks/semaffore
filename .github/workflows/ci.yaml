@@ -162,6 +162,9 @@ jobs:
       - name: clippy - lint
         if: ${{ !cancelled() }}
         run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+      - name: complexity - no function over cognitive complexity 15
+        if: ${{ !cancelled() }}
+        run: cargo test --locked -p semaffore --test complexity
       - name: doc - build the docs
         if: ${{ !cancelled() }}
         env:
