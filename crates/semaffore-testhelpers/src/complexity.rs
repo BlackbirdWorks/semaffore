@@ -23,9 +23,10 @@ pub struct Scored {
 /// The limit of [`over_the_limit`] that the repository is held to.
 pub const LIMIT: u32 = 15;
 
-/// The number of Rust files under `root` and `score  file  function` of every function in them over [`LIMIT`], highest
-/// score first: product code, tests, benches, fuzz targets and test support alike. Hidden folders and the build folders
-/// of cargo (those with a `CACHEDIR.TAG`) are not sources.
+/// The number of Rust files under `root` and `score  file  function` of every function in them over [`LIMIT`].
+///
+/// Highest score first; product code, tests, benches, fuzz targets and test support alike. Hidden folders and the build
+/// folders of cargo (those with a `CACHEDIR.TAG`) are not sources.
 ///
 /// # Errors
 ///
