@@ -4,4 +4,5 @@
 
 mod connections;
 mod limits;
+mod settings;
 mod stream_listener;
