@@ -2,12 +2,11 @@
 
 use crate::{DEFS, Server, connect, segments, state};
 use rstest::rstest;
-use semaffore_core::Store;
-use semaffore_core::{StoreError, Trace, default_key};
+use semaffore_core::{Store, Trace, default_key};
 use semaffore_rules::{SegmentLookup, SegmentState};
 use semaffore_testhelpers::segment_stats;
 use semaffore_testhelpers::wait_until;
-use semaffore_valkey::{GlideError, GlideOptions, WriteError, classify};
+use semaffore_valkey::{GlideOptions, WriteError};
 use serde_json::Value;
 use std::sync::Arc;
 use std::time::Duration;
@@ -82,28 +81,6 @@ async fn atomic_false_sends_no_transaction() {
         ),
         (0, 0)
     );
-}
-
-#[rstest]
-#[case::readonly(
-    GlideError::Request("READONLY You can't write against a read only replica.".to_owned()),
-    StoreError::ReadOnly
-)]
-#[case::readonly_signalled(
-    GlideError::Request("An error was signalled by the server: - ReadOnly: You can't write against a read only replica.".to_owned()),
-    StoreError::ReadOnly
-)]
-#[case::readonly_aborts_a_transaction(
-    GlideError::ExecAbort("EXECABORT Transaction discarded because of: READONLY You can't write against a read only replica.".to_owned()),
-    StoreError::ReadOnly
-)]
-#[case::wrongtype(GlideError::Request("WRONGTYPE bad".to_owned()), StoreError::WrongType)]
-#[case::moved(GlideError::Request("MOVED 3999 127.0.0.1:6381".to_owned()), StoreError::Protocol)]
-#[case::another_abort(GlideError::ExecAbort("EXECABORT other".to_owned()), StoreError::Protocol)]
-#[case::timeout(GlideError::Timeout("t".to_owned()), StoreError::Unavailable)]
-#[case::lost_connection(GlideError::Connection("c".to_owned()), StoreError::Unavailable)]
-fn classification_of_replies(#[case] err: GlideError, #[case] want: StoreError) {
-    assert_eq!(classify(&err), want);
 }
 
 /// The reply texts as GLIDE 0.10 words them, from a real server (NOPERM through an ACL user, WRONGTYPE through a key

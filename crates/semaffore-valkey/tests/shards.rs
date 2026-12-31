@@ -99,7 +99,7 @@ enum Got {
     Held,
 }
 
-async fn send(shard: &Shard<Double>) -> (Got, Duration) {
+async fn asked(shard: &Shard<Double>) -> (Got, Duration) {
     send_within(shard, BOUND).await
 }
 
@@ -166,7 +166,7 @@ async fn send_within(shard: &Shard<Double>, bound: Duration) -> (Got, Duration) 
     (false, 2)
 )]
 #[tokio::test(start_paused = true)]
-async fn a_shard_costs_only_what_its_node_does(
+async fn send(
     #[case] behaviour: Behaviour,
     #[case] dial_takes: Duration,
     // the bound the caller puts on each request
@@ -199,10 +199,10 @@ async fn a_shard_that_is_down_is_dialled_on_the_pace_of_the_waiter() {
     let node = Double::new(Behaviour::Refuses);
     let waiter = Arc::new(ManualWaiter::new());
     let shard = Shard::new(node.clone(), Arc::<ManualWaiter>::clone(&waiter));
-    assert_eq!(send(&shard).await.0, Got::Failed);
+    assert_eq!(asked(&shard).await.0, Got::Failed);
     let dialled = node.0.dials.load(Ordering::SeqCst);
     for _ in 0..3 {
-        assert_eq!(send(&shard).await.0, Got::Failed);
+        assert_eq!(asked(&shard).await.0, Got::Failed);
     }
     assert_eq!(node.0.dials.load(Ordering::SeqCst), dialled, "by requests");
     for (refusing, down) in [(true, true), (false, false)] {
@@ -225,14 +225,14 @@ async fn a_shard_that_is_down_is_dialled_on_the_pace_of_the_waiter() {
 #[case::a_node_that_never_answers_one_dial_a_second(Behaviour::NeverAnswers, (Got::Held, BOUND), 2)]
 #[case::a_node_that_refuses(Behaviour::Refuses, (Got::Failed, ms(100)), 1)]
 #[tokio::test(start_paused = true)]
-async fn the_requests_that_wait_for_a_node_share_one_dial(
+async fn send_many_at_once(
     #[case] behaviour: Behaviour,
     #[case] want: (Got, Duration),
     #[case] dials: u64,
 ) {
     let node = Double::new(behaviour);
     let shard = Shard::new(node.clone(), Arc::new(ManualWaiter::new()));
-    for got in futures::future::join_all((0..50).map(|_| send(&shard))).await {
+    for got in futures::future::join_all((0..50).map(|_| asked(&shard))).await {
         assert_eq!(got, want);
     }
     assert_eq!(node.0.dials.load(Ordering::SeqCst), dials);
@@ -287,4 +287,41 @@ async fn a_node_is_not_left_down_by_a_dial_that_panics() {
         matches!(second, Ok(Sent::Answer(Ok(_)))),
         "the down mark is gone"
     );
+}
+
+#[rstest]
+#[case::over_a_node_that_answers(Behaviour::Answers)]
+#[case::over_a_node_that_refuses(Behaviour::Refuses)]
+#[tokio::test(start_paused = true)]
+async fn new(#[case] behaviour: Behaviour) {
+    let node = Double::new(behaviour);
+    let shard = Shard::new(node.clone(), Arc::new(ManualWaiter::new()));
+    assert!(!shard.is_down());
+    assert_eq!(node.0.dials.load(Ordering::SeqCst), 0);
+}
+
+#[rstest]
+#[case::after_an_answer(Behaviour::Answers, false)]
+#[case::after_a_redirect(Behaviour::Moved, false)]
+#[case::after_a_refused_dial(Behaviour::Refuses, true)]
+#[tokio::test(start_paused = true)]
+async fn is_down(#[case] behaviour: Behaviour, #[case] want: bool) {
+    let shard = Shard::new(Double::new(behaviour), Arc::new(ManualWaiter::new()));
+    asked(&shard).await;
+    assert_eq!(shard.is_down(), want);
+}
+
+/// A closed shard dials no more.
+#[rstest]
+#[case::closed(true, 0)]
+#[case::open(false, 1)]
+#[tokio::test(start_paused = true)]
+async fn close(#[case] closed: bool, #[case] dials: u64) {
+    let node = Double::new(Behaviour::Refuses);
+    let shard = Shard::new(node.clone(), Arc::new(ManualWaiter::new()));
+    if closed {
+        shard.close().await;
+    }
+    asked(&shard).await;
+    assert_eq!(node.0.dials.load(Ordering::SeqCst), dials);
 }
