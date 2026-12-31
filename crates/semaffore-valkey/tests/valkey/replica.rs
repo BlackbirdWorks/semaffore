@@ -11,7 +11,7 @@ use semaffore_testhelpers::segment_stats;
 use semaffore_testhelpers::{free_port, test_timeout, wait_until};
 use semaffore_valkey::{GlideOptions, ValkeyStore, WriteError, slot_of};
 use serde_json::Value;
-use std::process::Command as Process;
+use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -126,7 +126,7 @@ async fn wait_replicated(primary: &Server) {
             if let Some(ca) = tls.as_deref() {
                 args.extend_from_slice(&["--tls", "--cacert", ca]);
             }
-            let mut child = Process::new("docker")
+            let mut child = Command::new("docker")
                 .args(&args)
                 .stdin(std::process::Stdio::piped())
                 .stdout(std::process::Stdio::piped())

@@ -1,4 +1,4 @@
-//! The health and probe routes of the main port.
+//! The health and probe routes of the main port and of the ops port (`ops`), and `/info` of the ops port.
 
 use std::sync::Arc;
 
@@ -100,4 +100,62 @@ async fn get_info(#[case] path: &str, #[case] want: StatusCode) {
     };
     assert_eq!(response.status(), want);
     assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
+}
+
+/// The same probes on the ops port.
+mod ops {
+    use super::{
+        Arc, Body, BodyExt, Registry, Request, ServiceExt, Settings, Status, StatusCode, Value,
+        app_state, json, new_status, ops_router, started, stopping, waiting,
+    };
+    use rstest::rstest;
+
+    /// The answer of `GET path` of the ops port of a relay whose status is `set_up`.
+    async fn get(path: &str, set_up: fn(&Status)) -> (StatusCode, Value) {
+        let state = app_state(Arc::new(Registry::default()), Settings::default());
+        set_up(&state.status);
+        let request = Request::get(path).body(Body::empty()).expect("request");
+        let response = match ops_router(state).oneshot(request).await {
+            Ok(response) => response,
+            Err(never) => match never {},
+        };
+        let status = response.status();
+        let body = response.into_body().collect().await.expect("body");
+        let answer = serde_json::from_slice(&body.to_bytes()).expect("json");
+        (status, answer)
+    }
+
+    #[tokio::test]
+    async fn get_health() {
+        let got = get("/health", stopping).await;
+        assert_eq!(got, (StatusCode::OK, json!({"initialized": true})));
+    }
+
+    #[rstest]
+    #[case::new(new_status, 200, json!({"live": true}))]
+    #[case::waiting_for_connections(waiting, 503, json!({"live": false, "reason": "waiting-for-connections"}))]
+    #[tokio::test]
+    async fn get_livez(#[case] set_up: fn(&Status), #[case] code: u16, #[case] want: Value) {
+        let (status, answer) = get("/livez", set_up).await;
+        assert_eq!((status.as_u16(), answer), (code, want));
+    }
+
+    #[rstest]
+    #[case::starting(new_status, 503, json!({"ready": false, "reason": "starting"}))]
+    #[case::started(started, 200, json!({"ready": true}))]
+    #[tokio::test]
+    async fn get_startupz(#[case] set_up: fn(&Status), #[case] code: u16, #[case] want: Value) {
+        let (status, answer) = get("/startupz", set_up).await;
+        assert_eq!((status.as_u16(), answer), (code, want));
+    }
+
+    #[rstest]
+    #[case::no_pass_yet(new_status, "starting")]
+    #[case::shutting_down(stopping, "shutting-down")]
+    #[tokio::test]
+    async fn get_readyz(#[case] set_up: fn(&Status), #[case] reason: &str) {
+        let got = get("/readyz", set_up).await;
+        let want = json!({"ready": false, "reason": reason});
+        assert_eq!(got, (StatusCode::SERVICE_UNAVAILABLE, want));
+    }
 }
