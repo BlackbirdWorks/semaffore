@@ -33,7 +33,7 @@ Query `GET /info` on the ops listener (`role: ops`):
 - `connections`: `name`, `open`, and `max` for listeners with `maxConnections`.
 - `rules`: `failures`, `overBudget`, `mostSteps`, and `mostNodes` (omitted when all rules are cheap and succeed).
 - `publications`: `snapshots` and `setsRebuilt` counters.
-- `flagsetDigests`: a content digest of each flag set served. Two relays with the same digest hold the same flags and static segments; if they differ, their bulk evaluation `ETag`s differ too.
+- `flagsetDigests`: a content digest of each flag set served. Two relays with the same digest hold the same flags and static segments. The digest is not the bulk evaluation `ETag` and does not predict it: the `ETag` also covers the request, relay settings, release and segment answers, a request for listed flags ignores edits of other flags, and flags that a date decides are tagged by the answer itself.
 - `openTelemetry` and `listeners`: effective telemetry summary and TLS listener certificate info.
 
 ## OpenAPI document

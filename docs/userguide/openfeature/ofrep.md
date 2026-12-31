@@ -86,7 +86,8 @@ What makes a client read the flags again (`200`):
 
 - an edit of a flag of the request (of any flag of the flag set, when the request asks for all of them), even one that
   does not change the answer for your context;
-- a change of a segment that the flags use;
+- a change of a static segment that the flags use;
+- for a segment in Valkey (`lookup` or `snapshot`), a change that alters the answer for your context;
 - any change of the context, including another order in `flagList`;
 - a relay setting that changes the answer, or an upgrade of the relay.
 

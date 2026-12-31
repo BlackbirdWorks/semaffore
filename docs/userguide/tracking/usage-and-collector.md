@@ -46,9 +46,9 @@ Semaffore appends `:v1:` to `keyPrefix` (default `semaphore:usage`; braces `{`/`
 
 ### Clocks
 
-Each replica dates its counts with its own clock, in UTC, so keep the clocks synchronized. A use is never dated later than the flush that takes it, so a clock that was wrong for a moment does not move the uses after it.
+Each replica dates its counts with its own clock, in UTC, so keep the clocks synchronized. A use is never dated later than the flush that takes it, so a clock that was wrong for a moment does not move the uses after it. Uses of a flag that are sent by one flush are dated by the newest of them.
 
-A flush that runs while the clock is ahead writes the future time it reads. `:last` keeps the newest time of a flag, so such an entry stays until the real clock passes it. Remove it by hand (add `-c` on a cluster); the next flush after a use writes it again:
+A flush that runs while the clock is ahead writes the future time it reads. `:last` keeps the newest time of a flag, so such an entry stays until the real clock passes it. Remove it by hand (add `-c` on a cluster); the next flush after a use writes it again. A replica that could not deliver a flush keeps it to send again, so the future time can come back once that flush gets through; then remove it again:
 
 ```shell
 valkey-cli ZREM 'semaphore:usage:v1:{tenant}:last' my-flag

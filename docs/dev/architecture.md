@@ -691,11 +691,6 @@ Each change stream is an object that is off unless enabled, the GOFF routes are 
 `server.inProcessEvaluation`, and the flat breaker keys, the boolean stream switches and `server.ofrepEventStream` are
 refused.
 
-Not ported yet from v1.17.0 (a gap, not a choice): semaphore keeps in full the wait that an S3 store asks for with
-`Retry-After`. After a throttling answer (429, 503 or a throttle code) no source of that connection sends a request
-before the wait ends, the next pass is not earlier, a refresh says until when the source waits, and the start check
-gives the class `waiting`. This relay does not read `Retry-After` from S3 and keeps its usual backoff.
-
 Deliberate differences from semaphore:
 
 - A read beside the requests (metadata, version, members) waits for the first dial within its own bound; semaphore
