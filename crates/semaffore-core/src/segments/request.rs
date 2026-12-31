@@ -31,6 +31,30 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tokio::sync::OwnedSemaphorePermit;
 
+/// The id of each attribute that the terms of a batch name.
+type Subjects<'a, 'c> = HashMap<&'a Vec<String>, Option<Cow<'c, str>>, foldhash::fast::RandomState>;
+
+/// The `(segment, id)` pairs to ask for, each once.
+fn distinct_pairs<'a>(
+    subjects: &'a Subjects<'a, '_>,
+    named: Vec<&'a SegmentTerm>,
+) -> Vec<(&'a str, &'a str)> {
+    // two attributes may name one id: the store is asked about the pair once, and the id is not copied for it
+    // with one attribute the pairs are as distinct as the terms. The ids are from the request: the standard hasher
+    let several = subjects.len() > 1;
+    let mut asked = HashSet::with_capacity(if several { named.len() } else { 0 });
+    let mut wanted: Vec<(&str, &str)> = Vec::with_capacity(named.len());
+    for term in named {
+        if let Some(Some(id)) = subjects.get(&term.path) {
+            let pair = (term.name.as_str(), id.as_ref());
+            if !several || asked.insert(pair) {
+                wanted.push(pair);
+            }
+        }
+    }
+    wanted
+}
+
 /// Up to this many answers are kept in a list and found by a scan, as semaphore's `smallBatch`: the few lookups of one
 /// flag cost no hashed collection.
 pub(super) const SMALL_BATCH: usize = 8;
@@ -291,60 +315,77 @@ pub(super) fn decode(
     slots: &[Slot],
     misses: usize,
 ) -> Decoded {
-    let mut states = vec![SegmentState::Unknown; misses];
-    let mut cacheable = vec![false; misses];
-    let mut absent = vec![false; misses];
+    let mut decoded = Decoded {
+        states: vec![SegmentState::Unknown; misses],
+        cacheable: vec![false; misses],
+        absent: vec![false; misses],
+    };
     if let Some(replies) = replies {
         let mut cursor = replies.iter();
         for slot in slots {
             match slot {
-                Slot::Key { at } => {
-                    if let Some(Ok(Reply::Exists(found))) = cursor.next() {
-                        set(
-                            &mut states,
-                            &mut cacheable,
-                            *at,
-                            if *found {
-                                SegmentState::Member
-                            } else {
-                                SegmentState::NotMember
-                            },
-                        );
-                    }
-                }
-                Slot::Members { ats, exists } => {
-                    let key_exists = if *exists {
-                        match cursor.next() {
-                            Some(Ok(Reply::Exists(found))) => Some(*found),
-                            Some(Ok(Reply::Flags(_)) | Err(_)) | None => None,
-                        }
-                    } else {
-                        Some(true)
-                    };
-                    let Some(Ok(Reply::Flags(flags))) = cursor.next() else {
-                        continue;
-                    };
-                    for (at, flag) in ats.iter().zip(flags) {
-                        if *flag {
-                            set(&mut states, &mut cacheable, *at, SegmentState::Member);
-                        } else if key_exists == Some(true) {
-                            set(&mut states, &mut cacheable, *at, SegmentState::NotMember);
-                        }
-                        // a non-member of a missing set (missingKey unknown) or a failed EXISTS stays unknown
-                        else if key_exists == Some(false)
-                            && let Some(slot) = absent.get_mut(*at)
-                        {
-                            *slot = true;
-                        }
-                    }
-                }
+                Slot::Key { at } => decoded.key_reply(cursor.next(), *at),
+                Slot::Members { ats, exists } => decoded.member_replies(&mut cursor, ats, *exists),
             }
         }
     }
-    Decoded {
-        states,
-        cacheable,
-        absent,
+    decoded
+}
+
+impl Decoded {
+    /// The reply of the `EXISTS` of one member key.
+    fn key_reply(&mut self, reply: Option<&Result<Reply, StoreError>>, at: usize) {
+        if let Some(Ok(Reply::Exists(found))) = reply {
+            let state = if *found {
+                SegmentState::Member
+            } else {
+                SegmentState::NotMember
+            };
+            set(&mut self.states, &mut self.cacheable, at, state);
+        }
+    }
+
+    /// The replies of one `SMISMEMBER` of the misses at `ats`, and of the `EXISTS` before it when `exists` is set.
+    fn member_replies(
+        &mut self,
+        cursor: &mut std::slice::Iter<'_, Result<Reply, StoreError>>,
+        ats: &[usize],
+        exists: bool,
+    ) {
+        let key_exists = if exists {
+            match cursor.next() {
+                Some(Ok(Reply::Exists(found))) => Some(*found),
+                Some(Ok(Reply::Flags(_)) | Err(_)) | None => None,
+            }
+        } else {
+            Some(true)
+        };
+        let Some(Ok(Reply::Flags(flags))) = cursor.next() else {
+            return;
+        };
+        for (at, flag) in ats.iter().zip(flags) {
+            if *flag {
+                set(
+                    &mut self.states,
+                    &mut self.cacheable,
+                    *at,
+                    SegmentState::Member,
+                );
+            } else if key_exists == Some(true) {
+                set(
+                    &mut self.states,
+                    &mut self.cacheable,
+                    *at,
+                    SegmentState::NotMember,
+                );
+            }
+            // a non-member of a missing set (missingKey unknown) or a failed EXISTS stays unknown
+            else if key_exists == Some(false)
+                && let Some(slot) = self.absent.get_mut(*at)
+            {
+                *slot = true;
+            }
+        }
     }
 }
 
@@ -492,26 +533,47 @@ impl Segments {
         let terms: Vec<&SegmentTerm> = terms.into_iter().collect();
         // a few terms are compared with each other: no hashed collection for the usual single flag
         if terms.len() <= SMALL_BATCH {
-            let mut ids: Vec<(&str, Cow<'_, str>)> = Vec::with_capacity(terms.len());
-            for term in terms {
-                if !self.defines(&term.name) {
-                    continue;
-                }
-                if let Some(id) = borrowed_id(ctx, &term.path)
-                    && !ids.iter().any(|(name, of)| *name == term.name && *of == id)
-                {
-                    ids.push((&term.name, id));
-                }
-            }
+            let ids = self.few_ids(terms, ctx);
             let wanted: Vec<(&str, &str)> =
                 ids.iter().map(|(name, id)| (*name, id.as_ref())).collect();
             return self.prefetch_traced(&wanted, trace).await;
         }
+        let (subjects, named) = self.named_subjects(terms, ctx);
+        let wanted = distinct_pairs(&subjects, named);
+        self.prefetch_traced(&wanted, trace).await
+    }
+
+    /// The pairs of a few terms that name a defined segment, each once, found by comparing them.
+    fn few_ids<'a, 'c>(
+        &self,
+        terms: Vec<&'a SegmentTerm>,
+        ctx: &EvalContext<'c>,
+    ) -> Vec<(&'a str, Cow<'c, str>)> {
+        let mut ids: Vec<(&str, Cow<'_, str>)> = Vec::with_capacity(terms.len());
+        for term in terms {
+            if !self.defines(&term.name) {
+                continue;
+            }
+            if let Some(id) = borrowed_id(ctx, &term.path)
+                && !ids.iter().any(|(name, of)| *name == term.name && *of == id)
+            {
+                ids.push((&term.name, id));
+            }
+        }
+        ids
+    }
+
+    /// The distinct terms of many that name a defined segment, and the id of each attribute they name.
+    fn named_subjects<'a, 'c>(
+        &self,
+        terms: Vec<&'a SegmentTerm>,
+        ctx: &EvalContext<'c>,
+    ) -> (Subjects<'a, 'c>, Vec<&'a SegmentTerm>) {
         // many flags name the same term, and many segments the same attribute: each attribute is read once
         // the terms and their paths are from the flags, not from the request: the faster hasher
         let mut seen: HashSet<&SegmentTerm, foldhash::fast::RandomState> =
             HashSet::with_capacity_and_hasher(terms.len(), foldhash::fast::RandomState::default());
-        let mut subjects: HashMap<_, _, foldhash::fast::RandomState> = HashMap::default();
+        let mut subjects = Subjects::default();
         let mut named = Vec::with_capacity(terms.len());
         for term in terms {
             if seen.insert(term) && self.defines(&term.name) {
@@ -521,20 +583,7 @@ impl Segments {
                 named.push(term);
             }
         }
-        // two attributes may name one id: the store is asked about the pair once, and the id is not copied for it
-        // with one attribute the pairs are as distinct as the terms. The ids are from the request: the standard hasher
-        let several = subjects.len() > 1;
-        let mut asked = HashSet::with_capacity(if several { named.len() } else { 0 });
-        let mut wanted: Vec<(&str, &str)> = Vec::with_capacity(named.len());
-        for term in named {
-            if let Some(Some(id)) = subjects.get(&term.path) {
-                let pair = (term.name.as_str(), id.as_ref());
-                if !several || asked.insert(pair) {
-                    wanted.push(pair);
-                }
-            }
-        }
-        self.prefetch_traced(&wanted, trace).await
+        (subjects, named)
     }
 
     /// Answer the memberships of `(segment, id)` pairs. All cache misses of all lookup segments of one connection go out
@@ -627,23 +676,7 @@ impl Segments {
                 out.answers
                     .insert(name, raw, self.snapshot_state(name, snap, raw));
             } else if let Some(seg) = self.lookups.get(name) {
-                match self.cached_or_miss(name, seg, raw, now) {
-                    Ok(Settled::Cached(state)) => {
-                        out.tally.hits = out.tally.hits.saturating_add(1);
-                        out.answers.insert(name, raw, healthy(state));
-                    }
-                    // answered, not looked up and not cached: neither a hit nor a miss
-                    Ok(Settled::Unsent) => {
-                        out.answers
-                            .insert(name, raw, healthy(SegmentState::NotMember));
-                    }
-                    Ok(Settled::Unsupported) => {
-                        seg.state.count_unknown(UnknownReason::UnsupportedFormat);
-                        let state = resolve(seg.spec.on_error, SegmentState::Unknown);
-                        out.answers.insert(name, raw, after_call(state, true));
-                    }
-                    Err(miss) => misses.push(miss),
-                }
+                misses.extend(self.look_up((name, seg), raw, now, &mut out));
             }
         }
         if !misses.is_empty() {
@@ -656,6 +689,34 @@ impl Segments {
                 .count(),
         );
         out
+    }
+
+    /// Answer one pair of a lookup segment from what is held here; the miss when the store has to be asked.
+    fn look_up<'w>(
+        &self,
+        (name, seg): (&str, &LookupSegment),
+        raw: &'w str,
+        now: Duration,
+        out: &mut Prefetched,
+    ) -> Option<Miss<'w>> {
+        match self.cached_or_miss(name, seg, raw, now) {
+            Ok(Settled::Cached(state)) => {
+                out.tally.hits = out.tally.hits.saturating_add(1);
+                out.answers.insert(name, raw, healthy(state));
+            }
+            // answered, not looked up and not cached: neither a hit nor a miss
+            Ok(Settled::Unsent) => {
+                out.answers
+                    .insert(name, raw, healthy(SegmentState::NotMember));
+            }
+            Ok(Settled::Unsupported) => {
+                seg.state.count_unknown(UnknownReason::UnsupportedFormat);
+                let state = resolve(seg.spec.on_error, SegmentState::Unknown);
+                out.answers.insert(name, raw, after_call(state, true));
+            }
+            Err(miss) => return Some(miss),
+        }
+        None
     }
 
     /// Ask the store about the misses that no call is out for, one call for each connection and all at once, so a
@@ -917,25 +978,7 @@ impl Segments {
                 continue;
             };
             if !permits.iter().any(|permit| permit.name == *name) {
-                self.revive(seg);
-                let (generation, refusal, entered) =
-                    seg.breaker.as_ref().map_or((None, None, None), |b| {
-                        if asking.full {
-                            return (None, b.would_refuse(asking.now), None);
-                        }
-                        let (admitted, entered) = b.admit(asking.now);
-                        (admitted.ok(), admitted.err(), entered)
-                    });
-                if let Some(entered) = entered {
-                    seg.state.count_transition(entered);
-                }
-                permits.push(Permit {
-                    name: name.clone(),
-                    generation,
-                    refusal,
-                    segment: Arc::clone(seg),
-                    clock: Arc::clone(&self.clock),
-                });
+                permits.push(self.permit(name, seg, asking));
             }
             let refusal = permits
                 .iter()
@@ -951,6 +994,28 @@ impl Segments {
             }
         }
         (admitted, permits)
+    }
+
+    /// What the breaker of one segment says of this call.
+    fn permit(&self, name: &str, seg: &Arc<LookupSegment>, asking: Asking) -> Permit {
+        self.revive(seg);
+        let (generation, refusal, entered) = seg.breaker.as_ref().map_or((None, None, None), |b| {
+            if asking.full {
+                return (None, b.would_refuse(asking.now), None);
+            }
+            let (admitted, entered) = b.admit(asking.now);
+            (admitted.ok(), admitted.err(), entered)
+        });
+        if let Some(entered) = entered {
+            seg.state.count_transition(entered);
+        }
+        Permit {
+            name: name.to_owned(),
+            generation,
+            refusal,
+            segment: Arc::clone(seg),
+            clock: Arc::clone(&self.clock),
+        }
     }
 
     /// The cap of the connection of these misses; `None` with no cap, or with no miss.
@@ -998,29 +1063,39 @@ impl Segments {
             let Some(seg) = self.lookups.get(name) else {
                 continue;
             };
-            for chunk in list.chunks(MAX_IDS_PER_COMMAND) {
-                let exists = seg.spec.missing == MissingKey::Unknown;
-                if exists {
-                    commands.push(Command::Exists {
-                        key: seg.spec.key.clone(),
-                    });
-                }
-                let ids = chunk
-                    .iter()
-                    .filter_map(|at| misses.get(*at))
-                    .map(|miss| miss.id.clone())
-                    .collect();
-                commands.push(Command::Members {
-                    key: seg.spec.key.clone(),
-                    ids,
-                });
-                slots.push(Slot::Members {
-                    ats: chunk.to_vec(),
-                    exists,
-                });
-            }
+            plan_set(seg, &list, misses, (&mut commands, &mut slots));
         }
         (commands, slots)
+    }
+}
+
+/// The commands of the misses at `list` of one set segment: one for each 1000 ids.
+fn plan_set(
+    seg: &LookupSegment,
+    list: &[usize],
+    misses: &[Miss],
+    (commands, slots): (&mut Vec<Command>, &mut Vec<Slot>),
+) {
+    for chunk in list.chunks(MAX_IDS_PER_COMMAND) {
+        let exists = seg.spec.missing == MissingKey::Unknown;
+        if exists {
+            commands.push(Command::Exists {
+                key: seg.spec.key.clone(),
+            });
+        }
+        let ids = chunk
+            .iter()
+            .filter_map(|at| misses.get(*at))
+            .map(|miss| miss.id.clone())
+            .collect();
+        commands.push(Command::Members {
+            key: seg.spec.key.clone(),
+            ids,
+        });
+        slots.push(Slot::Members {
+            ats: chunk.to_vec(),
+            exists,
+        });
     }
 }
 

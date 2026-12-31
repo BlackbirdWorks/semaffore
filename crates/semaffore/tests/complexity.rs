@@ -9,7 +9,7 @@ use rstest::rstest;
 use semaffore_testhelpers::complexity::{LIMIT, over_the_limit};
 
 /// Lower this with every split.
-const CEILING: usize = 25;
+const CEILING: usize = 13;
 
 #[rstest]
 fn no_more_functions_are_over_the_limit_than_before() {
