@@ -116,3 +116,7 @@ hand crates/semaffore-s3/tests/fixtures/*.txt hand-written bootstrap YAML templa
 hand crates/semaffore-valkey/tests/fixtures/*.txt hand-written RESP wire templates and replies for valkey tests; holds no answer of semaphore
 hand crates/semaffore/tests/fixtures/*.txt hand-written YAML templates for relay tests; holds no answer of semaphore
 hand crates/semaffore/tests/relay/fixtures/*.txt hand-written YAML and HTTP templates for relay tests; holds no answer of semaphore
+hand crates/semaffore-testhelpers/tests/fixtures/complexity/at_the_limit.txt Rust source kept as text that the complexity checker scores in its own table; holds no answer of semaphore
+hand crates/semaffore-testhelpers/tests/fixtures/complexity/deep.txt Rust source kept as text that the complexity checker scores in its own table; holds no answer of semaphore
+hand crates/semaffore-testhelpers/tests/fixtures/complexity/deeper.txt Rust source kept as text that the complexity checker scores in its own table; holds no answer of semaphore
+hand crates/semaffore-testhelpers/tests/fixtures/complexity/just_over.txt Rust source kept as text that the complexity checker scores in its own table; holds no answer of semaphore

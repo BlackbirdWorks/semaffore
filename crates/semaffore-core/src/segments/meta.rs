@@ -19,8 +19,8 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use super::{
-    Command, DEFAULT_VERSION_INTERVAL, FileId, HeldSet, MetaFault, MetaRead, MetaTable, PassLines,
-    SdkMeta, Segments, SnapshotVersion, StoreCheck, StoreError, WatchRead, lock,
+    Command, DEFAULT_VERSION_INTERVAL, FileId, HeldSet, Members, MetaFault, MetaRead, MetaTable,
+    PassLines, SdkMeta, Segments, SnapshotVersion, StoreCheck, StoreError, WatchRead, lock,
 };
 use crate::{
     PassLine, ReadClass,
@@ -984,38 +984,48 @@ impl Segments {
     fn watch_wants(&self, connection: &str, due: Due, versions: bool) -> Wants {
         let mut wants = Wants::default();
         if due.snapshots {
-            for (name, snap) in self.used_snapshots() {
-                if snap.spec.connection != connection {
-                    continue;
-                }
-                if let SnapshotVersion::Key(key) = &snap.spec.version
-                    && versions
-                {
-                    wants.versions.push((name.clone(), key.clone()));
-                }
-                if let Some(key) = &snap.spec.meta_key {
-                    wants.meta.push((name.clone(), key.clone()));
-                }
-            }
+            self.snapshot_wants(connection, versions, &mut wants);
         }
         if due.lookups {
-            for (name, seg) in self.used_lookups() {
-                if seg.spec.connection != connection {
-                    continue;
-                }
-                if let Some(key) = &seg.spec.version_key
-                    && versions
-                {
-                    wants.versions.push((name.clone(), key.clone()));
-                }
-                if let Some(key) = &seg.spec.meta_key {
-                    wants.meta.push((name.clone(), key.clone()));
-                }
-            }
+            self.lookup_wants(connection, versions, &mut wants);
         }
         wants.versions.sort_unstable();
         wants.meta.sort_unstable();
         wants
+    }
+
+    /// The keys that the snapshot segments of a connection follow.
+    fn snapshot_wants(&self, connection: &str, versions: bool, wants: &mut Wants) {
+        for (name, snap) in self.used_snapshots() {
+            if snap.spec.connection != connection {
+                continue;
+            }
+            if let SnapshotVersion::Key(key) = &snap.spec.version
+                && versions
+            {
+                wants.versions.push((name.clone(), key.clone()));
+            }
+            if let Some(key) = &snap.spec.meta_key {
+                wants.meta.push((name.clone(), key.clone()));
+            }
+        }
+    }
+
+    /// The keys that the lookup segments of a connection follow.
+    fn lookup_wants(&self, connection: &str, versions: bool, wants: &mut Wants) {
+        for (name, seg) in self.used_lookups() {
+            if seg.spec.connection != connection {
+                continue;
+            }
+            if let Some(key) = &seg.spec.version_key
+                && versions
+            {
+                wants.versions.push((name.clone(), key.clone()));
+            }
+            if let Some(key) = &seg.spec.meta_key {
+                wants.meta.push((name.clone(), key.clone()));
+            }
+        }
     }
 
     /// The first read of the metadata of the segment writer, as the provider does at load (`probeMeta`): the metadata
@@ -1350,6 +1360,28 @@ impl Segments {
         }
     }
 
+    /// Apply the metadata that the call of this pass read: how it ended, how many segments are unread, and whether a
+    /// hash is newly malformed.
+    fn apply_watched_meta(
+        &self,
+        watched: &mut Result<Option<WatchRead>, StoreError>,
+        mut apply: MetaApply<'_>,
+    ) -> (MetaOutcome, usize, bool) {
+        apply.reads = match watched {
+            Ok(Some(got)) => Some(std::mem::take(&mut got.meta)),
+            Ok(None) | Err(_) => None,
+        };
+        let (unread, any_failed, newly_bad) = self.apply_metas(apply);
+        let outcome = if let Err(err) = &*watched {
+            MetaOutcome::Failed(err.to_string())
+        } else if any_failed {
+            MetaOutcome::Failed(StoreError::Unavailable.to_string())
+        } else {
+            MetaOutcome::Ok
+        };
+        (outcome, unread, newly_bad)
+    }
+
     /// None when the connection is being read and this tick does not wait for its turn.
     async fn read(&self, tick: Tick<'_>, lines: &mut Vec<PassLine>) -> Option<usize> {
         let Tick {
@@ -1398,27 +1430,20 @@ impl Segments {
         let meta = if meta_keys.is_empty() {
             MetaOutcome::Skipped
         } else {
-            let reads = match &mut watched {
-                Ok(Some(got)) => Some(std::mem::take(&mut got.meta)),
-                Ok(None) | Err(_) => None,
-            };
-            let (meta_unread, any_failed, newly_bad) = self.apply_metas(MetaApply {
-                wanted: &meta_wanted,
-                reads,
-                state: &state,
-                now,
-                connection,
-                settle: due.lookups,
-            });
-            lookups_unread = lookups_unread.saturating_add(meta_unread);
+            let (outcome, unread, newly_bad) = self.apply_watched_meta(
+                &mut watched,
+                MetaApply {
+                    wanted: &meta_wanted,
+                    reads: None,
+                    state: &state,
+                    now,
+                    connection,
+                    settle: due.lookups,
+                },
+            );
+            lookups_unread = lookups_unread.saturating_add(unread);
             meta_newly_bad = newly_bad;
-            if let Err(err) = &watched {
-                MetaOutcome::Failed(err.to_string())
-            } else if any_failed {
-                MetaOutcome::Failed(StoreError::Unavailable.to_string())
-            } else {
-                MetaOutcome::Ok
-            }
+            outcome
         };
         let VersionOutcome {
             mut results,
@@ -1495,22 +1520,32 @@ impl Segments {
             let Some(class) = self.refresh_class(name, snap, read).await else {
                 continue;
             };
-            // the format turned while it was pulled: as for a set that is not pulled, and no line of its own
-            if snap.unsupported.load(Ordering::Acquire) {
-                self.refreshed(connection, name, snap, false);
-                continue;
+            if self.record_refresh((connection, name, snap), class, share) {
+                failed = failed.saturating_add(usize::from(class.is_some()));
+                outcomes.push((name.clone(), class));
             }
-            if class.is_some() {
-                failed = failed.saturating_add(1);
-            }
-            snap.broken
-                .store(class == Some(ReadClass::Set), Ordering::Release);
-            snap.failing.store(class.is_some(), Ordering::Release);
-            self.refreshed(connection, name, snap, class.is_none());
-            share.sets.insert(Arc::as_ptr(&snap.set).addr(), class);
-            outcomes.push((name.clone(), class));
         }
         failed
+    }
+
+    /// Keep how the pull of a set ended. `false` when its format turned while it was pulled.
+    fn record_refresh(
+        &self,
+        (connection, name, snap): (&str, &str, &super::SnapshotSegment),
+        class: Option<ReadClass>,
+        share: &mut PassShare,
+    ) -> bool {
+        // the format turned while it was pulled: as for a set that is not pulled, and no line of its own
+        if snap.unsupported.load(Ordering::Acquire) {
+            self.refreshed(connection, name, snap, false);
+            return false;
+        }
+        snap.broken
+            .store(class == Some(ReadClass::Set), Ordering::Release);
+        snap.failing.store(class.is_some(), Ordering::Release);
+        self.refreshed(connection, name, snap, class.is_none());
+        share.sets.insert(Arc::as_ptr(&snap.set).addr(), class);
+        true
     }
 
     /// Refresh one snapshot set; how it failed, if it did. `None` when the pull was discarded.
@@ -1953,46 +1988,10 @@ impl Segments {
             };
             let read = self.read_whole(seg).await;
             reads = reads.saturating_add(1);
-            let mut due = lock(&seg.hold_due);
-            if seg.epoch.load(Ordering::Acquire) != epoch {
-                // the members are of an older set; a call that failed still counts, and ends the round
-                if let Err(error) = &read {
-                    failed = failed.saturating_add(1);
-                    silent = unanswered(error);
-                }
-                drop(due);
-                if silent {
-                    break;
-                }
-                continue;
+            if let Err(error) = settle_held((name, seg), (epoch, step_now), read) {
+                failed = failed.saturating_add(1);
+                silent = unanswered(&error);
             }
-            *due = Some(step_now.saturating_add(seg.hold_period()));
-            match read {
-                Err(error) => {
-                    failed = failed.saturating_add(1);
-                    let expired = (**seg.held.load())
-                        .as_ref()
-                        .is_some_and(|held| step_now.saturating_sub(held.read_at) >= seg.spec.ttl);
-                    if expired {
-                        seg.held.store(Arc::new(None));
-                    }
-                    silent = unanswered(&error);
-                }
-                Ok(None) => seg.held.store(Arc::new(None)),
-                Ok(Some(members)) => {
-                    // a new generation (semaphore `RefreshHeld`): a lookup still on its way is older than the set,
-                    // so it is neither cached nor joined
-                    seg.epoch.fetch_add(1, Ordering::AcqRel);
-                    seg.cache.clear();
-                    seg.held.store(Arc::new(Some(HeldSet {
-                        members,
-                        read_at: step_now,
-                    })));
-                    seg.taken.store(true, Ordering::Release);
-                    Self::note_present(name, seg);
-                }
-            }
-            drop(due);
             if silent {
                 break;
             }
@@ -2043,6 +2042,48 @@ impl Segments {
         }
         failed
     }
+}
+
+/// Hold what a whole read of a set gave, unless the set is of an older generation by now. The error of the read.
+fn settle_held(
+    (name, seg): (&str, &super::LookupSegment),
+    (epoch, read_at): (u64, Duration),
+    read: Result<Option<Members>, StoreError>,
+) -> Result<(), StoreError> {
+    let mut due = lock(&seg.hold_due);
+    if seg.epoch.load(Ordering::Acquire) != epoch {
+        // the members are of an older set; a call that failed still counts, and ends the round
+        drop(due);
+        return read.map(drop);
+    }
+    *due = Some(read_at.saturating_add(seg.hold_period()));
+    let ended = match read {
+        Err(error) => {
+            let expired = (**seg.held.load())
+                .as_ref()
+                .is_some_and(|held| read_at.saturating_sub(held.read_at) >= seg.spec.ttl);
+            if expired {
+                seg.held.store(Arc::new(None));
+            }
+            Err(error)
+        }
+        Ok(None) => {
+            seg.held.store(Arc::new(None));
+            Ok(())
+        }
+        Ok(Some(members)) => {
+            // a new generation (semaphore `RefreshHeld`): a lookup still on its way is older than the set,
+            // so it is neither cached nor joined
+            seg.epoch.fetch_add(1, Ordering::AcqRel);
+            seg.cache.clear();
+            seg.held.store(Arc::new(Some(HeldSet { members, read_at })));
+            seg.taken.store(true, Ordering::Release);
+            Segments::note_present(name, seg);
+            Ok(())
+        }
+    };
+    drop(due);
+    ended
 }
 
 /// A store that answered about one key (another type, a bad reply) still answers the next call.

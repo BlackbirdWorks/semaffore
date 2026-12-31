@@ -1042,12 +1042,6 @@ pub async fn run_meta_watch(
     mut jitter: impl FnMut(Duration) -> Duration,
     mut stop: watch::Receiver<bool>,
 ) {
-    let MetaWatch {
-        connection,
-        registry,
-        on_pass,
-        tracer,
-    } = watch;
     let mut now = Duration::ZERO;
     let mut running: Option<Running> = None;
     let mut down = false;
@@ -1080,61 +1074,82 @@ pub async fn run_meta_watch(
         crate::guard::guarded_call("segment watcher", || {
             now = now.saturating_add(META_TICK);
             resting.round();
-            let served = gathered.of(&registry.load());
-            for set in served {
-                if !resting.holds(set)
-                    && crate::guard::guarded_call("segment watcher", || {
-                        set.release_unheld();
-                        set.watch_overdue(&connection);
-                    })
-                    .is_none()
-                {
-                    resting.add(set);
-                }
-            }
+            let served = gathered.of(&watch.registry.load());
+            look_after(&watch.connection, served, &mut resting);
             if running.is_none() {
-                let mut asked_sets = Vec::new();
-                for set in served {
-                    if resting.holds(set) {
-                        continue;
-                    }
-                    let due = crate::guard::guarded_call("segment watcher", || {
-                        set.watch_due(&connection, now, &mut jitter)
-                    });
-                    let Some(due) = due else {
-                        resting.add(set);
-                        continue;
-                    };
-                    asked_sets.push((Arc::clone(set), due));
-                }
-                let due_sets = joined(&connection, asked_sets);
-                let work = checked(&connection, now, due_sets, &mut resting);
-                if !work.is_empty() {
-                    on_pass(true);
-                    let (name, done, pass_tracer) =
-                        (connection.clone(), Arc::clone(&on_pass), tracer.clone());
-                    let served = Arc::clone(&registry);
-                    let progress = Arc::new(std::sync::atomic::AtomicU64::new(0));
-                    let alive = Arc::clone(&progress);
-                    running = Some(Running {
-                        work: watch_work(work, (name, served), (done, pass_tracer), alive),
-                        since: now,
-                        progress,
-                        seen: 0,
-                        warned: false,
-                    });
-                }
+                running = due_pass(&watch, served, now, &mut resting, &mut jitter);
             }
             let hung = running
                 .as_mut()
-                .is_some_and(|pass| pass.hung(&connection, now));
+                .is_some_and(|pass| pass.hung(&watch.connection, now));
             report(
-                &connection,
+                &watch.connection,
                 &mut down,
-                hung || connection_down(&connection, served),
+                hung || connection_down(&watch.connection, served),
             );
         });
     }
+}
+
+/// Drop what the bindings hold no more and mark the overdue sets; one that panics rests.
+fn look_after(connection: &str, served: &[Arc<Segments>], resting: &mut Resting) {
+    for set in served {
+        if !resting.holds(set)
+            && crate::guard::guarded_call("segment watcher", || {
+                set.release_unheld();
+                set.watch_overdue(connection);
+            })
+            .is_none()
+        {
+            resting.add(set);
+        }
+    }
+}
+
+/// Start the pass of what is due at `now`; none when no binding has work.
+fn due_pass(
+    watch: &MetaWatch,
+    served: &[Arc<Segments>],
+    now: Duration,
+    resting: &mut Resting,
+    jitter: &mut impl FnMut(Duration) -> Duration,
+) -> Option<Running> {
+    let connection = &watch.connection;
+    let mut asked_sets = Vec::new();
+    for set in served {
+        if resting.holds(set) {
+            continue;
+        }
+        let due = crate::guard::guarded_call("segment watcher", || {
+            set.watch_due(connection, now, &mut *jitter)
+        });
+        let Some(due) = due else {
+            resting.add(set);
+            continue;
+        };
+        asked_sets.push((Arc::clone(set), due));
+    }
+    let due_sets = joined(connection, asked_sets);
+    let work = checked(connection, now, due_sets, resting);
+    if work.is_empty() {
+        return None;
+    }
+    (watch.on_pass)(true);
+    let (name, done, pass_tracer) = (
+        connection.clone(),
+        Arc::clone(&watch.on_pass),
+        watch.tracer.clone(),
+    );
+    let served = Arc::clone(&watch.registry);
+    let progress = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let alive = Arc::clone(&progress);
+    Some(Running {
+        work: watch_work(work, (name, served), (done, pass_tracer), alive),
+        since: now,
+        progress,
+        seen: 0,
+        warned: false,
+    })
 }
 
 /// What each binding reads at this tick: its own due groups, and those that a due one reads too.

@@ -234,26 +234,12 @@ impl Call {
             let seg = &miss.segment;
             let state = states.get(at).copied().unwrap_or(SegmentState::Unknown);
             if cacheable.get(at).copied().unwrap_or(false) {
-                let ttl = if state == SegmentState::Member {
-                    seg.spec.ttl
-                } else {
-                    seg.spec.negative_ttl
-                };
-                // a new generation since the lookup began: the answer is for those that waited only
-                seg.cache.put_if(&miss.id, state, (self.now, ttl), || {
-                    seg.epoch.load(Ordering::Acquire) == miss.epoch
-                });
+                cache_answer(miss, state, self.now);
             }
             let missing = note_absent(&miss.name, seg, state, absent.get(at));
             // a missing set is a healthy answer only while its call succeeded (semaphore `deliver`)
             let failed = state == SegmentState::Unknown && (call_failed || !missing);
-            let why = if call.timed_out {
-                UnknownReason::Timeout
-            } else if call_failed {
-                UnknownReason::Store
-            } else {
-                UnknownReason::Unanswered
-            };
+            let why = why_unknown(&call, call_failed);
             let reason = failed.then_some(why);
             if let Some(reason) = reason {
                 seg.state.count_unknown(reason);
@@ -272,6 +258,31 @@ impl Call {
             answers.push((state, failed));
         }
         (call, answers)
+    }
+}
+
+/// Keep the answer of a lookup, for the ttl of its state.
+fn cache_answer(miss: &Asked, state: SegmentState, now: Duration) {
+    let seg = &miss.segment;
+    let ttl = if state == SegmentState::Member {
+        seg.spec.ttl
+    } else {
+        seg.spec.negative_ttl
+    };
+    // a new generation since the lookup began: the answer is for those that waited only
+    seg.cache.put_if(&miss.id, state, (now, ttl), || {
+        seg.epoch.load(Ordering::Acquire) == miss.epoch
+    });
+}
+
+/// Why a lookup of this call that failed is unknown.
+const fn why_unknown(call: &SegmentTally, call_failed: bool) -> UnknownReason {
+    if call.timed_out {
+        UnknownReason::Timeout
+    } else if call_failed {
+        UnknownReason::Store
+    } else {
+        UnknownReason::Unanswered
     }
 }
 
