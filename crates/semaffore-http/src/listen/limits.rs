@@ -28,8 +28,10 @@ pub const READ_TIMEOUT: Duration = Duration::from_secs(30);
 pub const WRITE_TIMEOUT: Duration = Duration::from_secs(60);
 /// `IdleTimeout` (`defaultIdleTimeout`): a kept-alive connection may stay silent this long between two requests.
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(120);
-/// The graceful stop when nothing else is given: `gracefulShutdownTimeout` of the Go relay. A caller that embeds the
-/// listeners and has no shutdown timeout of its own passes it to [`ListenLimits::api`] or [`ListenLimits::ops`].
+/// The graceful stop when nothing else is given: `gracefulShutdownTimeout` of the Go relay.
+///
+/// A caller that embeds the listeners and has no shutdown timeout of its own passes it to [`ListenLimits::api`] or
+/// [`ListenLimits::ops`].
 pub const DEFAULT_DRAIN: Duration = Duration::from_secs(5);
 /// How long one write to a change stream may take (`defaultWriteTimeout` of semaphore `internal/relay/service/stream`).
 pub const STREAM_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
