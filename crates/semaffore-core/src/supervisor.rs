@@ -36,6 +36,7 @@ use crate::{
     loader::Loader,
     loader::PassReport,
     loader::ReloadedPlaces,
+    loader::Unconfirmed,
     poll::{PollSettings, Spread, Waiter},
     refresh::{Places, Refresher},
     report::{IncompleteSource, PlaceReport},
@@ -524,6 +525,8 @@ struct Supervisor {
     count: LaneCount,
     /// The waits of the restarts, each gives its place number.
     restarts: FuturesUnordered<BoxFuture<'static, usize>>,
+    /// What the restore gave each lane that no place has confirmed yet: a lane that is started again gets it.
+    restored: Vec<(LaneKey, Unconfirmed)>,
 }
 
 impl Supervisor {
@@ -614,12 +617,26 @@ impl Supervisor {
             gate.lose_reader();
         }
         // before the publication, which may panic: the restart must not depend on it
+        self.queue_restart(place, wait);
+        self.tell_no_reader(&key, source);
+    }
+
+    /// Start the lane of `place` again after `wait`.
+    fn queue_restart(&self, place: usize, wait: Duration) {
         let waiter = Arc::clone(&self.env.waiter);
         self.restarts.push(Box::pin(async move {
             pause("flag source supervisor", waiter.as_ref(), wait).await;
             place
         }));
-        self.tell_no_reader(&key, source);
+    }
+
+    /// Drop what was restored for the flag set files that a place has confirmed since.
+    fn forget_confirmed(&mut self) {
+        if self.restored.is_empty() {
+            return;
+        }
+        let ghosts = self.gather.unconfirmed();
+        self.restored.retain_mut(|(_, kept)| kept.retain(&ghosts));
     }
 
     /// The place `key` shows as incomplete: what it served stays served.
@@ -651,9 +668,13 @@ impl Supervisor {
         let held = self.gather.answer_of(&key);
         let mut lane = template.lane_of(key.clone(), place);
         lane.take_held(self.gather.served_by(&key));
+        if let Some((_, kept)) = self.restored.iter().find(|(of, _)| *of == key) {
+            lane.take_unconfirmed(kept, &self.gather.unconfirmed());
+        }
         // a listing that fails keeps what was published after the last one; a place never read has nothing to keep
         if let Some(held) = held.as_ref().filter(|held| !held.unread) {
             lane.answered(held);
+            lane.mark_read();
         }
         self.gather.lane_restarted(&key);
         let mut entry = self.spawned(lane, held.is_some());
@@ -933,16 +954,7 @@ pub async fn run_lanes(
             let caught =
                 AssertUnwindSafe(restore_places(cache.as_mut(), &gather, &mut lanes, waiting))
                     .catch_unwind()
-                    .map(|restored| {
-                        restored
-                            .map_err(|payload| {
-                                crate::guard::discard_panic(payload);
-                                tracing::error!(
-                                    "the restore from the cache directory panicked, nothing is saved until a restart"
-                                );
-                            })
-                            .ok()
-                    });
+                    .map(|restored| restored.map_err(restore_panicked).ok());
             let mut restore = std::pin::pin!(caught);
             status.set_restoring(true);
             tokio::select! {
@@ -976,6 +988,7 @@ pub async fn run_lanes(
         running: Vec::new(),
         count,
         restarts: FuturesUnordered::new(),
+        restored: unconfirmed_of(&lanes),
     };
     for lane in lanes {
         supervisor.spawn_lane(lane);
@@ -1036,6 +1049,22 @@ async fn restore_places(
     }
 }
 
+/// Tells of a restore that panicked; the payload is not read.
+fn restore_panicked(payload: Box<dyn std::any::Any + Send>) {
+    crate::guard::discard_panic(payload);
+    tracing::error!(
+        "the restore from the cache directory panicked, nothing is saved until a restart"
+    );
+}
+
+/// What the restore gave each lane that waits for a listing.
+fn unconfirmed_of(lanes: &[Loader]) -> Vec<(LaneKey, Unconfirmed)> {
+    lanes
+        .iter()
+        .filter_map(|lane| Some((lane.lane_key()?.clone(), lane.unconfirmed())))
+        .collect()
+}
+
 /// How long after a panic of a change of the places it is applied again.
 const FOLLOW_RETRY: Duration = Duration::from_secs(1);
 
@@ -1094,11 +1123,15 @@ async fn supervise(
                             } else {
                                 gather.publish(&key, out)
                             });
+                            supervisor.forget_confirmed();
                         });
                     }
                 }
                 Some(place) = supervisor.restarts.next(), if !supervisor.restarts.is_empty() => {
-                    guarded_call("flag source supervisor", || supervisor.restart(loader, place));
+                    // nothing else would start it: a start that panics is tried again
+                    if guarded_call("flag source supervisor", || supervisor.restart(loader, place)).is_none() {
+                        supervisor.queue_restart(place, RESTART_WAIT);
+                    }
                 }
                 ended = supervisor.set.join_next_with_id(), if !supervisor.set.is_empty() => {
                     if let Some(ended) = ended {

@@ -987,7 +987,10 @@ impl Gather {
             out.entries.clone_from(&before.entries);
             out.modified.clone_from(&before.modified);
         }
-        hold_for_restarted(&mut slots, key, index, &out);
+        // a failed pass offers the old answer, which says nothing of what the new lane knows: the hold waits
+        if offers {
+            hold_for_restarted(&mut slots, key, index, &out);
+        }
         if let Some(held) = slots.held.get_mut(index).filter(|held| !held.is_empty()) {
             drop_superseded(held, &out);
         }
@@ -1175,6 +1178,12 @@ impl Gather {
             slots.restarted.push(key.clone());
         }
         drop(slots);
+    }
+
+    /// The flag set files ([`set_id`]) of the restored flag sets that no place has confirmed yet.
+    pub(crate) fn unconfirmed(&self) -> BTreeSet<String> {
+        let slots = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        slots.ghosts.iter().map(|ghost| ghost.id.clone()).collect()
     }
 
     /// What the merge serves of the place `key`, for a lane that takes the place over.
@@ -1799,7 +1808,7 @@ impl Gather {
     }
 }
 
-/// The first answer of a restarted lane that listed its place replaces the answer of the ended one: the flag sets of
+/// The first answer that a pass of a restarted lane offers and that listed its place replaces the answer of the ended one: the flag sets of
 /// that one are held, as for a removed place, and [`drop_superseded`] then drops what the new answer has read. An
 /// answer whose listing failed holds what the lane was given, so it waits.
 fn hold_for_restarted(slots: &mut Slots, key: &LaneKey, index: usize, out: &LaneOut) {

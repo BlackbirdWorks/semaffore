@@ -30,7 +30,8 @@ use semaffore_core::{
     Version, Waiter, run_lanes, set_id,
 };
 use semaffore_testhelpers::{
-    FixedClock, ManualTicker, ManualWaiter, MemoryStore, capture_logs, test_timeout, wait_until,
+    FixedClock, ManualTicker, ManualWaiter, MemoryStore, capture_logs, panic_at_logs, test_timeout,
+    wait_until,
 };
 use tokio::sync::{Semaphore, watch};
 use tokio::task::JoinHandle;
@@ -63,7 +64,9 @@ struct Double {
     /// More prefixes whose listing is denied.
     unlisted: Mutex<Vec<&'static str>>,
     panics: AtomicBool,
-    /// Every listing raises a panic that ends the task of its lane: the [`Fatal`] of this many drops; none at 0.
+    /// Every listing raises a panic that ends the task of its lane, as the subscriber panics at the line of the pass and
+    /// at the line of the lane loop, both outside what is caught: at 3 the payload of the ended task panics when dropped
+    /// too; no panic at 0.
     ends: AtomicU8,
     gated: AtomicBool,
     gate: Semaphore,
@@ -121,9 +124,7 @@ struct Double {
     hang_list: Mutex<Option<&'static str>>,
 }
 
-/// A panic payload whose drop panics again, this many times. The guard of a pass drops the first one and the guard of
-/// the lane loop the second, both outside what they catch: with 2 the task ends, with 3 the payload of the ended task
-/// panics when dropped too.
+/// A panic payload whose drop panics again, this many times.
 struct Fatal(u8);
 
 impl Drop for Fatal {
@@ -132,6 +133,17 @@ impl Drop for Fatal {
             std::panic::resume_unwind(Box::new(Self(left)));
         }
     }
+}
+
+/// Raises a panic that the task of the caller does not outlive: see [`Double::ends`].
+fn end_the_task(ends: u8) -> ! {
+    let last: Box<dyn std::any::Any + Send> = if ends > 2 {
+        Box::new(Fatal(1))
+    } else {
+        Box::new(())
+    };
+    panic_at_logs("panicked", vec![Box::new(()), last]);
+    std::panic::resume_unwind(Box::new(()))
 }
 
 /// Notes a read as ended when its future ends.
@@ -243,7 +255,7 @@ impl Double {
     async fn steer(&self) -> Result<(), SourceError> {
         let ends = self.ends.load(Ordering::SeqCst);
         if ends > 0 {
-            std::panic::resume_unwind(Box::new(Fatal(ends)));
+            end_the_task(ends);
         }
         let panics = self.panics.load(Ordering::SeqCst);
         if panics {
@@ -11497,6 +11509,157 @@ async fn a_restarted_lane_keeps_what_was_served(#[case] down: Down, #[case] want
         (rig.flags_of_x(), rig.status.readiness()),
         (want, Readiness::Ready(state))
     );
+    rig.stopped().await;
+}
+
+/// Read by the second pass of the new lane, after a first one that gave no answer.
+#[rstest]
+#[case::the_first_pass_panics(Fault::Panic)]
+#[case::the_first_pass_is_abandoned(Fault::Bound)]
+#[tokio::test]
+async fn a_restarted_lane_whose_first_pass_fails_keeps_what_was_served(#[case] fault: Fault) {
+    let double = Double::new(SET, ONE);
+    let rig = Rig::start(&[Arc::clone(&double)]);
+    rig.passes(1).await;
+    rig.end_the_lane(&double, 2).await;
+    match fault {
+        Fault::Panic => double.panics.store(true, Ordering::SeqCst),
+        Fault::Bound => double.hang.store(true, Ordering::SeqCst),
+    }
+    rig.restart(&double);
+    double.parked().await;
+    if matches!(fault, Fault::Bound) {
+        rig.bound.tick();
+    }
+    rig.passes(3).await;
+    double.panics.store(false, Ordering::SeqCst);
+    double.hang.store(false, Ordering::SeqCst);
+    double.put("sets/x.yaml", &format!("{SET}# changed\n"));
+    *double
+        .unreadable
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = vec!["sets/x.yaml"];
+    rig.schedule.tick();
+    rig.passes(4).await;
+    assert_eq!(rig.flags_of_x(), Some(1));
+    rig.stopped().await;
+}
+
+/// The new lane of a place that was read knows it: a listing that fails is not of a place never read, and the next
+/// lane holds what is served too.
+#[rstest]
+#[tokio::test]
+async fn a_restarted_lane_whose_listing_fails_is_not_of_a_place_never_read() {
+    let logs = capture_logs();
+    let double = Double::new(SET, ONE);
+    let rig = Rig::start(&[Arc::clone(&double)]);
+    rig.passes(1).await;
+    rig.end_the_lane(&double, 2).await;
+    double.fail.store(true, Ordering::SeqCst);
+    rig.restart(&double);
+    rig.passes(3).await;
+    assert_eq!(
+        (logs.lines_with("has never been read"), rig.flags_of_x()),
+        (0, Some(1))
+    );
+    rig.end_the_lane(&double, 4).await;
+    rig.restart(&double);
+    rig.passes(5).await;
+    double.fail.store(false, Ordering::SeqCst);
+    double.put("sets/x.yaml", &format!("{SET}# changed\n"));
+    *double
+        .unreadable
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = vec!["sets/x.yaml"];
+    rig.schedule.tick();
+    rig.passes(6).await;
+    assert_eq!(
+        (logs.lines_with("has never been read"), rig.flags_of_x()),
+        (0, Some(1))
+    );
+    rig.stopped().await;
+}
+
+/// What the new lane holds is held only until it reads the file or the listing drops it.
+#[rstest]
+#[tokio::test]
+async fn a_restarted_lane_holds_a_flag_set_until_it_reads_or_misses_its_file() {
+    let double = Double::new(SET, ONE);
+    let rig = Rig::start(&[Arc::clone(&double)]);
+    rig.passes(1).await;
+    rig.end_the_lane(&double, 2).await;
+    double.put("sets/x.yaml", &format!("{SET}# changed\n"));
+    *double
+        .unreadable
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = vec!["sets/x.yaml"];
+    rig.restart(&double);
+    rig.passes(3).await;
+    assert_eq!(rig.flags_of_x(), Some(1), "held");
+    double
+        .unreadable
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clear();
+    double.put("f.yaml", TWO);
+    rig.schedule.tick();
+    rig.passes(4).await;
+    assert_eq!(rig.flags_of_x(), Some(2), "read");
+    double.files().remove("sets/x.yaml");
+    rig.schedule.tick();
+    rig.passes(5).await;
+    assert_eq!(rig.flags_of_x(), None, "removed");
+    rig.stopped().await;
+}
+
+/// What the relay saves of a source that it read.
+async fn saved_records() -> Vec<Arc<SetRecord>> {
+    let records = watch::Sender::default();
+    let cache = Saved {
+        names: watch::Sender::new(Vec::new()),
+        records: records.clone(),
+        restores: Vec::new(),
+    };
+    let rig = Rig::start_cached(&[Double::new(SET, ONE)], &[0], Some(cache));
+    rig.passes(1).await;
+    let mut saved = records.subscribe();
+    let found = tokio::time::timeout(
+        test_timeout(),
+        saved.wait_for(|records| !records.is_empty()),
+    )
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .map_or_else(Vec::new, |records| records.clone());
+    assert!(!found.is_empty(), "the save");
+    rig.stopped().await;
+    found
+}
+
+/// A flag set restored from the cache directory, that no lane has confirmed yet, is one that the new lane holds: its
+/// file is listed and cannot be read.
+#[rstest]
+#[tokio::test]
+async fn a_restarted_lane_keeps_what_was_restored() {
+    let cache = Saved {
+        names: watch::Sender::new(Vec::new()),
+        records: watch::Sender::default(),
+        restores: saved_records().await,
+    };
+    let double = Double::new(SET, ONE);
+    double.fail.store(true, Ordering::SeqCst);
+    let rig = Rig::start_cached(&[Arc::clone(&double)], &[0], Some(cache));
+    rig.passes(1).await;
+    assert_eq!(rig.flags_of_x(), Some(1), "restored");
+    rig.end_the_lane(&double, 2).await;
+    double.fail.store(false, Ordering::SeqCst);
+    *double
+        .unreadable
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = vec!["sets/x.yaml"];
+    rig.restart(&double);
+    rig.passes(3).await;
+    assert_eq!(rig.flags_of_x(), Some(1), "after the restart");
     rig.stopped().await;
 }
 

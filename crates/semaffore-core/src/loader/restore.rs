@@ -87,6 +87,21 @@ impl RestoredDef {
 /// Saved flag sets that the lane of a flag set source has not listed yet, by record id.
 pub(super) type Unlisted = HashMap<String, (Arc<SetRecord>, Rebuilt)>;
 
+/// What a restore gave a lane of a flag set source that waits for a listing: kept for the lane that takes its place.
+pub(crate) struct Unconfirmed {
+    unlisted: Unlisted,
+    defs: HashMap<String, RestoredDef>,
+}
+
+impl Unconfirmed {
+    /// Keep the flag set files in `ghosts`, the ones no place has confirmed yet; false when none is left.
+    pub(crate) fn retain(&mut self, ghosts: &BTreeSet<String>) -> bool {
+        self.unlisted.retain(|id, _| ghosts.contains(id));
+        self.defs.retain(|id, _| ghosts.contains(id));
+        !self.defs.is_empty()
+    }
+}
+
 impl Loader {
     /// What this lane brings back from the cache directory (semaphore `Consumer.Seed`): the flag set `default` is its
     /// answer until the first pass; a flag set of a flag set file is unconfirmed, and known to every source of its
@@ -199,6 +214,31 @@ impl Loader {
             });
         }
         restored
+    }
+
+    /// What the restore gave this lane that waits for a listing.
+    pub(crate) fn unconfirmed(&self) -> Unconfirmed {
+        Unconfirmed {
+            unlisted: self.unclaimed.clone(),
+            defs: self.restored.clone(),
+        }
+    }
+
+    /// Give a lane that takes over a place what the lane before had of the restore and no place has confirmed.
+    pub(crate) fn take_unconfirmed(&mut self, kept: &Unconfirmed, ghosts: &BTreeSet<String>) {
+        let mut kept = Unconfirmed {
+            unlisted: kept.unlisted.clone(),
+            defs: kept.defs.clone(),
+        };
+        if kept.retain(ghosts) {
+            self.mark_read();
+            (self.unclaimed, self.restored) = (kept.unlisted, kept.defs);
+        }
+    }
+
+    /// The place of this lane was read, or restored: a listing that fails is not of a place never read.
+    pub(crate) fn mark_read(&mut self) {
+        self.spec_read.fill(true);
     }
 
     /// Make what a removed place served what this lane served last: a file that cannot be read yet, or that the
