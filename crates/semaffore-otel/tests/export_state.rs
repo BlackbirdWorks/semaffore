@@ -514,17 +514,18 @@ fn ready<T>(future: impl Future<Output = T>) -> Option<T> {
     }
 }
 
-// want: the status that the client passes on, and what the state line of the export then says of it
+// earlier: an answer the same client got before; want: the status that the client passes on, and what the state line
+// of the export then says of it
 #[rstest]
-#[case::not_found("404 Not Found", 404, "httpStatus=404")]
-#[case::redirect("307 Temporary Redirect", 307, "error=\"redirect\"")]
-#[case::delivered("200 OK", 200, "error=\"other\"")]
+#[case::not_found(None, "404 Not Found", 404, "httpStatus=404")]
+#[case::redirect(None, "307 Temporary Redirect", 307, "error=\"redirect\"")]
+#[case::delivered(Some("404 Not Found"), "200 OK", 200, "error=\"other\"")]
 fn observing_client_new(
+    #[case] earlier: Option<&'static str>,
     #[case] status_line: &'static str,
     #[case] status: u16,
     #[case] field: &str,
 ) {
-    let (endpoint, _head, handle) = common::collector(status_line, "");
     let inner = reqwest::blocking::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(semaffore_testhelpers::test_timeout())
@@ -532,12 +533,19 @@ fn observing_client_new(
         .unwrap();
     let observed = Arc::new(Observed::default());
     let client = ObservingClient::new(inner, Arc::clone(&observed));
-    let request = http::Request::post(endpoint)
-        .body(bytes::Bytes::new())
-        .unwrap();
-    let response = ready(client.send_bytes(request)).unwrap().unwrap();
-    handle.join().unwrap();
-    assert_eq!(response.status().as_u16(), status);
+    let send = |status_line: &'static str| {
+        let (endpoint, _head, handle) = common::collector(status_line, "");
+        let request = http::Request::post(endpoint)
+            .body(bytes::Bytes::new())
+            .unwrap();
+        let response = ready(client.send_bytes(request)).unwrap().unwrap();
+        handle.join().unwrap();
+        response.status().as_u16()
+    };
+    if let Some(earlier) = earlier {
+        send(earlier);
+    }
+    assert_eq!(send(status_line), status);
 
     // the exporter that shares what was seen tells it when a batch then fails
     let (log, _guard) = captured();
