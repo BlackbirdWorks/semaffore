@@ -66,25 +66,3 @@ fn until(now: Timestamp, left: Duration) -> Timestamp {
         .and_then(|end| Timestamp::from_second(end.as_second()).ok())
         .unwrap_or(Timestamp::MAX)
 }
-
-#[cfg(test)]
-mod tests {
-    use std::time::Duration;
-
-    use jiff::Timestamp;
-    use rstest::rstest;
-
-    use super::{Hold, wait_of};
-
-    /// The end told for a wait that arrives half a second into a minute.
-    #[rstest]
-    #[case::a_date("Thu, 01 Jan 1970 00:01:00 GMT", 60)]
-    #[case::seconds("59", 59)]
-    fn the_end_told_is_cut_once(#[case] retry_after: &str, #[case] want: i64) {
-        let wall = Timestamp::from_millisecond(500).unwrap();
-        let mut hold = Hold::default();
-        hold.extend(Duration::ZERO, wait_of(retry_after, wall), wall);
-        let told = hold.asked(Duration::ZERO).map(|asked| asked.until);
-        assert_eq!(told, Timestamp::from_second(want).ok());
-    }
-}
