@@ -94,36 +94,3 @@ fn variation_rows_agree_with_the_go_relay(#[case] rows_text: &str, #[case] gaps_
         unexpected.join("\n")
     );
 }
-
-#[rstest]
-#[case::a_new_name_is_added_in_the_order_of_the_names("{c: 3, a: 1}", "{b: 2}", "a=1 b=2 c=3")]
-#[case::a_held_name_takes_the_new_value("{a: 1, b: 2}", "{a: 9}", "a=9 b=2")]
-#[case::a_flag_without_variations_takes_them("", "{b: 2, a: 1}", "a=1 b=2")]
-fn variations_are_found_by_name_and_changed_by_name(
-    #[case] held: &str,
-    #[case] changed: &str,
-    #[case] want: &str,
-) -> Result<(), semaffore_config::ConfigError> {
-    let held = match held {
-        "" => "f: {}".to_owned(),
-        map => format!("f: {{variations: {map}}}"),
-    };
-    let text = format!("{held}\ng: {{variations: {changed}}}\n");
-    let mut flags = semaffore_testhelpers::flags(&text)?.0;
-    let changed = flags.remove("g").and_then(|g| g.variations().cloned());
-    let got = flags.remove("f").zip(changed).map(|(mut flag, changed)| {
-        flag.overlay_variations(&changed);
-        flag.variations()
-            .into_iter()
-            .flat_map(semaffore_config::Variations::iter)
-            .map(|(name, value)| {
-                let found = flag.variations().and_then(|all| all.get(name));
-                assert_eq!(found, Some(value));
-                format!("{name}={}", value.as_i64().unwrap_or_default())
-            })
-            .collect::<Vec<_>>()
-            .join(" ")
-    });
-    assert_eq!(got.as_deref(), Some(want));
-    Ok(())
-}

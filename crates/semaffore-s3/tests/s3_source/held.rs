@@ -36,7 +36,7 @@ async fn a_read_keeps_nothing_of_the_object() {
 
 /// Seconds that a test counts.
 #[derive(Clone, Default)]
-struct Seconds(Arc<AtomicU64>);
+pub(crate) struct Seconds(Arc<AtomicU64>);
 
 impl Elapsed for Seconds {
     fn elapsed(&self) -> Duration {
@@ -49,10 +49,7 @@ impl Elapsed for Seconds {
 #[case::the_place_is_still_named(false, true)]
 #[case::the_place_is_named_no_more(true, false)]
 #[tokio::test]
-async fn a_listing_that_was_cut_is_forgotten_with_its_place(
-    #[case] forget: bool,
-    #[case] want: bool,
-) {
+async fn forget_listing(#[case] forget: bool, #[case] want: bool) {
     const FIRST: &str = "<ListBucketResult><IsTruncated>true</IsTruncated><Contents><Key>p/a</Key>\
         <ETag>e</ETag></Contents><NextContinuationToken>1</NextContinuationToken></ListBucketResult>";
     const LAST: &str = "<ListBucketResult></ListBucketResult>";
@@ -73,4 +70,22 @@ async fn a_listing_that_was_cut_is_forgotten_with_its_place(
         .map(|request| request.contains("continuation-token"))
         .collect();
     assert_eq!(resumed, [false, want]);
+}
+
+/// The clock of the limit stands still: a limit of one request is used up by the first read.
+#[rstest]
+#[case::no_limit(None, Ok(()))]
+#[case::one_request_a_second(Some(1), Err(SourceError::Throttled))]
+#[case::room_for_both_reads(Some(2), Ok(()))]
+#[tokio::test]
+async fn with_limit(#[case] limit: Option<u32>, #[case] want: Result<(), SourceError>) {
+    let steps = vec![answer(200, "", "{}"); 2];
+    let (endpoint, _requests) = server(steps).await;
+    let mut source = source_of(&connection(&endpoint, &file_credentials())).await;
+    if let Some(limit) = limit {
+        let limit = Limit::new(limit, Arc::new(Seconds::default()));
+        source = source.with_limit(Arc::new(limit));
+    }
+    source.read("f.json").await.unwrap();
+    assert_eq!(source.read("f.json").await.map(drop), want);
 }

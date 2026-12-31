@@ -16,7 +16,6 @@ mod rows {
     use semaffore_core::Waiter;
     use semaffore_stream::limiter::{
         Caller, Caps, Jitter, Limiter, PerReason, PerTransport, Reason, Slot, Stats, Transport,
-        random_jitter,
     };
     use semaffore_testhelpers::{ManualTicker, capture_logs};
 
@@ -40,12 +39,12 @@ mod rows {
     }
 
     /// The limits of a `server.streams` block.
-    fn caps(yaml: &str) -> Caps {
+    fn caps_of(yaml: &str) -> Caps {
         Caps::from(&yaml_serde::from_str::<Streams>(yaml).expect("a streams block"))
     }
 
     fn limiter(yaml: &str) -> Arc<Limiter> {
-        limiter_with(caps(yaml), random_jitter())
+        limiter_with(caps_of(yaml), semaffore_stream::limiter::random_jitter())
     }
 
     /// `count` threads that ask for a stream at the same moment: the slots given and the refusals.
@@ -78,6 +77,28 @@ mod rows {
         (slots, refused)
     }
 
+    #[derive(Clone, Copy)]
+    enum Relay {
+        Serving,
+        Drains,
+    }
+
+    struct Ask {
+        key: &'static str,
+        count: u64,
+        granted: u64,
+        refused: Option<Reason>,
+    }
+
+    fn ask(key: &'static str, count: u64, granted: u64, refused: Option<Reason>) -> Ask {
+        Ask {
+            key,
+            count,
+            granted,
+            refused,
+        }
+    }
+
     /// `TestLimiter_Acquire`: a cap of `max` with `before` streams open, then `asks` at the same moment.
     #[rstest]
     #[case::under_the_cap_takes_a_slot(2, 1, (Transport::Sse, 1), Relay::Serving, (1, vec![]))]
@@ -87,7 +108,7 @@ mod rows {
     #[case::a_relay_that_drains_refuses_for_draining(5, 0, (Transport::Sse, 1), Relay::Drains, (0, vec![Reason::Draining]))]
     #[case::n_plus_1_simultaneous_connects_never_get_n_plus_1_streams(8, 0, (Transport::Sse, 9), Relay::Serving, (8, vec![Reason::Cap]))]
     #[case::simultaneous_64_connects_on_a_cap_of_10_take_exactly_10(10, 0, (Transport::Sse, 64), Relay::Serving, (10, vec![Reason::Cap; 54]))]
-    fn a_stream_takes_a_slot_under_the_cap(
+    fn acquire(
         #[case] max: u64,
         #[case] before: usize,
         #[case] asks: (Transport, usize),
@@ -113,13 +134,78 @@ mod rows {
         drop(held);
     }
 
-    #[derive(Clone, Copy)]
-    enum Relay {
-        Serving,
-        Drains,
+    /// `TestLimiter_AcquireFor`. An ask with the key `-` is the caller with no share of its own.
+    #[rstest]
+    #[case::one_key_and_the_anonymous_callers_leave_a_stream_for_another_key(
+        "maxConnections: 4",
+        &[
+            ask(KEY_A, 4, 2, Some(Reason::KeyCap)),
+            ask("", 4, 1, Some(Reason::AnonymousCap)),
+            ask(KEY_B, 1, 1, None),
+        ],
+        PerReason { key_cap: 2, anonymous_cap: 3, ..PerReason::default() },
+        (2, 1)
+    )]
+    #[case::the_cap_of_the_relay_is_the_reason_when_it_is_reached_first(
+        "{maxConnections: 2, maxConnectionsPerKey: 2}",
+        &[ask(KEY_A, 3, 2, Some(Reason::Cap))],
+        PerReason { cap: 1, ..PerReason::default() },
+        (1, 0)
+    )]
+    #[case::a_limit_of_zero_turns_the_share_off(
+        "{maxConnections: 6, maxConnectionsPerKey: 0, maxAnonymousConnections: 0}",
+        &[ask(KEY_A, 3, 3, None), ask("", 3, 3, None)],
+        PerReason::default(),
+        (1, 3)
+    )]
+    #[case::a_caller_with_no_share_of_its_own_is_held_by_the_cap_only(
+        "maxConnections: 4",
+        &[ask("-", 4, 4, None)],
+        PerReason::default(),
+        (0, 0)
+    )]
+    #[case::explicit_limits_replace_the_derived_ones(
+        "{maxConnections: 100, maxConnectionsPerKey: 1, maxAnonymousConnections: 3}",
+        &[
+            ask(KEY_A, 2, 1, Some(Reason::KeyCap)),
+            ask("", 4, 3, Some(Reason::AnonymousCap)),
+        ],
+        PerReason { key_cap: 1, anonymous_cap: 1, ..PerReason::default() },
+        (1, 3)
+    )]
+    fn acquire_shares(
+        #[case] yaml: &str,
+        #[case] asks: &[Ask],
+        #[case] want_refused: PerReason<u64>,
+        #[case] want_held: (u64, u64),
+    ) {
+        let limiter = limiter(yaml);
+        let mut held = Vec::new();
+        for step in asks {
+            let key = decoded(if step.key == "-" { "" } else { step.key });
+            let caller = match step.key {
+                "-" => Caller::Unscoped,
+                "" => Caller::Anonymous,
+                _ => Caller::Keyed(&key),
+            };
+            let mut granted = 0_u64;
+            for _ in 0..step.count {
+                match limiter.acquire(Transport::Sse, caller) {
+                    Ok(slot) => {
+                        granted = granted.saturating_add(1);
+                        held.push(slot);
+                    }
+                    Err(reason) => assert_eq!(Some(reason), step.refused),
+                }
+            }
+            assert_eq!(granted, step.granted, "{}", step.key);
+        }
+        let stats = limiter.stats();
+        assert_eq!(stats.refused.sse, want_refused);
+        assert_eq!((stats.keys, stats.anonymous), want_held);
+        drop(held);
     }
 
-    /// Streams that come and go from many threads: never more than the cap were open, whatever the interleaving.
     #[rstest]
     fn many_connects_over_the_cap_never_pass_it() {
         const CAP: u64 = 5;
@@ -168,150 +254,6 @@ mod rows {
         );
     }
 
-    struct Ask {
-        key: &'static str,
-        count: u64,
-        granted: u64,
-        refused: Option<Reason>,
-    }
-
-    fn ask(key: &'static str, count: u64, granted: u64, refused: Option<Reason>) -> Ask {
-        Ask {
-            key,
-            count,
-            granted,
-            refused,
-        }
-    }
-
-    /// `TestLimiter_AcquireFor`. An ask with the key `-` is the caller with no share of its own.
-    #[rstest]
-    #[case::one_key_and_the_anonymous_callers_leave_a_stream_for_another_key(
-        "maxConnections: 4",
-        &[
-                    ask(KEY_A, 4, 2, Some(Reason::KeyCap)),
-                    ask("", 4, 1, Some(Reason::AnonymousCap)),
-                    ask(KEY_B, 1, 1, None),
-                ],
-        PerReason {
-                    key_cap: 2,
-                    anonymous_cap: 3,
-                    ..PerReason::default()
-                },
-        (2, 1)
-    )]
-    #[case::the_cap_of_the_relay_is_the_reason_when_it_is_reached_first(
-        "{maxConnections: 2, maxConnectionsPerKey: 2}",
-        &[ask(KEY_A, 3, 2, Some(Reason::Cap))],
-        PerReason {
-                    cap: 1,
-                    ..PerReason::default()
-                },
-        (1, 0)
-    )]
-    #[case::a_limit_of_zero_turns_the_share_off(
-        "{maxConnections: 6, maxConnectionsPerKey: 0, maxAnonymousConnections: 0}",
-        &[ask(KEY_A, 3, 3, None), ask("", 3, 3, None)],
-        PerReason::default(),
-        (1, 3)
-    )]
-    #[case::a_caller_with_no_share_of_its_own_is_held_by_the_cap_only(
-        "maxConnections: 4",
-        &[ask("-", 4, 4, None)],
-        PerReason::default(),
-        (0, 0)
-    )]
-    #[case::explicit_limits_replace_the_derived_ones(
-        "{maxConnections: 100, maxConnectionsPerKey: 1, maxAnonymousConnections: 3}",
-        &[
-                    ask(KEY_A, 2, 1, Some(Reason::KeyCap)),
-                    ask("", 4, 3, Some(Reason::AnonymousCap)),
-                ],
-        PerReason {
-                    key_cap: 1,
-                    anonymous_cap: 1,
-                    ..PerReason::default()
-                },
-        (1, 3)
-    )]
-    fn one_caller_holds_its_share_and_no_more(
-        #[case] yaml: &str,
-        #[case] asks: &[Ask],
-        #[case] want_refused: PerReason<u64>,
-        #[case] want_held: (u64, u64),
-    ) {
-        let limiter = limiter(yaml);
-        let mut held = Vec::new();
-        for step in asks {
-            let key = decoded(if step.key == "-" { "" } else { step.key });
-            let caller = match step.key {
-                "-" => Caller::Unscoped,
-                "" => Caller::Anonymous,
-                _ => Caller::Keyed(&key),
-            };
-            let mut granted = 0_u64;
-            for _ in 0..step.count {
-                match limiter.acquire(Transport::Sse, caller) {
-                    Ok(slot) => {
-                        granted = granted.saturating_add(1);
-                        held.push(slot);
-                    }
-                    Err(reason) => assert_eq!(Some(reason), step.refused),
-                }
-            }
-            assert_eq!(granted, step.granted, "{}", step.key);
-        }
-        let stats = limiter.stats();
-        assert_eq!(stats.refused.sse, want_refused);
-        assert_eq!((stats.keys, stats.anonymous), want_held);
-        drop(held);
-    }
-
-    /// `TestLimiter_DerivedShares`.
-    #[rstest]
-    #[case::the_default_cap("{}", (Some(5000), Some(2500)))]
-    #[case::a_small_cap_keeps_one_stream_for_each("maxConnections: 3", (Some(1), Some(1)))]
-    #[case::a_cap_of_one_gives_one_stream_to_each("maxConnections: 1", (Some(1), Some(1)))]
-    #[case::a_cap_of_two_one_for_a_key_one_for_the_anonymous("maxConnections: 2", (Some(1), Some(1)))]
-    #[case::no_cap_no_share("maxConnections: 0", (None, None))]
-    #[case::a_set_limit_is_kept("{maxConnections: 10, maxConnectionsPerKey: 9}", (Some(9), Some(2)))]
-    fn the_shares_come_from_the_cap(#[case] yaml: &str, #[case] want: (Option<u64>, Option<u64>)) {
-        let caps = limiter(yaml).caps();
-        assert_eq!((caps.per_key, caps.anonymous), want);
-    }
-
-    /// `TestLimiter_SharesAreReleased`: after a thousand streams of several callers nothing is held.
-    #[rstest]
-    fn every_stream_gives_its_share_back() {
-        let limiter = limiter("maxConnections: 8");
-        let (a, b) = (decoded(KEY_A), decoded(KEY_B));
-        let callers = [
-            Caller::Keyed(&a),
-            Caller::Keyed(&b),
-            Caller::Anonymous,
-            Caller::Unscoped,
-        ];
-        for round in 0_usize..1000 {
-            let slot = limiter
-                .acquire(
-                    Transport::WebSocket,
-                    callers[round.checked_rem(callers.len()).unwrap()],
-                )
-                .expect("a free slot");
-            if round % 3 == 0 {
-                slot.release();
-            }
-        }
-        let want = Stats {
-            peak: 1,
-            ..Stats::default()
-        };
-        assert_eq!(limiter.stats(), want);
-        assert_eq!(limiter.open(), 0);
-        assert!(limiter.acquire(Transport::Sse, Caller::Keyed(&a)).is_ok());
-    }
-
-    /// `TestSlot_Release`; the end of the scope of a Rust slot is a release too.
     /// Streams of one key that come and go from many threads: the share is never passed, and a key with no stream
     /// leaves no count behind.
     #[rstest]
@@ -354,43 +296,261 @@ mod rows {
         assert!(limiter.acquire(Transport::Sse, Caller::Keyed(&key)).is_ok());
     }
 
-    /// What becomes of the slot after its releases.
-    #[derive(Clone, Copy)]
-    enum Slotted {
-        Kept,
-        Dropped,
+    #[rstest]
+    fn the_refusal_line_comes_once_a_minute() {
+        struct Millis(AtomicU64);
+        impl semaffore_core::Elapsed for Millis {
+            fn elapsed(&self) -> Duration {
+                Duration::from_millis(self.0.load(Ordering::Relaxed))
+            }
+        }
+        let log = capture_logs();
+        let clock = Arc::new(Millis(AtomicU64::new(0)));
+        let limiter = Arc::new(Limiter::new(
+            caps_of("{maxConnections: 10, maxConnectionsPerKey: 1}"),
+            Arc::<Millis>::clone(&clock),
+            semaffore_stream::limiter::random_jitter(),
+        ));
+        let key = decoded(KEY_A);
+        let _held = limiter
+            .acquire(Transport::Sse, Caller::Keyed(&key))
+            .expect("open");
+        let steps = [
+            ("the first refusal", 0, 1),
+            ("the same moment", 0, 1),
+            ("just under a minute", 59_999, 1),
+            ("a minute", 60_000, 2),
+        ];
+        for (name, at, want) in steps {
+            clock.0.store(at, Ordering::Relaxed);
+            let refused = limiter.acquire(Transport::Sse, Caller::Keyed(&key));
+            assert_eq!(refused.err(), Some(Reason::KeyCap), "{name}");
+            assert_eq!(log.lines_with("change streams refused"), want, "{name}");
+        }
+        let text = log.text();
+        assert_eq!(log.lines_with("refused=3"), 1, "the refusals since: {text}");
+        assert!(text.contains("key_cap"), "{text}");
+        let secret = String::from_utf8(key.clone()).expect("text");
+        assert!(!text.contains(&secret), "no key in the log");
+        let shown = format!("{:?} {limiter:?}", Caller::Keyed(&key));
+        assert!(!shown.contains(&secret), "no key in the debug output");
+    }
+
+    /// `TestLimiter_DerivedShares`.
+    #[rstest]
+    #[case::the_default_cap("{}", (Some(5000), Some(2500)))]
+    #[case::a_small_cap_keeps_one_stream_for_each("maxConnections: 3", (Some(1), Some(1)))]
+    #[case::a_cap_of_one_gives_one_stream_to_each("maxConnections: 1", (Some(1), Some(1)))]
+    #[case::a_cap_of_two_one_for_a_key_one_for_the_anonymous("maxConnections: 2", (Some(1), Some(1)))]
+    #[case::no_cap_no_share("maxConnections: 0", (None, None))]
+    #[case::a_set_limit_is_kept("{maxConnections: 10, maxConnectionsPerKey: 9}", (Some(9), Some(2)))]
+    fn caps(#[case] yaml: &str, #[case] want: (Option<u64>, Option<u64>)) {
+        let caps = limiter(yaml).caps();
+        assert_eq!((caps.per_key, caps.anonymous), want);
     }
 
     #[rstest]
-    #[case::the_slot_is_free_for_the_next_stream(1, Slotted::Kept, (0, true, None))]
-    #[case::a_second_release_counts_once(3, Slotted::Kept, (0, true, None))]
-    #[case::a_release_and_the_drop_count_once(1, Slotted::Dropped, (0, true, None))]
-    #[case::the_drop_alone_gives_it_back(0, Slotted::Dropped, (0, true, None))]
-    #[case::no_release_keeps_the_slot(0, Slotted::Kept, (1, false, Some(Reason::Cap)))]
-    fn a_released_slot_is_free_once(
-        #[case] releases: usize,
-        #[case] slotted: Slotted,
-        #[case] want: (u64, bool, Option<Reason>),
-    ) {
-        let limiter = limiter("maxConnections: 1");
-        let slot = limiter
-            .acquire(Transport::Sse, Caller::Unscoped)
-            .expect("open");
-        for _ in 0..releases {
-            slot.release();
-        }
-        let ending = slot.is_ending();
-        let dropped = matches!(slotted, Slotted::Dropped);
-        let kept = (!dropped).then_some(slot);
-        let open = limiter.open();
-        let next = limiter.acquire(Transport::WebSocket, Caller::Unscoped);
-        let ended = ending || dropped;
-        assert_eq!((open, ended, next.err()), want);
-        drop(kept);
-        assert_eq!(limiter.open(), 0);
+    #[case::the_defaults("{}", (Some(10_000), Some(5000), Some(2500)))]
+    #[case::no_limit_at_all("maxConnections: 0", (None, None, None))]
+    #[case::each_limit_as_set(
+        "{maxConnections: 7, maxConnectionsPerKey: 3, maxAnonymousConnections: 4}",
+        (Some(7), Some(3), Some(4))
+    )]
+    #[case::a_share_turned_off(
+        "{maxConnections: 7, maxConnectionsPerKey: 0, maxAnonymousConnections: 0}",
+        (Some(7), None, None)
+    )]
+    fn from(#[case] yaml: &str, #[case] want: (Option<u64>, Option<u64>, Option<u64>)) {
+        let got = caps_of(yaml);
+        assert_eq!((got.max, got.per_key, got.anonymous), want);
     }
 
-    /// `TestSlot_Bind`: a stream that waits for its end before the drain, and one that asks after it.
+    #[rstest]
+    #[case::sse(Transport::Sse, "sse")]
+    #[case::websocket(Transport::WebSocket, "websocket")]
+    fn transport_label(#[case] transport: Transport, #[case] want: &str) {
+        assert_eq!(transport.label(), want);
+    }
+
+    #[rstest]
+    #[case::cap(Reason::Cap, "cap")]
+    #[case::draining(Reason::Draining, "draining")]
+    #[case::key_cap(Reason::KeyCap, "key_cap")]
+    #[case::anonymous_cap(Reason::AnonymousCap, "anonymous_cap")]
+    fn reason_label(#[case] reason: Reason, #[case] want: &str) {
+        assert_eq!(reason.label(), want);
+    }
+
+    #[rstest]
+    #[case::sse(Transport::Sse, 1)]
+    #[case::websocket(Transport::WebSocket, 2)]
+    fn per_transport_of(#[case] transport: Transport, #[case] want: u8) {
+        let values = PerTransport {
+            sse: 1,
+            websocket: 2,
+        };
+        assert_eq!(values.of(transport), &want);
+    }
+
+    #[rstest]
+    #[case::cap(Reason::Cap, 1)]
+    #[case::draining(Reason::Draining, 2)]
+    #[case::key_cap(Reason::KeyCap, 3)]
+    #[case::anonymous_cap(Reason::AnonymousCap, 4)]
+    fn per_reason_of(#[case] reason: Reason, #[case] want: u8) {
+        let values = PerReason {
+            cap: 1,
+            draining: 2,
+            key_cap: 3,
+            anonymous_cap: 4,
+        };
+        assert_eq!(values.of(reason), &want);
+    }
+
+    #[rstest]
+    #[case::one_value_is_in_the_range(1, false)]
+    #[case::many_values_are_in_the_range_and_differ(1000, true)]
+    fn random_jitter(#[case] calls: usize, #[case] differ: bool) {
+        let next = semaffore_stream::limiter::random_jitter();
+        let values: Vec<f64> = std::iter::repeat_with(next).take(calls).collect();
+        assert!(values.iter().all(|value| (0.0..=1.0).contains(value)));
+        let varied = values
+            .windows(2)
+            .any(|pair| pair[0].total_cmp(&pair[1]).is_ne());
+        assert_eq!(varied, differ);
+    }
+
+    #[rstest]
+    #[case::no_limit(Caps::default())]
+    #[case::every_limit(Caps {
+        max: Some(3),
+        per_key: Some(2),
+        anonymous: Some(1),
+        reconnect_min: Duration::from_secs(1),
+        reconnect_max: Duration::from_secs(2),
+    })]
+    fn new(#[case] want: Caps) {
+        let limiter = limiter_with(want, fixed(0.0));
+        assert_eq!(
+            (limiter.caps(), limiter.open(), limiter.stats()),
+            (want, 0, Stats::default())
+        );
+    }
+
+    /// The window in milliseconds, the jitter and the delay in microseconds.
+    #[rstest]
+    #[case::no_window((0, 0), 0.9, 0)]
+    #[case::the_start((1000, 15_000), 0.0, 1_000_000)]
+    #[case::the_middle((1000, 15_000), 0.5, 8_000_000)]
+    #[case::the_end((1000, 15_000), 1.0, 15_000_000)]
+    #[case::cut_to_the_millisecond((0, 1), 0.9, 0)]
+    #[case::a_shortest_delay_over_the_longest((5000, 1000), 0.0, 1_000_000)]
+    #[case::a_source_below_zero((1000, 5000), -3.0, 1_000_000)]
+    #[case::a_source_above_one((1000, 5000), 9.0, 5_000_000)]
+    #[case::a_source_that_gives_no_number((1000, 5000), f64::NAN, 1_000_000)]
+    fn reconnect_delay(#[case] window: (u64, u64), #[case] jitter: f64, #[case] want: u128) {
+        let limiter = windowed(window, jitter);
+        assert_eq!(limiter.reconnect_delay().as_micros(), want);
+    }
+
+    fn windowed(window: (u64, u64), jitter: f64) -> Arc<Limiter> {
+        let caps = Caps {
+            reconnect_min: Duration::from_millis(window.0),
+            reconnect_max: Duration::from_millis(window.1),
+            ..Caps::default()
+        };
+        limiter_with(caps, fixed(jitter))
+    }
+
+    /// `TestLimiter_RetryAfter`: the window in milliseconds, the jitter and the seconds told.
+    #[rstest]
+    #[case::the_start_of_the_window((1000, 15_000), 0.0, 1)]
+    #[case::the_middle_of_the_window((1000, 15_000), 0.5, 8)]
+    #[case::the_end_of_the_window((1000, 15_000), 0.999_999, 15)]
+    #[case::whole_seconds_round_up((1000, 2500), 0.9, 3)]
+    #[case::a_window_without_a_whole_second_rounds_up_past_its_upper_bound((1500, 1500), 0.5, 2)]
+    #[case::a_window_that_is_off_says_one_second((0, 0), 0.9, 1)]
+    #[case::a_source_above_one_stays_in_the_window((1000, 5000), 9.0, 5)]
+    fn retry_after(#[case] window: (u64, u64), #[case] jitter: f64, #[case] want: u64) {
+        assert_eq!(windowed(window, jitter).retry_after(), want);
+    }
+
+    /// `count` streams with no share of their own.
+    fn streams(limiter: &Arc<Limiter>, count: usize) -> Vec<Slot> {
+        (0..count)
+            .map(|_| {
+                limiter
+                    .acquire(Transport::Sse, Caller::Unscoped)
+                    .expect("open")
+            })
+            .collect()
+    }
+
+    #[rstest]
+    #[case::none(0, 0, 0)]
+    #[case::each_stream_counts(3, 0, 3)]
+    #[case::a_released_stream_does_not(3, 2, 1)]
+    fn open(#[case] taken: usize, #[case] released: usize, #[case] want: u64) {
+        let limiter = limiter("{}");
+        let slots = streams(&limiter, taken);
+        slots.iter().take(released).for_each(Slot::release);
+        assert_eq!(limiter.open(), want);
+    }
+
+    /// What a row does before it looks at the first stream of two.
+    #[derive(Clone, Copy)]
+    enum Told {
+        Nothing,
+        ReleaseIt,
+        ReleaseTheOther,
+        EndAll,
+    }
+
+    fn tell(limiter: &Limiter, slots: &[Slot], told: Told) {
+        match told {
+            Told::Nothing => {}
+            Told::ReleaseIt => slots[0].release(),
+            Told::ReleaseTheOther => slots[1].release(),
+            Told::EndAll => limiter.end_all(),
+        }
+    }
+
+    #[rstest]
+    #[case::an_open_stream(Told::Nothing, false)]
+    #[case::a_released_stream(Told::ReleaseIt, true)]
+    #[case::another_stream_is_released(Told::ReleaseTheOther, false)]
+    #[case::every_stream_is_ended(Told::EndAll, true)]
+    fn is_ending(#[case] told: Told, #[case] want: bool) {
+        let limiter = limiter("{}");
+        let slots = streams(&limiter, 2);
+        tell(&limiter, &slots, told);
+        assert_eq!(slots[0].is_ending(), want);
+    }
+
+    /// The end of a stream as a task that waits for it sees it, and as one that asks later does.
+    fn waits_and_asks(told: Told) -> (Option<()>, Option<()>, Option<()>) {
+        let limiter = limiter("{}");
+        let slots = streams(&limiter, 2);
+        let mut waits = Box::pin(slots[0].ended());
+        let before = waits.as_mut().now_or_never();
+        tell(&limiter, &slots, told);
+        (
+            before,
+            waits.now_or_never(),
+            slots[0].ended().now_or_never(),
+        )
+    }
+
+    #[rstest]
+    #[case::an_open_stream_waits_on(Told::Nothing, false)]
+    #[case::its_release_ends_it(Told::ReleaseIt, true)]
+    #[case::the_release_of_another_does_not(Told::ReleaseTheOther, false)]
+    #[case::end_all_ends_it(Told::EndAll, true)]
+    fn ended(#[case] told: Told, #[case] over: bool) {
+        let after = over.then_some(());
+        assert_eq!(waits_and_asks(told), (None, after, after));
+    }
+
     #[rstest]
     #[tokio::test]
     async fn the_drain_ends_a_stream_that_waits_and_one_that_asks_later() {
@@ -457,27 +617,15 @@ mod rows {
 
     /// `TestLimiter_Drain`. The wait that fails in Go is a wait that does not end here: the caller drops the drain.
     #[rstest]
-    #[case::one_stream_closes_at_its_moment_and_the_rest_of_the_window_is_waited(
-        8, &[0.25], 1, &[(2, 0), (6, 1)], untouched(1)
-    )]
-    #[case::a_stream_that_ends_by_itself_during_the_drain_is_not_closed_twice(
-        8, &[0.5], 1, &[(4, 0), (4, 1)], During { release_on: 1, ..untouched(0) }
-    )]
-    #[case::the_streams_close_one_by_one_and_the_waits_add_up_to_the_window(
-        8, &[0.5, 0.25, 0.75], 3, &[(2, 0), (2, 1), (2, 2), (2, 3)], untouched(3)
-    )]
-    #[case::streams_with_the_same_moment_close_together(
-        10, &[0.5], 2, &[(5, 0), (0, 1), (5, 2)], untouched(2)
-    )]
+    #[case::one_stream_closes_at_its_moment_and_the_rest_of_the_window_is_waited(8, &[0.25], 1, &[(2, 0), (6, 1)], untouched(1))]
+    #[case::a_stream_that_ends_by_itself_during_the_drain_is_not_closed_twice(8, &[0.5], 1, &[(4, 0), (4, 1)], During { release_on: 1, ..untouched(0) })]
+    #[case::the_streams_close_one_by_one_and_the_waits_add_up_to_the_window(8, &[0.5, 0.25, 0.75], 3, &[(2, 0), (2, 1), (2, 2), (2, 3)], untouched(3))]
+    #[case::streams_with_the_same_moment_close_together(10, &[0.5], 2, &[(5, 0), (0, 1), (5, 2)], untouched(2))]
     #[case::no_stream_the_one_wait_is_the_window(4, &[0.0], 0, &[(4, 0)], untouched(0))]
     #[case::a_window_of_zero_closes_nothing_and_waits_for_nothing(0, &[0.0], 2, &[], untouched(2))]
-    #[case::a_drain_that_is_given_up_stops_its_schedule(
-        8, &[0.5, 0.25], 2, &[(2, 0), (2, 1)], During { hang_on: 2, ..untouched(2) }
-    )]
-    #[case::a_source_outside_0_1_stays_inside_the_window(
-        4, &[7.0, -3.0], 2, &[(0, 0), (4, 1), (0, 2)], untouched(2)
-    )]
-    fn the_drain_spreads_the_ends_over_the_window(
+    #[case::a_drain_that_is_given_up_stops_its_schedule(8, &[0.5, 0.25], 2, &[(2, 0), (2, 1)], During { hang_on: 2, ..untouched(2) })]
+    #[case::a_source_outside_0_1_stays_inside_the_window(4, &[7.0, -3.0], 2, &[(0, 0), (4, 1), (0, 2)], untouched(2))]
+    fn drain(
         #[case] window: u64,
         #[case] jitters: &[f64],
         #[case] streams: usize,
@@ -531,29 +679,6 @@ mod rows {
         assert_eq!(late.err(), Some(Reason::Draining));
     }
 
-    /// Without a delay the streams end together.
-    #[rstest]
-    fn end_all_ends_every_stream_at_once_and_refuses_new_ones() {
-        let limiter = limiter("maxConnections: 9");
-        let slots: Vec<Slot> = (0..3)
-            .map(|_| {
-                limiter
-                    .acquire(Transport::Sse, Caller::Unscoped)
-                    .expect("open")
-            })
-            .collect();
-        limiter.end_all();
-        assert!(slots.iter().all(Slot::is_ending));
-        assert_eq!(
-            limiter.open(),
-            3,
-            "the slots stay until the streams have ended"
-        );
-        let late = limiter.acquire(Transport::Sse, Caller::Unscoped);
-        assert_eq!(late.err(), Some(Reason::Draining));
-    }
-
-    /// The concurrent row of `TestLimiter_Drain`: a stream that asks while the drain starts is refused or told to end.
     #[rstest]
     fn streams_that_ask_while_the_drain_starts_are_refused_or_told_to_end() {
         const ASKS: usize = 64;
@@ -589,67 +714,88 @@ mod rows {
         assert_eq!(limiter.open(), 0);
     }
 
-    /// `TestLimiter_RetryAfter`: the window in milliseconds, the jitter and the seconds told.
+    /// Without a delay the streams end together.
     #[rstest]
-    #[case::the_start_of_the_window((1000, 15_000), 0.0, 1)]
-    #[case::the_middle_of_the_window((1000, 15_000), 0.5, 8)]
-    #[case::the_end_of_the_window((1000, 15_000), 0.999_999, 15)]
-    #[case::whole_seconds_round_up((1000, 2500), 0.9, 3)]
-    #[case::a_window_without_a_whole_second_rounds_up_past_its_upper_bound((1500, 1500), 0.5, 2)]
-    #[case::a_window_that_is_off_says_one_second((0, 0), 0.9, 1)]
-    #[case::a_source_above_one_stays_in_the_window((1000, 5000), 9.0, 5)]
-    fn a_refused_client_is_told_a_delay_of_the_window(
-        #[case] window: (u64, u64),
-        #[case] jitter: f64,
-        #[case] want: u64,
-    ) {
-        let caps = Caps {
-            reconnect_min: Duration::from_millis(window.0),
-            reconnect_max: Duration::from_millis(window.1),
-            ..Caps::default()
-        };
-        assert_eq!(limiter_with(caps, fixed(jitter)).retry_after(), want);
+    #[case::end_all_ends_every_stream_at_once_and_refuses_new_ones(3)]
+    #[case::no_stream_is_open(0)]
+    fn end_all(#[case] count: usize) {
+        let limiter = limiter("maxConnections: 9");
+        let slots = streams(&limiter, count);
+        limiter.end_all();
+        assert!(slots.iter().all(Slot::is_ending));
+        assert_eq!(
+            limiter.open(),
+            u64::try_from(count).expect("small"),
+            "the slots stay until the streams have ended"
+        );
+        let late = limiter.acquire(Transport::Sse, Caller::Unscoped);
+        assert_eq!(late.err(), Some(Reason::Draining));
     }
 
-    /// The line comes once a minute at most, stands for all the refusals since the last one, and names no caller.
     #[rstest]
-    fn the_refusal_line_comes_once_a_minute() {
-        struct Millis(AtomicU64);
-        impl semaffore_core::Elapsed for Millis {
-            fn elapsed(&self) -> Duration {
-                Duration::from_millis(self.0.load(Ordering::Relaxed))
+    fn every_stream_gives_its_share_back() {
+        let limiter = limiter("maxConnections: 8");
+        let (a, b) = (decoded(KEY_A), decoded(KEY_B));
+        let callers = [
+            Caller::Keyed(&a),
+            Caller::Keyed(&b),
+            Caller::Anonymous,
+            Caller::Unscoped,
+        ];
+        for round in 0_usize..1000 {
+            let slot = limiter
+                .acquire(
+                    Transport::WebSocket,
+                    callers[round.checked_rem(callers.len()).unwrap()],
+                )
+                .expect("a free slot");
+            if round % 3 == 0 {
+                slot.release();
             }
         }
-        let log = capture_logs();
-        let clock = Arc::new(Millis(AtomicU64::new(0)));
-        let limiter = Arc::new(Limiter::new(
-            caps("{maxConnections: 10, maxConnectionsPerKey: 1}"),
-            Arc::<Millis>::clone(&clock),
-            random_jitter(),
-        ));
-        let key = decoded(KEY_A);
-        let _held = limiter
-            .acquire(Transport::Sse, Caller::Keyed(&key))
+        let want = Stats {
+            peak: 1,
+            ..Stats::default()
+        };
+        assert_eq!(limiter.stats(), want);
+        assert_eq!(limiter.open(), 0);
+        assert!(limiter.acquire(Transport::Sse, Caller::Keyed(&a)).is_ok());
+    }
+
+    #[rstest]
+    #[case::the_slot_is_free_for_the_next_stream(1, Slotted::Kept, (0, true, None))]
+    #[case::a_second_release_counts_once(3, Slotted::Kept, (0, true, None))]
+    #[case::a_release_and_the_drop_count_once(1, Slotted::Dropped, (0, true, None))]
+    #[case::the_drop_alone_gives_it_back(0, Slotted::Dropped, (0, true, None))]
+    #[case::no_release_keeps_the_slot(0, Slotted::Kept, (1, false, Some(Reason::Cap)))]
+    fn release(
+        #[case] releases: usize,
+        #[case] slotted: Slotted,
+        #[case] want: (u64, bool, Option<Reason>),
+    ) {
+        let limiter = limiter("maxConnections: 1");
+        let slot = limiter
+            .acquire(Transport::Sse, Caller::Unscoped)
             .expect("open");
-        let steps = [
-            ("the first refusal", 0, 1),
-            ("the same moment", 0, 1),
-            ("just under a minute", 59_999, 1),
-            ("a minute", 60_000, 2),
-        ];
-        for (name, at, want) in steps {
-            clock.0.store(at, Ordering::Relaxed);
-            let refused = limiter.acquire(Transport::Sse, Caller::Keyed(&key));
-            assert_eq!(refused.err(), Some(Reason::KeyCap), "{name}");
-            assert_eq!(log.lines_with("change streams refused"), want, "{name}");
+        for _ in 0..releases {
+            slot.release();
         }
-        let text = log.text();
-        assert_eq!(log.lines_with("refused=3"), 1, "the refusals since: {text}");
-        assert!(text.contains("key_cap"), "{text}");
-        let secret = String::from_utf8(key.clone()).expect("text");
-        assert!(!text.contains(&secret), "no key in the log");
-        let shown = format!("{:?} {limiter:?}", Caller::Keyed(&key));
-        assert!(!shown.contains(&secret), "no key in the debug output");
+        let ending = slot.is_ending();
+        let dropped = matches!(slotted, Slotted::Dropped);
+        let kept = (!dropped).then_some(slot);
+        let open = limiter.open();
+        let next = limiter.acquire(Transport::WebSocket, Caller::Unscoped);
+        let ended = ending || dropped;
+        assert_eq!((open, ended, next.err()), want);
+        drop(kept);
+        assert_eq!(limiter.open(), 0);
+    }
+
+    /// What becomes of the slot after its releases.
+    #[derive(Clone, Copy)]
+    enum Slotted {
+        Kept,
+        Dropped,
     }
 
     #[rstest]
@@ -688,5 +834,11 @@ mod rows {
             peak: 2,
         };
         assert_eq!(limiter.stats(), want);
+    }
+
+    #[rstest]
+    #[case::nothing_was_asked("{}")]
+    fn stats(#[case] yaml: &str) {
+        assert_eq!(limiter(yaml).stats(), Stats::default());
     }
 }

@@ -510,6 +510,13 @@ impl Streams {
         if !self.sse_on() && !self.websocket_on() {
             return;
         }
+        self.check_caps(errs);
+        self.check_origins(errs);
+        self.check_reconnect(errs);
+    }
+
+    /// The caps of open streams.
+    fn check_caps(&self, errs: &mut Vec<ConfigError>) {
         for (path, value, reason) in [
             (
                 "server.streams.maxConnections",
@@ -531,6 +538,10 @@ impl Streams {
                 errs.push(invalid(path, reason));
             }
         }
+    }
+
+    /// `server.streams.allowedOrigins`.
+    fn check_origins(&self, errs: &mut Vec<ConfigError>) {
         for (index, origin) in self.allowed_origins().iter().enumerate() {
             if let Some(reason) = origin_problem(origin) {
                 // an entry with credentials is not echoed
@@ -545,6 +556,10 @@ impl Streams {
                 ));
             }
         }
+    }
+
+    /// The bounds of the reconnect delay.
+    fn check_reconnect(&self, errs: &mut Vec<ConfigError>) {
         let (min, max) = (self.reconnect_min(), self.reconnect_max());
         for (path, delay) in [
             ("server.streams.reconnectMin", min),

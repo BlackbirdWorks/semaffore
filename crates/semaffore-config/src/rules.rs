@@ -13,6 +13,7 @@ use url::{ParseError, SyntaxViolation, Url};
 
 use crate::bootstrap::{
     Bootstrap, Credentials, CredentialsKind, DefaultFlagSet, Exporter, FlagEntry, Role, Secret,
+    SegmentResolver, Segments,
 };
 use crate::error::ConfigError;
 use crate::scalar::ByteSize;
@@ -533,33 +534,37 @@ fn default_flag_set(set: &DefaultFlagSet, errs: &mut Vec<ConfigError>) {
 
 fn flag_entries(path: &str, entries: &[FlagEntry], toml: bool, errs: &mut Vec<ConfigError>) {
     for (index, entry) in entries.iter().enumerate() {
-        let base = format!("{path}[{index}]");
-        let key = entry.key.as_deref().unwrap_or("");
-        let prefix = entry.prefix.as_deref().unwrap_or("");
-        if key.is_empty() == prefix.is_empty() {
+        flag_entry(&format!("{path}[{index}]"), entry, toml, errs);
+    }
+}
+
+/// One entry of `flags.sources` or `flags.segments` at `base`.
+fn flag_entry(base: &str, entry: &FlagEntry, toml: bool, errs: &mut Vec<ConfigError>) {
+    let key = entry.key.as_deref().unwrap_or("");
+    let prefix = entry.prefix.as_deref().unwrap_or("");
+    if key.is_empty() == prefix.is_empty() {
+        errs.push(invalid(
+            base,
+            "invalid value: set exactly one of key and prefix",
+        ));
+    }
+    if !key.is_empty() && !flag_key_extension(key, toml) {
+        let formats = if toml {
+            ".yaml, .yml, .json or .toml"
+        } else {
+            ".yaml, .yml or .json"
+        };
+        errs.push(invalid(
+            format!("{base}.key"),
+            format!("invalid value: expected a file the relay reads: {formats}"),
+        ));
+    }
+    for text in [key, prefix] {
+        if text.starts_with('/') || text.contains('\0') || text.contains("..") {
             errs.push(invalid(
-                &base,
-                "invalid value: set exactly one of key and prefix",
+                base,
+                "invalid value: expected a key without a leading slash and without ..",
             ));
-        }
-        if !key.is_empty() && !flag_key_extension(key, toml) {
-            let formats = if toml {
-                ".yaml, .yml, .json or .toml"
-            } else {
-                ".yaml, .yml or .json"
-            };
-            errs.push(invalid(
-                format!("{base}.key"),
-                format!("invalid value: expected a file the relay reads: {formats}"),
-            ));
-        }
-        for text in [key, prefix] {
-            if text.starts_with('/') || text.contains('\0') || text.contains("..") {
-                errs.push(invalid(
-                    &base,
-                    "invalid value: expected a key without a leading slash and without ..",
-                ));
-            }
         }
     }
 }
@@ -667,11 +672,18 @@ pub(crate) fn serve_layout(boot: &Bootstrap, errs: &mut Vec<ConfigError>) {
         }
         roles.insert(role, (index, address));
     }
-    let (Some(&(api, api_address)), Some(&(ops, ops_address))) =
-        (roles.get(&Role::Api), roles.get(&Role::Ops))
-    else {
+    let (Some(&api), Some(&ops)) = (roles.get(&Role::Api), roles.get(&Role::Ops)) else {
         return;
     };
+    shared_port(api, ops, errs);
+}
+
+/// An api and an ops listener, each with its place in the list and its address, that cannot both bind.
+fn shared_port(
+    (api, api_address): (usize, &str),
+    (ops, ops_address): (usize, &str),
+    errs: &mut Vec<ConfigError>,
+) {
     let (Some((api_host, api_port)), Some((ops_host, ops_port))) =
         (host_and_port(api_address), host_and_port(ops_address))
     else {
@@ -869,19 +881,42 @@ fn segments(boot: &Bootstrap, errs: &mut Vec<ConfigError>) {
     let Some(section) = &boot.segments else {
         return;
     };
-    if let Some(lru) = &section.lru {
-        for (key, value) in [("maxEntries", lru.max_entries), ("shards", lru.shards)] {
-            if value.is_some_and(|v| v < MIN_SEGMENT_COUNT) {
-                errs.push(invalid(
-                    format!("segments.lru.{key}"),
-                    "invalid value: must be at least 1",
-                ));
-            }
-        }
-    }
+    segment_cache(section, errs);
     let Some(resolver) = &section.resolver else {
         return;
     };
+    segment_tuning(resolver, errs);
+    let counts = [
+        ("maxOverdue", resolver.max_overdue),
+        ("maxIdBytes", resolver.max_id_bytes),
+    ];
+    for (key, value) in counts {
+        if value.is_some_and(|v| v < MIN_SEGMENT_COUNT) {
+            errs.push(invalid(
+                format!("segments.resolver.{key}"),
+                "invalid value: expected at least 1",
+            ));
+        }
+    }
+}
+
+/// `segments.lru`.
+fn segment_cache(section: &Segments, errs: &mut Vec<ConfigError>) {
+    let Some(lru) = &section.lru else {
+        return;
+    };
+    for (key, value) in [("maxEntries", lru.max_entries), ("shards", lru.shards)] {
+        if value.is_some_and(|v| v < MIN_SEGMENT_COUNT) {
+            errs.push(invalid(
+                format!("segments.lru.{key}"),
+                "invalid value: must be at least 1",
+            ));
+        }
+    }
+}
+
+/// `segments.resolver.default`: the removed settings and the bounds of those that are read.
+fn segment_tuning(resolver: &SegmentResolver, errs: &mut Vec<ConfigError>) {
     let tuning = resolver.default;
     let removed = [
         (
@@ -923,18 +958,6 @@ fn segments(boot: &Bootstrap, errs: &mut Vec<ConfigError>) {
             "segments.resolver.default.breaker.failures",
             "invalid value: must be at least 1",
         ));
-    }
-    let counts = [
-        ("maxOverdue", resolver.max_overdue),
-        ("maxIdBytes", resolver.max_id_bytes),
-    ];
-    for (key, value) in counts {
-        if value.is_some_and(|v| v < MIN_SEGMENT_COUNT) {
-            errs.push(invalid(
-                format!("segments.resolver.{key}"),
-                "invalid value: expected at least 1",
-            ));
-        }
     }
 }
 

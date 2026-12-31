@@ -3,7 +3,7 @@
 
 use rstest::rstest;
 use semaffore_config::{ConfigError, Flags};
-use semaffore_eval::{FindingKind, every_flag_fault, validate_flag_file};
+use semaffore_eval::{self as eval, FindingKind};
 use serde_json::Value;
 
 /// The text of semaphore's reason that the kind corresponds to.
@@ -72,7 +72,7 @@ fn validation_agrees_with_flagcheck(#[case] text: &str) {
                 }
             },
             |flags| {
-                let findings = validate_flag_file(&flags);
+                let findings = eval::validate_flag_file(&flags);
                 findings.first().map_or_else(
                     || "valid".to_owned(),
                     |first| {
@@ -103,20 +103,27 @@ fn validation_agrees_with_flagcheck(#[case] text: &str) {
 
 /// Of one flag, at most as many findings as are asked for are held; the others that stand are counted.
 #[rstest]
-fn a_check_counts_the_findings_it_does_not_hold() {
+#[case::a_check_counts_the_findings_it_does_not_hold(2, &["f", "f", "g"], &[("f", 4)])]
+#[case::every_standing_finding_is_held(10, &["f", "f", "f", "f", "f", "f", "g"], &[])]
+#[case::none_is_held_all_are_counted(0, &[], &[("f", 6), ("g", 1)])]
+fn every_flag_fault(
+    #[case] most: usize,
+    #[case] want_held: &[&str],
+    #[case] want_untold: &[(&str, usize)],
+) {
     let rules = "{variation: zz}, ".repeat(5);
     let text =
         format!("f: {{variations: {{a: 1}}, targeting: [{rules}]}}\ng: {{variations: {{a: 1}}}}\n");
     let flags = Flags::from_yaml_noting(&text).expect("a readable file").0;
-    let (held, untold) = every_flag_fault(&flags, 2, |finding| {
+    // f: no default rule and five unknown variations stand, its five missing queries do not
+    let (held, untold) = eval::every_flag_fault(&flags, most, |finding| {
         finding.kind != FindingKind::MissingQuery
     });
     let held: Vec<&str> = held.iter().map(|finding| finding.flag.as_str()).collect();
-    // f: no default rule and five unknown variations stand, its five missing queries do not
-    assert_eq!(held, ["f", "f", "g"]);
+    let untold: Vec<(&str, usize)> = untold.iter().map(|(flag, n)| (flag.as_str(), *n)).collect();
     assert_eq!(
-        untold.into_iter().collect::<Vec<_>>(),
-        [("f".to_owned(), 4)]
+        (held.as_slice(), untold.as_slice()),
+        (want_held, want_untold)
     );
 }
 
@@ -125,7 +132,7 @@ fn step_findings(step: &str) -> Result<Vec<(String, FindingKind)>, ConfigError> 
         "f:\n  variations: {{a: 1, b: 2}}\n  targeting:\n    - {{name: held, query: 'a eq 1', variation: b}}\n  defaultRule: {{variation: a}}\n  scheduledRollout:\n    - {step}\n"
     );
     let flags = Flags::from_yaml_noting(&file)?.0;
-    Ok(validate_flag_file(&flags)
+    Ok(eval::validate_flag_file(&flags)
         .into_iter()
         .map(|finding| (finding.path, finding.kind))
         .collect())
@@ -162,10 +169,7 @@ fn with_query(query: &str) -> String {
 #[case::a_segment_term(with_query(r#"targetingKey in segment("beta")"#), None)]
 #[case::in_segment_of_json_logic(with_query(r#"{"inSegment": [{"var": "a"}, "beta"]}"#), None)]
 #[case::in_segment_as_a_value(with_query(r#"{"==": [{"var": "a"}, "inSegment"]}"#), None)]
-fn validate_flag_file_of_a_scheduled_step(
-    #[case] step: impl AsRef<str>,
-    #[case] want: Option<&str>,
-) {
+fn validate_flag_file(#[case] step: impl AsRef<str>, #[case] want: Option<&str>) {
     let found = step_findings(step.as_ref()).unwrap();
     assert_eq!(found.len(), usize::from(want.is_some()), "{found:?}");
     for (path, kind) in &found {

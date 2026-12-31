@@ -7,8 +7,8 @@ use std::collections::HashMap;
 use rstest::rstest;
 use semaffore_rules::limits::MAX_QUERY_BYTES;
 use semaffore_rules::{
-    EvalContext, InlineError, Match, MemberList, NoSegments, NotWritable, ParseError, Query,
-    SegmentAnswer, SegmentLookup, SegmentState, SegmentStatus, inline_segments, is_writable,
+    self as rules, EvalContext, InlineError, Match, MemberList, NoSegments, NotWritable,
+    ParseError, Query, SegmentAnswer, SegmentLookup, SegmentState, SegmentStatus,
 };
 use serde_json::{Map, Value, json};
 
@@ -42,12 +42,9 @@ fn shown(name: &str, attribute: &str) -> String {
 #[case::a_name_without_quotes("a in segment(s)", Err(false))]
 #[case::an_empty_rule("", Err(true))]
 #[case::over_the_byte_limit(&format!(r#"a in segment("s") and b eq "{}""#, "x".repeat(MAX_QUERY_BYTES)), Err(false))]
-fn inline_segments_replaces_each_term_or_refuses(
-    #[case] rule: &str,
-    #[case] want: Result<&str, bool>,
-) {
+fn inline_segments(#[case] rule: &str, #[case] want: Result<&str, bool>) {
     let mut asked = false;
-    let got = inline_segments(rule, |name, attribute| {
+    let got = rules::inline_segments(rule, |name, attribute| {
         asked = true;
         Ok::<_, ()>(shown(name, attribute))
     });
@@ -94,8 +91,8 @@ fn inline_segments_replaces_each_term_or_refuses(
 #[case::a_fraction("1.50", false)]
 #[case::an_exponent("4E+1", false)]
 #[case::a_negative_fraction_with_exponent("-0.1e-7", false)]
-fn is_writable_only_for_a_member_that_keeps_its_meaning(#[case] id: &str, #[case] want: bool) {
-    assert_eq!(is_writable(id), want);
+fn is_writable(#[case] id: &str, #[case] want: bool) {
+    assert_eq!(rules::is_writable(id), want);
     assert_eq!(MemberList::new([id]).is_ok(), want || id.is_empty());
 }
 
@@ -104,10 +101,7 @@ fn is_writable_only_for_a_member_that_keeps_its_meaning(#[case] id: &str, #[case
 #[case::not_ascii_sorts_last(&["\u{e9}", "z"], "uid in [\"z\",\"\u{e9}\"]")]
 #[case::only_the_empty_id(&[""], "uid pr and not (uid pr)")]
 #[case::no_ids(&[], "uid pr and not (uid pr)")]
-fn member_list_is_sorted_and_tells_its_size(
-    #[case] ids: &[&str],
-    #[case] want: &str,
-) -> Result<(), NotWritable> {
+fn new(#[case] ids: &[&str], #[case] want: &str) -> Result<(), NotWritable> {
     let list = MemberList::new(ids.iter().copied())?;
     assert_eq!(list.query("uid"), want);
     assert_eq!(list.size("uid"), want.len().saturating_add(2));
@@ -169,7 +163,7 @@ fn a_written_rule_answers_as_the_segment_does(
         ]
         .into(),
     );
-    let written = inline_segments(rule, |name, attribute| {
+    let written = rules::inline_segments(rule, |name, attribute| {
         MemberList::new(members.0[name].iter().copied()).map(|list| list.query(attribute))
     })
     .expect("the members are writable");
@@ -182,4 +176,20 @@ fn a_written_rule_answers_as_the_segment_does(
     let want = asked.evaluate(&ctx, &members);
     assert!(matches!(want, Ok(Match::Yes | Match::No)));
     assert_eq!(written.evaluate(&ctx, &NoSegments), want);
+}
+
+#[rstest]
+#[case::two_members(&["bob", "alice"], "email", r#"email in ["alice","bob"]"#)]
+#[case::one_member(&["a"], "uid", r#"uid in ["a"]"#)]
+fn query(#[case] ids: &[&str], #[case] attribute: &str, #[case] want: &str) {
+    let list = MemberList::new(ids.iter().copied()).unwrap();
+    assert_eq!(list.query(attribute), want);
+}
+
+#[rstest]
+#[case::two_members(&["bob", "alice"], "email", r#"(email in ["alice","bob"])"#)]
+#[case::one_member(&["a"], "uid", r#"(uid in ["a"])"#)]
+fn size(#[case] ids: &[&str], #[case] attribute: &str, #[case] want: &str) {
+    let list = MemberList::new(ids.iter().copied()).unwrap();
+    assert_eq!(list.size(attribute), want.len());
 }
