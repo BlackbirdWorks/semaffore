@@ -556,6 +556,52 @@ mod rows {
         assert_eq!(relay.store.calls(), 0);
     }
 
+    mod evaluate_one {
+        use super::{KEY, ONE, State, StatusCode, evaluate_one, post, relay, sample_of};
+        use rstest::rstest;
+
+        // `want`: the status, and the round trips to the segment store
+        #[rstest]
+        #[case::an_accepted_key(ONE, true, (StatusCode::OK, 1))]
+        #[case::a_flag_that_the_set_does_not_hold("/ofrep/v1/evaluate/flags/absent", true, (StatusCode::NOT_FOUND, 0))]
+        #[case::no_key(ONE, false, (StatusCode::UNAUTHORIZED, 0))]
+        #[tokio::test]
+        async fn direct(#[case] path: &str, #[case] keyed: bool, #[case] want: (StatusCode, u64)) {
+            let relay = relay();
+            let key = sample_of(KEY);
+            let lines: &[(&str, &[u8])] = &[("x-api-key", key.as_bytes())];
+            let lines = if keyed { lines } else { &[] };
+            let got = evaluate_one(State(relay.state.clone()), None, post(path, lines)).await;
+            assert_eq!((got.status(), relay.store.calls()), want);
+        }
+    }
+
+    mod evaluate_bulk {
+        use super::{BULK, KEY, State, StatusCode, Uri, evaluate_bulk, post, relay, sample_of};
+        use rstest::rstest;
+
+        // `want`: the status, and the round trips to the segment store
+        #[rstest]
+        #[case::an_accepted_key(true, (StatusCode::OK, 1))]
+        #[case::no_key(false, (StatusCode::UNAUTHORIZED, 0))]
+        #[tokio::test]
+        async fn direct(#[case] keyed: bool, #[case] want: (StatusCode, u64)) {
+            let relay = relay();
+            let key = sample_of(KEY);
+            let lines: &[(&str, &[u8])] = &[("x-api-key", key.as_bytes())];
+            let lines = if keyed { lines } else { &[] };
+            let request = post(BULK, lines);
+            let got = evaluate_bulk(
+                State(relay.state.clone()),
+                Uri::from_static(BULK),
+                None,
+                request,
+            )
+            .await;
+            assert_eq!((got.status(), relay.store.calls()), want);
+        }
+    }
+
     /// The key of an accepted request is looked up once, in one snapshot: a reload that lands after the check and
     /// before the handler runs does not change the answer of this request, and the next request sees it.
     #[rstest]

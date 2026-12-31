@@ -790,3 +790,18 @@ async fn lanes(#[case] places: usize) -> Result<(), Box<dyn std::error::Error>> 
     assert_eq!(status.lanes().live(), 0);
     Ok(())
 }
+
+// `want`: the set files that the lanes hold, and the documents they parsed.
+#[rstest]
+#[case::no_lane_has_told(false, (0, 0))]
+#[case::a_pass_of_a_lane(true, (1, 2))]
+#[tokio::test]
+async fn loader_totals(#[case] passed: bool, #[case] want: (usize, usize)) {
+    let status = if passed {
+        passed_over(false).await.0
+    } else {
+        Arc::new(Status::new())
+    };
+    let totals = status.loader_totals();
+    assert_eq!((totals.set_files_held, totals.documents_parsed), want);
+}

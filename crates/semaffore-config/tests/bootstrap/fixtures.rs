@@ -3,7 +3,7 @@
 use rstest::rstest;
 use semaffore_testhelpers::set_file_from_yaml;
 use semaffore_testhelpers::word_of;
-use std::time::Duration as Std;
+use std::time::Duration;
 
 use semaffore_config::{ApiKey, ConfigError, Connection, FlagSetDocument, UtcTime, require_yaml};
 
@@ -30,10 +30,13 @@ fn bootstrap_s3_valkey_is_typed() {
         panic!("audiences is not valkey");
     };
     assert_eq!(valkey.addresses, vec!["valkey.internal:6379".to_owned()]);
-    assert_eq!(valkey.lookup_timeout.unwrap().get(), Std::from_millis(100));
+    assert_eq!(
+        valkey.lookup_timeout.unwrap().get(),
+        Duration::from_millis(100)
+    );
     assert_eq!(
         valkey.timeouts.unwrap().io.unwrap().get(),
-        Std::from_secs(1)
+        Duration::from_secs(1)
     );
     assert!(valkey.tls.as_ref().unwrap().enable);
     assert_eq!(
@@ -41,7 +44,7 @@ fn bootstrap_s3_valkey_is_typed() {
         Some("VALKEY_PASSWORD")
     );
     let sets = boot.flag_sets.unwrap();
-    assert_eq!(sets.poll_interval.unwrap().get(), Std::from_secs(30));
+    assert_eq!(sets.poll_interval.unwrap().get(), Duration::from_secs(30));
     assert_eq!(sets.sources.len(), 1);
     assert_eq!(
         sets.sources.first().unwrap().prefix.as_deref(),
@@ -191,7 +194,10 @@ fn segments_files() {
     let beta = doc.segments.first().unwrap();
     assert_eq!(beta.name, "beta");
     assert_eq!(beta.connection.as_deref(), Some("audiences"));
-    assert_eq!(beta.lru.unwrap().ttl.unwrap().get(), Std::from_secs(60));
+    assert_eq!(
+        beta.lru.unwrap().ttl.unwrap().get(),
+        Duration::from_secs(60)
+    );
     assert!(
         beta.key
             .as_deref()

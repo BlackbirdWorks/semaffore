@@ -1,7 +1,7 @@
 //! Case-insensitive string operators lower-case rune by rune, as Go's `strings.ToLower` (rows of issue 49).
 
 use rstest::rstest;
-use semaffore_rules::{self as rules, EvalContext, Subject};
+use semaffore_rules::{EvalContext, Subject};
 use serde_json::{Map, Value, json};
 
 #[rstest]
@@ -13,7 +13,7 @@ fn subject_ref(#[case] name: &str, #[case] want: Option<Subject<'static>>) {
     let attributes = subjects_of_the_context();
     let ctx = EvalContext::new(&attributes, "user", true);
     let path = [name.to_owned()];
-    assert_eq!(rules::subject_ref(&ctx, &path), want);
+    assert_eq!(semaffore_rules::subject_ref(&ctx, &path), want);
 }
 
 fn subjects_of_the_context() -> Map<String, Value> {
@@ -26,7 +26,7 @@ fn subject_ref_borrows_from_the_context() {
     let key = "user";
     let ctx = EvalContext::new(&attributes, key, true);
     let path = |name: &str| [name.to_owned()];
-    let same = |name: &str, text: &str| matches!(rules::subject_ref(&ctx, &path(name)), Some(Subject::Text(of)) if std::ptr::eq(of, text));
+    let same = |name: &str, text: &str| matches!(semaffore_rules::subject_ref(&ctx, &path(name)), Some(Subject::Text(of)) if std::ptr::eq(of, text));
     assert!(same("targetingKey", key));
     assert!(
         attributes
@@ -35,7 +35,7 @@ fn subject_ref_borrows_from_the_context() {
             .is_some_and(|text| same("id", text))
     );
     assert_eq!(
-        rules::subject_ref(&ctx, &path("n")),
+        semaffore_rules::subject_ref(&ctx, &path("n")),
         attributes.get("n").map(Subject::Json)
     );
 }
@@ -47,7 +47,7 @@ fn subject_ref_borrows_from_the_context() {
 fn subject_of(#[case] name: &str, #[case] want: Option<Value>) {
     let attributes = subjects_of_the_context();
     let ctx = EvalContext::new(&attributes, "user", false);
-    assert_eq!(rules::subject_of(&ctx, &[name.to_owned()]), want);
+    assert_eq!(semaffore_rules::subject_of(&ctx, &[name.to_owned()]), want);
 }
 
 #[rstest]
@@ -55,7 +55,7 @@ fn subject_of(#[case] name: &str, #[case] want: Option<Value>) {
 #[case::dotted_capital_i('\u{130}', 'i')]
 #[case::a_digit('1', '1')]
 fn lower_char(#[case] given: char, #[case] want: char) {
-    assert_eq!(rules::fold::lower_char(given), want);
+    assert_eq!(semaffore_rules::fold::lower_char(given), want);
 }
 
 #[rstest]
@@ -63,5 +63,5 @@ fn lower_char(#[case] given: char, #[case] want: char) {
 #[case::capital_sigma_is_never_final("\u{391}\u{3a3}", "\u{3b1}\u{3c3}")]
 #[case::empty("", "")]
 fn lower(#[case] given: &str, #[case] want: &str) {
-    assert_eq!(rules::fold::lower(given), want);
+    assert_eq!(semaffore_rules::fold::lower(given), want);
 }

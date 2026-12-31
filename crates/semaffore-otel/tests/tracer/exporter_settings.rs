@@ -165,7 +165,7 @@ fn sends_header_value(#[case] value: &str, #[case] arrives: bool) {
     Duration::from_millis(1800),
     Duration::from_millis(1800)
 )]
-fn export_timeout_is_read_from_variables(
+fn export_timeout(
     #[case] pairs: &[(&str, &str)],
     #[case] traces: Duration,
     #[case] metrics_want: Duration,

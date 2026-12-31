@@ -109,6 +109,8 @@ A failed weekly run opens or updates the issue "Weekly fuzzing failed".
 3. Make it as small as it gets: `cargo fuzz tmin <target> <file>`.
 4. Add a named row to the table of the parser's test before the fix, and see it fail. For the configuration readers that
    is `REGRESSIONS` in `crates/semaffore-config/tests/*/fuzz_*.rs`: a name that says what the input does, and the text.
+   The bootstrap reader has one `#[case]` for each input instead, in
+   `crates/semaffore-config/tests/bootstrap/fuzz_bootstrap.rs`.
 5. Fix the cause.
 6. Commit the input as a seed, `fuzz/corpus/<target>/<the same name>`, so that every later run starts from it.
    A new `rule_expression` seed also needs the seed count of `crates/semaffore-rules/tests/eval/fuzz_props.rs` updated, and

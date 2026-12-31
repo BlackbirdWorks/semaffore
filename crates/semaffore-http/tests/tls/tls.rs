@@ -15,7 +15,7 @@ mod rows {
     use axum::routing::get;
     use jiff::Timestamp;
     use rstest::rstest;
-    use rustls::crypto::aws_lc_rs::{self, cipher_suite as suite, kx_group as group};
+    use rustls::crypto::aws_lc_rs::{self, cipher_suite, kx_group};
     use rustls::crypto::{CryptoProvider, SupportedKxGroup};
     use rustls::pki_types::pem::PemObject;
     use rustls::pki_types::{CertificateDer, ServerName};
@@ -1537,22 +1537,22 @@ mod rows {
     }
 
     const AES_FIRST_13: &[SupportedCipherSuite] = &[
-        suite::TLS13_AES_256_GCM_SHA384,
-        suite::TLS13_CHACHA20_POLY1305_SHA256,
-        suite::TLS13_AES_128_GCM_SHA256,
+        cipher_suite::TLS13_AES_256_GCM_SHA384,
+        cipher_suite::TLS13_CHACHA20_POLY1305_SHA256,
+        cipher_suite::TLS13_AES_128_GCM_SHA256,
     ];
     const CHACHA_FIRST_13: &[SupportedCipherSuite] = &[
-        suite::TLS13_CHACHA20_POLY1305_SHA256,
-        suite::TLS13_AES_128_GCM_SHA256,
+        cipher_suite::TLS13_CHACHA20_POLY1305_SHA256,
+        cipher_suite::TLS13_AES_128_GCM_SHA256,
     ];
     const AES_FIRST_12: &[SupportedCipherSuite] = &[
-        suite::TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
-        suite::TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
-        suite::TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
+        cipher_suite::TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
+        cipher_suite::TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
+        cipher_suite::TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
     ];
     const CHACHA_FIRST_12: &[SupportedCipherSuite] = &[
-        suite::TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
-        suite::TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
+        cipher_suite::TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
+        cipher_suite::TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
     ];
     const AES_13: CipherSuite = CipherSuite::TLS13_AES_128_GCM_SHA256;
     const CHACHA_13: CipherSuite = CipherSuite::TLS13_CHACHA20_POLY1305_SHA256;
@@ -1562,16 +1562,16 @@ mod rows {
     /// One offer of a client, and what Go's `crypto/tls` (1.27) picks for it on an x86-64 or arm64 machine with AES
     /// instructions. No offer needs a second hello.
     #[rstest]
-    #[case::a_tls13_handshake_negotiates_what_go_would_aes_256_first_x25519_first(&TLS13, AES_FIRST_13, &[group::X25519, group::SECP256R1, group::SECP384R1], (AES_13, NamedGroup::X25519))]
-    #[case::a_tls13_handshake_negotiates_what_go_would_chacha20_first(&TLS13, CHACHA_FIRST_13, &[group::X25519], (CHACHA_13, NamedGroup::X25519))]
-    #[case::a_tls13_handshake_negotiates_what_go_would_the_share_is_for_p384_no_retry(&TLS13, AES_FIRST_13, &[group::SECP384R1, group::X25519], (AES_13, NamedGroup::secp384r1))]
-    #[case::a_tls13_handshake_negotiates_what_go_would_p256_first(&TLS13, AES_FIRST_13, &[group::SECP256R1, group::X25519, group::SECP384R1], (AES_13, NamedGroup::secp256r1))]
-    #[case::a_tls13_handshake_negotiates_what_go_would_p384_alone(&TLS13, AES_FIRST_13, &[group::SECP384R1], (AES_13, NamedGroup::secp384r1))]
-    #[case::a_tls13_handshake_negotiates_what_go_would_a_hybrid_comes_first(&TLS13, AES_FIRST_13, &[group::X25519, group::SECP256R1MLKEM768], (AES_13, NamedGroup::secp256r1MLKEM768))]
-    #[case::a_tls13_handshake_negotiates_what_go_would_x25519mlkem768(&TLS13, AES_FIRST_13, &[group::X25519MLKEM768, group::X25519], (AES_13, NamedGroup::X25519MLKEM768))]
-    #[case::a_tls12_handshake_negotiates_what_go_would_aes_256_first(&TLS12, AES_FIRST_12, &[group::X25519, group::SECP384R1], (AES_12, NamedGroup::X25519))]
-    #[case::a_tls12_handshake_negotiates_what_go_would_chacha20_first(&TLS12, CHACHA_FIRST_12, &[group::SECP256R1, group::SECP384R1], (CHACHA_12, NamedGroup::secp256r1))]
-    #[case::a_tls12_handshake_negotiates_what_go_would_p384_alone(&TLS12, AES_FIRST_12, &[group::SECP384R1], (AES_12, NamedGroup::secp384r1))]
+    #[case::a_tls13_handshake_negotiates_what_go_would_aes_256_first_x25519_first(&TLS13, AES_FIRST_13, &[kx_group::X25519, kx_group::SECP256R1, kx_group::SECP384R1], (AES_13, NamedGroup::X25519))]
+    #[case::a_tls13_handshake_negotiates_what_go_would_chacha20_first(&TLS13, CHACHA_FIRST_13, &[kx_group::X25519], (CHACHA_13, NamedGroup::X25519))]
+    #[case::a_tls13_handshake_negotiates_what_go_would_the_share_is_for_p384_no_retry(&TLS13, AES_FIRST_13, &[kx_group::SECP384R1, kx_group::X25519], (AES_13, NamedGroup::secp384r1))]
+    #[case::a_tls13_handshake_negotiates_what_go_would_p256_first(&TLS13, AES_FIRST_13, &[kx_group::SECP256R1, kx_group::X25519, kx_group::SECP384R1], (AES_13, NamedGroup::secp256r1))]
+    #[case::a_tls13_handshake_negotiates_what_go_would_p384_alone(&TLS13, AES_FIRST_13, &[kx_group::SECP384R1], (AES_13, NamedGroup::secp384r1))]
+    #[case::a_tls13_handshake_negotiates_what_go_would_a_hybrid_comes_first(&TLS13, AES_FIRST_13, &[kx_group::X25519, kx_group::SECP256R1MLKEM768], (AES_13, NamedGroup::secp256r1MLKEM768))]
+    #[case::a_tls13_handshake_negotiates_what_go_would_x25519mlkem768(&TLS13, AES_FIRST_13, &[kx_group::X25519MLKEM768, kx_group::X25519], (AES_13, NamedGroup::X25519MLKEM768))]
+    #[case::a_tls12_handshake_negotiates_what_go_would_aes_256_first(&TLS12, AES_FIRST_12, &[kx_group::X25519, kx_group::SECP384R1], (AES_12, NamedGroup::X25519))]
+    #[case::a_tls12_handshake_negotiates_what_go_would_chacha20_first(&TLS12, CHACHA_FIRST_12, &[kx_group::SECP256R1, kx_group::SECP384R1], (CHACHA_12, NamedGroup::secp256r1))]
+    #[case::a_tls12_handshake_negotiates_what_go_would_p384_alone(&TLS12, AES_FIRST_12, &[kx_group::SECP384R1], (AES_12, NamedGroup::secp384r1))]
     #[tokio::test]
     async fn a_handshake_negotiates_what_go_would(
         #[case] version: &'static SupportedProtocolVersion,
@@ -1619,7 +1619,7 @@ mod rows {
             &pki.authority.pem,
             version,
             aws_lc_rs::ALL_CIPHER_SUITES.to_vec(),
-            vec![group::X25519, group::SECP384R1],
+            vec![kx_group::X25519, kx_group::SECP384R1],
         );
         // the same client with another first classical group, so another of the listener's configurations answers. It
         // offers its session only under the verifier, the client credentials and the store it got it with
@@ -1628,7 +1628,7 @@ mod rows {
             &pki.authority.pem,
             version,
             aws_lc_rs::ALL_CIPHER_SUITES.to_vec(),
-            vec![group::SECP384R1, group::X25519],
+            vec![kx_group::SECP384R1, kx_group::X25519],
         );
         let verifier: Arc<dyn rustls::client::danger::ServerCertVerifier> =
             rustls::client::WebPkiServerVerifier::builder_with_provider(
@@ -1701,7 +1701,7 @@ mod rows {
             &authority.pem,
             version,
             aws_lc_rs::ALL_CIPHER_SUITES.to_vec(),
-            vec![group::X25519],
+            vec![kx_group::X25519],
         );
         let clients: Vec<_> = (0..CLIENTS)
             .map(|_| {
@@ -1926,51 +1926,64 @@ mod rows {
         running.stop().await;
     }
 
-    #[rstest]
-    #[case::a_route("/ping", reqwest::StatusCode::OK)]
-    #[case::no_such_path("/nothing", reqwest::StatusCode::NOT_FOUND)]
-    #[tokio::test]
-    async fn serve_tls_routes(#[case] path: &str, #[case] want: reqwest::StatusCode) {
-        let pki = pki();
-        let running = started(pki.files.source(), true).await;
-        let client = client(&pki.authority.pem, running.address, false);
-        let answer = client.get(url(running.address, path)).send().await;
-        assert_eq!(answer.expect("answer").status(), want);
-        running.stop().await;
+    mod serve_tls {
+        use super::{client, pki, started, url};
+        use rstest::rstest;
+
+        #[rstest]
+        #[case::a_route("/ping", reqwest::StatusCode::OK)]
+        #[case::no_such_path("/nothing", reqwest::StatusCode::NOT_FOUND)]
+        #[tokio::test]
+        async fn routes(#[case] path: &str, #[case] want: reqwest::StatusCode) {
+            let pki = pki();
+            let running = started(pki.files.source(), true).await;
+            let client = client(&pki.authority.pem, running.address, false);
+            let answer = client.get(url(running.address, path)).send().await;
+            assert_eq!(answer.expect("answer").status(), want);
+            running.stop().await;
+        }
     }
 
-    /// `tls`: whether the listener is given a pair; `scheme`: what the client speaks.
-    #[rstest]
-    #[case::cleartext(false, "http", reqwest::StatusCode::OK)]
-    #[case::over_tls(true, "https", reqwest::StatusCode::OK)]
-    #[case::cleartext_to_a_tls_listener(true, "http", reqwest::StatusCode::BAD_REQUEST)]
-    #[tokio::test]
-    async fn serve_any_protocol(
-        #[case] tls: bool,
-        #[case] scheme: &str,
-        #[case] want: reqwest::StatusCode,
-    ) {
-        let pki = pki();
-        let settings = settings(pki.files.source(), true, false);
-        let identity = Identity::load(settings, Arc::default(), clock())
-            .await
-            .expect("identity");
-        let tls = tls.then(|| TlsListener::new(identity, Arc::new(ManualWaiter::new())));
-        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-        let port = listener.local_addr().expect("address").port();
-        let (stop, stopped) = oneshot::channel::<()>();
-        let limits = ListenLimits::api(false, DEFAULT_DRAIN);
-        let task = tokio::spawn(serve_any(listener, routes(None), tls, limits, async {
-            let _ = stopped.await;
-        }));
-        let address = SocketAddr::from(([127, 0, 0, 1], port));
-        let client = client(&pki.authority.pem, address, false);
-        let answer = client
-            .get(format!("{scheme}://localhost:{port}/ping"))
-            .send()
-            .await;
-        assert_eq!(answer.expect("answer").status(), want);
-        drop(stop);
-        task.await.expect("joined").expect("served");
+    mod serve_any {
+        use super::{
+            Arc, DEFAULT_DRAIN, Identity, ListenLimits, ManualWaiter, SocketAddr, TcpListener,
+            TlsListener, client, clock, oneshot, pki, routes, serve_any, settings,
+        };
+        use rstest::rstest;
+
+        /// `tls`: whether the listener is given a pair; `scheme`: what the client speaks.
+        #[rstest]
+        #[case::cleartext(false, "http", reqwest::StatusCode::OK)]
+        #[case::over_tls(true, "https", reqwest::StatusCode::OK)]
+        #[case::cleartext_to_a_tls_listener(true, "http", reqwest::StatusCode::BAD_REQUEST)]
+        #[tokio::test]
+        async fn protocol(
+            #[case] tls: bool,
+            #[case] scheme: &str,
+            #[case] want: reqwest::StatusCode,
+        ) {
+            let pki = pki();
+            let settings = settings(pki.files.source(), true, false);
+            let identity = Identity::load(settings, Arc::default(), clock())
+                .await
+                .expect("identity");
+            let tls = tls.then(|| TlsListener::new(identity, Arc::new(ManualWaiter::new())));
+            let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+            let port = listener.local_addr().expect("address").port();
+            let (stop, stopped) = oneshot::channel::<()>();
+            let limits = ListenLimits::api(false, DEFAULT_DRAIN);
+            let task = tokio::spawn(serve_any(listener, routes(None), tls, limits, async {
+                let _ = stopped.await;
+            }));
+            let address = SocketAddr::from(([127, 0, 0, 1], port));
+            let client = client(&pki.authority.pem, address, false);
+            let answer = client
+                .get(format!("{scheme}://localhost:{port}/ping"))
+                .send()
+                .await;
+            assert_eq!(answer.expect("answer").status(), want);
+            drop(stop);
+            task.await.expect("joined").expect("served");
+        }
     }
 }

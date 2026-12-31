@@ -146,7 +146,7 @@ async fn stats(#[case] settings: &str, #[case] failures: usize, #[case] want: (u
 #[case::a_date_in_the_past("Retry-After: Fri, 04 Jan 1980 00:00:00 GMT\r\n", 0)]
 #[case::an_unreadable_value("Retry-After: soon\r\n", 0)]
 #[tokio::test]
-async fn the_counters_tell_the_waits_that_were_asked_for(#[case] header: &str, #[case] want: u64) {
+async fn holds(#[case] header: &str, #[case] want: u64) {
     let (endpoint, _requests) = server(vec![answer(503, header, SLOW_DOWN)]).await;
     let store = source(&endpoint, "    retry: {maxAttempts: 1}\n").await;
     assert!(store.read("f.json").await.is_err());
