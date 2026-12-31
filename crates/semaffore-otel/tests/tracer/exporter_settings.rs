@@ -80,6 +80,26 @@ fn otlp_headers_reach_collector_and_signal_headers_win(
     }
 }
 
+/// Another process of the machine may reach the port of the collector first: it is not read as the export.
+#[rstest]
+#[case::a_client_of_another_protocol("*2\r\n$5\r\nhello\r\n$1\r\n3\r\n")]
+#[case::a_request_to_another_server("POST /ofrep/v1/evaluate/flags/beta HTTP/1.1\r\n\r\n")]
+fn a_stray_connection_is_not_read_as_the_export(#[case] bytes: &str) {
+    let (endpoint, rx, handle) = crate::common::collector("200 OK", "");
+    let mut stray = std::net::TcpStream::connect(endpoint.trim_start_matches("http://")).unwrap();
+    std::io::Write::write_all(&mut stray, bytes.as_bytes()).unwrap();
+    let tracer = OtelTracer::otlp(&settings(Some(endpoint), vars(&[]))).unwrap();
+    drop(tracer.background(Component::FlagSource, "poll"));
+    tracer
+        .shutdown(semaffore_testhelpers::test_timeout())
+        .unwrap();
+    let head = rx
+        .recv_timeout(semaffore_testhelpers::test_timeout())
+        .unwrap();
+    handle.join().unwrap();
+    assert_eq!(head.lines().next(), Some("POST /v1/traces HTTP/1.1"));
+}
+
 /// A header arrives exactly where `sends_header_value` says so.
 #[rstest]
 #[case::plain("{general}", true)]

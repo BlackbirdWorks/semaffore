@@ -3,7 +3,7 @@
 #![cfg(test)]
 
 use std::io::{Read, Write};
-use std::net::TcpListener;
+use std::net::{TcpListener, TcpStream};
 use std::process::Command;
 use std::sync::mpsc;
 
@@ -24,7 +24,58 @@ pub fn settings() -> Settings {
     }
 }
 
-/// Takes one HTTP request, answers `status_line` with `body`, and sends the head of the request.
+/// The first line a connection sends, with its line break; less when the peer ends or stays silent.
+///
+/// Nothing is read after the line: a stray client that waits for a reply to its own protocol is left at once.
+#[must_use]
+pub fn request_line(stream: &mut TcpStream) -> String {
+    let _ = stream.set_read_timeout(Some(semaffore_testhelpers::test_timeout()));
+    read_until(stream, Vec::new(), b"\n")
+}
+
+/// `head` and what `stream` sends after it, up to `end`.
+fn read_until(stream: &mut TcpStream, mut head: Vec<u8>, end: &[u8]) -> String {
+    let mut byte = [0_u8; 1];
+    while !head.ends_with(end) {
+        match stream.read(&mut byte) {
+            Ok(1) => head.push(byte[0]),
+            _ => break,
+        }
+    }
+    String::from_utf8_lossy(&head).into_owned()
+}
+
+/// The connection of the next export on `listener`, with the head of its request; its body is read off.
+///
+/// The port of a test is open to every process of the machine, so whatever is not an export request is dropped.
+/// None when the test itself sends `END`: there is nothing more to wait for.
+#[must_use]
+pub fn next_export(listener: &TcpListener) -> Option<(TcpStream, String)> {
+    loop {
+        let (mut stream, _) = listener.accept().ok()?;
+        let line = request_line(&mut stream);
+        if line.starts_with("END") {
+            return None;
+        }
+        if !line.starts_with("POST /v1/") {
+            continue;
+        }
+        let head = read_until(&mut stream, line.into_bytes(), b"\r\n\r\n");
+        let len = head
+            .lines()
+            .find_map(|line| {
+                line.to_ascii_lowercase()
+                    .strip_prefix("content-length:")
+                    .and_then(|value| value.trim().parse::<usize>().ok())
+            })
+            .unwrap_or(0);
+        let mut sent = vec![0_u8; len];
+        let _ = stream.read_exact(&mut sent);
+        return Some((stream, head));
+    }
+}
+
+/// Takes one export request, answers `status_line` with `body`, and sends the head of the request.
 ///
 /// # Panics
 /// When it cannot listen.
@@ -37,29 +88,9 @@ pub fn collector(
     let address = format!("http://{}", listener.local_addr().unwrap());
     let (tx, rx) = mpsc::sync_channel(1);
     let handle = std::thread::spawn(move || {
-        let Ok((mut stream, _)) = listener.accept() else {
+        let Some((mut stream, text)) = next_export(&listener) else {
             return;
         };
-        let _ = stream.set_read_timeout(Some(semaffore_testhelpers::test_timeout()));
-        let mut head = Vec::new();
-        let mut byte = [0_u8; 1];
-        while !head.ends_with(b"\r\n\r\n") {
-            match stream.read(&mut byte) {
-                Ok(1) => head.push(byte[0]),
-                _ => break,
-            }
-        }
-        let text = String::from_utf8_lossy(&head).into_owned();
-        let len = text
-            .lines()
-            .find_map(|line| {
-                line.to_ascii_lowercase()
-                    .strip_prefix("content-length:")
-                    .and_then(|v| v.trim().parse::<usize>().ok())
-            })
-            .unwrap_or(0);
-        let mut sent = vec![0_u8; len];
-        let _ = stream.read_exact(&mut sent);
         let reply = format!(
             "HTTP/1.1 {status_line}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
