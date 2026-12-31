@@ -1,5 +1,10 @@
 //! The reconnect that a lookup starts on a cluster, against a scripted node: it owns half the slots and, until the
 //! failover is told, answers for the other half as a node does while their primary is gone.
+//!
+//! A test binary of its own: its rows read the log, and GLIDE installs a subscriber of its own with the first client
+//! of a binary that has none, so no other test may make a client beside them.
+
+#![cfg(test)]
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -36,7 +41,7 @@ impl Node {
     /// `CLUSTER SLOTS`: the upper half at the node that is gone, until the failover.
     fn slots(&self) -> String {
         let range = |from: u16, to: u16, port: u16, id: &str| {
-            include_str!("../fixtures/revival_01.txt")
+            include_str!("fixtures/revival_01.txt")
                 .replace('\n', "\r\n")
                 .replace("@from@", &from.to_string())
                 .replace("@to@", &to.to_string())
@@ -62,7 +67,7 @@ impl Node {
             received.push(words.join(" "));
         }
         match (command, words.get(1).map(String::as_str)) {
-            (Some("HELLO"), _) => include_str!("../fixtures/revival_02.txt").replace('\n', "\r\n"),
+            (Some("HELLO"), _) => include_str!("fixtures/revival_02.txt").replace('\n', "\r\n"),
             (Some("CLUSTER"), Some("SLOTS")) => self.slots(),
             (Some("PING"), _) => "+PONG\r\n".to_owned(),
             (Some("SMISMEMBER" | "EXISTS"), Some(key))
