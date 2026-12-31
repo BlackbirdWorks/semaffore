@@ -1,11 +1,13 @@
 package relay_test
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -21,6 +23,83 @@ func TestFreePort(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Positive(t, port)
+}
+
+func TestFreePorts(t *testing.T) {
+	t.Parallel()
+
+	ports, err := relay.FreePorts(t.Context(), 8)
+
+	require.NoError(t, err)
+	require.Len(t, ports, 8)
+
+	seen := map[int]bool{}
+	for _, port := range ports {
+		assert.Positive(t, port)
+		assert.False(t, seen[port], "port %d is given twice", port)
+
+		seen[port] = true
+	}
+}
+
+func TestOutput(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name  string
+		args  []string
+		want  string
+		fails string
+	}{
+		{name: "standard output", args: []string{"env", "GOOS"}, want: runtime.GOOS},
+		{name: "standard error of a failure", args: []string{"no-such-command"}, fails: "unknown command"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			got, err := relay.Output(t.Context(), "go", test.args...)
+
+			if test.fails != "" {
+				require.ErrorContains(t, err, test.fails)
+
+				return
+			}
+
+			require.NoError(t, err)
+			assert.Equal(t, test.want, got)
+		})
+	}
+}
+
+func TestPoll(t *testing.T) {
+	t.Parallel()
+
+	ended, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	tests := []struct {
+		name  string
+		ctx   context.Context
+		limit time.Duration
+		done  bool
+		want  error
+	}{
+		{name: "done", ctx: t.Context(), limit: time.Hour, done: true},
+		{name: "the context ended", ctx: ended, limit: time.Hour, want: context.Canceled},
+		{name: "the limit passed", ctx: t.Context(), limit: time.Nanosecond, want: context.DeadlineExceeded},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			err := relay.Poll(test.ctx, test.limit, time.Millisecond, func(context.Context) bool { return test.done })
+
+			require.ErrorIs(t, err, test.want)
+		})
+	}
 }
 
 func TestBootstrap(t *testing.T) {
