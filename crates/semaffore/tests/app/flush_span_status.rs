@@ -9,8 +9,7 @@ use opentelemetry::trace::Status;
 use opentelemetry_sdk::trace::InMemorySpanExporter;
 use rstest::rstest;
 use semaffore_core::{
-    AttemptId, BoxFuture, FlushSettings, Flusher, Settlement, SharedTracer, UsageError,
-    UsageLedger, UsageRecord, UsageSink,
+    AttemptId, FlushSettings, Flusher, Settlement, SharedTracer, UsageError, UsageLedger, UsageSink,
 };
 use semaffore_otel::{OtelTracer, Settings};
 
@@ -26,30 +25,13 @@ enum Sink {
     Hangs,
 }
 
-/// The one behaviour the shared sink has not: a write that panics.
-struct Panics;
-
-impl UsageSink for Panics {
-    fn kind(&self) -> &'static str {
-        "valkey"
-    }
-
-    fn export<'a>(
-        &'a self,
-        _: &'a [UsageRecord],
-        _: usize,
-    ) -> BoxFuture<'a, Result<(), UsageError>> {
-        Box::pin(async { panic!("the sink double panics") })
-    }
-}
-
 fn double(sink: Sink) -> Arc<dyn UsageSink> {
     let scripted = MemoryUsageSink::new();
     match sink {
         Sink::Writes => {}
         Sink::ReadOnly => scripted.fail(UsageError::ReadOnly),
         Sink::Refuses => scripted.fail(UsageError::Refused),
-        Sink::Panics => return Arc::new(Panics),
+        Sink::Panics => scripted.panic_next(u32::MAX),
         Sink::Unsettled => {
             scripted.fail(UsageError::Lost(AttemptId(1)));
             scripted.settles(Settlement::Unknown);

@@ -4,6 +4,8 @@ Working rules of this repository.
 
 - Strict lints from `[workspace.lints]`; each crate has `[lints] workspace = true`. Fix the code.
 - Functions stay at Clippy cognitive complexity 13 or under (`clippy.toml`); a function over it is split, never excused.
+- No function of `crates/*/src` is over cognitive complexity 15 by the published definition, which counts nesting
+  (`crates/semaffore/tests/complexity.rs`, `task complexity`); a function over it is split by meaning, never excused.
 - No `#[allow]` or `#[expect]` anywhere; the only exception is `unsafe_code` in `crates/semaffore-yaml`.
 - Reading a document: unknown keys are errors where semaphore's reader is strict. A bootstrap key that semaphore knows
   and semaffore does not implement is ignored, the relay starts, and one `warn` line names it. Refused all the same: what

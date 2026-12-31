@@ -810,18 +810,8 @@ impl ValkeyStore {
             .map_err(|err| ScanEnd::Failed(classify(&err)))?;
         let client = self.endpoint.client.load_full();
         self.ask_naming_again(&client);
-        let cluster = matches!(*client, Client::Cluster(_));
-        let mut owner = self.scan_owner(key, &client, again).await;
-        let mut unpinned = cluster && owner.is_none();
         let slot = slot_of(key);
-        let mut before = if unpinned {
-            self.primary_of(&client, slot).await
-        } else {
-            None
-        };
-        let mut asking = false;
-        // the owner that answered `ASK`, while the scan runs on the node it named
-        let mut source = None;
+        let mut pin = self.pin(key, &client, again).await;
         let mut scan = Scan::default();
         let mut server = None;
         loop {
@@ -829,55 +819,27 @@ impl ValkeyStore {
             let cursor = scan.cursor().to_string();
             let count = SCAN_COUNT.to_string();
             let words = [vec!["SSCAN", key, &cursor, "COUNT", &count]];
-            let via = self.scan_via(owner.as_deref(), slot);
-            let page = self.scan_page(&words, via, unpinned, asking).await;
-            let lost = |err: StoreError| {
-                if owner.is_some() {
-                    self.endpoint.shards.doubt();
-                }
-                // a first page has nothing to throw away: its failure is the pass's
-                if err == StoreError::Unavailable && !first {
-                    ScanEnd::Moved(err)
-                } else {
-                    ScanEnd::Failed(err)
-                }
-            };
-            let (answered, reply) = self.page_answer(page).map_err(lost)?;
+            let via = self.scan_via(pin.owner.as_deref(), slot);
+            let page = self.scan_page(&words, via, pin.unpinned, pin.asking).await;
+            let (answered, reply) = self
+                .page_answer(page)
+                .map_err(|err| self.lost_page(pin.owner.is_some(), first, err))?;
             self.note(true);
             let reply = reply.ok_or(ScanEnd::Failed(StoreError::Protocol))?;
             if first
-                && !asking
-                && owner.is_some()
+                && !pin.asking
+                && pin.owner.is_some()
                 && let Some(target) = asked_address(&reply)
             {
-                source = owner;
-                owner = self.endpoint.shards.named(&target);
-                asking = owner.is_some();
-                if owner.is_none() {
-                    unpinned = true;
-                    before = self.primary_of(&client, slot).await;
-                }
+                self.follow_ask(&mut pin, &target, &client, slot).await;
                 continue;
             }
-            if Shards::is_redirect(&reply) {
-                self.endpoint.shards.doubt();
-                return Err(ScanEnd::Moved(StoreError::Protocol));
-            }
-            refused_page(&reply)?;
-            // a user refused every command that names the server is served, as by semaphore, and told of it
-            if answered == (None, None) {
-                self.tell_unproven(unpinned);
-            }
-            if self.met_another(owner.is_none(), &client, server.as_ref(), &answered) {
-                return Err(ScanEnd::Moved(StoreError::Unavailable));
-            }
+            self.check_server((&pin, &client), server.as_ref(), &answered, &reply)?;
             server = Some(answered);
             match scan.page(reply).map_err(ScanEnd::Failed)? {
                 Step::More(next) => scan = next,
                 Step::Done(members) => {
-                    if (asking && !self.still_away(key, source.as_deref()).await)
-                        || (unpinned && self.primary_changed(before.as_ref(), slot).await)
-                    {
+                    if self.moved_meanwhile(key, &pin, slot).await {
                         self.endpoint.shards.doubt();
                         return Err(ScanEnd::Moved(StoreError::Unavailable));
                     }
@@ -885,6 +847,78 @@ impl ValkeyStore {
                 }
             }
         }
+    }
+
+    /// Where a scan of `key` starts: the node that owns it, else the cluster client with the primary as it is now.
+    async fn pin(&self, key: &str, client: &Arc<Client>, again: bool) -> Pin {
+        let cluster = matches!(**client, Client::Cluster(_));
+        let owner = self.scan_owner(key, client, again).await;
+        let unpinned = cluster && owner.is_none();
+        let before = if unpinned {
+            self.primary_of(client, slot_of(key)).await
+        } else {
+            None
+        };
+        Pin {
+            owner,
+            unpinned,
+            before,
+            asking: false,
+            source: None,
+        }
+    }
+
+    /// Go on at the node that `ASK` names; with no client of it the cluster client scans.
+    async fn follow_ask(&self, pin: &mut Pin, target: &Address, client: &Client, slot: u16) {
+        pin.source = pin.owner.take();
+        pin.owner = self.endpoint.shards.named(target);
+        pin.asking = pin.owner.is_some();
+        if pin.owner.is_none() {
+            pin.unpinned = true;
+            pin.before = self.primary_of(client, slot).await;
+        }
+    }
+
+    /// How a page that could not be read ends the scan.
+    fn lost_page(&self, owned: bool, first: bool, err: StoreError) -> ScanEnd {
+        if owned {
+            self.endpoint.shards.doubt();
+        }
+        // a first page has nothing to throw away: its failure is the pass's
+        if err == StoreError::Unavailable && !first {
+            ScanEnd::Moved(err)
+        } else {
+            ScanEnd::Failed(err)
+        }
+    }
+
+    /// Ends the scan on a page that is a redirect or an error, or that another server answered.
+    fn check_server(
+        &self,
+        (pin, client): (&Pin, &Arc<Client>),
+        seen: Option<&Identity>,
+        answered: &Identity,
+        reply: &ValkeyValue,
+    ) -> Result<(), ScanEnd> {
+        if Shards::is_redirect(reply) {
+            self.endpoint.shards.doubt();
+            return Err(ScanEnd::Moved(StoreError::Protocol));
+        }
+        refused_page(reply)?;
+        // a user refused every command that names the server is served, as by semaphore, and told of it
+        if *answered == (None, None) {
+            self.tell_unproven(pin.unpinned);
+        }
+        if self.met_another(pin.owner.is_none(), client, seen, answered) {
+            return Err(ScanEnd::Moved(StoreError::Unavailable));
+        }
+        Ok(())
+    }
+
+    /// Did the key move while its set was read, as far as the way the scan ran can tell?
+    async fn moved_meanwhile(&self, key: &str, pin: &Pin, slot: u16) -> bool {
+        (pin.asking && !self.still_away(key, pin.source.as_deref()).await)
+            || (pin.unpinned && self.primary_changed(pin.before.as_ref(), slot).await)
     }
 
     /// What one page was answered with. A server that did not answer is noted here.
@@ -968,25 +1002,13 @@ impl ValkeyStore {
             let atomic = unpinned && run_allowed;
             let ask_id = !unpinned && !self.client_id_refused.load(Ordering::Relaxed);
             let ask_run = run_allowed && (atomic || !unpinned);
-            let mut pipeline = pipe();
-            if atomic {
-                pipeline.atomic();
-            }
-            if ask_id {
-                pipeline.cmd("CLIENT").arg("ID");
-            }
-            if ask_run {
-                pipeline.cmd("INFO").arg("server");
-            }
-            // it holds for the one command after it, on the same connection
-            if asking {
-                pipeline.cmd("ASKING");
-            }
-            let mut scan = pipeline.cmd("SSCAN");
-            for word in words.iter().flatten().skip(1) {
-                scan = scan.arg(*word);
-            }
-            let probes = usize::from(ask_id).saturating_add(usize::from(ask_run));
+            let asked = Probes {
+                atomic,
+                id: ask_id,
+                run: ask_run,
+            };
+            let pipeline = asked.pipeline(words, asking);
+            let probes = asked.naming();
             let send = tokio::time::timeout(
                 self.io_timeout,
                 self.run_probed(&pipeline, true, via, probes),
@@ -1001,24 +1023,29 @@ impl ValkeyStore {
                 Ok(Err(err)) => return Ok(Err(err)),
                 Err(elapsed) => return Err(elapsed),
             };
-            let mut values = values.into_iter();
-            let id = if ask_id {
-                self.asked(values.next(), &self.client_id_refused, "CLIENT ID")
-            } else {
-                None
-            };
-            let run = if ask_run {
-                self.asked(values.next(), &self.run_id_refused, "INFO")
-                    .as_ref()
-                    .and_then(run_id)
-            } else {
-                None
-            };
-            if asking {
-                values.next();
-            }
-            return Ok(Ok(((id, run), values.next())));
+            return Ok(Ok(self.page_of(asked, asking, values)));
         }
+    }
+
+    /// The replies of one page: who answered, and the reply of the `SSCAN`.
+    fn page_of(&self, asked: Probes, asking: bool, values: Vec<ValkeyValue>) -> Page {
+        let mut values = values.into_iter();
+        let id = if asked.id {
+            self.asked(values.next(), &self.client_id_refused, "CLIENT ID")
+        } else {
+            None
+        };
+        let run = if asked.run {
+            self.asked(values.next(), &self.run_id_refused, "INFO")
+                .as_ref()
+                .and_then(run_id)
+        } else {
+            None
+        };
+        if asking {
+            values.next();
+        }
+        ((id, run), values.next())
     }
 
     /// Stops a command that only names the server from being asked, and says so the first time.
@@ -1140,6 +1167,58 @@ fn run_id(info: &ValkeyValue) -> Option<String> {
 
 /// Who answered a page (connection id, run id) and the reply of the `SSCAN`.
 type Page = ((Option<ValkeyValue>, Option<String>), Option<ValkeyValue>);
+
+/// Where a scan runs.
+struct Pin {
+    /// The node that is scanned; none when the client of the endpoint scans.
+    owner: Option<Arc<Shard<GlideNode>>>,
+    /// The cluster client scans.
+    unpinned: bool,
+    /// The primary of the slot before the first page of an unpinned scan.
+    before: Option<ValkeyValue>,
+    /// The scan runs on the node an `ASK` named.
+    asking: bool,
+    /// The owner that answered `ASK`.
+    source: Option<Arc<Shard<GlideNode>>>,
+}
+
+/// What goes in front of one `SSCAN`.
+#[derive(Clone, Copy)]
+struct Probes {
+    atomic: bool,
+    id: bool,
+    run: bool,
+}
+
+impl Probes {
+    /// The commands that only name the server.
+    fn naming(self) -> usize {
+        usize::from(self.id).saturating_add(usize::from(self.run))
+    }
+
+    /// The pipeline of the page that `words` asks for.
+    fn pipeline(self, words: &[Vec<&str>], asking: bool) -> glide::pipeline::Pipeline {
+        let mut pipeline = pipe();
+        if self.atomic {
+            pipeline.atomic();
+        }
+        if self.id {
+            pipeline.cmd("CLIENT").arg("ID");
+        }
+        if self.run {
+            pipeline.cmd("INFO").arg("server");
+        }
+        // it holds for the one command after it, on the same connection
+        if asking {
+            pipeline.cmd("ASKING");
+        }
+        let mut scan = pipeline.cmd("SSCAN");
+        for word in words.iter().flatten().skip(1) {
+            scan = scan.arg(*word);
+        }
+        pipeline
+    }
+}
 
 /// Why a scan did not end.
 enum ScanEnd {
@@ -1472,25 +1551,35 @@ fn merge_groups(
         match answer {
             Err(Failure::Malformed) => return Err(StoreError::Protocol),
             Err(Failure::Batch(err)) => {
-                for index in indexes {
-                    if let Some(slot) = out.get_mut(index) {
-                        *slot = Err(err.clone());
-                    }
-                }
+                put_back(
+                    &mut out,
+                    indexes.into_iter().map(|index| (index, Err(err.clone()))),
+                );
             }
             Ok(values) => {
                 if values.len() != indexes.len() {
                     return Err(StoreError::Protocol);
                 }
-                for (index, value) in indexes.into_iter().zip(values) {
-                    if let Some(slot) = out.get_mut(index) {
-                        *slot = Ok(value);
-                    }
-                }
+                put_back(
+                    &mut out,
+                    indexes.into_iter().zip(values.into_iter().map(Ok)),
+                );
             }
         }
     }
     Ok(out)
+}
+
+/// Puts each reply at the place of its command.
+fn put_back(
+    out: &mut [Result<ValkeyValue, StoreError>],
+    replies: impl Iterator<Item = (usize, Result<ValkeyValue, StoreError>)>,
+) {
+    for (index, reply) in replies {
+        if let Some(slot) = out.get_mut(index) {
+            *slot = reply;
+        }
+    }
 }
 
 /// The connection id and the run id a page of a scan was answered with.
