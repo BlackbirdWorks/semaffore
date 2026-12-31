@@ -197,3 +197,100 @@ fn a_request_that_counts_while_a_drain_runs_keeps_its_own_time(#[case] whole_set
     assert_eq!(records.iter().map(|r| r.count).sum::<i64>(), 20_000);
     assert_eq!(records.iter().find(|r| r.last_used != 7), None);
 }
+
+#[rstest]
+#[case::an_empty_ledger((0, 0, 0))]
+fn new(#[case] want: (usize, usize, u64)) {
+    let ledger = UsageLedger::new();
+    let got = (ledger.counters(), ledger.sets(), ledger.registrations());
+    assert_eq!(got, want);
+}
+
+#[rstest]
+#[case::no_flag(&[], 0)]
+#[case::each_flag(&["a", "b"], 2)]
+#[case::a_name_twice(&["a", "a"], 1)]
+fn retain(#[case] flags: &[&str], #[case] want: usize) {
+    let ledger = UsageLedger::new();
+    let held = ledger.retain("s", flags.iter().copied());
+    held.count_all(1);
+    assert_eq!(ledger.drain_at(i64::MAX).len(), want);
+}
+
+#[rstest]
+#[case::of_one_set(&["s"], 2)]
+#[case::of_two_sets_with_the_same_flags(&["s", "t"], 4)]
+#[case::of_two_generations_of_one_set(&["s", "s"], 2)]
+fn counters(#[case] sets: &[&str], #[case] want: usize) {
+    let ledger = UsageLedger::new();
+    let _held: Vec<_> = sets
+        .iter()
+        .map(|set| ledger.retain(set, ["a", "b"].into_iter()))
+        .collect();
+    assert_eq!(ledger.counters(), want);
+}
+
+#[rstest]
+#[case::none(0)]
+#[case::each_held_set(3)]
+fn sets(#[case] retained: usize) {
+    let ledger = UsageLedger::new();
+    let _held: Vec<_> = (0..retained)
+        .map(|_| ledger.retain("s", std::iter::once("a")))
+        .collect();
+    assert_eq!(ledger.sets(), retained);
+}
+
+#[rstest]
+#[case::none(0)]
+#[case::every_one_that_was_made(3)]
+fn registrations(#[case] retained: u64) {
+    let ledger = UsageLedger::new();
+    for _ in 0..retained {
+        drop(ledger.retain("s", std::iter::once("a")));
+    }
+    assert_eq!(ledger.registrations(), retained);
+}
+
+#[rstest]
+#[case::the_time_of_the_use(100, 200, 100)]
+#[case::no_use_is_after_the_drain(100, 90, 90)]
+fn drain_at(#[case] used: i64, #[case] drained: i64, #[case] want: i64) {
+    let ledger = UsageLedger::new();
+    count(&ledger, "s", "f", used);
+    assert_eq!(ledger.drain_at(drained), [record("s", "f", 1, want)]);
+}
+
+#[rstest]
+#[case::a_flag_of_the_set("a", vec![record("s", "a", 1, 5)])]
+#[case::a_flag_it_does_not_hold("z", vec![])]
+fn set_counters_count(#[case] flag: &str, #[case] want: Vec<UsageRecord>) {
+    let ledger = UsageLedger::new();
+    let held = ledger.retain("s", ["a", "b"].into_iter());
+    held.count(flag, 5);
+    assert_eq!(ledger.drain_at(i64::MAX), want);
+}
+
+#[rstest]
+#[case::the_listed_flags(&["b"], vec![record("s", "b", 1, 5)])]
+#[case::an_empty_list_is_the_whole_set(&[], vec![record("s", "a", 1, 5), record("s", "b", 1, 5)])]
+#[case::unknown_names_only(&["z"], vec![])]
+fn count_list(#[case] listed: &[&str], #[case] want: Vec<UsageRecord>) {
+    let ledger = UsageLedger::new();
+    let held = ledger.retain("s", ["a", "b"].into_iter());
+    let listed: BTreeSet<String> = listed.iter().map(|&flag| flag.to_owned()).collect();
+    held.count_list(&listed, 5);
+    assert_eq!(ledger.drain_at(i64::MAX), want);
+}
+
+#[rstest]
+#[case::once(&[5], 1, 5)]
+#[case::the_latest_time_stays(&[9, 5], 2, 9)]
+fn count_all(#[case] times: &[i64], #[case] counted: i64, #[case] last: i64) {
+    let ledger = UsageLedger::new();
+    let held = ledger.retain("s", std::iter::once("a"));
+    for &now in times {
+        held.count_all(now);
+    }
+    assert_eq!(ledger.drain_at(i64::MAX), [record("s", "a", counted, last)]);
+}
