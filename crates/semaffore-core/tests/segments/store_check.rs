@@ -5,9 +5,10 @@ use std::future::pending;
 use std::sync::Arc;
 
 use rstest::rstest;
+use semaffore_config::MissingKey;
 use semaffore_core::{
-    BoxFuture, Command, DialState, Due, InitError, Members, MetaRead, PassLines, ProbePlan, Reply,
-    Segments, Store, StoreError, Trace,
+    BoxFuture, Command, DialState, Due, InitError, LookupSpec, Members, MetaRead, PassLines,
+    ProbePlan, Reply, Segments, Store, StoreError, Trace,
 };
 use semaffore_testhelpers::{ManualTicker, MemoryStore};
 
@@ -74,16 +75,23 @@ async fn add_store(#[case] connection: &str, #[case] calls: u64) {
     assert_eq!(store.calls(), calls);
 }
 
+// `want`: the set key that the store is told of, and whether it is also asked for with `EXISTS`.
 #[rstest]
-fn declare_uses() {
+#[case::a_missing_set_is_no_member(MissingKey::NotMember, false)]
+#[case::a_missing_set_is_unknown(MissingKey::Unknown, true)]
+fn declare_uses(#[case] missing: MissingKey, #[case] exists: bool) {
     let store = Arc::new(MemoryStore::new());
-    over(Arc::<MemoryStore>::clone(&store)).declare_uses();
+    let mut segments = Segments::new(Arc::new(ManualTicker::default()), 0);
+    segments.add_store("v", Arc::<MemoryStore>::clone(&store));
+    let spec = semaffore_testhelpers::lookup_spec("set".to_owned());
+    segments.add_lookup("l", LookupSpec { missing, ..spec });
+    segments.declare_uses();
     let sets: Vec<_> = store
         .declared_plans()
         .into_iter()
         .map(|plan: ProbePlan| plan.sets)
         .collect();
-    assert_eq!(sets, [vec![("set".to_owned(), false)]]);
+    assert_eq!(sets, [vec![("set".to_owned(), exists)]]);
 }
 
 // `checks`: whether the store is one that is checked after the start.

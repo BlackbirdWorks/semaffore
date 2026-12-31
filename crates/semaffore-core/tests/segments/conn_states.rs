@@ -91,15 +91,19 @@ async fn calls_ended(#[case] left: bool) {
     }
 }
 
-// The store never answers: the call is ended rather than waited for.
+// The store never answers: a call that is out is ended rather than waited for.
 #[rstest]
+#[case::no_call(false)]
+#[case::a_call_of_a_request_that_left(true)]
 #[tokio::test(start_paused = true)]
-async fn end_calls() {
+async fn end_calls(#[case] left: bool) {
     let states = ConnStates::default();
     let store = Arc::new(SwitchStore::silent());
     let segments = segments(&states, Arc::<SwitchStore>::clone(&store));
-    leave(&segments).await;
-    store.began(1).await;
+    if left {
+        leave(&segments).await;
+        store.began(1).await;
+    }
     // under the bound of one call, which would end it too
     let ended = tokio::time::timeout(Duration::from_secs(1), states.end_calls()).await;
     assert!(ended.is_ok());

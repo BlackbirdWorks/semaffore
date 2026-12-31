@@ -73,10 +73,18 @@ fn get(#[case] id: &str, #[case] at: u64, #[case] want: Option<SegmentState>) {
 }
 
 #[rstest]
-#[case::one_answer(2)]
-#[case::no_answer(0)]
-fn clear(#[case] capacity: usize) {
-    let mut cache = with_a(capacity);
+#[case::one_answer(&[])]
+#[case::two_answers(&["b"])]
+fn clear(#[case] more: &[&str]) {
+    let mut cache = with_a(2);
+    for id in more {
+        cache.put(
+            id,
+            SegmentState::Member,
+            Duration::ZERO,
+            Duration::from_secs(10),
+        );
+    }
 
     cache.clear();
 

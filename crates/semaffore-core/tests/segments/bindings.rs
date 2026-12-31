@@ -83,15 +83,26 @@ async fn held_members(#[case] down: bool, #[case] want: usize) {
     assert_eq!(bound(&[used(down).await.as_ref()]).held_members(), want);
 }
 
+// `on`: whether the breaker is on.
 #[rstest]
+#[case::with_a_breaker(true)]
+#[case::without(false)]
 #[tokio::test]
-async fn lookups() {
-    let segments = used(false).await;
+async fn lookups(#[case] on: bool) {
+    let mut segments = Segments::new(Arc::new(ManualTicker::default()), 0);
+    let breaker = BreakerTuning::new(Some(1), Some(Duration::from_secs(60)));
+    let breaker = on.then_some(breaker);
+    segments.set_call_bound(CallBound::default().with_breaker(breaker));
+    segments.add_store("v", Arc::new(MemoryStore::new()));
+    segments.add_lookup("l", semaffore_testhelpers::lookup_spec("set".to_owned()));
+    segments
+        .prefetch_traced(&[("l", "alice")], &Trace::off())
+        .await;
     let want = LookupEntries {
         connection: "v".to_owned(),
         name: "l".to_owned(),
         entries: 1,
-        breaker: Some(BreakerTuning::new(Some(1), Some(Duration::from_secs(60)))),
+        breaker,
     };
     assert_eq!(bound(&[&segments]).lookups(), [want]);
 }

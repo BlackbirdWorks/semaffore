@@ -60,19 +60,25 @@ impl Waiter for Over {
     }
 }
 
-// A refresh of a set that the store never answers ends when the waiter says so.
+// A refresh of a set that the store never answers ends when the waiter says so: the sets that failed.
 #[rstest]
+#[case::the_store_never_answers(true, 1)]
+#[case::the_store_answers(false, 0)]
 #[tokio::test]
-async fn set_waiter() {
+async fn set_waiter(#[case] hangs: bool, #[case] want: usize) {
     let store = Arc::new(MemoryStore::new());
-    store.hang();
+    if hangs {
+        store.hang();
+    }
     let mut segments = empty();
-    segments.set_waiter(Arc::new(Over));
+    if hangs {
+        segments.set_waiter(Arc::new(Over));
+    }
     segments.add_store("w", Arc::<MemoryStore>::clone(&store));
     segments.add_snapshot("n", snapshot("w"));
     let failed =
         tokio::time::timeout(semaffore_testhelpers::test_timeout(), segments.refresh()).await;
-    assert_eq!(failed, Ok(1));
+    assert_eq!(failed, Ok(want));
 }
 
 #[rstest]
@@ -109,11 +115,14 @@ fn rejected(#[case] segments: Segments, #[case] want: &[(&str, &str)]) {
 }
 
 #[rstest]
-fn add_rejected() {
+#[case::once(&["x"], "x")]
+#[case::the_later_connection_stands(&["x", "y"], "y")]
+fn add_rejected(#[case] connections: &[&str], #[case] want: &str) {
     let mut segments = empty();
-    segments.add_rejected("r", "x");
-    segments.add_rejected("r", "y");
-    assert_eq!(segments.rejected().collect::<Vec<_>>(), [("r", "y")]);
+    for connection in connections {
+        segments.add_rejected("r", connection);
+    }
+    assert_eq!(segments.rejected().collect::<Vec<_>>(), [("r", want)]);
 }
 
 // The lookups come first; a static and a rejected segment have no connection that serves them.
