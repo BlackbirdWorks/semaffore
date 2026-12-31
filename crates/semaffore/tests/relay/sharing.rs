@@ -199,6 +199,7 @@ async fn a_flag_set_of_several_files_serves_each_key_from_the_last_that_defines_
     rig.stop().await;
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_flag_file_is_held_while_a_flag_set_names_it() {
     struct Step {
@@ -246,7 +247,7 @@ async fn a_flag_file_is_held_while_a_flag_set_names_it() {
             std::fs::write(path, set_of_files(key, names)).unwrap();
         }
         rig.loader.pass().await;
-        let got = rig.loader.stats().queries_parsed - before;
+        let got = rig.loader.stats().queries_parsed.saturating_sub(before);
         assert_eq!(got, step.parsed, "{}", step.name);
     }
     rig.stop().await;
@@ -332,6 +333,7 @@ fn write_again(rig: &Rig, name: &str, text: &str, seconds: u64) {
     file.set_modified(stamp).unwrap();
 }
 
+#[rstest]
 #[tokio::test]
 async fn content_that_a_flag_file_already_holds_is_not_parsed_again() {
     // semaphore `flagruntime` `refCache`: one parse for a checksum while an object refers to it
@@ -404,12 +406,16 @@ async fn content_that_a_flag_file_already_holds_is_not_parsed_again() {
         write_again(&rig, step.write.0, &step.write.1, seconds);
         rig.loader.pass().await;
         let stats = rig.loader.stats();
-        let got = (stats.documents_parsed - before, stats.flag_parses_held);
+        let got = (
+            stats.documents_parsed.saturating_sub(before),
+            stats.flag_parses_held,
+        );
         assert_eq!(got, step.want, "{}", step.name);
     }
     rig.stop().await;
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_held_parse_does_not_admit_a_name_that_is_not_yaml() {
     // semaphore keys a parse by format and checksum
@@ -537,6 +543,7 @@ async fn loader_pass_tells_of_an_unusable_file_also_when_it_publishes_nothing(
 }
 
 // Go `pass.go`: the status lists the 256 names that were withdrawn last.
+#[rstest]
 #[tokio::test]
 async fn the_flag_sets_that_left_are_listed_up_to_256() {
     let names: Vec<String> = (0..257).map(|i| format!("n{i:03}")).collect();

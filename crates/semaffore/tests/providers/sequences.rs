@@ -3,7 +3,6 @@
 //! [`Expect`] named `_`) is left to `provider_scenarios.rs`, which sends the requests itself.
 
 use std::collections::BTreeMap;
-use std::sync::LazyLock;
 
 use serde::Deserialize;
 use serde::de::IgnoredAny;
@@ -81,22 +80,38 @@ impl Name {
         }
     }
 
-    /// The sequence of the file.
-    pub(crate) fn sequence(self) -> &'static Sequence {
-        FILE.sequences
-            .iter()
+    /// The sequence and its shared documents and contexts.
+    pub(crate) fn load(self) -> (Sequence, Assets) {
+        let file = file();
+        let sequence = file
+            .sequences
+            .into_iter()
             .find(|sequence| sequence.name == self.text())
-            .unwrap_or_else(|| panic!("no sequence {:?}", self.text()))
+            .unwrap_or_else(|| panic!("no sequence {:?}", self.text()));
+        let assets = Assets {
+            documents: file.documents,
+            contexts: file.contexts,
+        };
+        (sequence, assets)
     }
 }
 
 /// The sequences of the file that neither run nor are listed as not run.
-pub(crate) fn unsorted() -> Vec<&'static str> {
-    FILE.sequences
-        .iter()
-        .map(|sequence| sequence.name.as_str())
-        .filter(|name| !NOT_RUN.contains(name) && !RUN.iter().any(|run| run.text() == *name))
+pub(crate) fn unsorted() -> Vec<String> {
+    file()
+        .sequences
+        .into_iter()
+        .map(|sequence| sequence.name)
+        .filter(|name| {
+            !NOT_RUN.contains(&name.as_str()) && !RUN.iter().any(|run| run.text() == *name)
+        })
         .collect()
+}
+
+/// Documents and evaluation contexts referenced by the steps of a sequence.
+pub(crate) struct Assets {
+    documents: BTreeMap<String, String>,
+    contexts: BTreeMap<String, Value>,
 }
 
 #[derive(Deserialize)]
@@ -106,7 +121,9 @@ struct File {
     sequences: Vec<Sequence>,
 }
 
-static FILE: LazyLock<File> = LazyLock::new(|| serde_json::from_str(SEQUENCES).unwrap());
+fn file() -> File {
+    serde_json::from_str(SEQUENCES).unwrap()
+}
 
 #[derive(Deserialize)]
 pub(crate) struct Sequence {
@@ -165,13 +182,13 @@ pub(crate) struct FlagSet {
 
 impl FlagSet {
     /// The flag file of the set.
-    pub(crate) fn flags(&self) -> &'static str {
-        &FILE.documents[&self.document]
+    pub(crate) fn flags<'a>(&self, assets: &'a Assets) -> &'a str {
+        &assets.documents[&self.document]
     }
 
     /// The type of the variations of `flag`; text for a flag that is not there.
-    pub(crate) fn kind(&self, flag: &str) -> Type {
-        let flags: Value = yaml_serde::from_str(self.flags()).unwrap();
+    pub(crate) fn kind(&self, assets: &Assets, flag: &str) -> Type {
+        let flags: Value = yaml_serde::from_str(self.flags(assets)).unwrap();
         let variations = flags[flag]["variations"].as_object();
         let first = variations.and_then(|map| map.values().next());
         first.map_or(Type::String, type_of)
@@ -208,8 +225,8 @@ pub(crate) struct Request {
 
 impl Request {
     /// Its evaluation context.
-    pub(crate) fn context(&self) -> &'static Value {
-        &FILE.contexts[&self.context]
+    pub(crate) fn context<'a>(&self, assets: &'a Assets) -> &'a Value {
+        &assets.contexts[&self.context]
     }
 }
 

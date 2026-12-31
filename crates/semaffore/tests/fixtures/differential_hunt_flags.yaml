@@ -1,0 +1,25 @@
+not-reached:
+  variations: {old: false, new: true}
+  targeting:
+    - {query: 'plan eq "pro" and targetingKey in segment("staff")', variation: new}
+  defaultRule: {variation: old}
+  metadata: {owner: growth, semaphore_cacheable: true, gofeatureflag_cacheable: true}
+behind-text:
+  variations: {"no": false, "yes": true}
+  targeting:
+    - {query: 'company.id in segment("staff") or plan eq "free"', variation: "yes"}
+  defaultRule: {variation: "no"}
+outside:
+  variations: {"no": false, "yes": true}
+  targeting:
+    - {query: '{"!":[{"inSegment":[{"var":"company.id"},"staff"]}]}', variation: "yes"}
+  defaultRule: {variation: "no"}
+bucketed:
+  variations: {a: 1, b: 2}
+  bucketingKey: companyId
+  defaultRule: {percentage: {a: 50, b: 50}}
+  metadata: {owner: growth, ticket: 42}
+empty-bucketing-key:
+  variations: {a: 1, b: 2}
+  bucketingKey: ""
+  defaultRule: {percentage: {a: 50, b: 50}}

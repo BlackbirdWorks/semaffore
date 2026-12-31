@@ -1,0 +1,8 @@
+f:
+  variations:
+    a: 1
+  defaultRule:
+    variation: a
+  targeting:
+    - query: "((("
+      variation: a

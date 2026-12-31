@@ -1,0 +1,11 @@
+version: 2
+connections:
+  control: {type: file, path: @_@}
+flagSets:
+  sources:
+    - {connection: control, prefix: flagsets/}
+observability:
+  tracing: @tracing@
+server:
+  listeners:
+    - {name: api, address: "@busy@"}

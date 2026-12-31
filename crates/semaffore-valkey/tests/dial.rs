@@ -122,6 +122,7 @@ async fn the_bundle_is_trusted_in_addition_to_the_system_roots(
     server.abort();
 }
 
+#[rstest]
 #[tokio::test]
 async fn the_client_gets_the_system_roots_and_the_bundle_as_one_set() {
     let public = authority("a public style ca");
@@ -138,6 +139,7 @@ async fn the_client_gets_the_system_roots_and_the_bundle_as_one_set() {
     );
 }
 
+#[rstest]
 #[tokio::test]
 async fn a_name_with_a_dead_and_a_live_address_connects_to_the_live_one() {
     let live = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -187,6 +189,7 @@ async fn build_error(conn: &ValkeyConnection) -> ValkeyBuildError {
 
 /// The GLIDE client checks the certificate against the address host and has no setting for another name, so a
 /// `tls.serverName` is refused instead of being ignored.
+#[rstest]
 #[tokio::test]
 async fn a_tls_server_name_is_refused_while_the_client_cannot_take_it() {
     let conn = connection(

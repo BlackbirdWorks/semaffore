@@ -80,6 +80,7 @@ async fn resume<T>(ended: Result<T, tokio::task::JoinError>) -> T {
 
 #[cfg(test)]
 mod tests {
+    use rstest::rstest;
     use std::io::Write;
     use std::sync::{Arc, Mutex, PoisonError};
 
@@ -103,6 +104,7 @@ mod tests {
     }
 
     /// A pass is dropped while its parse runs, the parse panics, and the next pass reads other content.
+    #[rstest]
     #[tokio::test]
     async fn the_panic_of_a_parse_that_nothing_waits_for_is_logged() {
         let logs = Logs::default();

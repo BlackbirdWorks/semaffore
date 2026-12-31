@@ -1,0 +1,2 @@
+segments:
+  - {name: s, connection: c, mode: lookup, lru: {hold: false}}

@@ -44,5 +44,5 @@ flowchart LR
 
 ## Testing & links
 
-- Self-tests: `tests/containers.rs`, `tests/environment.rs`, `tests/port.rs`.
+- Self-tests: `tests/containers/containers.rs`, `tests/environment.rs`, `tests/port.rs`.
 - Repo architecture docs: [docs/dev/architecture.md](../../docs/dev/architecture.md) · [docs/dev/README.md](../../docs/dev/README.md).

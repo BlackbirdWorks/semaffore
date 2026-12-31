@@ -7,35 +7,7 @@ use rstest::rstest;
 use super::{Rig, TENANT, decode};
 
 /// The flags of semaphore's `scheduleFlags` that its table reads. The clock of the rig is 2025-06-15T12:00:00Z.
-const FLAGS: &str = "
-step-flag:
-  variations: {old: old, new: new}
-  defaultRule: {name: default, variation: old}
-  scheduledRollout:
-    - date: 2025-06-15T13:00:00Z
-      defaultRule: {name: default, variation: new}
-window-flag:
-  variations: {on: on, off: off}
-  defaultRule: {name: default, variation: on}
-  experimentation:
-    start: 2025-06-15T13:00:00Z
-    end: 2025-06-15T14:00:00Z
-ramp-flag:
-  variations: {old: old, new: new}
-  defaultRule:
-    name: ramp
-    progressiveRollout:
-      initial: {variation: old, percentage: 0, date: 2025-06-15T13:00:00Z}
-      end: {variation: new, percentage: 100, date: 2025-06-15T14:00:00Z}
-ended-flag:
-  variations: {on: on, off: off}
-  defaultRule: {name: default, variation: on}
-  experimentation:
-    end: 2025-06-15T11:00:00Z
-static-flag:
-  variations: {a: a, b: b}
-  defaultRule: {name: default, variation: a}
-";
+const FLAGS: &str = include_str!("fixtures/client_date_flags.yaml");
 
 const DISABLED: &str = "(DISABLED)";
 

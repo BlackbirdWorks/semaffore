@@ -117,96 +117,7 @@ async fn wait_for(what: &str, diag: impl Fn() -> String, ready: impl AsyncFnMut(
     assert!(became, "{what} not ready within TEST_TIMEOUT\n{}", diag());
 }
 
-const FLAGS: &str = r#"bool-flag:
-  variations: {enabled: true, disabled: false}
-  targeting:
-    - {name: vip, query: 'tier eq "vip"', variation: enabled}
-  defaultRule: {name: default, variation: disabled}
-  metadata: {team: core, description: a boolean, nested: {depth: 1, list: [1, two]}, ratio: 0.5}
-string-flag:
-  variations: {a: alpha, b: beta}
-  targeting:
-    - {name: eu, query: 'region eq "eu"', variation: b}
-  defaultRule: {name: default, variation: a}
-number-flag:
-  variations: {low: 1, high: 42}
-  targeting:
-    - {name: big, query: 'size gt 10', variation: high}
-  defaultRule: {name: default, variation: low}
-float-flag:
-  variations: {low: 1.5, high: 2.25}
-  targeting:
-    - {name: big, query: 'size gt 10', variation: high}
-  defaultRule: {name: default, variation: low}
-json-flag:
-  variations:
-    on: {name: on, items: [1, 2], nested: {deep: true}}
-    off: {name: off}
-  targeting:
-    - {name: vip, query: 'tier eq "vip"', variation: off}
-  defaultRule: {name: default, variation: on}
-disabled-flag:
-  disable: true
-  variations: {a: 1, b: 2}
-  defaultRule: {name: default, variation: a}
-bucket-flag:
-  variations: {a: a, b: b}
-  defaultRule:
-    name: default
-    percentage: {a: 50, b: 50}
-nested-flag:
-  variations: {pro: pro, other: other}
-  targeting:
-    - {name: pro, query: 'user.plan eq "pro" and user.address.country eq "NL"', variation: pro}
-  defaultRule: {name: default, variation: other}
-float-list-flag:
-  variations: {on: [3, 1.0, 2.5, 1e21, 1e-7, -0.0], off: []}
-  defaultRule: {name: default, variation: on}
-float-object-flag:
-  variations: {on: {whole: 1.0, half: 1.5, big: 1e21, nested: {list: [2.0, "z"]}}, off: {}}
-  defaultRule: {name: default, variation: on}
-escape-flag:
-  variations: {on: "al\"pha<>&\u2028x\u2029y", off: ""}
-  defaultRule: {name: default, variation: on}
-multiline-flag:
-  variations: {hit: hit, miss: miss}
-  targeting:
-    - {name: quoted, query: "n eq \"a\nb\"", variation: hit}
-  defaultRule: {name: default, variation: miss}
-multiline-block-flag:
-  variations: {hit: hit, miss: miss}
-  targeting:
-    - name: quoted
-      query: |
-        n co "a
-        b"
-      variation: hit
-  defaultRule: {name: default, variation: miss}
-multiline-join-flag:
-  variations: {hit: hit, miss: miss}
-  targeting:
-    - {name: joined, query: "x eq 1 and\ny eq 1", variation: hit}
-  defaultRule: {name: default, variation: miss}
-snap-flag:
-  variations: {in: true, out: false}
-  targeting:
-    - {name: beta, query: 'targetingKey in segment("beta")', variation: in}
-  defaultRule: {name: default, variation: out}
-look-flag:
-  variations: {in: true, out: false}
-  targeting:
-    - {name: staff, query: 'targetingKey in segment("staff")', variation: in}
-  defaultRule: {name: default, variation: out}
-lines-flag:
-  variations: {in: true, out: false}
-  targeting:
-    - name: beta
-      query: |-
-        region eq "eu" or
-        targetingKey in segment("beta")
-      variation: in
-  defaultRule: {name: default, variation: out}
-"#;
+const FLAGS: &str = include_str!("fixtures/differential_flags.yaml");
 
 const SEGMENTS: &str = "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: beta, connection: audiences, key: \"semaphore:segment:{beta}\", version: {value: \"1\"}}\n  - {name: staff, connection: audiences, mode: lookup, layout: set, key: \"semaphore:segment:{staff}\"}\n";
 
@@ -218,32 +129,7 @@ const LOOKUP_FLAGS: &str = "vip-flag:\n  variations: {in: true, out: false}\n  t
 /// A flag set of a lookup segment with what a rule, the cacheable keys and a failed bulk item turn on: a segment term
 /// that is not reached, one behind a text in place of an object, and a bucketing key that the context does not hold.
 const HUNT_SEGMENTS: &str = "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: staff, connection: audiences, mode: lookup, layout: set, key: \"semaphore:segment:{staff}\"}\n";
-const HUNT_FLAGS: &str = r#"not-reached:
-  variations: {old: false, new: true}
-  targeting:
-    - {query: 'plan eq "pro" and targetingKey in segment("staff")', variation: new}
-  defaultRule: {variation: old}
-  metadata: {owner: growth, semaphore_cacheable: true, gofeatureflag_cacheable: true}
-behind-text:
-  variations: {"no": false, "yes": true}
-  targeting:
-    - {query: 'company.id in segment("staff") or plan eq "free"', variation: "yes"}
-  defaultRule: {variation: "no"}
-outside:
-  variations: {"no": false, "yes": true}
-  targeting:
-    - {query: '{"!":[{"inSegment":[{"var":"company.id"},"staff"]}]}', variation: "yes"}
-  defaultRule: {variation: "no"}
-bucketed:
-  variations: {a: 1, b: 2}
-  bucketingKey: companyId
-  defaultRule: {percentage: {a: 50, b: 50}}
-  metadata: {owner: growth, ticket: 42}
-empty-bucketing-key:
-  variations: {a: 1, b: 2}
-  bucketingKey: ""
-  defaultRule: {percentage: {a: 50, b: 50}}
-"#;
+const HUNT_FLAGS: &str = include_str!("fixtures/differential_hunt_flags.yaml");
 
 fn hunt_key() -> String {
     format!("{}-hunt", decode(TENANT_B64))
@@ -497,10 +383,11 @@ fn lookup_set_key() -> String {
 // The version headers name the build, which differs by design: both relays are told not to send them, so one that sends
 // them anyway is a difference.
 fn bootstrap(s3_port: u16, valkey_port: u16, api_port: u16) -> String {
-    format!(
-        "version: 2\nstartTimeout: 60s\nconnections:\n  s3: {{type: s3, region: us-east-1, endpoint: \"http://127.0.0.1:{s3_port}\", pathStyle: true, bucket: diff, credentials: {{type: static, accessKeyId: {{fromEnvB64: DIFF_AK}}, secretAccessKey: {{fromEnvB64: DIFF_SK}}}}}}\n  audiences: {{type: valkey, addresses: [\"127.0.0.1:{valkey_port}\"]}}\nflagSets:\n  jitter: 0\n  sources: [{{connection: s3, prefix: sets/}}]\nserver:\n  versionHeader: false\n  inProcessEvaluation: true\n  collector: {{maxBodySize: 4KiB, maxEvents: 3}}\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{api_port}\"}}\nauth: {{adminKeys: [{admin}]}}\n",
-        admin = decode(ADMIN_B64)
-    )
+    include_str!("fixtures/differential_01.txt")
+        .replace("@s3_port@", &s3_port.to_string())
+        .replace("@valkey_port@", &valkey_port.to_string())
+        .replace("@api_port@", &api_port.to_string())
+        .replace("@admin@", &decode(ADMIN_B64))
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -1554,10 +1441,13 @@ async fn send_raw(base: &str, c: &Case, line: &[u8]) -> Reply {
         .await
         .unwrap_or_else(|error| lost(error));
     let mut answer = vec![];
-    tokio::time::timeout(Duration::from_secs(10), stream.read_to_end(&mut answer))
-        .await
-        .unwrap_or_else(|_| panic!("{} at {base}: no answer", c.name))
-        .unwrap_or_else(|error| lost(error));
+    tokio::time::timeout(
+        semaffore_testhelpers::test_timeout(),
+        stream.read_to_end(&mut answer),
+    )
+    .await
+    .unwrap_or_else(|_| panic!("{} at {base}: no answer", c.name))
+    .unwrap_or_else(|error| lost(error));
     parse_answer(&answer)
 }
 
@@ -1584,7 +1474,7 @@ async fn send_expecting(base: &str, c: &Case) -> Reply {
         body.len()
     );
     stream.write_all(head.as_bytes()).await.unwrap();
-    let answer = tokio::time::timeout(Duration::from_secs(10), async {
+    let answer = tokio::time::timeout(semaffore_testhelpers::test_timeout(), async {
         let mut answer = vec![];
         while !answer.ends_with(b"\r\n\r\n") {
             assert_ne!(stream.read_until(b'\n', &mut answer).await.unwrap(), 0);
@@ -1771,6 +1661,7 @@ fn show(r: &Reply) -> String {
     format!("{} headers={:?} body={cut}", r.status, r.headers)
 }
 
+#[rstest]
 #[tokio::test]
 async fn the_go_relay_and_semaffore_answer_alike() {
     if without_go_image() {
@@ -1790,7 +1681,7 @@ async fn the_go_relay_and_semaffore_answer_alike() {
     let (valkey_port, valkey_id) = start_valkey(&mut rig);
     let http = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(10))
+        .timeout(semaffore_testhelpers::test_timeout())
         .build()
         .unwrap();
     let s3_base = format!("http://127.0.0.1:{s3_port}");
@@ -2252,6 +2143,7 @@ async fn put(admin: &aws_sdk_s3::Client, key: &str, body: &str) {
 }
 
 /// With the settings of the routes and streams left out, both relays run over the same file and serve neither.
+#[rstest]
 #[tokio::test]
 async fn both_relays_leave_the_same_routes_out_by_default() {
     if without_go_image() {
@@ -2334,9 +2226,9 @@ fn default_files(ports: [u16; 2]) -> tempfile::TempDir {
     ] {
         replace_file(
             &dir.path().join(name),
-            &format!(
-                "version: 2\nconnections:\n  c: {{type: file, path: {root}}}\nflagSets:\n  sources:\n    - {{connection: c, prefix: flagsets/}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{port}\"}}\n"
-            ),
+            &include_str!("fixtures/differential_02.txt")
+                .replace("@root@", root)
+                .replace("@port@", &port.to_string()),
         );
     }
     dir
@@ -2426,6 +2318,7 @@ fn take_known_names(go: &mut Vec<String>, ours: &mut Vec<String>, used: &mut [bo
 
 /// Bad settings of streams, in-process evaluation and the collector: the Go relay refuses each file, and semaffore
 /// refuses it at the same paths with the same texts.
+#[rstest]
 #[tokio::test]
 async fn both_relays_refuse_bad_stream_settings_with_the_same_text() {
     const HEAD: &str = "version: 2\nconnections:\n  c: {type: file, path: /cfg}\nflagSets:\n  sources:\n    - {connection: c, prefix: flagsets/}\nserver:\n";
@@ -2535,9 +2428,11 @@ enum BlockRead {
 /// ports of their `ports` (api, ops).
 fn write_block_only(dir: &std::path::Path, start: &str, store_port: u16, ports: [(u16, u16); 2]) {
     for (name, (api, ops)) in ["go.yaml", "semaffore.yaml"].iter().zip(ports) {
-        let text = format!(
-            "version: 2\n{start}connections:\n  s: {{type: s3, region: us-east-1, endpoint: \"http://127.0.0.1:{store_port}\", pathStyle: true, bucket: diff, credentials: {{type: static, accessKeyId: {{fromEnvB64: DIFF_AK}}, secretAccessKey: {{fromEnvB64: DIFF_SK}}}}}}\nflags: {{sources: [{{connection: s, key: flags.yaml}}]}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{api}\"}}\n    - {{name: ops, role: ops, address: \"127.0.0.1:{ops}\"}}\n"
-        );
+        let text = include_str!("fixtures/differential_03.txt")
+            .replace("@start@", start)
+            .replace("@store_port@", &store_port.to_string())
+            .replace("@api@", &api.to_string())
+            .replace("@ops@", &ops.to_string());
         let file = dir.join(name);
         std::fs::write(&file, text).unwrap();
         std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o644))
@@ -2639,7 +2534,7 @@ async fn block_only_answers(read: BlockRead) -> [(u16, String, Value); 2] {
             .unwrap(),
     );
     let http = reqwest::Client::builder()
-        .timeout(Duration::from_secs(10))
+        .timeout(semaffore_testhelpers::test_timeout())
         .build()
         .unwrap();
     let mut answers = Vec::new();
@@ -2704,7 +2599,7 @@ fn said_timed_out(sources: &mut Value) -> bool {
     }
 }
 
-#[test]
+#[rstest]
 #[should_panic(expected = "startTimedOut: false")]
 fn a_start_timed_out_that_no_relay_writes_is_refused() {
     said_timed_out(&mut serde_json::json!({"startTimedOut": false}));
@@ -2756,7 +2651,7 @@ impl Blocks {
                 self.held.push_str(&String::from_utf8_lossy(&chunk));
             }
         };
-        tokio::time::timeout(Duration::from_secs(90), read)
+        tokio::time::timeout(semaffore_testhelpers::test_timeout(), read)
             .await
             .unwrap_or_else(|_| panic!("{what}: no block"))
             .unwrap_or_else(|| panic!("{what}: the stream ended"))
@@ -2784,6 +2679,7 @@ async fn first_event(what: &str, mut next: impl AsyncFnMut() -> String) -> Strin
 }
 
 /// On the paused clock: the heartbeats come every 30 s of it and never end.
+#[rstest]
 #[tokio::test(start_paused = true)]
 #[should_panic(expected = "quiet stream: heartbeats alone")]
 async fn a_stream_of_heartbeats_alone_ends_the_wait_for_an_event() {
@@ -2803,7 +2699,7 @@ const HEARTBEAT: &str = ": heartbeat\n\n";
 /// Whether the stream ends with nothing more on it, up to a far bound.
 async fn ends(mut blocks: Blocks) -> bool {
     let rest = async { while let Ok(Some(_)) = blocks.response.chunk().await {} };
-    tokio::time::timeout(Duration::from_secs(60), rest)
+    tokio::time::timeout(semaffore_testhelpers::test_timeout(), rest)
         .await
         .is_ok()
 }
@@ -2996,7 +2892,7 @@ async fn rest_of(mut blocks: Blocks, what: &str) -> String {
         }
         blocks.held.replace(": heartbeat\n\n", "")
     };
-    tokio::time::timeout(Duration::from_secs(90), read)
+    tokio::time::timeout(semaffore_testhelpers::test_timeout(), read)
         .await
         .unwrap_or_else(|_| panic!("{what}: the stream stays open"))
 }
@@ -3030,7 +2926,7 @@ async fn rest_of_socket(mut socket: WebSocket, what: &str) -> (Vec<String>, Opti
             }
         }
     };
-    tokio::time::timeout(Duration::from_secs(90), read)
+    tokio::time::timeout(semaffore_testhelpers::test_timeout(), read)
         .await
         .unwrap_or_else(|_| panic!("{what}: the socket stays open"))
 }
@@ -3071,6 +2967,7 @@ async fn subscribed(
 
 /// Both relays over one folder: a removed key, a removed flag set and a withdrawn public set end the streams they held,
 /// with the same bytes on both, and a socket is closed with the code of a relay that goes away.
+#[rstest]
 #[tokio::test]
 async fn both_relays_end_the_streams_of_what_is_withdrawn_alike() {
     if without_go_image() {
@@ -3105,9 +3002,9 @@ async fn both_relays_end_the_streams_of_what_is_withdrawn_alike() {
     ] {
         replace_file(
             &dir.path().join(name),
-            &format!(
-                "version: 2\nconnections:\n  c: {{type: file, path: {root}}}\nflagSets:\n  pollInterval: 1s\n  jitter: 0\n  sources:\n    - {{connection: c, prefix: flagsets/}}\nserver:\n  versionHeader: false\n  streams: {{sse: {{enabled: true}}, websocket: {{enabled: true}}, reconnectMin: 2s, reconnectMax: 2s}}\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{port}\"}}\n"
-            ),
+            &include_str!("fixtures/differential_04.txt")
+                .replace("@root@", root)
+                .replace("@port@", &port.to_string()),
         );
     }
     let (_rig, _id, http, bases) = stream_pair(dir.path(), ports).await;
@@ -3144,7 +3041,7 @@ async fn both_relays_end_the_streams_of_what_is_withdrawn_alike() {
                 assert_eq!(code, go_code, "{what}: the close code");
                 break;
             }
-            attempt += 1;
+            attempt = attempt.saturating_add(1);
             match what {
                 "removed key" => set("diff", &format!("apiKeys: [{tenant}, {second}]\n")),
                 "removed flag set" => set("gone", &format!("apiKeys: [{third}]\n")),
@@ -3274,9 +3171,7 @@ fn other_flags(in_process: bool, value: u8) -> String {
     if !in_process {
         return String::new();
     }
-    format!(
-        "z:\n  variations: {{a: 1, b: 2}}\n  targeting:\n    - query: targetingKey in segment(\"snap\")\n      variation: b\n  defaultRule: {{variation: a}}\ns:\n  variations: {{a: {value}, b: 2}}\n  targeting:\n    - query: targetingKey in segment(\"beta\")\n      variation: b\n  defaultRule: {{variation: a}}\nw:\n  variations: {{a: 500000000{value}}}\n  defaultRule: {{variation: a}}\n"
-    )
+    include_str!("fixtures/differential_05.txt").replace("@value@", &value.to_string())
 }
 
 /// `go.yaml` and `semaffore.yaml` in `dir`, at `ports`.
@@ -3303,9 +3198,12 @@ fn write_stream_bootstraps(
     ] {
         replace_file(
             &dir.join(name),
-            &format!(
-                "version: 2\nconnections:\n  c: {{type: file, path: {root}}}\n{audiences}flagSets:\n  pollInterval: 1s\n  jitter: 0\n  sources:\n    - {{connection: c, prefix: flagsets/}}\nserver:\n  versionHeader: false\n{extra}{streaming}  listeners:\n    - {{name: api, address: \"127.0.0.1:{port}\"}}\n"
-            ),
+            &include_str!("fixtures/differential_06.txt")
+                .replace("@root@", root)
+                .replace("@audiences@", &audiences)
+                .replace("@extra@", extra)
+                .replace("@streaming@", streaming)
+                .replace("@port@", &port.to_string()),
         );
     }
 }
@@ -3531,7 +3429,7 @@ async fn registered(socket: &mut WebSocket) {
             }
         }
     };
-    let ping = tokio::time::timeout(Duration::from_secs(60), ping).await;
+    let ping = tokio::time::timeout(semaffore_testhelpers::test_timeout(), ping).await;
     assert_eq!(ping, Ok(true), "no ping of the socket");
 }
 
@@ -3548,7 +3446,7 @@ async fn web_socket_text(socket: &mut WebSocket, what: &str) -> String {
             }
         }
     };
-    let text = tokio::time::timeout(Duration::from_secs(60), read).await;
+    let text = tokio::time::timeout(semaffore_testhelpers::test_timeout(), read).await;
     text.ok().flatten().unwrap_or_else(|| panic!("no {what}"))
 }
 
@@ -3617,7 +3515,7 @@ impl Behind {
             .and_then(|port| port.parse().ok())
             .unwrap();
         let http = reqwest::Client::builder()
-            .timeout(Duration::from_secs(10))
+            .timeout(semaffore_testhelpers::test_timeout())
             .build()
             .unwrap();
         let base = format!("http://127.0.0.1:{port}");
@@ -3660,10 +3558,12 @@ impl Behind {
             dir.join(format!("{name}-cache")).display().to_string()
         };
         std::fs::create_dir(dir.join(format!("{name}-cache"))).unwrap();
-        let text = format!(
-            "version: 2\n{settings}cacheDir: {cache}\nconnections:\n  s: {{type: s3, region: us-east-1, endpoint: \"http://127.0.0.1:{}\", pathStyle: true, bucket: diff, credentials: {{type: static, accessKeyId: {{fromEnvB64: DIFF_AK}}, secretAccessKey: {{fromEnvB64: DIFF_SK}}}}}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{api}\"}}\n    - {{name: ops, role: ops, address: \"127.0.0.1:{ops}\"}}\n",
-            self.proxy.port()
-        );
+        let text = include_str!("fixtures/differential_07.txt")
+            .replace("@settings@", settings)
+            .replace("@cache@", &cache)
+            .replacen("@_@", &self.proxy.port().to_string(), 1)
+            .replace("@api@", &api.to_string())
+            .replace("@ops@", &ops.to_string());
         std::fs::write(dir.join(format!("{name}.yaml")), text).unwrap();
         let go = go.then(|| {
             // the user of this process, so that what the Go relay writes into the cache directory can be removed
@@ -4068,6 +3968,7 @@ async fn both_relays_show_the_same_of_a_flags_block_whose_store_hangs_or_refuses
 
 /// Issue #261: a store that fails the read of a named flag file, then answers again, is told by both relays with the
 /// same level and message.
+#[rstest]
 #[tokio::test]
 async fn both_relays_tell_a_failed_pass_and_its_recovery_alike() {
     if without_go_image() {
@@ -4140,6 +4041,7 @@ async fn both_relays_tell_a_source_that_was_never_read_as_an_error(#[case] fault
 }
 
 /// Issue #440: a listing that S3 throttles with `Retry-After` is waited for by both relays, told in the same words.
+#[rstest]
 #[tokio::test]
 async fn both_relays_wait_as_the_store_asks() {
     if without_go_image() {
@@ -4239,6 +4141,7 @@ async fn both_relays_count_a_read_past_its_bound_and_apply_its_late_answer(
 
 /// Issue #250: a flag file named by its key, which `HeadObject` stops describing: it is read, the answer of the read
 /// dates it, and unchanged content changes nothing.
+#[rstest]
 #[tokio::test]
 async fn both_relays_keep_the_date_of_a_named_object_that_is_not_described() {
     if without_go_image() {
@@ -4301,6 +4204,7 @@ async fn both_relays_keep_the_date_of_a_named_object_that_is_not_described() {
 
 /// Issue #278: a flag set source restored from `cacheDir` whose first pass fails is ready at once, long before the
 /// start bound.
+#[rstest]
 #[tokio::test]
 async fn both_relays_are_ready_at_once_with_a_restored_source_whose_first_pass_fails() {
     if without_go_image() {
@@ -4348,6 +4252,7 @@ async fn both_relays_are_ready_at_once_with_a_restored_source_whose_first_pass_f
 }
 
 /// semaphore `normalize`: a source with neither `prefix` nor `key` is the whole connection.
+#[rstest]
 #[tokio::test]
 async fn both_relays_read_the_whole_connection_of_a_source_with_no_prefix() {
     if without_go_image() {
@@ -4490,6 +4395,7 @@ async fn both_relays_ask_the_same_of_named_keys_and_count_the_same(#[case] case:
 }
 
 /// semaphore `readBound`: a source that a reload adds after the start deadline has the read bound at its first pass.
+#[rstest]
 #[tokio::test]
 async fn both_relays_count_a_slow_read_of_a_source_added_by_a_reload() {
     if without_go_image() {
@@ -4553,6 +4459,7 @@ async fn both_relays_count_a_slow_read_of_a_source_added_by_a_reload() {
 
 /// A `prefix:` is a folder in both relays: what a sibling whose name starts with it holds is no part of it, for a flag
 /// set source, for an entry of a flag set file and for the `flags` block.
+#[rstest]
 #[tokio::test]
 async fn both_relays_take_a_prefix_for_a_folder() {
     if without_go_image() {
@@ -5028,9 +4935,10 @@ fn claim_start(root: &std::path::Path, ports: [u16; 2]) {
         claim_file(
             root,
             name,
-            &format!(
-                "version: 2\nconnections:\n  c: {{type: file, path: {path}}}\nflagSets:\n  pollInterval: 1s\n  jitter: 0\n  sources:\n{sources}server:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{port}\"}}\n"
-            ),
+            &include_str!("fixtures/differential_08.txt")
+                .replace("@path@", &path)
+                .replace("@sources@", &sources)
+                .replace("@port@", &port.to_string()),
         );
     }
     let flags = claim_flags(1);
@@ -5062,6 +4970,7 @@ fn claim_start(root: &std::path::Path, ports: [u16; 2]) {
 }
 
 /// A flag set file that changes its API keys and loses the claim, and what stands in for it once the winner is gone.
+#[rstest]
 #[tokio::test]
 async fn both_relays_keep_the_same_after_a_key_change_that_loses_a_claim() {
     if without_go_image() {
@@ -5098,7 +5007,7 @@ async fn both_relays_keep_the_same_after_a_key_change_that_loses_a_claim() {
             .unwrap(),
     );
     let http = reqwest::Client::builder()
-        .timeout(Duration::from_secs(10))
+        .timeout(semaffore_testhelpers::test_timeout())
         .build()
         .unwrap();
     let mut round = 1;

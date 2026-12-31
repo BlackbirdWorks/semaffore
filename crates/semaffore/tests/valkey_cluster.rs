@@ -318,10 +318,10 @@ impl Relay {
             std::fs::create_dir_all(target.parent().unwrap()).unwrap();
             std::fs::write(target, text).unwrap();
         }
-        let yaml = format!(
-            "version: 2\nconnections:\n  control: {{type: file, path: {}}}\n  v: {connection}\nflagSets:\n  jitter: 0\n  sources:\n    - {{connection: control, prefix: flagsets/}}\n{more}",
-            dir.path().display()
-        );
+        let yaml = include_str!("fixtures/valkey_cluster_01.txt")
+            .replacen("@_@", &(dir.path().display()).to_string(), 1)
+            .replace("@connection@", connection)
+            .replace("@more@", more);
         let parts = Box::pin(from_bootstrap(
             &semaffore_testhelpers::bootstrap(&yaml).unwrap(),
             &|_| None,
@@ -553,6 +553,7 @@ async fn lookups_on_a_cluster_answer_as_semaphore_does(#[case] c: Case) {
     relay.stop().await;
 }
 
+#[rstest]
 #[tokio::test]
 async fn usage_of_a_cluster_is_written_and_read() {
     let nodes = cluster().await;
@@ -624,6 +625,7 @@ fn member_key(name: &str) -> String {
 /// monitor or slow log shows its arguments: a probe cannot be told from a lookup sent again. A probe never opens a
 /// transaction, so the transactions are what is counted, on both nodes. That a plain lookup is not sent again is held
 /// by the scripted node of the adapter's `revival` rows, which sees every argument.
+#[rstest]
 #[tokio::test]
 async fn a_cluster_that_is_down_answers_as_semaphore_does() {
     // the nodes call a stopped one failed after this; the default of 15 s is all wait

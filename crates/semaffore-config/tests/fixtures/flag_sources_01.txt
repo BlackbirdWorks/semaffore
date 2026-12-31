@@ -1,0 +1,16 @@
+version: 2
+connections:
+  store:
+    type: s3
+    region: us-east-1
+    bucket: flags
+  empty:
+    type: s3
+    region: us-east-1
+  disk:
+    type: file
+    path: sets
+flagSets:
+@flag_sets@
+server:
+@server@

@@ -39,5 +39,5 @@ flowchart LR
 
 ## Testing & links
 
-- Integration & conformance tests: `tests/conformance.rs`, `tests/head.rs`, `tests/refused_folder.rs`, `tests/repeated.rs`, `tests/roots.rs`, `tests/saved_state.rs`, `tests/special.rs`.
+- Integration & conformance tests: `tests/file_source/conformance.rs`, `tests/file_source/head.rs`, `tests/file_source/refused_folder.rs`, `tests/file_source/repeated.rs`, `tests/file_source/roots.rs`, `tests/state_dir.rs`, `tests/file_source/special.rs`.
 - Repo architecture docs: [docs/dev/architecture.md](../../docs/dev/architecture.md) · [docs/dev/README.md](../../docs/dev/README.md).

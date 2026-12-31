@@ -57,7 +57,6 @@ async fn still_waits(pass: Pin<&mut impl Future>) -> bool {
     (Some(1), true)
 )]
 #[case::a_segments_file(("segs.yaml", STATIC_SEGMENTS.replace("beta", "gamma")), (Some(1), false))]
-#[test]
 fn requests_are_answered_while_a_slow_document_is_parsed(
     #[case] input: (&'static str, String),
     // the value served and whether the segment `beta` is defined, after the parse
@@ -96,7 +95,6 @@ fn requests_are_answered_while_a_slow_document_is_parsed(
 #[rstest]
 #[case::the_same_content(None, (1, 3))]
 #[case::newer_content(Some(flag_file(2)), (2, 4))]
-#[test]
 fn a_pass_dropped_during_a_parse_is_made_good_by_the_next(
     #[case] input: Option<String>,
     // the value served, and the parses started by both passes: set file, flag file and segments file
@@ -146,7 +144,6 @@ async fn drop_during_the_parse(rig: &mut Rig, mem: &Mem) {
 #[rstest]
 #[case::a_flag_file(("f.yaml", flag_file(2)))]
 #[case::a_flag_set_file(("sets/s.yaml", format!("{SEGMENTS_SET}extra: 1\n")))]
-#[test]
 fn a_refusal_is_still_reported_after_a_dropped_pass(#[case] input: (&'static str, String)) {
     with_one_blocking_thread(async {
         let sink = capture();

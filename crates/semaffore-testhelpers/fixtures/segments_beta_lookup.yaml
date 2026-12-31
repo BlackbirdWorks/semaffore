@@ -1,0 +1,2 @@
+segments:
+  - {name: beta, connection: v, mode: lookup}

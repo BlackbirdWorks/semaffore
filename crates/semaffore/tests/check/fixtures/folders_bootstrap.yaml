@@ -1,0 +1,8 @@
+version: 2
+connections:
+  a: {type: s3, region: r, bucket: a}
+  b: {type: s3, region: r, bucket: b}
+flagSets:
+  sources:
+    - {connection: a, prefix: flagsets/}
+    - {connection: b, prefix: flagsets/}

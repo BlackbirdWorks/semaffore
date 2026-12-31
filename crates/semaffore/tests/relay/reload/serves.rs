@@ -347,6 +347,7 @@ async fn a_pass_reads_a_set_file_again_after_it_was_refused_for_its_keys(#[case]
 
 /// A problem of a flag set file says that the previous version is kept only when one is served (semaphore
 /// `servingOf`), not because an earlier version of the file parsed.
+#[rstest]
 #[tokio::test]
 async fn a_flag_set_that_was_never_served_keeps_no_previous_version() {
     let files = vec![("sets/s.yaml", format!("{}gone/\n", super::ENTRY_SET))];

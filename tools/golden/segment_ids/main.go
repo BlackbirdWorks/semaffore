@@ -1,5 +1,5 @@
 // Command segment_ids records the key that semaphore's resolver.KeyWithin gives to an id: the rows of
-// crates/semaffore/tests/segment_normalize.rs. Run it from this directory: go run . <output directory>
+// crates/semaffore/tests/app/segment_normalize.rs. Run it from this directory: go run . <output directory>
 //
 // ids.jsonl holds named rows. code_points.jsonl holds, under trimLower, every Unicode code point taken as an id whose
 // key is not the code point itself (lower-cased, or trimmed away); the test takes every other one as unchanged. The

@@ -1,0 +1,10 @@
+m:
+  variations: {on: "on"}
+  defaultRule: {variation: on}
+  metadata: {zzz: x, semaphore_cacheable: mine, aaa: 1, nested: {a: 1}}
+named:
+  variations: {on: "on"}
+  targeting:
+    - {name: admins, query: 'targetingKey eq "u"', variation: on}
+  defaultRule: {variation: on}
+  metadata: {zzz: x, evaluatedRuleName: mine, aaa: 1}

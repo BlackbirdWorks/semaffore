@@ -19,25 +19,7 @@ segments:
   - {name: beta, connection: mem, mode: lookup}
   - {name: gamma, connection: mem, mode: lookup, onError: member}
 ";
-const FLAGS: &str = "
-beta-only:
-  variations: {a: A, b: B}
-  targeting:
-    - {name: in-beta, query: '{\"inSegment\":[{\"var\":\"userId\"},\"beta\"]}', variation: a}
-  defaultRule: {name: default, variation: b}
-gamma-only:
-  variations: {a: A, b: B}
-  targeting:
-    - {name: in-gamma, query: '{\"inSegment\":[{\"var\":\"userId\"},\"gamma\"]}', variation: a}
-  defaultRule: {name: default, variation: b}
-both:
-  variations: {a: A, b: B}
-  targeting:
-    - name: in-both
-      query: '{\"and\":[{\"inSegment\":[{\"var\":\"userId\"},\"beta\"]},{\"inSegment\":[{\"var\":\"userId\"},\"gamma\"]},{\">\":[{\"var\":\"age\"},17]}]}'
-      variation: a
-  defaultRule: {name: default, variation: b}
-";
+const FLAGS: &str = include_str!("fixtures/segments_jsonlogic_flags.yaml");
 
 async fn rig(store: &Arc<MemoryStore>) -> Rig {
     rig_of(store, SEGMENTS).await
@@ -122,6 +104,7 @@ async fn evaluate_flag_with_an_in_segment_term(
     rig.stop().await;
 }
 
+#[rstest]
 #[tokio::test]
 async fn two_segments_in_one_rule_are_one_call_to_the_store() {
     let store = Arc::new(MemoryStore::new());
@@ -197,6 +180,7 @@ async fn a_changed_segments_file_keeps_the_open_breakers_of_unchanged_segments(
 }
 
 // a cached member stays a member when the breaker of its segment is open and the file changes elsewhere
+#[rstest]
 #[tokio::test]
 async fn a_changed_segments_file_keeps_the_answers_of_unchanged_segments() {
     let segments = |gamma: &str| {

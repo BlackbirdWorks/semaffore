@@ -28,6 +28,7 @@ mod told;
 mod whole;
 
 use base64::Engine as _;
+use rstest::rstest;
 use semaffore::wire::from_bootstrap;
 use semaffore_config::Bootstrap;
 use semaffore_config::Overrides;
@@ -79,7 +80,7 @@ fn marker() -> String {
 const PANIC_CHILD: &str = "SEMAFFORE_CHECK_PANIC_CHILD";
 
 /// The row runs itself again: the hook writes to the standard error of the process, which a test cannot read of itself.
-#[test]
+#[rstest]
 fn a_panic_under_the_hook_of_the_program_tells_its_location_and_not_its_message() {
     if std::env::var_os(PANIC_CHILD).is_some() {
         semaffore::app::under_panic_hook(|| panic!("cannot use apiKeys {}", marker()));

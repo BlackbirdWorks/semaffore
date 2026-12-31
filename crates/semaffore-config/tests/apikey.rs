@@ -31,7 +31,7 @@ fn key_does_not_print(#[case] print: fn(ApiKey) -> String) {
     assert!(!text.contains("not-a-real"), "{text}");
 }
 
-#[test]
+#[rstest]
 fn a_parsed_bootstrap_file_does_not_print_its_admin_key() {
     let key = String::from_utf8(STANDARD.decode(ADMIN_KEY).unwrap()).unwrap();
     let text = format!(

@@ -193,6 +193,7 @@ const fn ms(millis: u64) -> Duration {
 }
 
 /// A node that is down is dialled by the pace of the waiter, never by a request, and serves again once a dial passes.
+#[rstest]
 #[tokio::test(start_paused = true)]
 async fn a_shard_that_is_down_is_dialled_on_the_pace_of_the_waiter() {
     let node = Double::new(Behaviour::Refuses);
@@ -213,7 +214,10 @@ async fn a_shard_that_is_down_is_dialled_on_the_pace_of_the_waiter() {
         }
         assert_eq!(shard.is_down(), down, "refusing {refusing}");
     }
-    assert_eq!(node.0.dials.load(Ordering::SeqCst), dialled + 2);
+    assert_eq!(
+        node.0.dials.load(Ordering::SeqCst),
+        dialled.saturating_add(2)
+    );
 }
 
 /// The requests that wait for one node share its dial.
@@ -263,6 +267,7 @@ impl Node for PanicsInDial {
     }
 }
 
+#[rstest]
 #[tokio::test(start_paused = true)]
 async fn a_node_is_not_left_down_by_a_dial_that_panics() {
     let node = PanicsInDial::default();

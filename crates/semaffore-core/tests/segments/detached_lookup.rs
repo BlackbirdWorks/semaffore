@@ -1,0 +1,287 @@
+//! A lookup call runs to its answer or its bound whether or not the request that started it still waits (semaphore
+//! `resolver/inflight.go`, `newCall`: `context.WithoutCancel`). The clock of the call bound is paused: every wait for
+//! the store is a wait for its event.
+
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::pin::{Pin, pin};
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use rstest::rstest;
+use semaffore_core::{
+    CallBound, ConnStates, LookupOutcome, LookupTimer, Prefetched, SegmentSetup, Segments, Store,
+    TimerWaiter, Trace, connection_counts,
+};
+use semaffore_rules::SegmentLookup;
+use semaffore_rules::SegmentState::{self, Member, NotMember};
+use semaffore_testhelpers::{ManualTicker, SwitchStore};
+use tokio::sync::SemaphorePermit;
+
+/// No span: the calls of these rows are not traced.
+static OFF: Trace = Trace::off();
+
+const DOCUMENT: &str =
+    "segments:\n  - {name: s, connection: c, mode: lookup, onError: member, lru: {hold: false}}\n";
+
+/// The store calls that were timed.
+#[derive(Debug, Default)]
+struct Timed(Mutex<Vec<(String, Duration, LookupOutcome)>>);
+
+impl LookupTimer for Timed {
+    fn ran(&self, connection: &Arc<str>, took: Duration, outcome: LookupOutcome) {
+        let ran = (connection.to_string(), took, outcome);
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(ran);
+    }
+}
+
+struct Rig {
+    store: Arc<SwitchStore>,
+    clock: Arc<ManualTicker>,
+    segments: Segments,
+    timed: Arc<Timed>,
+    states: ConnStates,
+}
+
+#[cfg(test)]
+fn rig() -> Rig {
+    let store = Arc::new(SwitchStore::gated());
+    let dynamic: Arc<dyn Store> = Arc::<SwitchStore>::clone(&store);
+    let clock = Arc::new(ManualTicker::default());
+    let states = ConnStates::default();
+    let timed = Arc::new(Timed::default());
+    states.time_lookups(Arc::<Timed>::clone(&timed));
+    let setup = SegmentSetup {
+        stores: BTreeMap::from([("c".to_owned(), dynamic)]),
+        clock: Arc::<ManualTicker>::clone(&clock),
+        states: states.clone(),
+        call: CallBound::new(None, Arc::new(TimerWaiter)),
+        ..semaffore_testhelpers::segment_setup()
+    };
+    let definitions =
+        semaffore_testhelpers::segments_document(&semaffore_testhelpers::segments_file(DOCUMENT))
+            .unwrap()
+            .segments;
+    let segments = setup.build(&definitions);
+    Rig {
+        store,
+        clock,
+        segments,
+        timed,
+        states,
+    }
+}
+
+/// Poll `call` once: it runs up to its wait.
+async fn start(call: Pin<&mut impl Future>) {
+    tokio::select! {
+        biased;
+        _ = call => {}
+        () = std::future::ready(()) => {}
+    }
+}
+
+/// An evaluation of `id` whose request goes away while the lookup waits for the store.
+async fn leave(segments: &Segments, id: &str) {
+    let ids = [("s", id)];
+    let asked = pin!(segments.prefetch_traced(&ids, &OFF));
+    start(asked).await;
+}
+
+/// Poll `wait` once: whether it is over.
+async fn over(wait: Pin<&mut impl Future>) -> bool {
+    tokio::select! {
+        biased;
+        _ = wait => true,
+        () = std::future::ready(()) => false,
+    }
+}
+
+/// State, own store calls, coalesced lookups and timeout of an evaluation.
+fn told(got: &Prefetched, id: &str) -> (SegmentState, u64, u64, bool) {
+    let tally = got.tally();
+    (
+        got.state("s", Some(&serde_json::json!(id))),
+        tally.store_calls,
+        tally.coalesced,
+        tally.timed_out,
+    )
+}
+
+async fn ask(segments: &Segments, id: &str) -> (SegmentState, u64, u64, bool) {
+    told(&segments.prefetch_traced(&[("s", id)], &OFF).await, id)
+}
+
+#[rstest]
+#[tokio::test(start_paused = true)]
+async fn an_abandoned_call_that_answers_late_fills_the_cache() {
+    let rig = rig();
+    leave(&rig.segments, "bob").await;
+    rig.store.gate.add_permits(1);
+    rig.store.ended(1).await;
+    rig.store.open.store(true, Ordering::SeqCst);
+    let got = ask(&rig.segments, "bob").await;
+    assert_eq!((rig.store.calls(), got), (1, (NotMember, 0, 0, false)));
+}
+
+/// Five failures open the breaker, whether the clients waited for them or not.
+#[rstest]
+#[case::clients_that_wait(false)]
+#[case::clients_that_leave(true)]
+#[tokio::test(start_paused = true)]
+async fn five_calls_on_a_silent_store_open_the_breaker(#[case] leaves: bool) {
+    let rig = rig();
+    for id in ["a", "b", "c", "d", "e"] {
+        if leaves {
+            leave(&rig.segments, id).await;
+        } else {
+            assert_eq!(ask(&rig.segments, id).await, (Member, 1, 0, true));
+        }
+    }
+    rig.store.ended(5).await;
+    // the breaker is open: `onError`, at once and with no call
+    let got = ask(&rig.segments, "f").await;
+    assert_eq!((rig.store.calls(), got), (5, (Member, 0, 0, false)));
+}
+
+#[rstest]
+#[case::the_call_answers(true, (NotMember, 0, 1, false))]
+#[case::the_call_runs_over_its_bound_the_wait_is_that_of_one_call(false, (Member, 0, 1, true))]
+#[tokio::test(start_paused = true)]
+async fn a_waiter_keeps_the_call_of_a_request_that_left(
+    #[case] answers: bool,
+    #[case] want: (SegmentState, u64, u64, bool),
+) {
+    let rig = rig();
+    let ids = [("s", "bob")];
+    let mut patient = pin!(rig.segments.prefetch_traced(&ids, &OFF));
+    {
+        let mut first = pin!(rig.segments.prefetch_traced(&ids, &OFF));
+        start(first.as_mut()).await;
+        start(patient.as_mut()).await;
+    }
+    // others join and leave meanwhile: none starts a call of its own
+    leave(&rig.segments, "bob").await;
+    leave(&rig.segments, "bob").await;
+    if answers {
+        rig.store.gate.add_permits(1);
+    }
+    let got = told(&patient.await, "bob");
+    assert_eq!((rig.store.calls(), got), (1, want));
+}
+
+/// The probe of a half-open breaker settles it although its request left.
+#[rstest]
+#[case::an_answer_closes_it(true, 7, (NotMember, 1, 0, false))]
+#[case::a_timeout_opens_it_again(false, 6, (Member, 0, 0, false))]
+#[tokio::test(start_paused = true)]
+async fn an_abandoned_probe_settles_the_breaker(
+    #[case] answers: bool,
+    #[case] calls: usize,
+    #[case] next: (SegmentState, u64, u64, bool),
+) {
+    let rig = rig();
+    for id in ["a", "b", "c", "d", "e"] {
+        assert_eq!(ask(&rig.segments, id).await, (Member, 1, 0, true));
+    }
+    rig.store.ended(5).await;
+    rig.clock.advance(Duration::from_secs(3600));
+    leave(&rig.segments, "alice").await;
+    if answers {
+        rig.store.gate.add_permits(1);
+    }
+    rig.store.ended(1).await;
+    rig.store.open.store(true, Ordering::SeqCst);
+    let got = ask(&rig.segments, "f").await;
+    assert_eq!((rig.store.calls(), got), (calls, next));
+}
+
+/// A call whose task panics answers everyone who waits for it as a failed call, and is not made again for them.
+#[rstest]
+#[tokio::test(start_paused = true)]
+async fn a_call_that_panics_fails_its_waiters() {
+    let rig = rig();
+    rig.store.panics.store(true, Ordering::SeqCst);
+    let got = {
+        let ids = [("s", "bob")];
+        let mut first = pin!(rig.segments.prefetch_traced(&ids, &OFF));
+        let mut second = pin!(rig.segments.prefetch_traced(&ids, &OFF));
+        start(first.as_mut()).await;
+        start(second.as_mut()).await;
+        rig.store.gate.add_permits(1);
+        [told(&first.await, "bob"), told(&second.await, "bob")]
+    };
+    assert_eq!(
+        (rig.store.calls(), got),
+        (1, [(Member, 1, 0, false), (Member, 0, 1, false)])
+    );
+    // `semaffore.segment.store_errors`: the one call, once
+    let counts = connection_counts([&Arc::new(rig.segments)]);
+    assert_eq!(counts.get("c").map(|counts| counts.store_errors), Some(1));
+}
+
+/// A call whose request left is timed and counted as any other, once.
+#[rstest]
+#[case::an_answer(true, LookupOutcome::Ok, 0, 0)]
+#[case::a_call_over_its_bound(false, LookupOutcome::Timeout, 5, 1)]
+#[tokio::test(start_paused = true)]
+async fn an_abandoned_call_is_timed_and_counted(
+    #[case] answers: bool,
+    #[case] outcome: LookupOutcome,
+    #[case] unknown: u64,
+    #[case] opened: u64,
+) {
+    let took = Duration::from_millis(7);
+    let rig = rig();
+    for id in ["a", "b", "c", "d", "e"] {
+        leave(&rig.segments, id).await;
+        let began = rig.store.began.acquire().await.map(SemaphorePermit::forget);
+        assert!(began.is_ok(), "the call began");
+        rig.clock.advance(took);
+        if answers {
+            rig.store.gate.add_permits(1);
+        }
+        rig.store.ended(1).await;
+    }
+    let timed = rig
+        .timed
+        .0
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    let ran = ("c".to_owned(), took, outcome);
+    assert_eq!(timed, vec![ran; 5]);
+    let counts = connection_counts([&Arc::new(rig.segments)]);
+    let got = counts.get("c").map(|counts| {
+        (
+            counts.unknown().map(|(_, n)| n).sum::<u64>(),
+            counts.unknown().find(|(why, _)| *why == "timeout"),
+            counts.transitions().find(|(to, _)| *to == "open"),
+        )
+    });
+    let want = (unknown, Some(("timeout", unknown)), Some(("open", opened)));
+    assert_eq!(got, Some(want));
+}
+
+/// A stop waits for the calls of requests that left: an owner sees each one to its answer or its bound.
+#[rstest]
+#[case::the_call_answers(true)]
+#[case::the_call_runs_over_its_bound(false)]
+#[tokio::test(start_paused = true)]
+async fn a_stop_waits_for_the_calls_of_requests_that_left(#[case] answers: bool) {
+    let rig = rig();
+    leave(&rig.segments, "bob").await;
+    let mut stop = pin!(rig.states.calls_ended());
+    assert!(!over(stop.as_mut()).await, "a call is out");
+    if answers {
+        rig.store.gate.add_permits(1);
+    }
+    stop.await;
+    // gone before the stop went on, not merely abandoned
+    let gone = rig.store.ended.available_permits();
+    assert_eq!((rig.store.calls(), gone), (1, 1));
+}

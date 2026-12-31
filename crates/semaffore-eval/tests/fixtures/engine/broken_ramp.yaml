@@ -1,0 +1,12 @@
+
+f:
+  variations: {on: true, off: false}
+  targeting:
+    - name: broken
+      query: '{"%":[1]}'
+      variation: off
+    - name: ramp
+      progressiveRollout:
+        initial: {variation: off, percentage: 0, date: 2025-02-01T00:00:00Z}
+        end: {variation: on, percentage: 100, date: 2025-01-01T00:00:00Z}
+  defaultRule: {variation: off}

@@ -480,78 +480,205 @@ async fn send(
     (status, headers, response.text().await.unwrap())
 }
 
+fn check_body(body: &str, expected: &Expected) -> Option<String> {
+    if expected.body.trim().is_empty() {
+        return (!body.is_empty()).then(|| "body not empty".to_owned());
+    }
+    match (
+        serde_json::from_str::<Value>(body),
+        serde_json::from_str::<Value>(&expected.body),
+    ) {
+        (Ok(got), Ok(want)) if same_json(&got, &want) => None,
+        _ => Some(format!("body {body} != {}", expected.body.trim())),
+    }
+}
+
+fn check_etag(
+    case: &Case,
+    headers: &BTreeMap<String, String>,
+    expected: &Expected,
+) -> Option<String> {
+    let (got, want) = (headers.get("etag"), expected.headers.get("etag"));
+    (!same_tag(case, got.map(String::as_str), want.map(String::as_str)))
+        .then(|| format!("etag {got:?} vs {want:?}"))
+}
+
+fn check_answer(
+    case: &Case,
+    expected: &Expected,
+    status: u16,
+    headers: &BTreeMap<String, String>,
+    body: &str,
+) -> Vec<String> {
+    let mut problems = Vec::new();
+    if status != expected.status {
+        problems.push(format!("status {status} != {}", expected.status));
+    }
+    problems.extend(check_body(body, expected));
+    for name in ["content-type", "cache-control", "vary"] {
+        if headers.get(name) != expected.headers.get(name) {
+            problems.push(format!(
+                "header {name}: {:?} != {:?}",
+                headers.get(name),
+                expected.headers.get(name)
+            ));
+        }
+    }
+    problems.extend(check_etag(case, headers, expected));
+    if !headers.contains_key("x-semaphore-version")
+        || headers.get("x-content-type-options").map(String::as_str) != Some("nosniff")
+    {
+        problems.push("version or nosniff header missing".to_owned());
+    }
+    problems
+}
+
+macro_rules! replay_cases {
+    ($($name:literal => $case:ident,)*) => {
+        const REPLAY_NAMES: &[&str] = &[$($name),*];
+        const REPLAY_FIXTURES: &[(&str, &str)] = &[
+            $(($name, include_str!(concat!("../fixtures/answers/", $name, ".txt")))),*
+        ];
+
+        #[rstest]
+        $(#[case::$case($name, include_str!(concat!("../fixtures/answers/", $name, ".txt")))])*
+        #[tokio::test]
+        async fn fixtures_of_semaphore_are_replayed(#[case] name: &str, #[case] fixture: &str) {
+            let case = cases()
+                .into_iter()
+                .find(|case| case.name == name)
+                .unwrap_or_else(|| panic!("unknown replay case: {name}"));
+            let expected = parse_fixture(fixture);
+            let rig = Box::pin(standard()).await;
+            let (status, headers, body) = match case.marker {
+                Marker::No => send(&rig, &case, None).await,
+                Marker::Literal(tag) => send(&rig, &case, Some(tag)).await,
+                Marker::Strong | Marker::Weak => {
+                    let tag = expected.headers.get("etag").cloned().unwrap_or_default();
+                    let tag = held_tag(&rig, &case, tag).await;
+                    let held = if case.marker == Marker::Weak {
+                        format!("W/{tag}")
+                    } else {
+                        tag
+                    };
+                    send(&rig, &case, Some(&held)).await
+                }
+            };
+            rig.stop().await;
+            let problems = check_answer(&case, &expected, status, &headers, &body);
+            assert!(problems.is_empty(), "{name}: {}", problems.join("; "));
+        }
+    };
+}
+
+/// Every recorded answer replayed in sequence against one shared relay, so any state carried between requests is
+/// still exercised.
+#[rstest]
 #[tokio::test]
-async fn fixtures_of_semaphore_are_replayed() {
+async fn fixtures_of_semaphore_are_replayed_on_one_relay() {
+    let all = cases();
     let rig = Box::pin(standard()).await;
-    let (mut replayed, mut equal) = (0_usize, 0_usize);
-    let mut different = Vec::new();
-    for case in cases() {
-        let path = format!(
-            "{}/tests/fixtures/answers/{}.txt",
-            env!("CARGO_MANIFEST_DIR"),
-            case.name
-        );
-        let expected = parse_fixture(&std::fs::read_to_string(path).unwrap());
+    let mut failures = Vec::new();
+    for (name, fixture) in REPLAY_FIXTURES {
+        let case = all
+            .iter()
+            .find(|case| case.name == *name)
+            .unwrap_or_else(|| panic!("unknown replay case: {name}"));
+        let expected = parse_fixture(fixture);
         let (status, headers, body) = match case.marker {
-            Marker::No => send(&rig, &case, None).await,
-            Marker::Literal(tag) => send(&rig, &case, Some(tag)).await,
+            Marker::No => send(&rig, case, None).await,
+            Marker::Literal(tag) => send(&rig, case, Some(tag)).await,
             Marker::Strong | Marker::Weak => {
                 let tag = expected.headers.get("etag").cloned().unwrap_or_default();
-                let tag = held_tag(&rig, &case, tag).await;
+                let tag = held_tag(&rig, case, tag).await;
                 let held = if case.marker == Marker::Weak {
                     format!("W/{tag}")
                 } else {
                     tag
                 };
-                send(&rig, &case, Some(&held)).await
+                send(&rig, case, Some(&held)).await
             }
         };
-        replayed += 1;
-        let mut problems = Vec::new();
-        if status != expected.status {
-            problems.push(format!("status {status} != {}", expected.status));
-        }
-        if expected.body.trim().is_empty() {
-            if !body.is_empty() {
-                problems.push("body not empty".to_owned());
-            }
-        } else {
-            match (
-                serde_json::from_str::<Value>(&body),
-                serde_json::from_str::<Value>(&expected.body),
-            ) {
-                (Ok(got), Ok(want)) if same_json(&got, &want) => {}
-                _ => problems.push(format!("body {body} != {}", expected.body.trim())),
-            }
-        }
-        for name in ["content-type", "cache-control", "vary"] {
-            if headers.get(name) != expected.headers.get(name) {
-                problems.push(format!(
-                    "header {name}: {:?} != {:?}",
-                    headers.get(name),
-                    expected.headers.get(name)
-                ));
-            }
-        }
-        let (got, want) = (headers.get("etag"), expected.headers.get("etag"));
-        if !same_tag(&case, got.map(String::as_str), want.map(String::as_str)) {
-            problems.push(format!("etag {got:?} vs {want:?}"));
-        }
-        if !headers.contains_key("x-semaphore-version")
-            || headers.get("x-content-type-options").map(String::as_str) != Some("nosniff")
-        {
-            problems.push("version or nosniff header missing".to_owned());
-        }
-        if problems.is_empty() {
-            equal += 1;
-        } else {
-            different.push(format!("{}: {}", case.name, problems.join("; ")));
+        let problems = check_answer(case, &expected, status, &headers, &body);
+        if !problems.is_empty() {
+            failures.push(format!("{name}: {}", problems.join("; ")));
         }
     }
-    eprintln!(
-        "fixture replay: replayed {replayed}, equal {equal}, different {}",
-        different.len()
-    );
-    assert!(different.is_empty(), "{}", different.join("\n"));
     rig.stop().await;
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+replay_cases! {
+    "auth-X-API-Key" => auth_x_api_key,
+    "auth-X-API-Key-wins-over-authorization" => auth_x_api_key_wins_over_authorization,
+    "auth-admin-key" => auth_admin_key,
+    "auth-bad-X-API-Key-wins-over-authorization" => auth_bad_x_api_key_wins_over_authorization,
+    "auth-bearer" => auth_bearer,
+    "auth-bearer-lower-case" => auth_bearer_lower_case,
+    "auth-bearer-with-spaces" => auth_bearer_with_spaces,
+    "auth-empty-key" => auth_empty_key,
+    "auth-no-key" => auth_no_key,
+    "auth-raw-authorization" => auth_raw_authorization,
+    "auth-unknown-bearer" => auth_unknown_bearer,
+    "auth-unknown-key" => auth_unknown_key,
+    "auth-unknown-key-on-bulk" => auth_unknown_key_on_bulk,
+    "bulk-all-flags" => bulk_all_flags,
+    "bulk-all-flags-no-targeting-key" => bulk_all_flags_no_targeting_key,
+    "bulk-all-flags-other-user" => bulk_all_flags_other_user,
+    "bulk-empty-context" => bulk_empty_context,
+    "bulk-empty-list" => bulk_empty_list,
+    "bulk-if-none-match-another-tag" => bulk_if_none_match_another_tag,
+    "bulk-if-none-match-list" => bulk_if_none_match_list,
+    "bulk-if-none-match-star" => bulk_if_none_match_star,
+    "bulk-invalid-json" => bulk_invalid_json,
+    "bulk-legacy-list" => bulk_legacy_list,
+    "bulk-list-in-another-order" => bulk_list_in_another_order,
+    "bulk-list-of-a-bucket-flag" => bulk_list_of_a_bucket_flag,
+    "bulk-list-of-a-disabled-flag" => bulk_list_of_a_disabled_flag,
+    "bulk-list-of-static-flags" => bulk_list_of_static_flags,
+    "bulk-list-of-unknown-flags" => bulk_list_of_unknown_flags,
+    "bulk-list-with-a-duplicate" => bulk_list_with_a_duplicate,
+    "bulk-list-with-a-scheduled-flag" => bulk_list_with_a_scheduled_flag,
+    "bulk-list-with-an-unknown-flag" => bulk_list_with_an_unknown_flag,
+    "bulk-nested-context" => bulk_nested_context,
+    "bulk-no-context" => bulk_no_context,
+    "bulk-number-as-string" => bulk_number_as_string,
+    "bulk-number-integral" => bulk_number_integral,
+    "bulk-number-written-as-float" => bulk_number_written_as_float,
+    "bulk-reserved-keys" => bulk_reserved_keys,
+    "bulk-revalidate-all-flags" => bulk_revalidate_all_flags,
+    "bulk-revalidate-list-of-static-flags" => bulk_revalidate_list_of_static_flags,
+    "bulk-revalidate-list-with-a-scheduled-flag" => bulk_revalidate_list_with_a_scheduled_flag,
+    "bulk-revalidate-no-targeting-key" => bulk_revalidate_no_targeting_key,
+    "bulk-revalidate-weak-all-flags" => bulk_revalidate_weak_all_flags,
+    "bulk-revalidate-weak-list-of-static-flags" => bulk_revalidate_weak_list_of_static_flags,
+    "ofrep-bool-default" => ofrep_bool_default,
+    "ofrep-bool-vip" => ofrep_bool_vip,
+    "ofrep-bucket-user-1" => ofrep_bucket_user_1,
+    "ofrep-bucket-user-2" => ofrep_bucket_user_2,
+    "ofrep-bucket-user-3" => ofrep_bucket_user_3,
+    "ofrep-bucket-without-targeting-key" => ofrep_bucket_without_targeting_key,
+    "ofrep-bulk" => ofrep_bulk,
+    "ofrep-bulk-flag-list" => ofrep_bulk_flag_list,
+    "ofrep-bulk-legacy-flag-list" => ofrep_bulk_legacy_flag_list,
+    "ofrep-bulk-no-targeting-key" => ofrep_bulk_no_targeting_key,
+    "ofrep-disabled-flag" => ofrep_disabled_flag,
+    "ofrep-invalid-json" => ofrep_invalid_json,
+    "ofrep-json-object" => ofrep_json_object,
+    "ofrep-no-context" => ofrep_no_context,
+    "ofrep-number-default" => ofrep_number_default,
+    "ofrep-number-rule" => ofrep_number_rule,
+    "ofrep-reserved-context-keys" => ofrep_reserved_context_keys,
+    "ofrep-rule-without-targeting-key" => ofrep_rule_without_targeting_key,
+    "ofrep-scheduled-future" => ofrep_scheduled_future,
+    "ofrep-scheduled-over" => ofrep_scheduled_over,
+    "ofrep-string" => ofrep_string,
+    "ofrep-unknown-flag" => ofrep_unknown_flag,
+}
+
+#[rstest]
+fn every_replay_case_is_in_the_table() {
+    let mut in_cases: Vec<&str> = cases().into_iter().map(|case| case.name).collect();
+    in_cases.sort_unstable();
+    assert_eq!(in_cases, REPLAY_NAMES);
 }

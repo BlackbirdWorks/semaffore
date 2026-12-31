@@ -147,7 +147,7 @@ fn a_cache_dir_that_is_not_utf8_is_refused(#[case] args: Vec<OsString>) {
     );
 }
 
-#[test]
+#[rstest]
 fn a_config_path_that_is_not_utf8_is_kept_byte_for_byte() {
     let value = not_utf8("");
     assert_eq!(
@@ -178,7 +178,7 @@ fn the_text_of_a_refusal(#[case] error: UsageError, #[case] want: &str) {
     assert_eq!(error.to_string(), want);
 }
 
-#[test]
+#[rstest]
 fn the_usage_is_the_one_of_semaphore() {
     assert_eq!(usage(), include_str!("fixtures/help.txt"));
 }

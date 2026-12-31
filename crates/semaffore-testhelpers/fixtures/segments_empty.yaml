@@ -1,0 +1,3 @@
+apiVersion: semaphore/v1
+kind: Segments
+segments: []

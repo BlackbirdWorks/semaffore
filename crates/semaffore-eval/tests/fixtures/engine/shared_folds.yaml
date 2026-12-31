@@ -1,0 +1,12 @@
+
+one:
+  variations: {on: true, off: false}
+  targeting:
+    - {query: 'team eq "blue"', variation: on}
+    - {query: 'team sw "re"', variation: on}
+  defaultRule: {variation: off}
+two:
+  variations: {on: true, off: false}
+  targeting:
+    - {query: 'team co "ed"', variation: on}
+  defaultRule: {variation: off}

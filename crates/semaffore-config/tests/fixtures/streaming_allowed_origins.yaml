@@ -1,0 +1,8 @@
+version: 2
+connections:
+  c: {type: file, path: flags}
+flagSets:
+  sources:
+    - {connection: c, prefix: flagsets/}
+server:
+  streams: {allowedOrigins: ["HTTP://127.1:80", "https://[::0001]:443", "https://App.Example:8443"]}

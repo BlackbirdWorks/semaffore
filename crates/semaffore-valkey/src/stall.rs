@@ -384,17 +384,17 @@ mod tests {
         assert_eq!(got, want);
     }
 
-    #[test]
+    #[rstest]
     fn one_client_is_made_at_a_time() {
         let stall = Stall::default();
         let start = Instant::now();
         let long = Duration::from_secs(5);
         let got = [
             stall.unanswered(start, long),
-            stall.unanswered(start + Duration::from_secs(60), long),
+            stall.unanswered(start.checked_add(Duration::from_secs(60)).unwrap(), long),
             {
                 stall.done();
-                stall.unanswered(start + Duration::from_secs(60), long)
+                stall.unanswered(start.checked_add(Duration::from_secs(60)).unwrap(), long)
             },
         ];
         assert_eq!(got, [true, false, true]);

@@ -1,0 +1,15 @@
+z:
+  variations: {a: 1, b: 2}
+  targeting:
+    - query: targetingKey in segment("snap")
+      variation: b
+  defaultRule: {variation: a}
+s:
+  variations: {a: @value@, b: 2}
+  targeting:
+    - query: targetingKey in segment("beta")
+      variation: b
+  defaultRule: {variation: a}
+w:
+  variations: {a: 500000000@value@}
+  defaultRule: {variation: a}

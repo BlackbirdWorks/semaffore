@@ -1,0 +1,30 @@
+
+short-and:
+  variations: {old: false, new: true}
+  targeting:
+    - {query: 'plan eq "pro" and targetingKey in segment("beta")', variation: new}
+  defaultRule: {variation: old}
+  metadata: {owner: growth, semaphore_cacheable: true, gofeatureflag_cacheable: true}
+matched-or:
+  variations: {old: false, new: true}
+  targeting:
+    - {query: 'plan eq "free" or targetingKey in segment("beta")', variation: new}
+  defaultRule: {variation: old}
+earlier-rule:
+  variations: {old: false, new: true}
+  targeting:
+    - {query: 'plan eq "free"', variation: new}
+    - {query: 'targetingKey in segment("beta")', variation: old}
+  defaultRule: {variation: old}
+switched-off:
+  variations: {old: false, new: true}
+  disable: true
+  targeting:
+    - {query: 'targetingKey in segment("beta")', variation: new}
+  defaultRule: {variation: old}
+static-not-reached:
+  variations: {old: false, new: true}
+  targeting:
+    - {query: 'plan eq "pro" and targetingKey in segment("staff")', variation: new}
+  defaultRule: {variation: old}
+  metadata: {semaphore_cacheable: mine}

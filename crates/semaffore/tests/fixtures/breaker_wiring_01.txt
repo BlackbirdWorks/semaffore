@@ -1,0 +1,10 @@
+version: 2
+connections:
+  v: {type: valkey, addresses: ["127.0.0.1:1"]}
+  one: {type: file, path: .}
+flagSets:
+  sources:
+    - {connection: one, prefix: src/}
+segments:
+  resolver:
+    default: @breaker@

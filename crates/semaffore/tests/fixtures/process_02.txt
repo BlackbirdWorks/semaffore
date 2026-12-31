@@ -1,0 +1,12 @@
+version: 2
+connections:
+  control: {type: file, path: @_@}
+cacheDir: @_@
+flagSets:
+  jitter: 0
+  pollInterval: 1s
+  sources:
+    - {connection: control, prefix: flagsets/}
+server:
+  listeners:
+    - {name: api, address: "127.0.0.1:@port@"}

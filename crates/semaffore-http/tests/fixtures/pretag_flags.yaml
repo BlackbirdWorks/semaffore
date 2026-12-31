@@ -1,0 +1,10 @@
+a:
+  variations: {on: true, off: false}
+  targeting:
+    - {query: 'tier eq "vip"', variation: on}
+  defaultRule: {variation: off}
+b:
+  variations: {on: true, off: false}
+  targeting:
+    - {query: 'targetingKey in segment("beta")', variation: on}
+  defaultRule: {variation: off}

@@ -3,13 +3,12 @@
 
 use std::collections::BTreeMap;
 
+use rstest::rstest;
 use serde_json::{Map, Value, json};
 
 use crate::Rig;
 
 const FLAGS: &str = include_str!("../../../semaffore-eval/tests/golden/flags.yaml");
-const CONTEXTS: &str = include_str!("../../../semaffore-eval/tests/golden/contexts.jsonl");
-const EVALS: &str = include_str!("../../../semaffore-eval/tests/golden/eval.jsonl");
 
 /// The flag of the engine fixture that the loader refuses: a step with a negative percentage, which semaphore's
 /// `ValidateFlags` refuses (the engine alone, which the fixture was made with, does not check it).
@@ -27,9 +26,9 @@ fn served_flags() -> String {
 }
 
 /// The rows of the fixture for the flags the loader serves.
-fn served_evals() -> impl Iterator<Item = &'static str> {
+fn served_evals(evals: &str) -> impl Iterator<Item = &str> {
     let refused = format!("\"flag\":\"{REFUSED}\"");
-    EVALS.lines().filter(move |line| !line.contains(&refused))
+    evals.lines().filter(move |line| !line.contains(&refused))
 }
 
 fn reason(engine: &str) -> &str {
@@ -40,9 +39,8 @@ fn reason(engine: &str) -> &str {
     }
 }
 
-fn contexts() -> BTreeMap<u64, (String, Map<String, Value>)> {
-    CONTEXTS
-        .lines()
+fn contexts(text: &str) -> BTreeMap<u64, (String, Map<String, Value>)> {
+    text.lines()
         .map(|line| {
             let v: Value = serde_json::from_str(line).unwrap();
             let attrs = v["attrs"].as_object().cloned().unwrap_or_default();
@@ -100,12 +98,20 @@ async fn rig() -> Rig {
     .await
 }
 
+#[rstest]
+#[case::golden(
+    include_str!("../../../semaffore-eval/tests/golden/contexts.jsonl"),
+    include_str!("../../../semaffore-eval/tests/golden/eval.jsonl")
+)]
 #[tokio::test]
-async fn single_evaluations_agree_with_the_golden_file() {
+async fn single_evaluations_agree_with_the_golden_file(
+    #[case] contexts_text: &str,
+    #[case] evals_text: &str,
+) {
     let rig = Box::pin(rig()).await;
-    let contexts = contexts();
+    let contexts = contexts(contexts_text);
     let (mut compared, mut bad) = (0_usize, Vec::new());
-    for line in served_evals().step_by(23) {
+    for line in served_evals(evals_text).step_by(23) {
         let want: Value = serde_json::from_str(line).unwrap();
         let flag = want["flag"].as_str().unwrap();
         let (key, attrs) = &contexts[&want["ctx"].as_u64().unwrap()];
@@ -120,7 +126,7 @@ async fn single_evaluations_agree_with_the_golden_file() {
             .unwrap();
         let status = response.status().as_u16();
         let got: Value = serde_json::from_str(&response.text().await.unwrap()).unwrap();
-        compared += 1;
+        compared = compared.saturating_add(1);
         if want["reason"] == "ERROR" {
             if status != 400 || got["errorCode"] != want["errorCode"] {
                 bad.push(format!("{line}\n   got {status} {got}"));
@@ -157,12 +163,20 @@ async fn single_evaluations_agree_with_the_golden_file() {
     rig.stop().await;
 }
 
+#[rstest]
+#[case::golden(
+    include_str!("../../../semaffore-eval/tests/golden/contexts.jsonl"),
+    include_str!("../../../semaffore-eval/tests/golden/eval.jsonl")
+)]
 #[tokio::test]
-async fn bulk_evaluations_agree_with_the_golden_file() {
+async fn bulk_evaluations_agree_with_the_golden_file(
+    #[case] contexts_text: &str,
+    #[case] evals_text: &str,
+) {
     let rig = Box::pin(rig()).await;
-    let contexts = contexts();
+    let contexts = contexts(contexts_text);
     let mut groups: BTreeMap<(u64, String), Vec<Value>> = BTreeMap::new();
-    for line in served_evals() {
+    for line in served_evals(evals_text) {
         let want: Value = serde_json::from_str(line).unwrap();
         groups
             .entry((
@@ -197,7 +211,7 @@ async fn bulk_evaluations_agree_with_the_golden_file() {
             .map(|i| (i["key"].as_str().unwrap(), i))
             .collect();
         for want in wants {
-            compared += 1;
+            compared = compared.saturating_add(1);
             let item = items.get(want["flag"].as_str().unwrap());
             let ok = item.is_some_and(|item| {
                 if want["reason"] == "ERROR" {

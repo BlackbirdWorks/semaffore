@@ -1,0 +1,89 @@
+bool-flag:
+  variations: {enabled: true, disabled: false}
+  targeting:
+    - {name: vip, query: 'tier eq "vip"', variation: enabled}
+  defaultRule: {name: default, variation: disabled}
+  metadata: {team: core, description: a boolean, nested: {depth: 1, list: [1, two]}, ratio: 0.5}
+string-flag:
+  variations: {a: alpha, b: beta}
+  targeting:
+    - {name: eu, query: 'region eq "eu"', variation: b}
+  defaultRule: {name: default, variation: a}
+number-flag:
+  variations: {low: 1, high: 42}
+  targeting:
+    - {name: big, query: 'size gt 10', variation: high}
+  defaultRule: {name: default, variation: low}
+float-flag:
+  variations: {low: 1.5, high: 2.25}
+  targeting:
+    - {name: big, query: 'size gt 10', variation: high}
+  defaultRule: {name: default, variation: low}
+json-flag:
+  variations:
+    on: {name: on, items: [1, 2], nested: {deep: true}}
+    off: {name: off}
+  targeting:
+    - {name: vip, query: 'tier eq "vip"', variation: off}
+  defaultRule: {name: default, variation: on}
+disabled-flag:
+  disable: true
+  variations: {a: 1, b: 2}
+  defaultRule: {name: default, variation: a}
+bucket-flag:
+  variations: {a: a, b: b}
+  defaultRule:
+    name: default
+    percentage: {a: 50, b: 50}
+nested-flag:
+  variations: {pro: pro, other: other}
+  targeting:
+    - {name: pro, query: 'user.plan eq "pro" and user.address.country eq "NL"', variation: pro}
+  defaultRule: {name: default, variation: other}
+float-list-flag:
+  variations: {on: [3, 1.0, 2.5, 1e21, 1e-7, -0.0], off: []}
+  defaultRule: {name: default, variation: on}
+float-object-flag:
+  variations: {on: {whole: 1.0, half: 1.5, big: 1e21, nested: {list: [2.0, "z"]}}, off: {}}
+  defaultRule: {name: default, variation: on}
+escape-flag:
+  variations: {on: "al\"pha<>&\u2028x\u2029y", off: ""}
+  defaultRule: {name: default, variation: on}
+multiline-flag:
+  variations: {hit: hit, miss: miss}
+  targeting:
+    - {name: quoted, query: "n eq \"a\nb\"", variation: hit}
+  defaultRule: {name: default, variation: miss}
+multiline-block-flag:
+  variations: {hit: hit, miss: miss}
+  targeting:
+    - name: quoted
+      query: |
+        n co "a
+        b"
+      variation: hit
+  defaultRule: {name: default, variation: miss}
+multiline-join-flag:
+  variations: {hit: hit, miss: miss}
+  targeting:
+    - {name: joined, query: "x eq 1 and\ny eq 1", variation: hit}
+  defaultRule: {name: default, variation: miss}
+snap-flag:
+  variations: {in: true, out: false}
+  targeting:
+    - {name: beta, query: 'targetingKey in segment("beta")', variation: in}
+  defaultRule: {name: default, variation: out}
+look-flag:
+  variations: {in: true, out: false}
+  targeting:
+    - {name: staff, query: 'targetingKey in segment("staff")', variation: in}
+  defaultRule: {name: default, variation: out}
+lines-flag:
+  variations: {in: true, out: false}
+  targeting:
+    - name: beta
+      query: |-
+        region eq "eu" or
+        targetingKey in segment("beta")
+      variation: in
+  defaultRule: {name: default, variation: out}
