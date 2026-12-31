@@ -13,9 +13,9 @@ use crate::{
 };
 use semaffore_config::{Bootstrap, ConfigError, Overrides};
 use semaffore_core::{
-    Awaited, BoundedCheck, Builds, CheckTally, Elapsed, ExporterStatus, Flusher, Loader,
-    LoaderConfig, Lookup, Monotonic, PassTrace, Places, Registry, ReloadedPlaces, SegmentSetup,
-    SharedTracer, Source, StartFailed, StartGate, Status, Stores, TimerWaiter, WAIT, Waiter,
+    Awaited, BoundedCheck, Builds, CheckTally, Elapsed, ExporterStatus, Loader, LoaderConfig,
+    Lookup, Monotonic, PassTrace, Places, Registry, ReloadedPlaces, SegmentSetup, SharedTracer,
+    Source, StartFailed, StartGate, Status, Stores, TimerWaiter, WAIT, Waiter,
 };
 use semaffore_eval::Clock;
 use semaffore_http::AppState;
@@ -24,6 +24,7 @@ use semaffore_http::ListenLimits;
 use semaffore_http::Settings;
 use semaffore_http::VERSION;
 use semaffore_otel::Variables;
+use semaffore_usage::Flusher;
 use thiserror::Error;
 use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::sync::watch;

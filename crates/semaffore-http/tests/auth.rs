@@ -20,8 +20,8 @@ mod rows {
     use proptest::prelude::{Just, Strategy, prop_assert, prop_assert_eq, prop_oneof, proptest};
     use rstest::rstest;
     use semaffore_config::ApiKey;
+    use semaffore_core::InProcess;
     use semaffore_core::{CallBound, ConnStates, SegmentSetup, Store};
-    use semaffore_core::{InProcess, UsageLedger};
     use semaffore_core::{Registry, SegmentsHandle, Status};
     use semaffore_eval::Queries;
     use semaffore_http::COLLECT;
@@ -30,6 +30,7 @@ mod rows {
     use semaffore_http::{ListenLimits, serve_any};
     use semaffore_http::{evaluate_bulk, evaluate_one};
     use semaffore_testhelpers::{FixedClock, ManualTicker, MemoryStore, capture_all_logs};
+    use semaffore_usage::UsageLedger;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::{TcpListener, TcpStream};
     use tokio::task::JoinHandle;

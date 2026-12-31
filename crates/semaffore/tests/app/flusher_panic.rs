@@ -8,11 +8,11 @@ use jiff::Timestamp;
 use rstest::rstest;
 use semaffore::app::spawn_flusher;
 use semaffore_core::{
-    BoxFuture, FlushSettings, Flusher, Registry, Status, Stores, UsageError, UsageLedger,
-    UsageRecord, UsageSink, Waiter,
+    BoxFuture, Registry, Status, Stores, UsageError, UsageRecord, UsageSink, Waiter,
 };
 use semaffore_http::config_info;
 use semaffore_testhelpers::{ManualWaiter, MemoryUsageSink, capture_logs, test_timeout};
+use semaffore_usage::{FlushSettings, Flusher, UsageLedger};
 use tokio::sync::watch;
 
 /// What `/info` says of the exporters.

@@ -196,12 +196,24 @@ impl Registry {
     ///
     /// ```
     /// use std::sync::Arc;
+    /// use std::sync::atomic::{AtomicU64, Ordering};
     ///
     /// use semaffore_core::RuleFailureLog;
     /// use semaffore_core::{FlagSetState, Registry, Snapshot};
-    /// use semaffore_core::UsageLedger;
+    /// use semaffore_core::{RetainCounters, SetCounters};
     ///
-    /// let (first, second) = (Arc::new(UsageLedger::new()), Arc::new(UsageLedger::new()));
+    /// /// Counts how often the counters of a flag set were made.
+    /// #[derive(Debug, Default)]
+    /// struct Counting(AtomicU64);
+    ///
+    /// impl RetainCounters for Counting {
+    ///     fn retain(&self, set: &str, flags: &mut dyn Iterator<Item = &str>) -> Arc<SetCounters> {
+    ///         self.0.fetch_add(1, Ordering::Relaxed);
+    ///         Arc::new(SetCounters::new(set, flags, |_| Default::default()))
+    ///     }
+    /// }
+    ///
+    /// let (first, second) = (Arc::new(Counting::default()), Arc::new(Counting::default()));
     /// let registry = Registry::default();
     /// registry.count_into(Arc::clone(&first));
     /// registry.count_into(Arc::clone(&second));
@@ -211,8 +223,8 @@ impl Registry {
     /// let set = FlagSetState::shared(name, Vec::new(), content, version, failures);
     /// registry.store(Snapshot::after(&Snapshot::default(), vec![set]));
     /// // the flag set, and the public set made of it
-    /// assert_eq!(first.registrations(), 2);
-    /// assert_eq!(second.registrations(), 0);
+    /// assert_eq!(first.0.load(Ordering::Relaxed), 2);
+    /// assert_eq!(second.0.load(Ordering::Relaxed), 0);
     /// ```
     pub fn count_into(&self, ledger: Arc<impl RetainCounters + 'static>) {
         let mut writer = self.writer();

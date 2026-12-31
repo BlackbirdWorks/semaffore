@@ -6,9 +6,9 @@ use semaffore_testhelpers::word_of;
 use std::sync::Arc;
 
 use rstest::rstest;
-use semaffore_core::{FlushSettings, Flusher, UsageLedger};
 use semaffore_http::Settings;
 use semaffore_testhelpers::{ManualWaiter, MemoryUsageSink};
+use semaffore_usage::{FlushSettings, Flusher, UsageLedger};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 

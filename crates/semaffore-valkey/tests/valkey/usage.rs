@@ -2,13 +2,11 @@
 
 use crate::{NOW, Server, record, usage_sink};
 use rstest::rstest;
-use semaffore_core::{
-    AttemptId, BoxFuture, FlushSettings, Flusher, OnExhausted, RetrySettings, Settlement,
-    UsageError, UsageLedger, UsageRecord, UsageSink,
-};
+use semaffore_core::{AttemptId, BoxFuture, Settlement, UsageError, UsageRecord, UsageSink};
 use semaffore_testhelpers::conformance;
 use semaffore_testhelpers::count;
 use semaffore_testhelpers::{FixedClock, NoWait};
+use semaffore_usage::{FlushSettings, Flusher, OnExhausted, RetrySettings, UsageLedger};
 use semaffore_valkey::{Layout, Retention, ValkeyUsageSink};
 use std::sync::Arc;
 use std::time::Duration;

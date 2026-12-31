@@ -9,7 +9,7 @@ use rstest::rstest;
 
 /// The crates of the workspace that decide no byte of a bulk answer. What is not named here or below counts as
 /// deciding, so a new crate or source file fails this test until the build script hashes it or it is named here.
-const OTHER_CRATES: [&str; 10] = [
+const OTHER_CRATES: [&str; 11] = [
     "semaffore",
     "semaffore-breaker",
     "semaffore-file",
@@ -18,6 +18,7 @@ const OTHER_CRATES: [&str; 10] = [
     "semaffore-s3",
     "semaffore-stream",
     "semaffore-testhelpers",
+    "semaffore-usage",
     "semaffore-valkey",
     "semaffore-yaml",
 ];

@@ -13,11 +13,9 @@ mod calls;
 mod changes;
 mod evaluation;
 mod events;
-mod flush;
 mod guard;
 mod inprocess;
 mod lanes;
-mod ledger;
 mod loader;
 mod poll;
 mod pretag;
@@ -48,7 +46,6 @@ pub use events::{
     ClientEvent, ENTRY_BYTES, EventCounts, EventIntake, EventKind, EventSink, FeatureEvent, Handed,
     MAX_ENTRIES, MAX_STRING_BYTES, MAX_VALUE_BYTES, MAX_VALUE_DEPTH, TrackingEvent,
 };
-pub use flush::{FLAGS_PER_CHUNK, FlushSettings, FlushStats, Flusher, OnExhausted, RetrySettings};
 pub use guard::{discard_panic, guarded, guarded_call, pause};
 pub use inprocess::{
     Builds, ChangeBody, Configuration, EncodeError, FlagChange, InProcess, InlineLimits,
@@ -58,7 +55,6 @@ pub use lanes::{
     Coverage, Gather, Ghost, LaneEntry, LaneKey, LaneOut, Listed, Listing, Missed, RestoredLane,
     Unkept,
 };
-pub use ledger::UsageLedger;
 pub use loader::{FileCopy, Loader, LoaderConfig, MAX_PROBLEMS, PassReport, UnknownFields};
 pub use loader::{Finding, Severity};
 pub use poll::{

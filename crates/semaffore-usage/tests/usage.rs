@@ -4,7 +4,8 @@ use semaffore_testhelpers::count;
 use std::sync::Arc;
 
 use rstest::rstest;
-use semaffore_core::{UsageLedger, UsageRecord};
+use semaffore_core::UsageRecord;
+use semaffore_usage::UsageLedger;
 use std::collections::BTreeSet;
 
 fn record(set: &str, flag: &str, count: i64, last: i64) -> UsageRecord {

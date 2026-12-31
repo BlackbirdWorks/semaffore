@@ -8,10 +8,9 @@ use std::sync::Arc;
 use opentelemetry::trace::Status;
 use opentelemetry_sdk::trace::InMemorySpanExporter;
 use rstest::rstest;
-use semaffore_core::{
-    AttemptId, FlushSettings, Flusher, Settlement, SharedTracer, UsageError, UsageLedger, UsageSink,
-};
+use semaffore_core::{AttemptId, Settlement, SharedTracer, UsageError, UsageSink};
 use semaffore_otel::{OtelTracer, Settings};
+use semaffore_usage::{FlushSettings, Flusher, UsageLedger};
 
 #[derive(Clone, Copy)]
 enum Sink {

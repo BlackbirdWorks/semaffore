@@ -13,9 +13,10 @@ use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode, header};
 use jiff::Timestamp;
 use semaffore_config::ApiKey;
-use semaffore_core::{Registry, Status, UsageLedger};
+use semaffore_core::{Registry, Status};
 use semaffore_eval::{Clock, Queries};
 use semaffore_http::{AppState, MainService, Settings, router};
+use semaffore_usage::UsageLedger;
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
 

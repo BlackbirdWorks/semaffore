@@ -39,6 +39,8 @@ rcgen.workspace = true
 rstest.workspace = true
 semaffore-rules = { path = "../semaffore-rules" }
 semaffore-testhelpers = { path = "../semaffore-testhelpers" }
+# the ledger that the usage sink rows count into
+semaffore-usage = { path = "../semaffore-usage" }
 serde.workspace = true
 serde_json.workspace = true
 tempfile = "3"

@@ -17,12 +17,13 @@ use semaffore_config::{ApiKey, Layout};
 use semaffore_core::{
     Attr, BoxFuture, CallBound, ConnStates, Due, FlagSetState, Loader, LoaderConfig, Object,
     ObjectInfo, Parent, Registry, SegmentSetup, Segments, SegmentsHandle, SetSource, Snapshot,
-    Source, SourceError, Span, SpanEnd, SpanKind, Status, Trace, UsageLedger, Version, default_key,
+    Source, SourceError, Span, SpanEnd, SpanKind, Status, Trace, Version, default_key,
 };
 use semaffore_eval::{Clock, Queries};
 use semaffore_http::evaluate_bulk;
 use semaffore_http::{AppState, Settings};
 use semaffore_testhelpers::{ManualTicker, MemoryStore, segments_on, watch_pass};
+use semaffore_usage::UsageLedger;
 
 /// The names of the sample keys: two of the first flag set and one of the second.
 const KEY_ONE: &str = "one";

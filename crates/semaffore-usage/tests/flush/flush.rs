@@ -7,11 +7,13 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
 use semaffore_core::{
-    AttemptId, Attr, BoxFuture, Component, FLAGS_PER_CHUNK, FlushSettings, Flusher, OnExhausted,
-    Parent, RetrySettings, ServerStart, Settlement, Span, SpanEnd, SpanKind, SpanLink, Trace,
-    Tracer, UsageError, UsageLedger, UsageRecord, UsageSink,
+    AttemptId, Attr, BoxFuture, Component, Parent, ServerStart, Settlement, Span, SpanEnd,
+    SpanKind, SpanLink, Trace, Tracer, UsageError, UsageRecord, UsageSink,
 };
 use semaffore_testhelpers::{FixedClock, ManualWaiter, MemoryUsageSink, capture_logs};
+use semaffore_usage::{
+    FLAGS_PER_CHUNK, FlushSettings, Flusher, OnExhausted, RetrySettings, UsageLedger,
+};
 use tokio::sync::watch;
 
 fn flusher(

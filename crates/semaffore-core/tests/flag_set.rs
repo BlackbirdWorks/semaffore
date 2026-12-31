@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use rstest::rstest;
-use semaffore_core::{FlagSetState, Registry, Segments, SegmentsHandle, Snapshot, UsageLedger};
+use semaffore_core::{FlagSetState, Segments, SegmentsHandle};
 use semaffore_eval::Queries;
 use semaffore_testhelpers::{ManualTicker, flag_set};
 
@@ -77,18 +77,4 @@ fn shared(#[case] name: &str) {
         (name, "2", 0)
     );
     assert_eq!((got.segments, got.terms.len()), (None, 0));
-}
-
-#[rstest]
-#[case::not_counted(false)]
-#[case::published_by_a_registry_that_counts(true)]
-fn counters(#[case] counting: bool) {
-    let registry = Registry::default();
-    if counting {
-        registry.count_into(Arc::new(UsageLedger::new()));
-    }
-    registry.store(Snapshot::after(&Snapshot::default(), vec![set()]));
-    let snapshot = registry.load();
-    let counted = snapshot.told_set("one").and_then(|set| set.counters());
-    assert_eq!(counted.is_some(), counting);
 }

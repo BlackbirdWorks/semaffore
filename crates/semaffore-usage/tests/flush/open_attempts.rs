@@ -3,10 +3,9 @@
 use std::sync::Arc;
 
 use rstest::rstest;
-use semaffore_core::{
-    BoxFuture, FlushSettings, Flusher, UsageError, UsageLedger, UsageRecord, UsageSink,
-};
+use semaffore_core::{BoxFuture, UsageError, UsageRecord, UsageSink};
 use semaffore_testhelpers::MemoryUsageSink;
+use semaffore_usage::{FlushSettings, Flusher, UsageLedger};
 
 /// A sink with this many open attempts.
 struct Open(usize);

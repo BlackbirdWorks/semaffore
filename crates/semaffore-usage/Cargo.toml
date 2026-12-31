@@ -1,0 +1,25 @@
+[package]
+name = "semaffore-usage"
+description = "The usage ledger of semaffore and the flusher that hands its counts to the sinks"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+semaffore-core = { path = "../semaffore-core" }
+semaffore-eval = { path = "../semaffore-eval" }
+jiff.workspace = true
+# the channel and timer primitives (`sync`, `time`, `macros` for `select!`); no runtime is chosen here
+tokio = { workspace = true, features = ["macros", "sync", "time"] }
+tracing.workspace = true
+
+[dev-dependencies]
+rstest.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "test-util", "time"] }
+semaffore-testhelpers = { path = "../semaffore-testhelpers" }
+semaffore-config = { path = "../semaffore-config" }
+
+[lints]
+workspace = true

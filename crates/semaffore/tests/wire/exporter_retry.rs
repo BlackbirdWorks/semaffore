@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use crate::from_bootstrap::from_bootstrap;
 use rstest::rstest;
-use semaffore_core::{OnExhausted, RetrySettings};
+use semaffore_usage::{OnExhausted, RetrySettings};
 
 const DEFAULTS: RetrySettings = RetrySettings {
     max_attempts: 5,

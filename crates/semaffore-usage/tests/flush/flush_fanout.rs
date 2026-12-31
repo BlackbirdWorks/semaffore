@@ -5,11 +5,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use rstest::rstest;
-use semaffore_core::{
-    BoxFuture, FlushSettings, Flusher, OnExhausted, RetrySettings, UsageError, UsageLedger,
-    UsageRecord, UsageSink,
-};
+use semaffore_core::{BoxFuture, UsageError, UsageRecord, UsageSink};
 use semaffore_testhelpers::{ManualWaiter, NoWait, wait_until};
+use semaffore_usage::{FlushSettings, Flusher, OnExhausted, RetrySettings, UsageLedger};
 use tokio::sync::{Notify, Semaphore, watch};
 
 /// A store that takes a batch, fails, or holds the call until it is let go; `entered` tells that a call is held.

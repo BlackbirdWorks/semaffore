@@ -23,7 +23,8 @@ Each workspace crate has its own root `README.md` with dependency boundaries, Me
 | Core | [`semaffore-config`](../../crates/semaffore-config/README.md) | Document model, validators, env overrides, and reflective schema |
 | Core | [`semaffore-eval`](../../crates/semaffore-eval/README.md) | Single-flag evaluation, bucketing, schedules, and flag validation |
 | Core | [`semaffore-breaker`](../../crates/semaffore-breaker/README.md) | Circuit breaker and store recovery decisions, I/O passed in |
-| Core | [`semaffore-core`](../../crates/semaffore-core/README.md) | Hexagonal ports, loader, `ArcSwap` registry, segment resolver, usage batching |
+| Core | [`semaffore-core`](../../crates/semaffore-core/README.md) | Hexagonal ports, loader, `ArcSwap` registry, segment resolver |
+| Core | [`semaffore-usage`](../../crates/semaffore-usage/README.md) | Usage ledger and the flusher to the usage sinks |
 | Core | [`semaffore-stream`](../../crates/semaffore-stream/README.md) | Transport-independent change-stream limiter and coalescing hub |
 | Adapters | [`semaffore-file`](../../crates/semaffore-file/README.md) | Local directory `Source` (`cap-std`) and `cacheDir` `StateDir` |
 | Adapters | [`semaffore-s3`](../../crates/semaffore-s3/README.md) | S3 `Source` over `aws-sdk-s3` / `aws-sdk-sts` |

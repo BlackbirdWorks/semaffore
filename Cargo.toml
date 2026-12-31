@@ -7,6 +7,7 @@ members = [
     "crates/semaffore-eval",
     "crates/semaffore-breaker",
     "crates/semaffore-core",
+    "crates/semaffore-usage",
     "crates/semaffore-stream",
     "crates/semaffore-file",
     "crates/semaffore-s3",
