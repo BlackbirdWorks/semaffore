@@ -20,6 +20,34 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+/// Whether what a pull of a snapshot set read says anything of the set.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum PullEnd {
+    Stands,
+    /// The set was forgotten during the pull: nothing was published, and this is neither a load nor a failure.
+    Discarded,
+}
+
+/// What [`Segments::publish`] did.
+enum Published {
+    /// The set held before stays.
+    Kept,
+    Replaced,
+    Discarded,
+}
+
+/// What a pull of a snapshot set read, and what it was read under.
+struct Pulled {
+    held: Arc<Option<Members>>,
+    missing: bool,
+    /// The members are those of the set held before.
+    same: bool,
+    version: Option<String>,
+    /// The counts of format changes and of clears before the read.
+    format: u64,
+    clears: u64,
+}
+
 impl Segments {
     /// The first load of the snapshot segments that hold nothing yet. A failure is tried again at the next pass (and by
     /// the watcher). Returns how many segments failed.
@@ -188,7 +216,11 @@ impl Segments {
             SnapshotVersion::Always if snap.spec.meta_key.is_some() => self.snapshot_token(name)?,
             SnapshotVersion::Always | SnapshotVersion::Fixed => None,
         };
-        self.load_snapshot(snap, version).await?;
+        // discarded only for a flag set that does not hold the segment: a held one is never forgotten, and the one
+        // that takes it after a forget reads in a turn of its own
+        if self.load_snapshot(snap, version).await? == PullEnd::Discarded {
+            return Ok(());
+        }
         // semaphore `refreshHolders`: a set that this binding read has no failure that was told
         self.forget_class(&snap.spec.connection, name);
         Ok(())
@@ -202,7 +234,7 @@ impl Segments {
         &self,
         snap: &SnapshotSegment,
         version: Option<String>,
-    ) -> Result<(), StoreError> {
+    ) -> Result<PullEnd, StoreError> {
         if snap.loaded.load(Ordering::Acquire) {
             return self.pull_snapshot(snap, version).await;
         }
@@ -210,7 +242,7 @@ impl Segments {
         let loaded = turn
             .get_or_init(|| async {
                 if snap.loaded.load(Ordering::Acquire) {
-                    return Ok(());
+                    return Ok(PullEnd::Stands);
                 }
                 self.pull_snapshot(snap, version).await
             })
@@ -229,11 +261,12 @@ impl Segments {
         &self,
         snap: &SnapshotSegment,
         version: Option<String>,
-    ) -> Result<(), StoreError> {
+    ) -> Result<PullEnd, StoreError> {
         let Some(store) = self.stores.get(&snap.spec.connection) else {
             return Err(StoreError::Unavailable);
         };
         let format = snap.format_changes.load(Ordering::Acquire);
+        let clears = snap.clears.load(Ordering::Acquire);
         let read = whole_read(self.waiter.as_ref(), store.members(&snap.spec.key)).await;
         // a pull tells a failure and no recovery: semaphore writes `recovered` after a lookup
         let state = &snap.state;
@@ -258,8 +291,46 @@ impl Segments {
         let old = snap.members.load_full();
         let held = kept_or_new(Arc::clone(&old), held).await?;
         let same = Arc::ptr_eq(&held, &old) && (was_missing || !missing);
+        let pulled = Pulled {
+            held,
+            missing,
+            same,
+            version,
+            format,
+            clears,
+        };
+        // last, so that a pass that is dropped at this wait leaves nothing half published
+        let published = self.publish(snap, &old, pulled)?;
+        if matches!(published, Published::Discarded) {
+            return Ok(PullEnd::Discarded);
+        }
+        if matches!(published, Published::Replaced) && old.is_some() {
+            free_off_thread(old).await;
+        }
+        Ok(PullEnd::Stands)
+    }
+
+    /// Put what a pull read in the place of `old`, the set held when it was compared.
+    fn publish(
+        &self,
+        snap: &SnapshotSegment,
+        old: &Arc<Option<Members>>,
+        pulled: Pulled,
+    ) -> Result<Published, StoreError> {
+        let Pulled {
+            held,
+            missing,
+            same,
+            version,
+            format,
+            clears,
+        } = pulled;
         // published under the lock that `forget` clears under: never loaded with the members forgotten
         let mut seen = lock(&snap.seen_version);
+        // forgotten meanwhile: no flag set held it, and the next one that takes it reads it anew
+        if snap.clears.load(Ordering::Acquire) != clears {
+            return Ok(Published::Discarded);
+        }
         // the format turned while the set was read: nothing says what was read is in the format read here
         if snap.unsupported.load(Ordering::Acquire)
             || snap.format_changes.load(Ordering::Acquire) != format
@@ -271,7 +342,7 @@ impl Segments {
         // the same members read again keep the held set, so nothing is told of a pull that brings nothing new
         // (semaphore `Holder.Refresh` and `markMissing`)
         let kept =
-            same && snap.loaded.load(Ordering::Acquire) && Arc::ptr_eq(&snap.members.load(), &old);
+            same && snap.loaded.load(Ordering::Acquire) && Arc::ptr_eq(&snap.members.load(), old);
         if !kept {
             if held.is_some() {
                 let mut generations = lock(&snap.generations);
@@ -297,7 +368,11 @@ impl Segments {
         // a load that worked ends the failure, whichever path made it (semaphore `Holder.Refresh` stores a fresh state)
         snap.failing.store(false, Ordering::Release);
         snap.broken.store(false, Ordering::Release);
-        Ok(())
+        Ok(if kept {
+            Published::Kept
+        } else {
+            Published::Replaced
+        })
     }
 
     /// [`Self::count_and_read`] within the one bound of a read of a whole set.
@@ -345,8 +420,7 @@ impl Segments {
 }
 
 /// `held` when it has the members of `read`, else `read`. Comparing two large sets takes long, and so does dropping the
-/// copy just read when it brings nothing new: both are done on a blocking thread, away from the requests. A set that is
-/// replaced is dropped by its last holder, on whichever thread that is.
+/// copy just read when it brings nothing new: both are done on a blocking thread, away from the requests.
 async fn kept_or_new(
     held: Arc<Option<Members>>,
     read: Option<Members>,
@@ -367,6 +441,13 @@ async fn kept_or_new(
                 std::panic::resume_unwind(panic)
             }),
     }
+}
+
+/// Lets go of a replaced set on a blocking thread: freeing a large one takes long. A request that still answers from
+/// it holds it too, and then frees it when it is done.
+async fn free_off_thread(replaced: Arc<Option<Members>>) {
+    // cancelled only when the runtime shuts down
+    drop(tokio::task::spawn_blocking(move || drop(replaced)).await);
 }
 
 /// The time one read of a whole set has, however many pages it takes and however often it starts again (semaphore
