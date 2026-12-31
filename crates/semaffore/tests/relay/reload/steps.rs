@@ -7,10 +7,10 @@ use std::sync::atomic::Ordering;
 use semaffore_core::{
     Loader, LoaderConfig, Readiness, Registry, SegmentSetup, SetSource, Source, Status, Store,
 };
-use semaffore_testhelpers::{ManualTicker, MemoryStore, Steps};
+use semaffore_testhelpers::{LogCapture, ManualTicker, MemoryStore, Steps, capture_logs};
 
 use super::{KEY, Mem, NOT_FAILING, Rig, defines_beta, held, rig_over, segments_rig, value_in};
-use crate::{Sink, TOLD, capture};
+use crate::TOLD;
 
 /// The loader of a row.
 #[derive(Clone, Copy)]
@@ -91,7 +91,7 @@ pub(super) fn put(key: &'static str, body: impl Into<String>) -> Step {
 struct Run {
     mem: Arc<Mem>,
     rig: Rig,
-    sink: Sink,
+    sink: LogCapture,
     store: Option<Arc<MemoryStore>>,
     failures: usize,
     saved: Option<(&'static str, (u64, Vec<u8>))>,
@@ -164,8 +164,8 @@ impl Run {
                     .and_then(|s| s.segments.clone())
                     .is_some_and(|h| h.0.defines(name)),
             ),
-            Obs::Told(_) => Obs::Told(self.sink.count(TOLD)),
-            Obs::Lines(needle, _) => Obs::Lines(needle, self.sink.count(needle)),
+            Obs::Told(_) => Obs::Told(self.sink.lines_with(TOLD)),
+            Obs::Lines(needle, _) => Obs::Lines(needle, self.sink.lines_with(needle)),
             Obs::Logged(needle, _) => Obs::Logged(
                 needle,
                 self.sink.text().replace("\\\"", "\"").contains(needle),
@@ -227,7 +227,7 @@ impl Run {
 
 /// Put `files` in a bucket, build the loader of `start`, and take the steps in order. No pass runs that is not a step.
 pub(super) async fn run(start: Start, files: Vec<(&'static str, String)>, steps: Vec<Step>) {
-    let sink = capture();
+    let sink = capture_logs();
     let mem = Arc::new(Mem::default());
     for (key, body) in &files {
         mem.put(key, body);
