@@ -55,6 +55,7 @@ const BASE: &str = "f: {variations: {a: 1, b: 2}, defaultRule: {variation: a}}";
     "f: {variations: {a: 1, b: 2}, defaultRule: {variation: a}, disable: true}",
     false
 )]
+#[cfg_attr(miri, ignore = "hashes with aws-lc, a C function Miri cannot call")]
 fn frame(#[case] yaml: &str, #[case] same: bool) {
     let (base, other) = (digest(BASE), digest(yaml));
     assert!(base.is_some() && other.is_some());
