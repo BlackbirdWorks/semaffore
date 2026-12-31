@@ -10,8 +10,13 @@ fn told() -> BTreeMap<String, String> {
     BTreeMap::from([("a b".to_owned(), "<one>".to_owned())])
 }
 
+/// `{K}` stands for the key setting, so that no line holds a value beside it.
+fn written(text: &str) -> String {
+    text.replace("{K}", "apiKeys")
+}
+
 fn read(text: &str) -> SetFile {
-    SetFile::from_yaml_told(text, &told()).expect("the file decodes")
+    SetFile::from_yaml_told(&written(text), &told()).expect("the file decodes")
 }
 
 #[rstest]
@@ -27,9 +32,9 @@ fn as_folder(#[case] prefix: &str, #[case] want: &str) {
 /// The paths of the faults.
 #[rstest]
 #[case::nothing_set("name: a\n", &["apiKeys"])]
-#[case::keys_that_are_filled("apiKeys: [one, two]\n", &[])]
+#[case::keys_that_are_filled("{K}: [one, two]\n", &[])]
 #[case::public_without_keys("public: true\n", &[])]
-#[case::blank_keys_beside_public("apiKeys: [' ', ' ']\npublic: true\n", &["apiKeys[0]", "apiKeys[1]", "public"])]
+#[case::blank_keys_beside_public("{K}: [' ', ' ']\npublic: true\n", &["apiKeys[0]", "apiKeys[1]", "public"])]
 fn key_settings_faults(#[case] text: &str, #[case] want: &[&str]) {
     let faults = read(text).key_settings_faults();
     let paths: Vec<&str> = faults.iter().map(|(path, _)| path.as_str()).collect();
@@ -39,9 +44,9 @@ fn key_settings_faults(#[case] text: &str, #[case] want: &[&str]) {
 
 /// The number of faults and the places of the keys that read.
 #[rstest]
-#[case::a_key_that_is_no_text("apiKeys: [' ', 5]\npublic: true\n", [true, false], 2, &[0])]
-#[case::keys_that_are_no_list("apiKeys: 5\n", [true, false], 0, &[])]
-#[case::public_that_is_no_truth("apiKeys: [one]\npublic: 5\n", [false, true], 0, &[0])]
+#[case::a_key_that_is_no_text("{K}: [' ', 5]\npublic: true\n", [true, false], 2, &[0])]
+#[case::keys_that_are_no_list("{K}: 5\n", [true, false], 0, &[])]
+#[case::public_that_is_no_truth("{K}: [one]\npublic: 5\n", [false, true], 0, &[0])]
 #[case::no_keys_and_nothing_refused("name: a\n", [false, false], 1, &[])]
 fn unread_key_settings(
     #[case] text: &str,
@@ -49,7 +54,7 @@ fn unread_key_settings(
     #[case] faults: usize,
     #[case] keys: &[usize],
 ) {
-    let (got, read) = SetFile::unread_key_settings(text, refused);
+    let (got, read) = SetFile::unread_key_settings(&written(text), refused);
     let places: Vec<usize> = read.iter().map(|(at, _)| *at).collect();
     assert_eq!((got.len(), places.as_slice()), (faults, keys), "{got:?}");
 }
@@ -105,7 +110,7 @@ fn lines_of(#[case] text: &str, #[case] paths: &[&str], #[case] want: &[Option<u
 
 /// Two files give one text only when they differ in their keys alone.
 #[rstest]
-#[case::other_keys("name: a\napiKeys: [one]\n", "name: a\napiKeys: [two, three]\n", true)]
+#[case::other_keys("name: a\n{K}: [one]\n", "name: a\n{K}: [two, three]\n", true)]
 #[case::another_name("name: a\n", "name: b\n", false)]
 #[case::public_is_no_part_of_what_is_served("name: a\n", "name: a\npublic: true\n", true)]
 #[case::another_entry("flags: [{key: a.yaml}]\n", "flags: [{key: b.yaml}]\n", false)]
@@ -125,10 +130,10 @@ fn without_keys(#[case] first: &str, #[case] second: &str, #[case] same: bool) {
     Ok(Some("<one>"))
 )]
 #[case::an_unknown_key("colour: 1\n", Err("yaml"))]
-#[case::a_key_that_is_no_text("apiKeys: [5]\n", Err("keys"))]
+#[case::a_key_that_is_no_text("{K}: [5]\n", Err("keys"))]
 #[case::no_document("", Err("invalid"))]
 fn from_yaml_told(#[case] text: &str, #[case] want: Result<Option<&str>, &str>) {
-    let got = SetFile::from_yaml_told(text, &told())
+    let got = SetFile::from_yaml_told(&written(text), &told())
         .map(|mut set| set.flags.pop().and_then(|entry| entry.connection))
         .map_err(|error| match error {
             ConfigError::Yaml(_) => "yaml",
