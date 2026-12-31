@@ -44,10 +44,7 @@ fn bootstrap_file() -> String {
 #[case::in_the_read_step(0, true)]
 #[case::in_the_apply_step_and_in_the_date_of_the_rejection(2, false)]
 #[tokio::test]
-async fn a_panic_in_a_reload_refuses_it_whole_and_the_next_one_applies(
-    #[case] clock_panics: u64,
-    #[case] lookup_panics: bool,
-) {
+async fn reloader_reload(#[case] clock_panics: u64, #[case] lookup_panics: bool) {
     let log = capture_logs();
     let dir = tempfile::tempdir().unwrap();
     let config = dir.path().join("bootstrap.yaml");
