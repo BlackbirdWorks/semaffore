@@ -1,7 +1,6 @@
 //! The text helpers.
 
 use rstest::rstest;
-use semaffore_core::{document as read, hex as written};
 
 #[rstest]
 #[case::nothing(&[], "")]
@@ -9,7 +8,7 @@ use semaffore_core::{document as read, hex as written};
 #[case::zeros_are_kept(&[0, 1], "0001")]
 #[case::lower_case(&[0xab, 0xcd, 0xef], "abcdef")]
 fn hex(#[case] bytes: &[u8], #[case] want: &str) {
-    assert_eq!(written(bytes), want);
+    assert_eq!(semaffore_core::hex(bytes), want);
 }
 
 #[rstest]
@@ -22,5 +21,5 @@ fn hex(#[case] bytes: &[u8], #[case] want: &str) {
 #[case::utf16_lone_surrogate(b"\xff\xfe\x00\xd8".as_slice(), None)]
 #[case::neither(b"o\xffk".as_slice(), None)]
 fn document(#[case] body: &[u8], #[case] want: Option<&str>) {
-    assert_eq!(read(body).as_deref(), want);
+    assert_eq!(semaffore_core::document(body).as_deref(), want);
 }

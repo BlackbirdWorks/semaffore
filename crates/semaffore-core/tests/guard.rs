@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use rstest::rstest;
-use semaffore_core::{BoxFuture, Waiter, guarded as run, guarded_call as call, pause as wait};
+use semaffore_core::{BoxFuture, Waiter};
 use semaffore_testhelpers::capture_logs;
 
 const TASK: &str = "counting";
@@ -21,7 +21,10 @@ fn value(panics: bool) -> u8 {
 #[tokio::test]
 async fn guarded(#[case] panics: bool, #[case] want: Option<u8>, #[case] lines: usize) {
     let logs = capture_logs();
-    assert_eq!(run(TASK, async { value(panics) }).await, want);
+    assert_eq!(
+        semaffore_core::guarded(TASK, async { value(panics) }).await,
+        want
+    );
     assert_eq!(logs.lines_with(TASK), lines);
 }
 
@@ -30,7 +33,7 @@ async fn guarded(#[case] panics: bool, #[case] want: Option<u8>, #[case] lines: 
 #[case::a_round_that_panics(true, None, 1)]
 fn guarded_call(#[case] panics: bool, #[case] want: Option<u8>, #[case] lines: usize) {
     let logs = capture_logs();
-    assert_eq!(call(TASK, || value(panics)), want);
+    assert_eq!(semaffore_core::guarded_call(TASK, || value(panics)), want);
     assert_eq!(logs.lines_with(TASK), lines);
 }
 
@@ -58,7 +61,7 @@ async fn pause(#[case] panics: bool, #[case] lines: usize) {
         panics,
         asked: AtomicUsize::new(0),
     });
-    wait(TASK, waiter.as_ref(), Duration::from_secs(1)).await;
+    semaffore_core::pause(TASK, waiter.as_ref(), Duration::from_secs(1)).await;
     assert_eq!(waiter.asked.load(Ordering::SeqCst), 1);
     assert_eq!(logs.lines_with(TASK), lines);
 }
