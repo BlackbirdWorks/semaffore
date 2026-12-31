@@ -4,7 +4,8 @@ use std::sync::Arc;
 
 use crate::from_bootstrap::from_bootstrap;
 use rstest::rstest;
-use semaffore_core::{Loader, Registry, Status};
+use semaffore_core::{Registry, Status};
+use semaffore_loader::Loader;
 
 // a flag key for each place: public sets may not share one
 fn flag(key: &str, value: u32) -> String {

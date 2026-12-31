@@ -327,7 +327,8 @@ impl SegmentSetup {
     }
 
     /// Whether the definitions of `connection` can be served.
-    pub(crate) fn serves_dynamic(&self, connection: &str) -> bool {
+    #[must_use]
+    pub fn serves_dynamic(&self, connection: &str) -> bool {
         self.stores.contains_key(connection)
     }
 

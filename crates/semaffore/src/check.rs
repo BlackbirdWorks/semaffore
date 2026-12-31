@@ -14,10 +14,10 @@ use semaffore_config::{
     S3Connection, Startup, ValkeyConnection, printable, valid_name,
 };
 use semaffore_core::{
-    BoxFuture, Command, Finding, Loader, Members, Registry, Reply, Severity, Source, Status, Store,
-    StoreError,
+    BoxFuture, Command, Members, Registry, Reply, Source, Status, Store, StoreError,
 };
 use semaffore_file::FileSource;
+use semaffore_loader::{Finding, Loader, Severity};
 use semaffore_otel::Variables;
 use semaffore_s3::S3BuildError;
 use semaffore_valkey::ValkeyBuildError;

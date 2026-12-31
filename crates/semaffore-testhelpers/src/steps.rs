@@ -1,7 +1,8 @@
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use semaffore_core::{Gather, Loader, LoaderStats, PassReport};
+use semaffore_core::LoaderStats;
+use semaffore_loader::{Gather, Loader, PassReport};
 
 /// The lanes of a loader, stepped by a test.
 ///
@@ -17,7 +18,7 @@ use semaffore_core::{Gather, Loader, LoaderStats, PassReport};
 /// use std::collections::BTreeMap;
 /// use std::sync::Arc;
 ///
-/// use semaffore_core::{Loader, LoaderConfig};
+/// use semaffore_loader::{Loader, LoaderConfig};
 /// use semaffore_core::{Readiness, Registry, Status};
 /// use semaffore_testhelpers::Steps;
 ///

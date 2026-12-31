@@ -23,22 +23,24 @@ use crate::{
 
 /// What the start brought back from the cache directory.
 #[derive(Default)]
-pub(crate) struct Restored {
+pub struct Restored {
     /// What was restored, so that the removal of the last flag set is written too (semaphore writes every changed
     /// generation, also an empty one).
-    pub(crate) saved: Vec<Arc<SetRecord>>,
+    pub saved: Vec<Arc<SetRecord>>,
     /// The copy of the flag set `default` that was refused for its definition.
-    pub(crate) refused: Vec<Arc<SetRecord>>,
+    pub refused: Vec<Arc<SetRecord>>,
 }
 
 /// What the writer is told while it runs.
-pub(crate) struct Watched {
-    pub(crate) stop: watch::Receiver<bool>,
-    pub(crate) reload: Option<watch::Receiver<ReloadedPlaces>>,
+pub struct Watched {
+    /// The writer ends when this turns true.
+    pub stop: watch::Receiver<bool>,
+    /// The places of each reload of the configuration, when it can be reloaded.
+    pub reload: Option<watch::Receiver<ReloadedPlaces>>,
 }
 
 /// The connection of the flag set `default` in a record (semaphore `flagsource.BootstrapConnection`).
-pub(crate) const BOOTSTRAP_CONNECTION: &str = "$bootstrap";
+pub const BOOTSTRAP_CONNECTION: &str = "$bootstrap";
 
 /// One flag file or segments file of a served flag set, with the exact stored bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -392,12 +394,13 @@ async fn save(
 
 impl dyn SnapshotCache {
     /// The identity of a `flags` block (see [`definition_id`]).
-    pub(crate) fn definition_id(sources: &[Entry], segments: &[Entry], fallback: &str) -> String {
+    #[must_use]
+    pub fn definition_id(sources: &[Entry], segments: &[Entry], fallback: &str) -> String {
         definition_id(sources, segments, fallback)
     }
 
     /// Save what is served until the stop (see [`run_writer`]).
-    pub(crate) async fn keep_saved(
+    pub async fn keep_saved(
         self: Box<Self>,
         registry: Arc<Registry>,
         status: Arc<Status>,

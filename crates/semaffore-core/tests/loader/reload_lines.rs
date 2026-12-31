@@ -7,9 +7,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 
 use semaffore_core::{
-    Attr, Component, InProcess, LaneKey, Loader, LoaderConfig, Registry, ServerStart, SetSource,
-    Source, SourceError, Span, SpanEnd, SpanLink, Status, Trace, Tracer,
+    Attr, Component, InProcess, Registry, ServerStart, SetSource, Source, SourceError, Span,
+    SpanEnd, SpanLink, Status, Trace, Tracer,
 };
+use semaffore_loader::{LaneKey, Loader, LoaderConfig};
 use semaffore_testhelpers::{FixedClock, ScriptedSource, Steps, capture_logs};
 
 const FLAG: &str = "on:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n";

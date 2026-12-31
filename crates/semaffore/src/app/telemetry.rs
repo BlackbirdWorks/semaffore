@@ -1,13 +1,12 @@
 //! Telemetry: the log subscriber, the span and metric exporters and the panic log.
 
 use semaffore_config::{Bootstrap, LogFormat, LogLevel, Tracing};
-use semaffore_core::{
-    BoundedCheck, Monotonic, Registry, SharedTracer, Status, Stores, TimerWaiter,
-};
+use semaffore_core::{Monotonic, Registry, SharedTracer, Status, Stores, TimerWaiter};
 use semaffore_http::Budget;
 use semaffore_http::ListenerConnections;
 use semaffore_http::OpenTelemetryInfo;
 use semaffore_http::Settings;
+use semaffore_loader::BoundedCheck;
 use semaffore_otel::{
     CollectorCounts, ListenerCounts, OtelError, OtelTracer, RuntimeMetrics, S3Counts, Variables,
 };

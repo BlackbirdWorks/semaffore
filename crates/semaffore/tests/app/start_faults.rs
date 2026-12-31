@@ -9,11 +9,11 @@ use rstest::rstest;
 use semaffore::app::{RunError, start_watchdog};
 use semaffore_config::Entry;
 use semaffore_core::{
-    BoxFuture, CallBound, ConnStates, DefaultSet, Elapsed, Limit, Limited, Loader, LoaderConfig,
-    Monotonic, Normalize, Object, ObjectInfo, PollSettings, Readiness, Registry, Schedule,
-    SegmentSetup, SetRecord, SetSource, SnapshotCache, Source, SourceError, Spread, Status,
-    TimerWaiter, Version, Waiter, run_lanes,
+    BoxFuture, CallBound, ConnStates, DefaultSet, Elapsed, Limit, Limited, Monotonic, Normalize,
+    Object, ObjectInfo, Readiness, Registry, SegmentSetup, SetRecord, SetSource, SnapshotCache,
+    Source, SourceError, Spread, Status, TimerWaiter, Version, Waiter,
 };
+use semaffore_loader::{Loader, LoaderConfig, PollSettings, Schedule, run_lanes};
 use semaffore_testhelpers::word_of;
 use semaffore_testhelpers::{ManualTicker, capture_logs};
 use tokio::sync::watch;

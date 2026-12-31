@@ -9,11 +9,11 @@ use std::sync::Arc;
 use rstest::rstest;
 use semaffore_config::Layout;
 use semaffore_core::{
-    BoxFuture, Child, Command, Loader, LoaderConfig, Members, Object, ObjectInfo, Registry, Reply,
-    SegmentSetup, SetSource, Source, SourceError, Status, Store, StoreError, SystemTicker, Version,
-    default_key,
+    BoxFuture, Child, Command, Members, Object, ObjectInfo, Registry, Reply, SegmentSetup,
+    SetSource, Source, SourceError, Status, Store, StoreError, SystemTicker, Version, default_key,
 };
 use semaffore_eval::{Clock, Context};
+use semaffore_loader::{Loader, LoaderConfig};
 use semaffore_testhelpers::{FixedClock, conformance};
 use serde_json::json;
 

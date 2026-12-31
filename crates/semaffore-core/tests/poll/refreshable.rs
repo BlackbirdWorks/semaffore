@@ -4,9 +4,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use rstest::rstest;
-use semaffore_core::{
-    Loader, LoaderConfig, PollSettings, Polling, Registry, SetSource, Source, Spread, Status,
-};
+use semaffore_core::{Registry, SetSource, Source, Spread, Status};
+use semaffore_loader::{Loader, LoaderConfig, PollSettings, Polling};
 use semaffore_testhelpers::{ManualWaiter, ScriptedSource, test_timeout};
 use tokio::sync::watch;
 
@@ -45,7 +44,7 @@ async fn run_refreshable(#[case] ticks: u64, #[case] want: u64) {
         spread: Spread::new(1),
         stop: stopped,
     };
-    let task = tokio::spawn(semaffore_core::run_refreshable(polling, None));
+    let task = tokio::spawn(semaffore_loader::run_refreshable(polling, None));
     for passes in 1..=ticks.saturating_add(1) {
         if passes > 1 {
             waiter.tick();

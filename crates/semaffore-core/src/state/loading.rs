@@ -21,6 +21,14 @@ pub struct SetSource {
     pub prefix: String,
 }
 
+impl SetSource {
+    /// Whether the flag set file `key` of `connection` is one that the source looks at.
+    #[must_use]
+    pub fn covers(&self, connection: &str, key: &str) -> bool {
+        self.connection == connection && key.starts_with(&self.prefix)
+    }
+}
+
 /// The flag set of the `flags` block of the bootstrap file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DefaultSet {
@@ -36,13 +44,15 @@ pub struct DefaultSet {
 
 impl DefaultSet {
     /// What tells which files the block reads: every entry with the connection it resolves to.
-    pub(crate) fn definition_id(&self) -> String {
+    #[must_use]
+    pub fn definition_id(&self) -> String {
         <dyn SnapshotCache>::definition_id(&self.sources, &self.segments, &self.connection)
     }
 
     /// The saved copies of the flag set `default` that are refused for their definition, or are public while the block
     /// has keys, under the keys of the block now.
-    pub(crate) fn refused_copies(&self, records: &[Arc<SetRecord>]) -> Vec<Arc<SetRecord>> {
+    #[must_use]
+    pub fn refused_copies(&self, records: &[Arc<SetRecord>]) -> Vec<Arc<SetRecord>> {
         let id = self.definition_id();
         let refused = records
             .iter()
@@ -119,8 +129,10 @@ pub struct LoaderStats {
 /// ```
 #[derive(Debug, Clone, Default)]
 pub struct LaneCount {
-    pub(crate) live: Arc<AtomicUsize>,
-    pub(crate) started: Arc<AtomicU64>,
+    /// The lanes that run now; the supervisor of the lanes counts them.
+    pub live: Arc<AtomicUsize>,
+    /// The lane tasks spawned so far.
+    pub started: Arc<AtomicU64>,
 }
 
 impl LaneCount {

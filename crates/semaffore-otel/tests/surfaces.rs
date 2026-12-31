@@ -13,9 +13,8 @@ use opentelemetry_sdk::metrics::data::{
     AggregatedMetrics, MetricData, ResourceMetrics, ScopeMetrics,
 };
 use rstest::rstest;
-use semaffore_core::{
-    BoundedCheck, BoxFuture, ConfigCheck as _, Elapsed, Monotonic, Places, RunningChecks, Waiter,
-};
+use semaffore_core::{BoxFuture, ConfigCheck as _, Elapsed, Monotonic, RunningChecks, Waiter};
+use semaffore_loader::{BoundedCheck, Places};
 use semaffore_otel::{CollectorCounts, ListenerCounts, RuntimeMetrics};
 use semaffore_testhelpers::wait_until;
 use semaffore_usage::UsageLedger;

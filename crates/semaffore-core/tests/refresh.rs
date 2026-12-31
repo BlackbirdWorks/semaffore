@@ -9,7 +9,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use semaffore_core::{Elapsed, RefreshError, Refresher, Waiter};
+use semaffore_core::{Elapsed, Waiter};
+use semaffore_loader::{RefreshError, Refresher};
 use semaffore_testhelpers::Bomb;
 use semaffore_testhelpers::ManualWaiter;
 use semaffore_testhelpers::asked_places;
@@ -285,7 +286,7 @@ async fn checks_asked_at_once_all_end_while_the_map_is_replaced() {
 fn places(
     interval: Duration,
 ) -> (
-    Arc<semaffore_core::Places>,
+    Arc<semaffore_loader::Places>,
     Arc<ManualTicker>,
     Arc<ManualWaiter>,
 ) {
@@ -293,7 +294,7 @@ fn places(
     let waiter = Arc::new(ManualWaiter::new());
     let clock_port: Arc<dyn Elapsed> = Arc::<ManualTicker>::clone(&clock);
     let waiter_port: Arc<dyn Waiter> = Arc::<ManualWaiter>::clone(&waiter);
-    let places = Arc::new(semaffore_core::Places::new(
+    let places = Arc::new(semaffore_loader::Places::new(
         2,
         interval,
         &clock_port,
@@ -308,7 +309,7 @@ fn places(
 }
 
 fn ask(
-    places: &Arc<semaffore_core::Places>,
+    places: &Arc<semaffore_loader::Places>,
     names: &[&str],
 ) -> JoinHandle<Result<(), RefreshError>> {
     let places = Arc::clone(places);
@@ -317,7 +318,7 @@ fn ask(
 }
 
 /// Let the loop see the asks that were made: the places that have a pass asked and not begun.
-async fn places_asked(places: &semaffore_core::Places, want: &[usize]) {
+async fn places_asked(places: &semaffore_loader::Places, want: &[usize]) {
     until(async || asked_places(places) == want).await;
 }
 
@@ -454,8 +455,8 @@ impl Waiter for Recording {
 
 /// The gate of the flag sets over two places: "a" and "c" on place 0, "b" on place 1.
 struct Gate {
-    places: Arc<semaffore_core::Places>,
-    check: Arc<semaffore_core::BoundedCheck>,
+    places: Arc<semaffore_loader::Places>,
+    check: Arc<semaffore_loader::BoundedCheck>,
     clock: Arc<ManualTicker>,
     slots: Arc<Recording>,
     place_waits: Arc<Recording>,
@@ -469,7 +470,7 @@ fn gate(interval: Duration) -> Gate {
     let bound = Arc::new(Recording::default());
     let clock_port: Arc<dyn Elapsed> = Arc::<ManualTicker>::clone(&clock);
     let place_port: Arc<dyn Waiter> = Arc::<Recording>::clone(&place_waits);
-    let places = Arc::new(semaffore_core::Places::new(
+    let places = Arc::new(semaffore_loader::Places::new(
         2,
         SECOND,
         &clock_port,
@@ -484,7 +485,7 @@ fn gate(interval: Duration) -> Gate {
         .into_iter()
         .collect(),
     );
-    let check = Arc::new(semaffore_core::BoundedCheck::new(
+    let check = Arc::new(semaffore_loader::BoundedCheck::new(
         Arc::clone(&places),
         Duration::from_secs(2),
         (
@@ -835,7 +836,7 @@ fn set_yaml(name: &str) -> String {
 }
 
 struct LoopRig {
-    places: Arc<semaffore_core::Places>,
+    places: Arc<semaffore_loader::Places>,
     sources: Vec<Arc<CountingSource>>,
     clock: Arc<ManualTicker>,
     interval_waiter: Arc<ManualWaiter>,
@@ -869,14 +870,14 @@ fn start_loop(
     let clock_port: Arc<dyn Elapsed> = Arc::<ManualTicker>::clone(&clock);
     let interval_port: Arc<dyn Waiter> = Arc::<ManualWaiter>::clone(&interval_waiter);
     let schedule_port: Arc<dyn Waiter> = Arc::<ManualWaiter>::clone(&schedule_waiter);
-    let places = Arc::new(semaffore_core::Places::new(
+    let places = Arc::new(semaffore_loader::Places::new(
         sources.len(),
         min_interval,
         &clock_port,
         &interval_port,
     ));
-    let loader = semaffore_core::Loader::new(
-        semaffore_core::LoaderConfig {
+    let loader = semaffore_loader::Loader::new(
+        semaffore_loader::LoaderConfig {
             set_sources,
             default_set: None,
             unusable: std::collections::BTreeMap::default(),
@@ -888,20 +889,20 @@ fn start_loop(
     .with_place_map(places.map());
     let (stop, stopped) = tokio::sync::watch::channel(false);
     let places_for_loop = Arc::clone(&places);
-    let settings = semaffore_core::PollSettings {
+    let settings = semaffore_loader::PollSettings {
         interval: poll_interval,
         jitter: 0.0,
         backoff_max: poll_interval,
     };
     let task = tokio::spawn(async move {
-        let polling = semaffore_core::Polling {
+        let polling = semaffore_loader::Polling {
             loader,
             settings,
             waiter: schedule_port,
             spread: semaffore_core::Spread::new(1),
             stop: stopped,
         };
-        Box::pin(semaffore_core::run_refreshable(
+        Box::pin(semaffore_loader::run_refreshable(
             polling,
             Some(places_for_loop),
         ))
@@ -939,7 +940,7 @@ fn start_paused_loop(
     sources: Vec<Arc<CountingSource>>,
     schedule_port: Arc<dyn Waiter>,
 ) -> (
-    Arc<semaffore_core::Places>,
+    Arc<semaffore_loader::Places>,
     tokio::sync::watch::Sender<bool>,
     JoinHandle<()>,
 ) {
@@ -957,37 +958,37 @@ fn start_paused_loop(
             prefix: "sets/".to_owned(),
         });
     }
-    let loader_cfg = semaffore_core::LoaderConfig {
+    let loader_cfg = semaffore_loader::LoaderConfig {
         set_sources,
         default_set: None,
         unusable: std::collections::BTreeMap::default(),
     };
     let clock_port: Arc<dyn Elapsed> = Arc::new(PausedClock::start());
     let timer_port: Arc<dyn Waiter> = Arc::new(semaffore_core::TimerWaiter);
-    let places = Arc::new(semaffore_core::Places::new(
+    let places = Arc::new(semaffore_loader::Places::new(
         loader_cfg.set_sources.len(),
         Duration::ZERO,
         &clock_port,
         &timer_port,
     ));
-    let loader = semaffore_core::Loader::new(loader_cfg, source_map, registry, status)
+    let loader = semaffore_loader::Loader::new(loader_cfg, source_map, registry, status)
         .with_place_map(places.map());
     let (stop, stopped) = tokio::sync::watch::channel(false);
     let places_for_loop = Arc::clone(&places);
-    let settings = semaffore_core::PollSettings {
+    let settings = semaffore_loader::PollSettings {
         interval: SECOND,
         jitter: 0.0,
         backoff_max: SECOND,
     };
     let task = tokio::spawn(async move {
-        let polling = semaffore_core::Polling {
+        let polling = semaffore_loader::Polling {
             loader,
             settings,
             waiter: schedule_port,
             spread: semaffore_core::Spread::new(1),
             stop: stopped,
         };
-        Box::pin(semaffore_core::run_refreshable(
+        Box::pin(semaffore_loader::run_refreshable(
             polling,
             Some(places_for_loop),
         ))
@@ -1126,7 +1127,7 @@ async fn interval_wait_ends_on_stop_in_run_refreshable(#[case] case: IntervalWai
 }
 
 async fn run_handover_case(
-    places: &semaffore_core::Places,
+    places: &semaffore_loader::Places,
     first: &CountingSource,
     second: &CountingSource,
 ) {
@@ -1523,7 +1524,7 @@ async fn stop(#[case] interval: Duration) {
 #[case::each_once(&["a", "c"], &[0])]
 #[case::an_unknown_name(&["z"], &[])]
 fn of(#[case] names: &[&str], #[case] want: &[usize]) {
-    let map = semaffore_core::PlaceMap::default();
+    let map = semaffore_loader::PlaceMap::default();
     let held = [("a", 0), ("b", 1), ("c", 0)];
     map.replace(held.map(|(name, place)| (name.to_owned(), place)).into());
     let names: Vec<String> = names.iter().map(|&name| name.to_owned()).collect();
@@ -1534,7 +1535,7 @@ fn of(#[case] names: &[&str], #[case] want: &[usize]) {
 #[case::the_map_before_is_gone("a", &[])]
 #[case::the_new_one_answers("b", &[1])]
 fn replace(#[case] name: &str, #[case] want: &[usize]) {
-    let map = semaffore_core::PlaceMap::default();
+    let map = semaffore_loader::PlaceMap::default();
     map.replace([("a".to_owned(), 0)].into());
     map.replace([("b".to_owned(), 1)].into());
     assert_eq!(map.of(&[name.to_owned()]), want);
@@ -1756,6 +1757,6 @@ impl Elapsed for Throws {
 async fn a_check_that_throws_a_bomb_is_a_failed_pass() {
     let clock: Arc<dyn Elapsed> = Arc::new(Throws);
     let waiter: Arc<dyn Waiter> = Arc::new(ManualWaiter::new());
-    let gates = semaffore_core::Places::new(1, SECOND, &clock, &waiter);
+    let gates = semaffore_loader::Places::new(1, SECOND, &clock, &waiter);
     assert_eq!(gates.refresh_for(&[], None).await, Err(RefreshError::Pass));
 }

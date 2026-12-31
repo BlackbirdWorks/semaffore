@@ -17,10 +17,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use semaffore_core::{
-    BoxFuture, Child, Class, Loader, LoaderConfig, Object, ObjectInfo, Registry, SegmentSetup,
-    SetSource, Source, SourceError, Status, Version,
+    BoxFuture, Child, Class, Object, ObjectInfo, Registry, SegmentSetup, SetSource, Source,
+    SourceError, Status, Version,
 };
 use semaffore_eval::Context;
+use semaffore_loader::{Loader, LoaderConfig};
 use semaffore_testhelpers::{FixedClock, ManualTicker};
 
 const KEY: &str = "reload-key";

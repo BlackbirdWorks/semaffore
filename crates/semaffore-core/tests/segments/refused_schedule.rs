@@ -8,10 +8,12 @@ use std::time::Duration;
 
 use rstest::rstest;
 use semaffore_core::{
-    Asked, Attr, BoxFuture, CallBound, Component, ConnStates, Elapsed, Loader, LoaderConfig,
-    Normalize, Object, ObjectInfo, Places, PollSettings, Polling, Readiness, RefreshError,
-    Registry, SegmentSetup, ServerStart, SetSource, Source, SourceError, Span, SpanEnd, Spread,
-    Status, SystemTicker, Trace, Tracer, Version, Waiter, run_refreshable,
+    Asked, Attr, BoxFuture, CallBound, Component, ConnStates, Elapsed, Normalize, Object,
+    ObjectInfo, Readiness, Registry, SegmentSetup, ServerStart, SetSource, Source, SourceError,
+    Span, SpanEnd, Spread, Status, SystemTicker, Trace, Tracer, Version, Waiter,
+};
+use semaffore_loader::{
+    Loader, LoaderConfig, Places, PollSettings, Polling, RefreshError, run_refreshable,
 };
 use semaffore_testhelpers::{ManualTicker, ManualWaiter};
 use tokio::sync::watch;

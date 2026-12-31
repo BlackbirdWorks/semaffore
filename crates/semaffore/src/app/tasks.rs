@@ -2,11 +2,11 @@
 
 use semaffore_config::{Bootstrap, Overrides};
 use semaffore_core::{
-    Awaited, CHECK_BOUND, CheckTally, Checked, Loader, Lookup, PassTrace, Places, PollSettings,
-    Polling, Registry, ReloadedPlaces, SharedTracer, Spread, StartFailed, StartGate, TimerWaiter,
-    Waiter, guarded, pause, run_after_connections_refreshable, run_check,
+    Awaited, CHECK_BOUND, CheckTally, Checked, Lookup, PassTrace, Registry, ReloadedPlaces,
+    SharedTracer, Spread, StartFailed, StartGate, TimerWaiter, Waiter, guarded, pause, run_check,
 };
 use semaffore_http::AppState;
+use semaffore_loader::{Loader, Places, PollSettings, Polling, run_after_connections_refreshable};
 use semaffore_segments::{MetaWatch, run_holder_traced, run_meta_watch};
 use semaffore_usage::Flusher;
 use std::collections::BTreeSet;

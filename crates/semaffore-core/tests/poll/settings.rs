@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use rstest::rstest;
 use semaffore_config::FlagSets;
-use semaffore_core::PollSettings;
+use semaffore_loader::PollSettings;
 
 fn settings(interval: u64, jitter: f64) -> PollSettings {
     PollSettings {

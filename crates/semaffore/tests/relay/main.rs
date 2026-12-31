@@ -54,8 +54,9 @@ use std::sync::{Arc, Mutex, Once};
 
 use common_serve::serve;
 use from_bootstrap::from_bootstrap;
-use semaffore_core::{Loader, Registry, Status};
+use semaffore_core::{Registry, Status};
 use semaffore_http::{AppState, router};
+use semaffore_loader::Loader;
 use semaffore_testhelpers::FixedClock;
 use tempfile::TempDir;
 use tokio::net::TcpListener;

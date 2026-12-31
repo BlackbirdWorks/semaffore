@@ -4,7 +4,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use rstest::rstest;
-use semaffore_core::{Loader, LoaderConfig, Registry, SetSource, Source, Status};
+use semaffore_core::{Registry, SetSource, Source, Status};
+use semaffore_loader::{Loader, LoaderConfig};
 use semaffore_testhelpers::ScriptedSource;
 
 #[rstest]

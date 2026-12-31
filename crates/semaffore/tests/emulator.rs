@@ -28,10 +28,11 @@ use common_serve::serve;
 use from_bootstrap::from_bootstrap;
 use semaffore_config::{Bootstrap, Connection};
 use semaffore_core::{
-    Awaited, Check, Class, Elapsed, Limit, Limited, Loader, Readiness, Registry, Source,
-    SourceError, Status,
+    Awaited, Check, Class, Elapsed, Limit, Limited, Readiness, Registry, Source, SourceError,
+    Status,
 };
 use semaffore_http::{AppState, router};
+use semaffore_loader::Loader;
 use semaffore_s3::{S3Source, S3Stats};
 use semaffore_testhelpers::{FixedClock, wait_until};
 use tokio::io::AsyncReadExt;
@@ -996,7 +997,7 @@ async fn a_round_under_the_request_limit_ends_in_thirteen_passes() {
     let stats = source.stats();
     let shared: Arc<dyn Source> = Arc::new(source);
     let mut loader = semaffore_testhelpers::Steps::new(Loader::new(
-        semaffore_core::LoaderConfig {
+        semaffore_loader::LoaderConfig {
             unusable: BTreeMap::default(),
             set_sources: vec![semaffore_core::SetSource {
                 connection: "s3".to_owned(),

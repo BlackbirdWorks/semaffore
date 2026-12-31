@@ -1,7 +1,8 @@
 //! What the passes of one round keep of each other while the request limit stretches them.
 
 use rstest::rstest;
-use semaffore_core::{Long, ObjectInfo, Round, SourceError, Version};
+use semaffore_core::{ObjectInfo, SourceError, Version};
+use semaffore_loader::{Long, Round};
 
 const C: &str = "s";
 

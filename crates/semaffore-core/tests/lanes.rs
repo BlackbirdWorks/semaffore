@@ -5,11 +5,11 @@ use std::sync::Arc;
 
 use rstest::rstest;
 use semaffore_config::ApiKey;
-use semaffore_core::{
-    Coverage, Gather, InProcess, LaneEntry, LaneKey, LaneOut, Listed, Listing, Missed, PlaceReport,
-    Registry, RestoredLane, SetSource, Status,
-};
+use semaffore_core::{InProcess, PlaceReport, Registry, SetSource, Status};
 use semaffore_eval::{Clock, Queries};
+use semaffore_loader::{
+    Coverage, Gather, LaneEntry, LaneKey, LaneOut, Listed, Listing, Missed, RestoredLane,
+};
 
 /// A clock that stands at the epoch.
 struct Epoch;

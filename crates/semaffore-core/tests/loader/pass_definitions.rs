@@ -4,10 +4,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use rstest::rstest;
-use semaffore_core::{
-    BulkEvaluation, Child, Loader, LoaderConfig, Registry, SetSource, Source, Status,
-};
+use semaffore_core::{BulkEvaluation, Child, Registry, SetSource, Source, Status};
 use semaffore_eval::Context;
+use semaffore_loader::{Loader, LoaderConfig};
 use semaffore_testhelpers::{FixedClock, ScriptedSource, Steps};
 
 fn audience(member: &str) -> String {

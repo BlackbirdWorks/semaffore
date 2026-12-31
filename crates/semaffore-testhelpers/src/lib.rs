@@ -72,7 +72,7 @@ pub use timeout::{
 /// use std::time::Duration;
 /// use semaffore_core::{Members, TimerWaiter, Waiter};
 /// use semaffore_core::{Elapsed, Monotonic};
-/// use semaffore_core::Places;
+/// use semaffore_loader::Places;
 ///
 /// let clock: Arc<dyn Elapsed> = Arc::new(Monotonic::start());
 /// let waiter: Arc<dyn Waiter> = Arc::new(TimerWaiter);
@@ -102,12 +102,13 @@ use jiff::Timestamp;
 use semaffore_config::{ApiKey, Bootstrap, ConfigError, Flag, Flags, Overrides, SegmentsDocument};
 use semaffore_core::{
     BoxFuture, Command, Due, Elapsed, FileId, FlagMap, FlagSetState, InitError, Limit, Limited,
-    MetaRead, Object, ObjectInfo, PassLines, Places, ProbePlan, Reply, RuleFailureLog,
-    SegmentSetup, Segments, SharedTracer, Source, SourceError, SpanNames, Store, StoreError,
-    Ticker, Waiter, WatchRead,
+    MetaRead, Object, ObjectInfo, PassLines, ProbePlan, Reply, RuleFailureLog, SegmentSetup,
+    Segments, SharedTracer, Source, SourceError, SpanNames, Store, StoreError, Ticker, Waiter,
+    WatchRead,
 };
 use semaffore_eval::Clock;
 use semaffore_eval::Queries;
+use semaffore_loader::Places;
 use std::collections::BTreeMap;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -843,7 +844,7 @@ pub fn limited<S: Source>(inner: S, per_second: u32, clock: impl Elapsed + 'stat
 /// use std::time::Duration;
 /// use semaffore_core::{TimerWaiter, Waiter};
 /// use semaffore_core::{Elapsed, Monotonic};
-/// use semaffore_core::Places;
+/// use semaffore_loader::Places;
 ///
 /// let clock: Arc<dyn Elapsed> = Arc::new(Monotonic::start());
 /// let waiter: Arc<dyn Waiter> = Arc::new(TimerWaiter);

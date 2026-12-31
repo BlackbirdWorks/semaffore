@@ -9,9 +9,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use semaffore_core::{
-    BoxFuture, Elapsed, FolderPage, Loader, LoaderConfig, Object, ObjectInfo, Registry, SetSource,
-    Source, SourceError, Status, Version,
+    BoxFuture, Elapsed, FolderPage, Object, ObjectInfo, Registry, SetSource, Source, SourceError,
+    Status, Version,
 };
+use semaffore_loader::{Loader, LoaderConfig};
 
 const FLAG: &str = "f:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n";
 

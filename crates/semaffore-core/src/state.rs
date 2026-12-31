@@ -8,8 +8,8 @@ mod flag_set;
 mod loading;
 mod registry;
 mod snapshot;
-pub(crate) use registry::DEFINED_TWICE;
-pub(crate) use snapshot::Followed;
+pub use registry::DEFINED_TWICE;
+pub use snapshot::Followed;
 mod status;
 
 pub use flag_set::{FlagEntry, FlagMap, FlagSetState, PUBLIC_NAME, SegmentsHandle};

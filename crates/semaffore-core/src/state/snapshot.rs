@@ -21,13 +21,13 @@ use crate::{
 
 /// What a merge makes of the snapshot that is served ([`Snapshot::follow`]).
 #[derive(Debug)]
-pub(crate) struct Followed {
+pub struct Followed {
     /// The snapshot to publish; none when the served one says all of it already.
-    pub(crate) next: Option<Snapshot>,
+    pub next: Option<Snapshot>,
     /// The flag sets that keep their state object.
-    pub(crate) reused: usize,
+    pub reused: usize,
     /// The flag sets that got a new state object.
-    pub(crate) rebuilt: usize,
+    pub rebuilt: usize,
 }
 
 /// A flag set key of the lookup table.
@@ -113,7 +113,7 @@ impl Snapshot {
     /// place that decides it: with the same state objects, in the same public order, and the same dates there is
     /// nothing to publish. A changed snapshot shares the state object of each flag set that did not change, so
     /// comparing the pointers of two snapshots names the flag sets that did.
-    pub(crate) fn follow<'a>(
+    pub fn follow<'a>(
         &self,
         sets: impl Iterator<Item = &'a FlagSetState>,
         modified: BTreeMap<String, Timestamp>,

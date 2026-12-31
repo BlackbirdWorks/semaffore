@@ -9,10 +9,10 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use semaffore_core::{
-    Awaited, BoxFuture, CHECK_BOUND, CHECK_RETRY_EVERY, Check, CheckTally, Checked, Class, Loader,
-    LoaderConfig, PollSettings, Polling, Spread, StartFailed, StartGate, Status, Target, TlsFault,
-    Verdict, Waiter,
+    Awaited, BoxFuture, CHECK_BOUND, CHECK_RETRY_EVERY, Check, CheckTally, Checked, Class, Spread,
+    StartFailed, StartGate, Status, Target, TlsFault, Verdict, Waiter,
 };
+use semaffore_loader::{Loader, LoaderConfig, PollSettings, Polling};
 use semaffore_testhelpers::{ManualWaiter, capture_logs, test_timeout, wait_until};
 use tokio::sync::watch;
 
@@ -532,7 +532,7 @@ async fn run_after_connections_refreshable(
         spread: Spread::new(1),
         stop: stopped,
     };
-    let task = tokio::spawn(semaffore_core::run_after_connections_refreshable(
+    let task = tokio::spawn(semaffore_loader::run_after_connections_refreshable(
         gate, polling, None,
     ));
     // a start that does not fail goes on until the stop: every answer of the row is asked for first

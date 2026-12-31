@@ -15,14 +15,10 @@ mod evaluation;
 mod events;
 mod guard;
 mod inprocess;
-mod lanes;
-mod loader;
 mod poll;
 mod pretag;
 mod ratelimit;
-mod refresh;
 mod report;
-mod round;
 mod rulefail;
 mod scheduled;
 mod secret;
@@ -30,12 +26,13 @@ mod segments;
 mod source;
 mod state;
 mod store;
-mod supervisor;
 mod text;
 mod trace;
 mod usage;
 
-pub use cache::{Clock, ObjectRecord, SetRecord, SnapshotCache, set_id};
+pub use cache::{
+    BOOTSTRAP_CONNECTION, Clock, ObjectRecord, Restored, SetRecord, SnapshotCache, Watched, set_id,
+};
 pub use calls::{CallTimer, Calls, TimedCall};
 pub use changes::{
     Change, ChangeFeed, ChangeLane, ChangeSink, ConfigIdentity, ContentTag, Difference, ToldFlag,
@@ -51,24 +48,17 @@ pub use inprocess::{
     Builds, ChangeBody, Configuration, EncodeError, FlagChange, InProcess, InlineLimits,
     ShownEnrichment,
 };
-pub use lanes::{
-    Coverage, Gather, Ghost, LaneEntry, LaneKey, LaneOut, Listed, Listing, Missed, RestoredLane,
-    Unkept,
-};
-pub use loader::{FileCopy, Loader, LoaderConfig, MAX_PROBLEMS, PassReport, UnknownFields};
-pub use loader::{Finding, Severity};
 pub use poll::{
     Awaited, CHECK_BOUND, CHECK_RETRY_EVERY, Check, CheckOutcome, CheckTally, Checked, Class,
-    PollSettings, Polling, Spread, StartFailed, StartGate, Target, TimerWaiter, TlsFault, Verdict,
-    Waiter, run_after_connections_refreshable, run_bounded, run_check, run_refreshable,
+    Spread, StartFailed, StartGate, Target, TimerWaiter, TlsFault, Verdict, Waiter, run_bounded,
+    run_check, wait_for_connections,
 };
 pub use ratelimit::{Elapsed, Limit, Limited, Monotonic};
-pub use refresh::{BoundedCheck, PlaceMap, Places, RefreshError, Refresher, WAIT};
 pub use report::{
-    FileStates, IncompleteSource, InvalidFile, LoadReport, ObjectKind, PlaceReport, RequestLimit,
-    SegmentCounts, ServedObject, SetReport, SourceReport, Tally, UnknownSummary, UnreadFiles,
+    ContentDigest, Counter, FileStates, IncompleteSource, InvalidFile, LoadReport, ObjectKind,
+    PlaceReport, RequestLimit, SegmentCounts, ServedObject, SetReport, SourceReport, Tally,
+    UnknownSummary, UnreadFiles,
 };
-pub use round::{Long, Round};
 pub use rulefail::{FlagFailures, MAX_FLAG_SERIES, RuleFailureLog, RuleStats};
 pub use scheduled::{SCHEDULE_TICK, ScheduleTicks, stamp_of};
 pub use secret::{Lookup, Unresolved, decode_base64, resolve_secret_with};
@@ -82,21 +72,20 @@ pub use segments::{
     default_key, meta_key, normalize_id,
 };
 pub use source::{
-    Asked, BoxFuture, FolderPage, MAX_OBJECT_BYTES, MAX_SET_FILE_BYTES, Object, ObjectInfo, Source,
-    SourceError, Version,
+    Asked, BoxFuture, FolderPage, MAX_OBJECT_BYTES, MAX_SET_FILE_BYTES, Object, ObjectInfo,
+    REFUSED, Source, SourceError, Version,
 };
 pub use state::{
-    CacheState, Collisions, ConfigCheck, DefaultSet, FlagEntry, FlagMap, FlagSetState,
-    IgnoredReloads, KeyId, LaneCount, LineDrops, LoaderStats, PUBLIC_NAME, Publications, Readiness,
-    Registry, RejectedReloads, ReloadedPlaces, RunningChecks, START_CUT, SegmentsHandle, SetSource,
-    Snapshot, StartCause, StartPlaces, Status,
+    CacheState, Collisions, ConfigCheck, DEFINED_TWICE, DefaultSet, FlagEntry, FlagMap,
+    FlagSetState, Followed, IgnoredReloads, KeyId, LaneCount, LineDrops, LoaderStats, PUBLIC_NAME,
+    Publications, Readiness, Registry, RejectedReloads, ReloadedPlaces, RunningChecks, START_CUT,
+    SegmentsHandle, SetSource, Snapshot, StartCause, StartPlaces, Status,
 };
 pub use store::{
     Command, DialState, InitError, Members, MetaFault, MetaRead, PROBE_ID, ProbePlan, ProbeSegment,
     Reply, SdkMeta, SnapshotProbe, SpanNames, Store, StoreError, Stores, WatchRead, WriterHints,
     client_span, sent_span,
 };
-pub use supervisor::{JOIN_BOUND, Schedule, run_lanes};
 pub use text::{document, hex};
 pub use trace::{
     Attr, BackgroundSpan, Child, Component, HeaderLookup, Parent, PassTrace, ServerStart,

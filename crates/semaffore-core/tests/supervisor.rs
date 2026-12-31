@@ -6,9 +6,10 @@ use std::time::Duration;
 
 use rstest::rstest;
 use semaffore_core::{
-    BoxFuture, LaneCount, Loader, LoaderConfig, Object, ObjectInfo, PollSettings, Registry,
-    Schedule, SetSource, Source, SourceError, Spread, Status, Waiter,
+    BoxFuture, LaneCount, Object, ObjectInfo, Registry, SetSource, Source, SourceError, Spread,
+    Status, Waiter,
 };
+use semaffore_loader::{Loader, LoaderConfig, PollSettings, Schedule};
 use semaffore_testhelpers::{wait_until, within_test_timeout};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
@@ -68,7 +69,7 @@ fn run(places: usize) -> Running {
     };
     let (stop, stopped) = watch::channel(false);
     let count = LaneCount::default();
-    let task = tokio::spawn(semaffore_core::run_lanes(
+    let task = tokio::spawn(semaffore_loader::run_lanes(
         loader,
         schedule,
         stopped,

@@ -396,9 +396,14 @@ fn target_of(waits: &[(String, Arc<dyn Awaited>)], name: &str) -> Target {
     )
 }
 
-/// Wait for every connection at the same time, each at most `limit` (`connectcheck.Run`); the first one that fails ends
-/// the start at once (`Gate.Record`), the ones still waiting are dropped. A stop ends the wait at once.
-pub(super) async fn wait_for_connections(
+/// Wait for every connection at the same time, each at most `limit` (`connectcheck.Run`).
+///
+/// The first one that fails ends the start at once (`Gate.Record`), the ones still waiting are dropped. A stop ends the
+/// wait at once.
+///
+/// # Errors
+/// [`StartFailed`] for the first connection that fails.
+pub async fn wait_for_connections(
     waits: &[(String, Arc<dyn Awaited>)],
     limit: Duration,
     waiter: &dyn Waiter,

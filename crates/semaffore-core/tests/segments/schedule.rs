@@ -7,8 +7,9 @@ use std::sync::atomic::{AtomicI64, Ordering};
 
 use jiff::Timestamp;
 use rstest::rstest;
-use semaffore_core::{Loader, LoaderConfig, Registry, SetSource, Source, Status};
+use semaffore_core::{Registry, SetSource, Source, Status};
 use semaffore_eval::Clock;
+use semaffore_loader::{Loader, LoaderConfig};
 use semaffore_testhelpers::ScriptedSource;
 
 const SET: &str = "name: s\npublic: true\nflags:\n  - key: f.yaml\n";

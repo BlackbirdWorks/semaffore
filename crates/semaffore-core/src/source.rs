@@ -9,7 +9,7 @@ use std::pin::Pin;
 use thiserror::Error;
 
 /// The text of the failure of a refused request.
-pub(crate) const REFUSED: &str = "request rate limit reached";
+pub const REFUSED: &str = "request rate limit reached";
 
 /// A boxed future, so that a source can be used as `dyn Source`.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -80,7 +80,6 @@ pub struct FolderPage {
 
 /// Why a source could not answer. The text never holds the content of an object.
 #[derive(Debug, Clone, Error, PartialEq, Eq)]
-#[non_exhaustive]
 pub enum SourceError {
     /// The object does not exist.
     #[error("object not found")]

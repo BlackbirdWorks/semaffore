@@ -7,12 +7,12 @@ use std::time::Duration;
 
 use rstest::rstest;
 use semaffore_core::{
-    BoxFuture, Component, DefaultSet, Elapsed, InProcess, LaneKey, Loader, LoaderConfig, Object,
-    ObjectInfo, PlaceMap, PollSettings, Registry, ReloadedPlaces, Schedule, ServerStart, SetRecord,
-    SetSource, SnapshotCache, Source, SourceError, Span, Spread, Status, TimerWaiter, Tracer,
-    Waiter,
+    BoxFuture, Component, DefaultSet, Elapsed, InProcess, Object, ObjectInfo, Registry,
+    ReloadedPlaces, ServerStart, SetRecord, SetSource, SnapshotCache, Source, SourceError, Span,
+    Spread, Status, TimerWaiter, Tracer, Waiter,
 };
 use semaffore_eval::Clock;
+use semaffore_loader::{LaneKey, Loader, LoaderConfig, PlaceMap, PollSettings, Schedule};
 use semaffore_testhelpers::{
     ManualWaiter, NoSpan, ScriptedSource, Steps, capture_logs, segment_setup, wait_until,
     within_test_timeout,
@@ -408,7 +408,7 @@ async fn run_until(
         spread: Spread::new(1),
     };
     let (stop, stopped) = watch::channel(false);
-    let task = tokio::spawn(semaffore_core::run_lanes(
+    let task = tokio::spawn(semaffore_loader::run_lanes(
         loader, schedule, stopped, None, None,
     ));
     assert!(wait_until(Duration::from_millis(1), async || done()).await);

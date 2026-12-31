@@ -11,10 +11,10 @@ use std::time::Duration;
 
 use semaffore_config::{ApiKey, Entry};
 use semaffore_core::{
-    BoxFuture, DefaultSet, Elapsed, Limit, Limited, Loader, LoaderConfig, Object, ObjectInfo,
-    Readiness, Registry, Round, SetSource, Source, SourceError, Status, TimerWaiter, Version,
-    Waiter,
+    BoxFuture, DefaultSet, Elapsed, Limit, Limited, Object, ObjectInfo, Readiness, Registry,
+    SetSource, Source, SourceError, Status, TimerWaiter, Version, Waiter,
 };
+use semaffore_loader::{Loader, LoaderConfig, Round};
 use semaffore_testhelpers::word_of;
 use semaffore_testhelpers::{LogCapture, ManualWaiter, capture_logs, wait_until};
 use tokio::sync::{Barrier, Semaphore};

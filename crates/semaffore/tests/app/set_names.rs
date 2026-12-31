@@ -5,7 +5,8 @@ use std::sync::Arc;
 
 use crate::from_bootstrap::from_bootstrap;
 use rstest::rstest;
-use semaffore_core::{Loader, Registry, Status};
+use semaffore_core::{Registry, Status};
+use semaffore_loader::Loader;
 
 #[rstest]
 #[case::the_reserved_name("a.yaml", "name: \"@public\"\nflags:\n  - key: f.yaml\n", false)]

@@ -26,13 +26,13 @@ use std::time::Duration;
 
 use semaffore_config::{ApiKey, Entry};
 use semaffore_core::{
-    BoxFuture, Child, ConnStates, DefaultSet, Loader, LoaderConfig, Object, ObjectInfo,
-    PollSettings, Readiness, Registry, ReloadedPlaces, Schedule, SegmentConflict, SegmentSetup,
-    SegmentsHandle, SetRecord, SetSource, SnapshotCache, Source, SourceError, Spread, Status,
-    Store, Trace, Version, Waiter, run_lanes, set_id,
+    BoxFuture, Child, ConnStates, DefaultSet, Object, ObjectInfo, Readiness, Registry,
+    ReloadedPlaces, SegmentConflict, SegmentSetup, SegmentsHandle, SetRecord, SetSource,
+    SnapshotCache, Source, SourceError, Spread, Status, Store, Trace, Version, Waiter, set_id,
 };
 use semaffore_eval::Context;
 use semaffore_file::StateDir;
+use semaffore_loader::{Loader, LoaderConfig, PollSettings, Schedule, run_lanes};
 use semaffore_rules::SegmentState;
 use semaffore_testhelpers::{
     FixedClock, ManualTicker, ManualWaiter, MemoryStore, capture_logs, test_timeout,

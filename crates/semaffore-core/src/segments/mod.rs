@@ -697,7 +697,7 @@ impl PassLine {
 impl Segments {
     /// The definition that stands for each name: the first one, whatever the two are. `definitions` are in the order of
     /// the `segments` list, key order within a prefix and document order within a file.
-    pub(crate) fn effective<'a>(
+    pub fn effective<'a>(
         definitions: impl IntoIterator<Item = &'a SegmentDefinition, IntoIter: DoubleEndedIterator>,
     ) -> BTreeMap<&'a str, &'a SegmentDefinition> {
         // a later entry of a map replaces an earlier one, so the first is put last
@@ -743,7 +743,8 @@ impl FileId {
     }
 
     /// The file at `object`, with the digest the loader has of it, if any.
-    pub(crate) fn digested(object: (String, String), digest: Option<ContentDigest>) -> Self {
+    #[must_use]
+    pub fn digested(object: (String, String), digest: Option<ContentDigest>) -> Self {
         Self(Arc::new((object, digest)))
     }
 

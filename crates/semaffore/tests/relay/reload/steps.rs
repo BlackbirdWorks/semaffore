@@ -4,9 +4,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use semaffore_core::{
-    Loader, LoaderConfig, Readiness, Registry, SegmentSetup, SetSource, Source, Status, Store,
-};
+use semaffore_core::{Readiness, Registry, SegmentSetup, SetSource, Source, Status, Store};
+use semaffore_loader::{Loader, LoaderConfig};
 use semaffore_testhelpers::{ManualTicker, MemoryStore, Steps};
 
 use super::{KEY, Mem, NOT_FAILING, Rig, defines_beta, held, rig_over, segments_rig, value_in};

@@ -9,8 +9,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use semaffore_core::{Elapsed, Loader, LoaderConfig, Registry, SetSource, Source, Status};
+use semaffore_core::{Elapsed, Registry, SetSource, Source, Status};
 use semaffore_file::FileSource;
+use semaffore_loader::{Loader, LoaderConfig};
 
 /// Seconds that the test moves.
 #[derive(Clone, Default)]

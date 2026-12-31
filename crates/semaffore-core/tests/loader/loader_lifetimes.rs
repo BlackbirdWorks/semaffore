@@ -6,9 +6,9 @@ use std::sync::Arc;
 
 use rstest::rstest;
 use semaffore_core::{
-    Loader, LoaderConfig, Registry, SegmentSetup, SetSource, Source, SourceError, Status,
-    SystemTicker,
+    Registry, SegmentSetup, SetSource, Source, SourceError, Status, SystemTicker,
 };
+use semaffore_loader::{Loader, LoaderConfig};
 use semaffore_testhelpers::{ScriptedSource, Steps};
 
 const ON: &str = "on:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n";

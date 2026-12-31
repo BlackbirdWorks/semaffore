@@ -829,9 +829,9 @@ async fn one_set_parts(dir: &std::path::Path) -> semaffore::wire::Parts {
     .unwrap()
 }
 
-async fn one_set_loader(dir: &std::path::Path) -> semaffore_core::Loader {
+async fn one_set_loader(dir: &std::path::Path) -> semaffore_loader::Loader {
     let parts = one_set_parts(dir).await;
-    semaffore_core::Loader::new(
+    semaffore_loader::Loader::new(
         parts.loader,
         parts.sources,
         Arc::new(Registry::default()),
@@ -887,7 +887,7 @@ async fn a_pass_that_is_cut_has_the_cancelled_result() {
         .sources
         .insert("one".to_owned(), Arc::<ScriptedSource>::clone(&asked));
     let mut loader = semaffore_testhelpers::Steps::new(
-        semaffore_core::Loader::new(
+        semaffore_loader::Loader::new(
             parts.loader,
             parts.sources,
             Arc::new(Registry::default()),
@@ -916,7 +916,8 @@ async fn a_pass_that_is_cut_has_the_cancelled_result() {
 #[rstest]
 #[tokio::test]
 async fn a_pass_abandoned_at_its_bound_is_a_failed_pass() {
-    use semaffore_core::{PollSettings, Waiter};
+    use semaffore_core::Waiter;
+    use semaffore_loader::PollSettings;
     use semaffore_testhelpers::{ManualWaiter, wait_until};
     use std::time::Duration;
 
@@ -927,7 +928,7 @@ async fn a_pass_abandoned_at_its_bound_is_a_failed_pass() {
     parts
         .sources
         .insert("one".to_owned(), Arc::<ScriptedSource>::clone(&asked));
-    let loader = semaffore_core::Loader::new(
+    let loader = semaffore_loader::Loader::new(
         parts.loader,
         parts.sources,
         Arc::new(Registry::default()),
@@ -940,9 +941,9 @@ async fn a_pass_abandoned_at_its_bound_is_a_failed_pass() {
     let (schedule, bound) = (Arc::new(ManualWaiter::new()), Arc::new(ManualWaiter::new()));
     let waits: (Arc<dyn Waiter>, Arc<dyn Waiter>) = (schedule, Arc::<ManualWaiter>::clone(&bound));
     let (stop, stopped) = tokio::sync::watch::channel(false);
-    let lanes = tokio::spawn(semaffore_core::run_lanes(
+    let lanes = tokio::spawn(semaffore_loader::run_lanes(
         loader,
-        semaffore_core::Schedule {
+        semaffore_loader::Schedule {
             settings: PollSettings::default(),
             waits,
             spread: semaffore_core::Spread::new(1),
@@ -977,9 +978,10 @@ async fn a_pass_abandoned_at_its_bound_is_a_failed_pass() {
 async fn a_check_whose_request_goes_away_is_not_a_failed_span(
     traced: (InMemorySpanExporter, SharedTracer),
 ) {
+    use semaffore_core::ConfigCheck;
     use semaffore_core::Waiter;
-    use semaffore_core::{BoundedCheck, ConfigCheck, Places};
     use semaffore_core::{Elapsed, Monotonic};
+    use semaffore_loader::{BoundedCheck, Places};
     use semaffore_testhelpers::{ManualWaiter, wait_until};
     use std::time::Duration;
 
@@ -1064,9 +1066,10 @@ async fn the_store_check_has_a_root_span_until_it_passes(
 #[rstest]
 #[tokio::test]
 async fn a_check_that_is_cut_is_one_failed_span(traced: (InMemorySpanExporter, SharedTracer)) {
+    use semaffore_core::ConfigCheck;
     use semaffore_core::Waiter;
-    use semaffore_core::{BoundedCheck, ConfigCheck, Places};
     use semaffore_core::{Elapsed, Monotonic};
+    use semaffore_loader::{BoundedCheck, Places};
     use semaffore_testhelpers::{ManualWaiter, wait_until};
     use std::time::Duration;
 
@@ -1118,11 +1121,13 @@ async fn a_check_that_is_cut_is_one_failed_span(traced: (InMemorySpanExporter, S
 async fn a_check_links_its_request_and_the_pass_links_the_check(
     traced: (InMemorySpanExporter, SharedTracer),
 ) {
+    use semaffore_core::ConfigCheck;
     use semaffore_core::SpanLink;
+    use semaffore_core::Spread;
     use semaffore_core::Waiter;
-    use semaffore_core::{BoundedCheck, ConfigCheck, Places};
     use semaffore_core::{Elapsed, Monotonic};
-    use semaffore_core::{PollSettings, Polling, Spread, run_refreshable};
+    use semaffore_loader::{BoundedCheck, Places};
+    use semaffore_loader::{PollSettings, Polling, run_refreshable};
     use semaffore_testhelpers::{ManualWaiter, wait_until};
     use std::time::Duration;
 
@@ -1207,11 +1212,13 @@ async fn a_check_links_its_request_and_the_pass_links_the_check(
 async fn a_scheduled_pass_does_not_take_the_link_of_a_check_that_waits_for_its_turn(
     traced: (InMemorySpanExporter, SharedTracer),
 ) {
+    use semaffore_core::ConfigCheck;
     use semaffore_core::SpanLink;
+    use semaffore_core::Spread;
     use semaffore_core::Waiter;
-    use semaffore_core::{BoundedCheck, ConfigCheck, Places};
     use semaffore_core::{Elapsed, Monotonic};
-    use semaffore_core::{PollSettings, Polling, Spread, run_refreshable};
+    use semaffore_loader::{BoundedCheck, Places};
+    use semaffore_loader::{PollSettings, Polling, run_refreshable};
     use semaffore_testhelpers::{ManualWaiter, wait_until};
     use std::time::Duration;
 

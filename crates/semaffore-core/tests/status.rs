@@ -8,11 +8,11 @@ use std::time::Duration;
 use rstest::rstest;
 use semaffore_config::ApiKey;
 use semaffore_core::{
-    BoxFuture, CacheState, Gather, LaneKey, Limit, LineDrops, LoadReport, Loader, LoaderConfig,
-    Monotonic, Object, ObjectInfo, PollSettings, Readiness, Registry, RequestLimit, Schedule,
-    SetRecord, SetReport, SetSource, SnapshotCache, Source, SourceError, Spread, StartCause,
-    Status, Store, Stores, TimerWaiter, Version,
+    BoxFuture, CacheState, Limit, LineDrops, LoadReport, Monotonic, Object, ObjectInfo, Readiness,
+    Registry, RequestLimit, SetRecord, SetReport, SetSource, SnapshotCache, Source, SourceError,
+    Spread, StartCause, Status, Store, Stores, TimerWaiter, Version,
 };
+use semaffore_loader::{Gather, LaneKey, Loader, LoaderConfig, PollSettings, Schedule};
 use semaffore_testhelpers::{MemoryStore, flag_set, snapshot_of, wait_until, within_test_timeout};
 
 /// What is done to a status, in one row.
@@ -397,7 +397,7 @@ async fn is_restoring(
         spread: Spread::new(1),
     };
     let (_stop, stopped) = tokio::sync::watch::channel(false);
-    let task = tokio::spawn(semaffore_core::run_lanes(
+    let task = tokio::spawn(semaffore_loader::run_lanes(
         loader, schedule, stopped, None, None,
     ));
     within_test_timeout("the restore", running).await??;
@@ -756,7 +756,7 @@ async fn lanes(#[case] places: usize) -> Result<(), Box<dyn std::error::Error>> 
         spread: Spread::new(1),
     };
     let (stop, stopped) = tokio::sync::watch::channel(false);
-    let task = tokio::spawn(semaffore_core::run_lanes(
+    let task = tokio::spawn(semaffore_loader::run_lanes(
         loader, schedule, stopped, None, None,
     ));
     let every = Duration::from_millis(1);

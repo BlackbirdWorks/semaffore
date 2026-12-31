@@ -85,14 +85,14 @@ use crate::{
 
 /// The checksum and size of a content.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) struct ContentDigest {
+pub struct ContentDigest {
     checksum: String,
     size: u64,
 }
 
 /// What the merge of the places counted, between passes.
 #[derive(Debug, Default)]
-pub(crate) struct Counter {
+pub struct Counter {
     report: LoadReport,
     /// The API keys of the flag sets of the report, in its order: compared, never shown.
     keys: Vec<Vec<ApiKey>>,
@@ -156,7 +156,7 @@ pub struct ServedObject {
 impl ServedObject {
     /// The flag file `key` of `connection` (semaphore `objectName`).
     #[must_use]
-    pub(crate) fn flags(
+    pub fn flags(
         connection: &str,
         key: &str,
         digest: &ContentDigest,
@@ -170,7 +170,7 @@ impl ServedObject {
 
     /// The segments file `key` of `connection`; its count is the segments it defines.
     #[must_use]
-    pub(crate) fn segments(
+    pub fn segments(
         (connection, key): (&str, &str),
         digest: &ContentDigest,
         segments: usize,
@@ -200,7 +200,7 @@ impl ServedObject {
 
     /// The flag set file `key` of `connection`, under semaphore's name and key of its document (`setObjectName`).
     #[must_use]
-    pub(crate) fn flag_set(connection: &str, key: &str, digest: &ContentDigest) -> Self {
+    pub fn flag_set(connection: &str, key: &str, digest: &ContentDigest) -> Self {
         let place = sha256_hex(format!("{connection}/{key}").as_bytes());
         let hash = short(&place, 12);
         Self {
@@ -221,8 +221,9 @@ fn short(text: &str, length: usize) -> &str {
 }
 
 impl ContentDigest {
+    /// The checksum and size of `body`.
     #[must_use]
-    pub(crate) fn of(body: &[u8]) -> Self {
+    pub fn of(body: &[u8]) -> Self {
         Self {
             checksum: sha256_hex(body),
             size: u64::try_from(body.len()).unwrap_or(u64::MAX),
@@ -494,12 +495,13 @@ fn cap_withdrawn(withdrawn: &mut BTreeMap<String, u64>) {
 
 impl Counter {
     /// Which publication of what is served this is.
-    pub(crate) const fn generation(&self) -> u64 {
+    #[must_use]
+    pub const fn generation(&self) -> u64 {
         self.report.tally.generation
     }
 
     /// Count the end of a pass of one place.
-    pub(crate) const fn pass(&mut self, complete: bool, now: Option<Timestamp>) {
+    pub const fn pass(&mut self, complete: bool, now: Option<Timestamp>) {
         let tally = &mut self.report.tally;
         if complete {
             tally.passes = tally.passes.saturating_add(1);
@@ -512,7 +514,7 @@ impl Counter {
 
     /// Take what is served now; a change of it starts a new generation. `kept` says that `snapshot` is the one of the
     /// last call: with the same files too, only what the places say of themselves is new.
-    pub(crate) fn serve(
+    pub fn serve(
         &mut self,
         (snapshot, kept): (&Snapshot, bool),
         mut place: PlaceReport,

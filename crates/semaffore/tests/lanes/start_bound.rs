@@ -7,9 +7,9 @@ use std::time::Duration;
 
 use semaffore_config::ApiKey;
 use semaffore_core::{
-    DefaultSet, PollSettings, Readiness, ReloadedPlaces, SetSource, SnapshotCache, SourceError,
-    Spread,
+    DefaultSet, Readiness, ReloadedPlaces, SetSource, SnapshotCache, SourceError, Spread,
 };
+use semaffore_loader::PollSettings;
 use semaffore_testhelpers::{capture_logs, test_timeout};
 use tokio::sync::{Semaphore, watch};
 

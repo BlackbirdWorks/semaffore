@@ -15,7 +15,7 @@ use crate::{
 };
 
 /// What is warned of a skipped definition of a segment name; `check` says the same words.
-pub(crate) const DEFINED_TWICE: &str =
+pub const DEFINED_TWICE: &str =
     "a segment name is defined twice: the first definition stands, the later one is not loaded";
 
 /// The lines that one publication writes for new conflicts, over all flag sets (semaphore `MaxSegmentConflicts`).
@@ -315,7 +315,7 @@ impl Registry {
     }
 
     /// Count what a merge kept and made, and publish the snapshot it made, if it made one.
-    pub(crate) fn advance(&self, followed: Followed) {
+    pub fn advance(&self, followed: Followed) {
         let Followed {
             next,
             reused,

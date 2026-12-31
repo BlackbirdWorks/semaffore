@@ -155,9 +155,8 @@ mod with_cache {
     use super::bootstrap_at;
     use rstest::rstest;
     use semaffore::wire;
-    use semaffore_core::{
-        Loader, Registry, Schedule, Spread, Status, TimerWaiter, Waiter, run_lanes,
-    };
+    use semaffore_core::{Registry, Spread, Status, TimerWaiter, Waiter};
+    use semaffore_loader::{Loader, Schedule, run_lanes};
     use semaffore_testhelpers::{test_timeout, wait_until, write_file};
     use tokio::sync::watch;
 

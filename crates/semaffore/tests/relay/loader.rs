@@ -8,10 +8,8 @@ use std::fmt::Write as _;
 use std::sync::Arc;
 use std::time::Duration;
 
-use semaffore_core::{
-    BoxFuture, Loader, LoaderConfig, PollSettings, Polling, Readiness, Registry, SetSource, Source,
-    Spread, Status, Waiter, run_refreshable,
-};
+use semaffore_core::{BoxFuture, Readiness, Registry, SetSource, Source, Spread, Status, Waiter};
+use semaffore_loader::{Loader, LoaderConfig, PollSettings, Polling, run_refreshable};
 use tokio::sync::{Mutex, mpsc, watch};
 
 use crate::{FLAGS_A, Rig, TENANT, from_bootstrap::from_bootstrap, standard_files, tenant_set};
