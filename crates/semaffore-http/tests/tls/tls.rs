@@ -1877,23 +1877,25 @@ mod rows {
         .await;
         // the clock moves only where a silent handshake has to grow old enough to give way
         let held = (silent > 0).then(hold_clock);
-        let mut quiet = Vec::new();
-        for _ in 0..silent {
-            quiet.push(TcpStream::connect(running.address).await.expect("connect"));
-        }
+        // open until the row ends
+        let _quiet = futures_util::future::join_all(
+            (0..silent)
+                .map(|_| async { TcpStream::connect(running.address).await.expect("connect") }),
+        )
+        .await;
         let asks = (0..count).map(|_| {
             let client = client(&pki.authority.pem, running.address, false);
             let url = url(running.address, "/ping");
             async move { client.get(url).send().await.map(|answer| answer.status()) }
         });
         let answers = tokio::spawn(futures_util::future::join_all(asks));
-        let mut passed = 0;
+        let mut passed = 0_u8;
         while silent > 0 && running.failures.load(Ordering::Relaxed) == 0 && !answers.is_finished()
         {
             // far past the grace age of a handshake, far short of its time limit
             if passed < 60 {
                 tokio::time::advance(Duration::from_secs(1)).await;
-                passed += 1;
+                passed = passed.saturating_add(1);
             }
             tokio::task::yield_now().await;
         }

@@ -18,7 +18,7 @@ use tower::ServiceExt as _;
 
 use crate::common::{app_state, sample_value};
 
-const HOUR: Duration = Duration::from_secs(3600);
+const HOUR: Duration = Duration::from_hours(1);
 const WAITING: &str = "waiting-for-snapshot-segments";
 
 /// Why `/readyz` says that the relay is not ready, `after` into a start that waits with `wait` for a snapshot segment
@@ -67,7 +67,7 @@ async fn unready_after(wait: StoreWait, ticker: &ManualTicker, after: Duration) 
 #[case::no_time(Duration::ZERO, Duration::ZERO, None)]
 #[case::an_hour(HOUR, HOUR.saturating_sub(Duration::from_millis(1)), Some(WAITING))]
 #[case::an_hour_that_has_passed(HOUR, HOUR, None)]
-#[case::the_longest_time(Duration::MAX, Duration::from_secs(31_536_000), Some(WAITING))]
+#[case::the_longest_time(Duration::MAX, Duration::from_hours(8760), Some(WAITING))]
 #[tokio::test]
 async fn store_wait_new(
     #[case] limit: Duration,
