@@ -10,7 +10,6 @@ use jiff::Timestamp;
 use semaffore_config::ApiKey;
 use semaffore_core::{
     ChangeFeed, ChangeLane, FlagMap, FlagSetState, Registry, ScheduleTicks, Snapshot, Transport,
-    stamp_of,
 };
 use semaffore_eval::Queries;
 
@@ -96,13 +95,27 @@ async fn each_border_passed_since_the_tick_before_is_one_change()
     Ok(())
 }
 
+// `before`: the time of the tick before, if any. `want`: the flag sets the tick at `now` tells.
 #[rstest]
-fn a_tick_with_nobody_listening_tells_nothing() -> Result<(), Box<dyn std::error::Error>> {
+#[case::the_first_tick_only_records_its_time(true, None, "14:00:00", 0)]
+#[case::a_date_passed(true, Some("10:00:00"), "11:00:00", 1)]
+#[case::no_date_passed(true, Some("11:30:00"), "11:45:00", 0)]
+#[case::the_same_instant(true, Some("14:00:00"), "14:00:00", 0)]
+#[case::a_time_before_the_last(true, Some("14:00:00"), "10:00:00", 0)]
+#[case::a_tick_with_nobody_listening_tells_nothing(false, Some("10:00:00"), "14:00:00", 0)]
+fn tick(
+    #[case] listening: bool,
+    #[case] before: Option<&str>,
+    #[case] now: &str,
+    #[case] want: usize,
+) -> Result<(), Box<dyn std::error::Error>> {
     let (registry, _feed, lane) = rig()?;
-    drop(lane);
+    let _lane = listening.then_some(lane);
     let mut schedule = ScheduleTicks::default();
-    schedule.tick(&registry, at("10:00:00")?);
-    assert_eq!(schedule.tick(&registry, at("14:00:00")?), 0);
+    if let Some(before) = before {
+        schedule.tick(&registry, at(before)?);
+    }
+    assert_eq!(schedule.tick(&registry, at(now)?), want);
     Ok(())
 }
 
@@ -115,13 +128,13 @@ fn a_tick_with_nobody_listening_tells_nothing() -> Result<(), Box<dyn std::error
 #[case::at_the_end("13:00:00", Some("13:00:00"))]
 #[case::right_after_the_end("13:00:00.000000001", Some("13:00:00"))]
 #[case::after_the_end("14:00:00", Some("13:00:00"))]
-fn the_stamp_names_the_latest_date_that_passed(
+fn last_date(
     #[case] now: &str,
     #[case] latest: Option<&str>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let set = set()?;
     let want = match latest {
-        Some(date) => Some(stamp_of(at(date)?.as_nanosecond())),
+        Some(date) => Some(semaffore_core::stamp_of(at(date)?.as_nanosecond())),
         None => None,
     };
     assert_eq!(stamp_at(&set, at(now)?), want);
@@ -138,10 +151,10 @@ fn the_stamp_names_the_latest_date_that_passed(
 #[case::before_1600(-11_662_963_200, 7, "~-5cvts00.7")]
 #[case::last_short_nanos(9_223_372_036, 854_775_807, "1y2p0ij32e8e7")]
 #[case::first_long_nanos(9_223_372_036, 854_775_808, "~48jcves.e4wt8g")]
-fn the_stamp_has_the_text_of_go(#[case] seconds: i128, #[case] nanos: i128, #[case] want: &str) {
+fn stamp_of(#[case] seconds: i128, #[case] nanos: i128, #[case] want: &str) {
     // seconds and nanoseconds since the epoch, and what Go's `stampOf` writes for them
     assert_eq!(
-        stamp_of(seconds.saturating_mul(1_000_000_000).saturating_add(nanos)),
+        semaffore_core::stamp_of(seconds.saturating_mul(1_000_000_000).saturating_add(nanos)),
         want,
         "{seconds}.{nanos}"
     );
@@ -398,7 +411,9 @@ async fn two_ticks_keep_the_later_stamp(
     let stamp = stamp_at(&served, day("02T12:30:00")?);
     assert_eq!(
         stamp,
-        Some(stamp_of(day("02T12:00:00")?.as_nanosecond())),
+        Some(semaffore_core::stamp_of(
+            day("02T12:00:00")?.as_nanosecond()
+        )),
         "{year}"
     );
     assert_ne!(stamp, stamp_at(&served, day("01T12:30:00")?), "{year}");
@@ -455,7 +470,7 @@ async fn a_new_definition_of_the_stepped_flag_is_one_change_with_the_step(
     let served = change.served.ok_or("served")?;
     assert_eq!(
         stamp_at(&served, day("12:30:00")?),
-        Some(stamp_of(day("12:00:00")?.as_nanosecond())),
+        Some(semaffore_core::stamp_of(day("12:00:00")?.as_nanosecond())),
         "{year}"
     );
     Ok(())
