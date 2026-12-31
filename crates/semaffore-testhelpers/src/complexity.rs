@@ -29,6 +29,14 @@ pub const LIMIT: u32 = 15;
 /// # Errors
 ///
 /// Returns the error of a folder or file that cannot be read or parsed.
+///
+/// ```
+/// use semaffore_testhelpers::complexity::over_the_limit;
+///
+/// let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/complexity/within");
+/// assert_eq!(over_the_limit(&crates)?, (1, Vec::new()));
+/// # Ok::<(), std::io::Error>(())
+/// ```
 pub fn over_the_limit(crates: &Path) -> std::io::Result<(usize, Vec<String>)> {
     let mut files = Vec::new();
     for entry in std::fs::read_dir(crates)? {

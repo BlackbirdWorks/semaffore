@@ -1,7 +1,9 @@
 //! The published cognitive complexity definition on small known sources.
 
+use std::path::Path;
+
 use rstest::rstest;
-use semaffore_testhelpers::complexity::{Scored, complexity_of};
+use semaffore_testhelpers::complexity::{Scored, complexity_of, over_the_limit};
 
 fn scored(name: &str, score: u32) -> Scored {
     Scored {
@@ -61,4 +63,26 @@ fn complexity_of_every_function(#[case] source: &str, #[case] want: &[(&str, u32
 #[case::a_bare_word("flags")]
 fn complexity_of_text_that_is_not_rust(#[case] source: &str) {
     assert!(complexity_of(source).is_err(), "{source}");
+}
+
+#[rstest]
+#[case::nothing_over_the_limit("within", 1, &[])]
+#[case::highest_first_over_crates_folders_and_methods(
+    "over",
+    3,
+    &[
+        " 22  crates/one/src/inner/more.rs  Held::deeper",
+        " 21  crates/one/src/lib.rs  deep",
+        " 16  crates/two/src/lib.rs  just_over",
+    ]
+)]
+fn over_the_limit_lists(#[case] folder: &str, #[case] files: usize, #[case] want: &[&str]) {
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/complexity")
+        .join(folder);
+
+    let got = over_the_limit(&crates).unwrap();
+
+    let want: Vec<String> = want.iter().map(|line| (*line).to_owned()).collect();
+    assert_eq!(got, (files, want));
 }
