@@ -142,12 +142,6 @@ impl FlushStats {
         self.written.load(Ordering::Relaxed)
     }
 
-    /// Uses lost for good (refused, retries over with `drop`, memory bound).
-    #[must_use]
-    pub fn dropped(&self) -> i64 {
-        self.dropped.load(Ordering::Relaxed)
-    }
-
     /// Flushes that failed (Go `FlushFailures`).
     #[must_use]
     pub fn failed_flushes(&self) -> u64 {
@@ -715,6 +709,25 @@ impl Flusher {
     #[must_use]
     pub fn stats(&self) -> Arc<FlushStats> {
         Arc::clone(&self.stats)
+    }
+
+    /// The writes of the sink whose answer was lost and that are not yet settled, see [`UsageSink::open_attempts`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    ///
+    /// use semaffore_core::{FlushSettings, Flusher, UsageLedger};
+    /// use semaffore_testhelpers::MemoryUsageSink;
+    ///
+    /// let sink = Arc::new(MemoryUsageSink::default());
+    /// let flusher = Flusher::new("usage", Arc::new(UsageLedger::new()), sink, FlushSettings::default());
+    /// assert_eq!(flusher.open_attempts(), 0);
+    /// ```
+    #[must_use]
+    pub fn open_attempts(&self) -> usize {
+        self.sink.open_attempts()
     }
 
     /// The settings the flusher was built with: what the `retry` block and the other keys of the exporter entry came

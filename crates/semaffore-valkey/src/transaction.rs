@@ -80,18 +80,6 @@ impl Drop for Claim {
 }
 
 impl ValkeyStore {
-    /// Do the lookups run in a transaction now? Off when the user may not run `MULTI` or `EXEC` (see `Failure::is_transaction_denied`).
-    #[must_use]
-    pub fn transaction_enabled(&self) -> bool {
-        self.tx.on.load(Ordering::Relaxed)
-    }
-
-    /// How many tries of the refused transaction have ended (never part of an evaluation's round trip).
-    #[must_use]
-    pub fn transaction_tries(&self) -> u64 {
-        self.tx.tries.load(Ordering::Relaxed)
-    }
-
     /// When the transaction is off for a refusal and a try is due, the one caller that claims it starts it in the
     /// background and goes on at once: no evaluation waits for the try or pays its round trip (semaphore
     /// `startRetryTx`). The try is one lookup command in `MULTI`/`EXEC`; it is back on when the command runs, any other

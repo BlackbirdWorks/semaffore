@@ -7,6 +7,7 @@ use crate::{
 use rstest::rstest;
 use semaffore_core::{Trace, default_key};
 use semaffore_rules::{SegmentLookup, SegmentState};
+use semaffore_testhelpers::segment_stats;
 use semaffore_testhelpers::{free_port, test_timeout, wait_until};
 use semaffore_valkey::{GlideOptions, ValkeyStore, WriteError, slot_of};
 use serde_json::Value;
@@ -225,7 +226,7 @@ async fn a_replica_only_endpoint_serves_lookups_snapshots_and_one_round_trip() {
         replica.calls("multi"),
         replica.calls("exec"),
     );
-    let trips = segments.stats().round_trips;
+    let trips = segment_stats(&segments).round_trips;
     let got = segments
         .prefetch_traced(
             &[("s", "carol"), ("k", "carol"), ("gone", "carol")],
@@ -235,7 +236,10 @@ async fn a_replica_only_endpoint_serves_lookups_snapshots_and_one_round_trip() {
     let subject = Value::String("carol".to_owned());
     assert_eq!(got.state("s", Some(&subject)), SegmentState::NotMember);
     assert_eq!(got.state("k", Some(&subject)), SegmentState::NotMember);
-    assert_eq!(segments.stats().round_trips.saturating_sub(trips), 1);
+    assert_eq!(
+        segment_stats(&segments).round_trips.saturating_sub(trips),
+        1
+    );
     let after = (
         replica.calls("smismember"),
         replica.calls("exists"),
@@ -260,7 +264,7 @@ async fn a_replica_only_endpoint_serves_lookups_snapshots_and_one_round_trip() {
 
 #[rstest]
 #[tokio::test]
-async fn a_write_to_a_replica_is_the_typed_read_only_error_counted_and_not_retried() {
+async fn a_write_to_a_replica_is_the_typed_read_only_error_and_not_retried() {
     let (primary, replica) = primary_and_replica("write").await;
     let store = read_only(&replica).await;
     assert!(semaffore_testhelpers::wait_up(test_timeout(), async || store.ping().await).await);
@@ -274,8 +278,7 @@ async fn a_write_to_a_replica_is_the_typed_read_only_error_counted_and_not_retri
             Err(WriteError::ReadOnly)
         );
     }
-    // the client counted each refusal; a refused write is no call in the server stats and changes nothing
-    assert_eq!(store.read_only_refusals(), 3);
+    // a refused write is no call in the server stats and changes nothing
     assert_eq!(
         replica.calls("sadd").saturating_sub(before),
         0,

@@ -2,6 +2,7 @@
 //! in one round trip.
 
 use semaffore_testhelpers::evaluate_many_in;
+use semaffore_testhelpers::segment_stats;
 use semaffore_testhelpers::snapshot_of;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -89,7 +90,7 @@ async fn a_bulk_over_300_segments_asks_each_once_in_one_round_trip(
         let want = if member { "on" } else { "off" };
         assert_eq!(outcome.variation, want, "{flag}");
     }
-    let stats = segments.stats();
+    let stats = segment_stats(&segments);
     assert_eq!(
         (stats.round_trips, stats.members_commands),
         (round_trips, members_commands)
@@ -137,7 +138,7 @@ async fn a_disabled_flag_asks_no_segment(#[case] wanted: &[&str], #[case] member
             "{flag}"
         );
     }
-    let stats = segments.stats();
+    let stats = segment_stats(&segments);
     assert_eq!(
         (stats.round_trips, stats.members_commands),
         (u64::from(members_commands > 0), members_commands)

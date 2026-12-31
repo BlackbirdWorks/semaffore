@@ -128,7 +128,7 @@ async fn a_flusher_writes_again_after_a_panic() {
     assert_eq!(
         (
             *sink.written.lock().unwrap() == ["b"],
-            flusher.stats().dropped()
+            flusher.state().usage_dropped
         ),
         (true, 1),
         "the counts in hand at the panic are dropped, not sent again"

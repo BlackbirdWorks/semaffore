@@ -372,7 +372,7 @@ async fn a_build_that_is_not_served_keeps_the_saved_copy_of_a_restored_flag_set(
     lock(&files.down).push("p/");
     // a tick lets the lane of one place pass, the one that has waited longest: two rounds reach both
     for _ in 0..places.saturating_mul(2) {
-        let next = status.passes().saturating_add(1);
+        let next = status.subscribe().borrow().saturating_add(1);
         schedule.tick();
         let looked = tokio::time::timeout(test_timeout(), seen.wait_for(|passes| *passes >= next))
             .await

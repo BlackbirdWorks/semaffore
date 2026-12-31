@@ -20,7 +20,7 @@ use super::meta::UnknownReason;
 use super::request::{Decoded, Miss, Slot, after_call, decode, resolve};
 use super::{
     CallBound, CallOutcome, Command, LookupOutcome, LookupSegment, Permit, Prefetched, Reply,
-    SegmentTally, Segments, Store, StoreError, Ticker, bump, ended, flight::Lead, flight::Told,
+    SegmentTally, Segments, Store, StoreError, Ticker, ended, flight::Lead, flight::Told,
 };
 use crate::{guarded, poll, trace::Trace};
 
@@ -77,9 +77,6 @@ impl Segments {
             .filter(|_| !commands.is_empty())
             .map(Arc::clone);
         let sent = u64::from(store.is_some());
-        if sent == 1 {
-            bump(&self.stats.round_trips, 1);
-        }
         let mut waited: Vec<(String, &'w str, SegmentOnError)> = Vec::with_capacity(misses.len());
         let mut asked = Vec::with_capacity(misses.len());
         for miss in misses {
@@ -100,6 +97,9 @@ impl Segments {
             .as_ref()
             .and_then(|_| asked.first())
             .map(|asked| Arc::clone(&asked.segment));
+        if let Some(segment) = &counted {
+            segment.state.count_round_trip(&commands);
+        }
         let call = Call {
             store,
             commands,

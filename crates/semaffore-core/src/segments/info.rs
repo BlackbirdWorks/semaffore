@@ -1,6 +1,7 @@
 //! What `GET /info` says of the dynamic segments: plain reads of what is held, no call to a store.
 
-use super::meta::UNKNOWN_REASONS;
+use super::meta::{StoreCalls, UNKNOWN_REASONS};
+use std::borrow::Borrow;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
@@ -128,6 +129,10 @@ pub struct Bindings {
     listed: HashSet<(usize, usize)>,
     held_members: usize,
     lookups: Vec<LookupEntries>,
+    /// The caches whose answers are in `cache_entries`, by address.
+    cached: HashSet<usize>,
+    cache_entries: BTreeMap<String, usize>,
+    snapshot_sets: usize,
 }
 
 impl Bindings {
@@ -150,15 +155,23 @@ impl Bindings {
                 // a definition that every flag set skips, for an earlier one of its name, is not loaded: no row. Two
                 // contents of a file that share a cache and a breaker are one row
                 let breaker = seg.breaker.as_ref().map_or(0, |b| Arc::as_ptr(b).addr());
-                if (!holder.shared || Arc::strong_count(seg) > 1)
-                    && self.listed.insert((Arc::as_ptr(&seg.kept).addr(), breaker))
-                {
-                    self.lookups.push(LookupEntries {
-                        connection: seg.spec.connection.clone(),
-                        name: name.clone(),
-                        entries: seg.cache.len(),
-                        breaker: seg.breaker.as_ref().map(|b| b.tuning()),
-                    });
+                if !holder.shared || Arc::strong_count(seg) > 1 {
+                    let cache = Arc::as_ptr(&seg.kept).addr();
+                    if self.listed.insert((cache, breaker)) {
+                        self.lookups.push(LookupEntries {
+                            connection: seg.spec.connection.clone(),
+                            name: name.clone(),
+                            entries: seg.cache.len(),
+                            breaker: seg.breaker.as_ref().map(|b| b.tuning()),
+                        });
+                    }
+                    if self.cached.insert(cache) {
+                        let sum = self
+                            .cache_entries
+                            .entry(seg.spec.connection.clone())
+                            .or_default();
+                        *sum = sum.saturating_add(seg.cache.len());
+                    }
                 }
                 if self.sampled.insert(Arc::as_ptr(&seg.kept).addr())
                     && let Some(held) = (**seg.held.load()).as_ref()
@@ -183,6 +196,12 @@ impl Bindings {
             if self.counted.insert(Arc::as_ptr(&snap.set).addr()) {
                 let into = self.snapshots.entry(snap.spec.connection.clone());
                 snap.count(into.or_default());
+                self.snapshot_sets = self.snapshot_sets.saturating_add(
+                    super::lock(&snap.set.generations)
+                        .iter()
+                        .filter(|set| set.strong_count() > 0)
+                        .count(),
+                );
             }
         }
     }
@@ -216,6 +235,19 @@ impl Bindings {
         self.held_members
     }
 
+    /// How many sets of snapshot segments are in memory: one for each loaded segment, more while something keeps a set
+    /// that a newer one replaced.
+    ///
+    /// ```
+    /// use semaffore_core::Bindings;
+    ///
+    /// assert_eq!(Bindings::default().snapshot_sets(), 0);
+    /// ```
+    #[must_use]
+    pub const fn snapshot_sets(&self) -> usize {
+        self.snapshot_sets
+    }
+
     /// The cache of each lookup segment, one that flag sets share once for each breaker it has, in no order.
     ///
     /// ```
@@ -226,6 +258,19 @@ impl Bindings {
     #[must_use]
     pub fn lookups(&self) -> &[LookupEntries] {
         &self.lookups
+    }
+
+    /// The answers held in the caches of the lookup segments of each connection, by name. A cache is counted once,
+    /// also when it has a row for each of two breakers in [`Bindings::lookups`].
+    ///
+    /// ```
+    /// use semaffore_core::Bindings;
+    ///
+    /// assert!(Bindings::default().cache_entries().is_empty());
+    /// ```
+    #[must_use]
+    pub const fn cache_entries(&self) -> &BTreeMap<String, usize> {
+        &self.cache_entries
     }
 
     /// The number of bindings in use.
@@ -402,6 +447,8 @@ pub struct ConnectionCounts {
     pub unsupported_format: u64,
     /// Lookups refused by the cap on the calls of the connection (`segments.resolver.default.concurrency`).
     pub refused: u64,
+    /// What the relay asked of the store.
+    pub calls: StoreCalls,
     unknown: [u64; 5],
     transitions: [u64; 3],
 }
@@ -427,16 +474,17 @@ impl ConnectionCounts {
 /// ```
 /// use semaffore_core::connection_counts;
 ///
-/// assert!(connection_counts(std::iter::empty()).is_empty());
+/// assert!(connection_counts(std::iter::empty::<&semaffore_core::Segments>()).is_empty());
 /// ```
 #[must_use]
-pub fn connection_counts<'a>(
-    sets: impl IntoIterator<Item = &'a Arc<Segments>>,
+pub fn connection_counts<'a, S: Borrow<Segments> + 'a>(
+    sets: impl IntoIterator<Item = &'a S>,
 ) -> BTreeMap<String, ConnectionCounts> {
     let mut found: BTreeMap<String, ConnectionCounts> = BTreeMap::new();
     let mut seen = HashSet::new();
     let mut unsupported: HashSet<(&str, &str)> = HashSet::new();
     for segments in sets {
+        let segments: &Segments = segments.borrow();
         for (name, seg) in &segments.lookups {
             let counts = entry(&mut found, &seg.spec.connection, &seg.state);
             if seg.unsupported.load(Ordering::Acquire) {
@@ -477,5 +525,6 @@ fn entry<'a>(
     (counts.lookups, counts.cache_hits, counts.store_errors) = state.counts();
     (counts.unknown, counts.transitions) = state.event_counts();
     counts.refused = state.refused_count();
+    counts.calls = state.store_calls();
     counts
 }

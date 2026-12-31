@@ -21,7 +21,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::ControlFlow;
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use futures_util::FutureExt;
@@ -455,10 +455,15 @@ struct Entry {
     definition: watch::Sender<Option<DefaultSet>>,
 }
 
-/// The count of the lanes, for a test or a metric.
+/// The count of the lanes (`semaffore.flagsource.lanes` and `semaffore.flagsource.lanes.started`).
+///
+/// ```
+/// let count = semaffore_core::LaneCount::default();
+/// assert_eq!((count.live(), count.started()), (0, 0));
+/// ```
 #[derive(Debug, Clone, Default)]
 pub struct LaneCount {
-    live: Arc<AtomicUsize>,
+    live: Arc<watch::Sender<usize>>,
     started: Arc<AtomicU64>,
 }
 
@@ -466,7 +471,18 @@ impl LaneCount {
     /// The lanes that run now.
     #[must_use]
     pub fn live(&self) -> usize {
-        self.live.load(Ordering::SeqCst)
+        *self.live.borrow()
+    }
+
+    /// [`LaneCount::live`] as it changes.
+    ///
+    /// ```
+    /// let mut live = semaffore_core::LaneCount::default().watch_live();
+    /// assert_eq!(*live.borrow_and_update(), 0);
+    /// ```
+    #[must_use]
+    pub fn watch_live(&self) -> watch::Receiver<usize> {
+        self.live.subscribe()
     }
 
     /// The lane tasks that were spawned so far (a lane started again after a panic counts again).
@@ -516,7 +532,12 @@ impl Supervisor {
             wake,
             definition,
         });
-        self.count.live.store(self.running.len(), Ordering::SeqCst);
+        self.note_live();
+    }
+
+    /// The lane tasks that have not ended, those left behind at a reload too: the set holds each until it is joined.
+    fn note_live(&self) {
+        self.count.live.send_replace(self.set.len());
     }
 
     /// A lane task ended. The pass catches its own panics, so an end that is a panic is a fault outside a pass: it is
@@ -526,11 +547,12 @@ impl Supervisor {
             Ok((id, ())) => (id, false),
             Err(error) => (error.id(), error.is_panic()),
         };
+        // before the lane is looked for: one that was left behind is no longer in `running`
+        self.note_live();
         let Some(position) = self.running.iter().position(|entry| entry.id == id) else {
             return;
         };
         let entry = self.running.remove(position);
-        self.count.live.store(self.running.len(), Ordering::SeqCst);
         if panicked {
             tracing::error!("a flag source lane task panicked outside a pass and ended");
             if let Some(gate) = &entry.gate {
@@ -661,7 +683,7 @@ impl Supervisor {
             pending.push((entry.id, entry.abort.clone()));
         }
         self.join(pending).await;
-        self.count.live.store(self.running.len(), Ordering::SeqCst);
+        self.note_live();
         let mut order: Vec<(LaneKey, usize)> = Vec::with_capacity(wanted.len());
         let mut added = Vec::new();
         for key in wanted {
@@ -704,8 +726,8 @@ impl Supervisor {
             entry.stop.send_replace(true);
             pending.push((entry.id, entry.abort));
         }
-        let left = self.join(pending).await;
-        self.count.live.store(left, Ordering::SeqCst);
+        self.join(pending).await;
+        self.note_live();
     }
 }
 
@@ -753,7 +775,7 @@ fn in_use(cache: &dyn SnapshotCache) -> bool {
 
 /// Run a lane for each place of `loader` until `stop` turns true; returns when every lane is gone.
 ///
-/// `count` is told how many lanes run.
+/// `count` is told how many lanes run; without it the count of the [`Status`](crate::Status) of the loader is.
 ///
 /// A pass of a place runs at once when a call of `places` asks for one: it wakes the lane of that place and no other.
 /// The first pass and the passes of the schedule never wait for the interval of a place; an asked pass does not move
@@ -829,7 +851,7 @@ pub async fn run_lanes(
     let cache = cache.filter(|cache| in_use(cache.as_ref()) && restored.is_some());
     let restored = restored.unwrap_or_default();
     let (out, mut merged) = mpsc::channel(loader.places().max(1));
-    let count = count.unwrap_or_default();
+    let count = count.unwrap_or_else(|| status.lanes().clone());
     let mut supervisor = Supervisor {
         env,
         spread,

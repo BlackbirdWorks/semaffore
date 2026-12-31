@@ -2,15 +2,21 @@
 
 #![cfg(test)]
 
+use jiff::Timestamp;
 use rstest::rstest;
 use semaffore_config::Flag;
-use semaffore_eval::{PreparedFlag, Queries};
+use semaffore_eval::{Context, EvalInputs, PreparedFlag, Queries, evaluate};
+use semaffore_testhelpers::FixedClock;
 
-/// A flag with a step at each of the seconds 10, 20, 30, 40 and 50.
+/// A flag with a step at each of the seconds 10, 20, 30, 40 and 50; each sets a version and appends one rule that
+/// cannot be evaluated, so an answer names one failed rule for each time a step was applied.
 const SCHEDULED: &str = include_str!("fixtures/prepared/scheduled.yaml");
 const PLAIN: &str = "f: {variations: {a: 1}, defaultRule: {variation: a}}";
 const SEGMENTED: &str = "f: {variations: {a: 1}, targeting: [{query: 'k in segment(\"x\")', variation: a}], \
     defaultRule: {variation: a}}";
+
+/// The dates of the steps of `SCHEDULED`.
+const DATES: [i64; 5] = [10, 20, 30, 40, 50];
 
 fn second(of: i64) -> i128 {
     i128::from(of).saturating_mul(1_000_000_000)
@@ -30,14 +36,73 @@ fn at(yaml: &str, now: i64) -> PreparedFlag {
     PreparedFlag::new_at(flag, &queries, second(now))
 }
 
-// `want`: stages held and steps applied to build them
+fn ready_dates(flag: &PreparedFlag) -> Vec<i64> {
+    DATES
+        .into_iter()
+        .filter(|date| flag.is_prepared(second(*date)))
+        .collect()
+}
+
+/// The version and the places of the failed rules that the flag answers with at `date`.
+fn answer(flag: &PreparedFlag, date: i64) -> (Option<String>, Vec<usize>) {
+    let date = Timestamp::from_second(date).unwrap();
+    let ctx = Context {
+        key: "u1".into(),
+        attributes: serde_json::from_str(&format!(
+            r#"{{"semaphore":{{"currentDateTime":"{date}"}}}}"#
+        ))
+        .unwrap(),
+        ..Context::default()
+    };
+    let got = evaluate(
+        flag,
+        "f",
+        &ctx,
+        EvalInputs::new(
+            &FixedClock(Timestamp::UNIX_EPOCH),
+            &semaffore_rules::NoSegments,
+        ),
+    );
+    let failed = got.rule_failures.iter().map(|failure| failure.rule_index);
+    (got.version.as_deref().map(str::to_owned), failed.collect())
+}
+
+/// Before the first date and at each date, a flag with `steps` scheduled steps answers with every due step applied
+/// once.
+fn assert_each_due_step_once(flag: &PreparedFlag, steps: usize) {
+    for (due, date) in std::iter::once(0).chain(DATES).enumerate() {
+        let due = due.min(steps);
+        let version = (due > 0).then(|| format!("v{due}"));
+        let want = (version, (0..due).collect::<Vec<_>>());
+        assert_eq!(answer(flag, date), want, "date {date}");
+    }
+}
+
+// `ready`: the dates whose stage is held; `steps`: the scheduled steps of the flag
 #[rstest]
-#[case::no_schedule(PLAIN, 0, (0, 0))]
-#[case::before_the_first_date(SCHEDULED, 0, (3, 3))]
-#[case::after_the_last_date(SCHEDULED, 60, (1, 5))]
-fn new_at(#[case] yaml: &str, #[case] now: i64, #[case] want: (usize, usize)) {
+#[case::no_schedule(PLAIN, 0, &DATES, 0)]
+#[case::before_the_first_date(SCHEDULED, 0, &[10, 20, 30], 5)]
+#[case::after_the_last_date(SCHEDULED, 60, &[50], 5)]
+fn new_at(#[case] yaml: &str, #[case] now: i64, #[case] ready: &[i64], #[case] steps: usize) {
     let got = at(yaml, now);
-    assert_eq!((got.prepared_stages(), got.steps_applied()), want);
+    assert_eq!(ready_dates(&got), ready);
+    assert_each_due_step_once(&got, steps);
+}
+
+// a flag without a schedule has its one form ready for every date
+#[rstest]
+#[case::no_schedule(PLAIN, &DATES)]
+#[case::the_next_three_dates(SCHEDULED, &[10, 20, 30])]
+fn stages_held(#[case] yaml: &str, #[case] want: &[i64]) {
+    assert_eq!(ready_dates(&at(yaml, 0)), want);
+}
+
+// the dates the flag has no stage for apply their steps for the evaluation
+#[rstest]
+#[case::before_the_first_date(0)]
+#[case::loaded_after_two_dates(25)]
+fn steps_applied(#[case] now: i64) {
+    assert_each_due_step_once(&at(SCHEDULED, now), DATES.len());
 }
 
 #[rstest]
@@ -61,20 +126,6 @@ fn content_hash(#[case] yaml: &str, #[case] want: bool) {
 #[case::one_segment(SEGMENTED, 1)]
 fn segment_terms(#[case] yaml: &str, #[case] want: usize) {
     assert_eq!(at(yaml, 0).segment_terms().len(), want);
-}
-
-#[rstest]
-#[case::no_schedule(PLAIN, 0)]
-#[case::the_next_three_dates(SCHEDULED, 3)]
-fn prepared_stages(#[case] yaml: &str, #[case] want: usize) {
-    assert_eq!(at(yaml, 0).prepared_stages(), want);
-}
-
-#[rstest]
-#[case::before_the_first_date(0, 3)]
-#[case::loaded_after_two_dates(25, 5)]
-fn steps_applied(#[case] now: i64, #[case] want: usize) {
-    assert_eq!(at(SCHEDULED, now).steps_applied(), want);
 }
 
 #[rstest]
