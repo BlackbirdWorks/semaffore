@@ -36,6 +36,8 @@ fn line_write(#[case] status: u16, #[case] level: &str, #[case] message: &str) {
 
 #[rstest]
 #[case::a_standard_method("DELETE", "DELETE")]
+#[case::another_standard_method("GET", "GET")]
+#[case::a_standard_name_in_lower_case("delete", "_OTHER")]
 #[case::a_method_of_the_caller_is_not_told("PURGEALL", "_OTHER")]
 fn line_of(#[case] method: &str, #[case] told: &str) {
     let log = capture_all_logs();
