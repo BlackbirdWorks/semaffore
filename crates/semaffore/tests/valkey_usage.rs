@@ -904,9 +904,27 @@ fn segment_fields(info: &serde_json::Value) -> serde_json::Value {
     got.into()
 }
 
+/// One request, as far as it comes.
+fn read_request(stream: &mut std::net::TcpStream) -> Vec<u8> {
+    use std::io::Read as _;
+    let mut request = Vec::new();
+    let mut buf = vec![0_u8; 64 * 1024];
+    loop {
+        let n = stream.read(&mut buf).unwrap_or(0);
+        if n == 0 {
+            break;
+        }
+        request.extend_from_slice(&buf[..n]);
+        if whole(&request) {
+            break;
+        }
+    }
+    request
+}
+
 /// An OTLP collector double: keeps every byte it is sent and answers each request with 200.
 fn collector() -> (u16, Arc<std::sync::Mutex<Vec<u8>>>) {
-    use std::io::{Read as _, Write as _};
+    use std::io::Write as _;
     let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = socket.local_addr().unwrap().port();
     let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -914,18 +932,7 @@ fn collector() -> (u16, Arc<std::sync::Mutex<Vec<u8>>>) {
     std::thread::spawn(move || {
         for stream in socket.incoming() {
             let Ok(mut stream) = stream else { break };
-            let mut request = Vec::new();
-            let mut buf = vec![0_u8; 64 * 1024];
-            loop {
-                let n = stream.read(&mut buf).unwrap_or(0);
-                if n == 0 {
-                    break;
-                }
-                request.extend_from_slice(&buf[..n]);
-                if whole(&request) {
-                    break;
-                }
-            }
+            let request = read_request(&mut stream);
             kept.lock().unwrap().extend_from_slice(&request);
             let _ = stream
                 .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");

@@ -9,7 +9,7 @@ use std::sync::Arc;
 use rstest::rstest;
 use semaffore_config::Layout;
 use semaffore_core::{SegmentSetup, Segments, Store, Trace, default_key};
-use semaffore_eval::{Context, EvalInputs, Queries, SegmentStatus, evaluate};
+use semaffore_eval::{Context, EvalInputs, Outcome, Queries, SegmentStatus, evaluate};
 use semaffore_rules::EvalContext;
 use semaffore_testhelpers::{FixedClock, MemoryStore};
 use serde_json::{Map, Value};
@@ -46,6 +46,44 @@ fn text(line: &Value, field: &str) -> String {
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_owned()
+}
+
+/// The fields of an answer that are not those of semaphore's engine.
+fn differences(got: &Outcome<'_>, want: &Value) -> Vec<&'static str> {
+    let status = match got.segment_status {
+        SegmentStatus::None => "",
+        SegmentStatus::Healthy => "HEALTHY",
+        SegmentStatus::Stale => "STALE",
+        SegmentStatus::NotConfigured => "NOT_CONFIGURED",
+        SegmentStatus::StoreError => "STORE_ERROR",
+    };
+    let want_rule = want.get("ruleName").and_then(Value::as_str);
+    let row: [(&str, bool); 8] = [
+        ("variation", got.variation == text(want, "variation")),
+        (
+            "value",
+            got.value.as_deref().unwrap_or(&Value::Null)
+                == want.get("value").unwrap_or(&Value::Null),
+        ),
+        ("reason", got.reason.as_str() == text(want, "reason")),
+        (
+            "errorCode",
+            got.error_code.map_or("", semaffore_eval::ErrorCode::as_str) == text(want, "errorCode"),
+        ),
+        (
+            "cacheable",
+            Some(got.cacheable) == want["cacheable"].as_bool(),
+        ),
+        (
+            "trackEvents",
+            Some(got.track_events) == want["trackEvents"].as_bool(),
+        ),
+        ("segmentStatus", status == text(want, "segmentStatus")),
+        ("ruleName", got.evaluated_rule_name() == want_rule),
+    ];
+    row.into_iter()
+        .filter_map(|(field, ok)| (!ok).then_some(field))
+        .collect()
 }
 
 #[rstest]
@@ -95,46 +133,12 @@ async fn segment_rules_agree_with_semaphore() {
             &ctx,
             EvalInputs::new(&FixedClock::epoch(), &fetched),
         );
-        let status = match got.segment_status {
-            SegmentStatus::None => "",
-            SegmentStatus::Healthy => "HEALTHY",
-            SegmentStatus::Stale => "STALE",
-            SegmentStatus::NotConfigured => "NOT_CONFIGURED",
-            SegmentStatus::StoreError => "STORE_ERROR",
-        };
         reached = reached.saturating_add(usize::from(got.segment_status != SegmentStatus::None));
-        let want_rule = want.get("ruleName").and_then(Value::as_str);
-        let row: [(&str, bool); 8] = [
-            ("variation", got.variation == text(&want, "variation")),
-            (
-                "value",
-                got.value.as_deref().unwrap_or(&Value::Null)
-                    == want.get("value").unwrap_or(&Value::Null),
-            ),
-            ("reason", got.reason.as_str() == text(&want, "reason")),
-            (
-                "errorCode",
-                got.error_code.map_or("", semaffore_eval::ErrorCode::as_str)
-                    == text(&want, "errorCode"),
-            ),
-            (
-                "cacheable",
-                Some(got.cacheable) == want["cacheable"].as_bool(),
-            ),
-            (
-                "trackEvents",
-                Some(got.track_events) == want["trackEvents"].as_bool(),
-            ),
-            ("segmentStatus", status == text(&want, "segmentStatus")),
-            ("ruleName", got.evaluated_rule_name() == want_rule),
-        ];
-        for (field, ok) in row {
-            if !ok {
-                let entry = bad.entry(field).or_default();
-                *entry = entry.saturating_add(1);
-                if samples.len() < 12 {
-                    samples.push(format!("{field}: {line}\n   got {got:?}"));
-                }
+        for field in differences(&got, &want) {
+            let entry = bad.entry(field).or_default();
+            *entry = entry.saturating_add(1);
+            if samples.len() < 12 {
+                samples.push(format!("{field}: {line}\n   got {got:?}"));
             }
         }
     }

@@ -610,6 +610,63 @@ fn declares(place: &Place) -> bool {
         || what.starts_with("server:\n  listeners:\n    - {name: \"NAME\"")
 }
 
+/// What `output` of `who` gets wrong about where a name is: every line that holds the token names the file and the
+/// line it refers to, and the file and the line in `written` are told.
+fn misplaced(
+    place: &Place,
+    who: &str,
+    output: &str,
+    written: &[usize],
+    file: &str,
+) -> Option<String> {
+    let marked: Vec<(&str, usize)> = output
+        .lines()
+        .flat_map(|line| {
+            line.split(MARK).skip(1).filter_map(move |rest| {
+                let at = rest.split_once(' ')?.0.parse().ok()?;
+                Some((line, at))
+            })
+        })
+        .collect();
+    let named_there = marked
+        .iter()
+        .any(|(line, at)| written.contains(at) && line.contains(file));
+    // a line that needs no name of the key tells where it is as the reader does
+    let told_there = output.lines().any(|line| {
+        line.contains(file)
+            && written
+                .iter()
+                .any(|at| line.contains(&format!("line {at}")))
+    });
+    let excepted = who == "the start" && no_line_at_start(place, output);
+    // every line that holds the token names the file and the line it refers to
+    let stray = output.lines().find(|line| {
+        let placed = marked
+            .iter()
+            .filter(|(one, _)| one == line)
+            .map(|(_, at)| written.contains(at))
+            .fold(None, |all, right| Some(all.unwrap_or(true) && right));
+        // where nothing is said of the name itself, a token is that of a key above it, on another line
+        (line.contains(MARK) && !((placed == Some(true) || silent(place)) && line.contains(file)))
+            || line.contains(UNPLACED)
+    });
+    if let Some(line) = stray.filter(|_| !excepted) {
+        return Some(format!(
+            "{}: {who} has a token without {file} and line {written:?}: {line}",
+            place.what
+        ));
+    }
+    let quiet = silent(place) || excepted;
+    if !(quiet || named_there || told_there && marked.is_empty()) {
+        let lines: Vec<&str> = output.lines().filter(|line| line.contains(MARK)).collect();
+        return Some(format!(
+            "{}: {who} tells no {file} with line {written:?}: {lines:?}",
+            place.what
+        ));
+    }
+    None
+}
+
 /// What is wrong with what `check`, and with `start` the start, say of `name` in `place`.
 fn wrong(place: &Place, name: &str, start: bool) -> Option<String> {
     let (outputs, document) = match told(place, name, start) {
@@ -632,55 +689,10 @@ fn wrong(place: &Place, name: &str, start: bool) -> Option<String> {
         .map(|(at, _)| at)
         .collect();
     let file = place.file.rsplit('/').next().unwrap_or(place.file);
-    for (output, who) in outputs.iter().zip(["check", "the start"]) {
-        let marked: Vec<(&str, usize)> = output
-            .lines()
-            .flat_map(|line| {
-                line.split(MARK).skip(1).filter_map(move |rest| {
-                    let at = rest.split_once(' ')?.0.parse().ok()?;
-                    Some((line, at))
-                })
-            })
-            .collect();
-        let named_there = marked
-            .iter()
-            .any(|(line, at)| written.contains(at) && line.contains(file));
-        // a line that needs no name of the key tells where it is as the reader does
-        let told_there = output.lines().any(|line| {
-            line.contains(file)
-                && written
-                    .iter()
-                    .any(|at| line.contains(&format!("line {at}")))
-        });
-        let excepted = who == "the start" && no_line_at_start(place, output);
-        // every line that holds the token names the file and the line it refers to
-        let stray = output.lines().find(|line| {
-            let placed = marked
-                .iter()
-                .filter(|(one, _)| one == line)
-                .map(|(_, at)| written.contains(at))
-                .fold(None, |all, right| Some(all.unwrap_or(true) && right));
-            // where nothing is said of the name itself, a token is that of a key above it, on another line
-            (line.contains(MARK)
-                && !((placed == Some(true) || silent(place)) && line.contains(file)))
-                || line.contains(UNPLACED)
-        });
-        if let Some(line) = stray.filter(|_| !excepted) {
-            return Some(format!(
-                "{}: {who} has a token without {file} and line {written:?}: {line}",
-                place.what
-            ));
-        }
-        let quiet = silent(place) || excepted;
-        if !(quiet || named_there || told_there && marked.is_empty()) {
-            let lines: Vec<&str> = output.lines().filter(|line| line.contains(MARK)).collect();
-            return Some(format!(
-                "{}: {who} tells no {file} with line {written:?}: {lines:?}",
-                place.what
-            ));
-        }
-    }
-    None
+    outputs
+        .iter()
+        .zip(["check", "the start"])
+        .find_map(|(output, who)| misplaced(place, who, output, &written, file))
 }
 
 #[rstest]

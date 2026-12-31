@@ -342,6 +342,58 @@ fn assert_collector_counts(metrics: &[u8], served: bool, case: &str) {
     assert_eq!(exported, served, "{case}: the counts of the data collector");
 }
 
+/// The last metrics export, or the first that holds the request duration; empty when none came.
+fn last_metrics_export(exported: &mpsc::Receiver<Vec<u8>>) -> Vec<u8> {
+    let mut metrics = Vec::new();
+    while let Ok(request) = exported.recv_timeout(test_timeout()) {
+        if request.starts_with(b"POST /v1/metrics") {
+            metrics = request;
+            if holds(&metrics, b"http.server.request.duration") {
+                break;
+            }
+        }
+    }
+    metrics
+}
+
+/// The attributes of the request duration are those of the HTTP server metrics of the Go relay, for one request
+/// answered with `code`.
+#[track_caller]
+fn expect_request_attributes(metrics: &[u8], tls: bool, code: u16, case: &str) {
+    let want: [(&str, &str); 5] = [
+        ("http.request.method", "POST"),
+        ("url.scheme", if tls { "https" } else { "http" }),
+        ("network.protocol.name", "http"),
+        ("network.protocol.version", "1.1"),
+        ("http.route", "/ofrep/v1/evaluate/flags/{flagKey}"),
+    ];
+    for (key, value) in want {
+        assert!(
+            holds(metrics, &string_attribute(key, value)),
+            "{case}: {key}={value} is not in the export"
+        );
+    }
+    // `AnyValue { int_value }`, a varint of two bytes for a status
+    let [low, high] = [code & 0x7f | 0x80, code >> 7].map(|b| u8::try_from(b).unwrap());
+    let status = [
+        b"http.response.status_code".as_slice(),
+        &[0x12, 3, 0x18, low, high],
+    ]
+    .concat();
+    assert!(
+        holds(metrics, &status),
+        "{case}: status {code} is not in the export"
+    );
+    assert!(
+        !holds(metrics, b"error.type"),
+        "{case}: Go sets no error.type"
+    );
+    // Go names the server only by a configured name, and the relay configures none
+    for absent in [b"server.address".as_slice(), b"server.port"] {
+        assert!(!holds(metrics, absent), "{case}: a server named");
+    }
+}
+
 /// The running relay joins its tracer and its meter provider: a request is in the exported
 /// `http.server.request.duration`, with the attributes of the HTTP server metrics of the Go relay. The counts of the data
 /// collector are exported only with in-process evaluation, which the TLS row turns on.
@@ -407,51 +459,12 @@ fn a_request_is_in_the_exported_request_duration_metric(#[case] tls: bool) {
     relay.signal("TERM");
     assert_eq!(relay.code(), Some(0), "{case}: {}", relay.output());
 
-    let mut metrics = Vec::new();
-    while let Ok(request) = exported.recv_timeout(test_timeout()) {
-        if request.starts_with(b"POST /v1/metrics") {
-            metrics = request;
-            if holds(&metrics, b"http.server.request.duration") {
-                break;
-            }
-        }
-    }
+    let metrics = last_metrics_export(&exported);
     for name in ["http.server.request.duration", REFUSED_LOOKUPS] {
         assert!(holds(&metrics, name.as_bytes()), "{case}: no {name}");
     }
     assert_collector_counts(&metrics, tls, case);
-    let want: [(&str, &str); 5] = [
-        ("http.request.method", "POST"),
-        ("url.scheme", if tls { "https" } else { "http" }),
-        ("network.protocol.name", "http"),
-        ("network.protocol.version", "1.1"),
-        ("http.route", "/ofrep/v1/evaluate/flags/{flagKey}"),
-    ];
-    for (key, value) in want {
-        assert!(
-            holds(&metrics, &string_attribute(key, value)),
-            "{case}: {key}={value} is not in the export"
-        );
-    }
-    // `AnyValue { int_value }`, a varint of two bytes for a status
-    let [low, high] = [code & 0x7f | 0x80, code >> 7].map(|b| u8::try_from(b).unwrap());
-    let status = [
-        b"http.response.status_code".as_slice(),
-        &[0x12, 3, 0x18, low, high],
-    ]
-    .concat();
-    assert!(
-        holds(&metrics, &status),
-        "{case}: status {code} is not in the export"
-    );
-    assert!(
-        !holds(&metrics, b"error.type"),
-        "{case}: Go sets no error.type"
-    );
-    // Go names the server only by a configured name, and the relay configures none
-    for absent in [b"server.address".as_slice(), b"server.port"] {
-        assert!(!holds(&metrics, absent), "{case}: a server named");
-    }
+    expect_request_attributes(&metrics, tls, code, case);
 }
 
 /// The answer to one request over TLS, to a relay whose certificate is `trusted`.

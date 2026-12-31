@@ -95,6 +95,28 @@ fn classify(text: &str) -> Option<Kind> {
     flaggy.then_some(Kind::Flags)
 }
 
+/// The Markdown pages below `top`, outside `node_modules`.
+fn markdown_pages(top: PathBuf) -> Vec<PathBuf> {
+    let mut pages = Vec::new();
+    let mut stack = vec![top];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                if entry.file_name() != "node_modules" {
+                    stack.push(p);
+                }
+            } else if p.extension().is_some_and(|e| e == "md") {
+                pages.push(p);
+            }
+        }
+    }
+    pages
+}
+
 /// Every YAML file and every yaml block of a Markdown page below the given directories, by path relative to root.
 fn collect_documents(root: &Path) -> Vec<(String, String)> {
     let mut files = Vec::new();
@@ -119,23 +141,7 @@ fn collect_documents(root: &Path) -> Vec<(String, String)> {
         .iter()
         .filter_map(|f| std::fs::read_to_string(f).ok().map(|t| (relative(f), t)))
         .collect();
-    let mut pages = Vec::new();
-    let mut stack = vec![root.join("docs")];
-    while let Some(dir) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let p = entry.path();
-            if p.is_dir() {
-                if entry.file_name() != "node_modules" {
-                    stack.push(p);
-                }
-            } else if p.extension().is_some_and(|e| e == "md") {
-                pages.push(p);
-            }
-        }
-    }
+    let mut pages = markdown_pages(root.join("docs"));
     pages.sort();
     for page in pages {
         let Ok(text) = std::fs::read_to_string(&page) else {

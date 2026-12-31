@@ -300,6 +300,20 @@ async fn exported() -> (Metrics, Words) {
     (found, named)
 }
 
+/// Adds one row of a metrics table to what the page documents.
+#[track_caller]
+fn document_row(row: &[(String, Vec<String>)], found: &mut Metrics, named: &mut Words) {
+    let [name, kind, unit, attributes, ..] = row else {
+        panic!("a short row: {row:?}");
+    };
+    let name = name.0.clone();
+    for word in &attributes.1 {
+        named.insert((name.clone(), word.clone()));
+    }
+    let value = (kind.0.clone(), unit.0.clone());
+    assert_eq!(found.insert(name, value), None, "a metric has two rows");
+}
+
 /// The tables of the page whose first heading is `Metric`: the kind and unit of each row, and the code spans of its
 /// attributes cell.
 fn documented(document: &str) -> (Metrics, Words) {
@@ -319,15 +333,7 @@ fn documented(document: &str) -> (Metrics, Words) {
                 wanted = row.first().is_some_and(|cell| cell.0 == "Metric");
             }
             Event::End(TagEnd::TableRow) if wanted && !head => {
-                let [name, kind, unit, attributes, ..] = row.as_slice() else {
-                    panic!("a short row: {row:?}");
-                };
-                let name = name.0.clone();
-                for word in &attributes.1 {
-                    named.insert((name.clone(), word.clone()));
-                }
-                let value = (kind.0.clone(), unit.0.clone());
-                assert_eq!(found.insert(name, value), None, "a metric has two rows");
+                document_row(&row, &mut found, &mut named);
             }
             Event::End(TagEnd::Table) => wanted = false,
             Event::Text(text) => {
