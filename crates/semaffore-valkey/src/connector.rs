@@ -167,16 +167,6 @@ impl Phases {
         }
     }
 
-    /// Waits until the connection reaches [`Phase::Up`], for at most `limit`.
-    #[cfg(feature = "emulator")]
-    pub(super) async fn wait_up(&self, limit: Duration) -> bool {
-        self.need();
-        let mut rx = self.tx.subscribe();
-        tokio::time::timeout(limit, rx.wait_for(|p| *p == Phase::Up))
-            .await
-            .is_ok_and(|res| res.is_ok())
-    }
-
     /// The rule of a read or a write beside the requests: it waits for the first dial, at most `limit` (its own
     /// bound), and leaves the one wait of the requests unspent. A connection that nothing used before is dialled by
     /// this very call, so it must not fail only because the dial has not ended.

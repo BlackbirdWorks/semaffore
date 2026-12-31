@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use rstest::rstest;
 use serde_json::Value;
 
 use crate::{ADMIN, TENANT, UNKNOWN, decode, standard};
@@ -404,6 +405,49 @@ pub(crate) fn input_tag(tag: &str) -> bool {
         })
 }
 
+/// Whether the date decides one of the flags that a bulk request asks for: the scheduled flags of `flags-a.yaml`, which
+/// every list that is empty or absent holds.
+fn date_decides(body: &str) -> bool {
+    let body = serde_json::from_str::<Value>(body).unwrap_or_default();
+    let listed = ["semaphore", "gofeatureflag"]
+        .iter()
+        .find_map(|member| body["context"][member]["flagList"].as_array());
+    match listed {
+        Some(keys) if !keys.is_empty() => keys
+            .iter()
+            .filter_map(Value::as_str)
+            .any(|key| key.starts_with("scheduled-")),
+        _ => true,
+    }
+}
+
+/// Whether the tag of an answer stands for the recorded one: byte for byte, or a tag of the inputs on a bulk answer
+/// that no date decides.
+fn same_tag(case: &Case, got: Option<&str>, want: Option<&str>) -> bool {
+    match (got, want) {
+        (Some(got), Some(want)) if etag_shape(got) && got == want => true,
+        (Some(got), Some(want)) => {
+            case.path.ends_with("/evaluate/flags")
+                && !date_decides(&case.body)
+                && input_tag(got)
+                && etag_shape(want)
+        }
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+#[rstest]
+#[case::a_list_of_undated_flags(r#"["bool-flag"]"#, true)]
+#[case::a_list_with_a_scheduled_flag(r#"["bool-flag","scheduled-over-flag"]"#, false)]
+#[case::an_empty_list_asks_for_every_flag("[]", false)]
+fn a_tag_of_the_inputs_stands_for_no_dated_answer(#[case] keys: &str, #[case] same: bool) {
+    let case = bulk("tag", &list(keys), Marker::No);
+    let recorded = format!("\"2-{}\"", "a".repeat(40));
+    let inputs = format!("\"in-{}\"", "b".repeat(32));
+    assert_eq!(same_tag(&case, Some(&inputs), Some(&recorded)), same);
+}
+
 /// The tag a later step revalidates with: the one this relay issues for the request where it is an input tag, else the
 /// recorded one, which this relay must take as its own.
 async fn held_tag(rig: &crate::Rig, case: &Case, recorded: String) -> String {
@@ -489,13 +533,9 @@ async fn fixtures_of_semaphore_are_replayed() {
                 ));
             }
         }
-        match (headers.get("etag"), expected.headers.get("etag")) {
-            (Some(got), Some(want)) if etag_shape(got) && got == want => {}
-            (Some(got), Some(want))
-                if case.path.ends_with("/evaluate/flags") && input_tag(got) && etag_shape(want) => {
-            }
-            (None, None) => {}
-            (got, want) => problems.push(format!("etag {got:?} vs {want:?}")),
+        let (got, want) = (headers.get("etag"), expected.headers.get("etag"));
+        if !same_tag(&case, got.map(String::as_str), want.map(String::as_str)) {
+            problems.push(format!("etag {got:?} vs {want:?}"));
         }
         if !headers.contains_key("x-semaphore-version")
             || headers.get("x-content-type-options").map(String::as_str) != Some("nosniff")

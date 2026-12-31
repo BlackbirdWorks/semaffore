@@ -86,14 +86,17 @@ What makes a client read the flags again (`200`):
 
 - an edit of a flag of the request (of any flag of the flag set, when the request asks for all of them), even one that
   does not change the answer for your context;
-- a change of a segment that the flags use;
+- a change of a static segment that the flags use;
+- for a segment in Valkey (`lookup` or `snapshot`) that a flag of the request asks about, a change of whether your context
+  is a member, or of the state of the store's answer (for example stale or failing), even when no value in the answer
+  changes;
 - any change of the context, including another order in `flagList`;
 - a relay setting that changes the answer, or an upgrade of the relay.
 
 Relay instances agree on the tag: with the same release, settings and content, any of them answers `304`, also one that
 never saw your context. During a rolling update or while a change spreads, instances can differ and you get a `200`.
-Flags that a date decides (a scheduled rollout, an experimentation window) use another tag form, which the relay checks by
-evaluating.
+A request that includes a flag that a date decides (a scheduled rollout, an experimentation window) uses another tag
+form: the relay evaluates it and answers `200` only when the response body differs, so the list above does not apply to it.
 
 To refetch when flags change instead of polling often, turn on the SSE stream (`server.streams.sse.enabled: true`) and
 listen on `GET /stream/v1/sse/flag/change`. See [Change streams](../relay-proxy/streams.md).

@@ -11,12 +11,13 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strconv"
 	"strings"
 	"time"
+
+	"semaffore.invalid/golden/live/relay"
 )
 
 const (
@@ -136,12 +137,12 @@ func collector(ctx context.Context) (string, func() error, error) {
 }
 
 func docker(ctx context.Context, args ...string) (string, error) {
-	out, err := exec.CommandContext(ctx, "docker", args...).Output()
+	out, err := relay.Output(ctx, "docker", args...)
 	if err != nil {
 		return "", fmt.Errorf("docker %s: %w", args[0], err)
 	}
 
-	return strings.TrimSpace(string(out)), nil
+	return out, nil
 }
 
 // fill waits for Valkey and writes the segments; broken makes the set of "snap" a string.
@@ -150,19 +151,13 @@ func fill(ctx context.Context, container string, broken bool) error {
 		return docker(ctx, append([]string{"exec", container, "valkey-cli"}, args...)...)
 	}
 
-	end := time.Now().Add(time.Minute)
-
-	for {
+	err := relay.Poll(ctx, time.Minute, 50*time.Millisecond, func(context.Context) bool {
 		pong, err := cli("ping")
-		if err == nil && pong == "PONG" {
-			break
-		}
 
-		if time.Now().After(end) {
-			return errors.New("the Valkey server did not start")
-		}
-
-		time.Sleep(50 * time.Millisecond)
+		return err == nil && pong == "PONG"
+	})
+	if err != nil {
+		return fmt.Errorf("the Valkey server did not start: %w", err)
 	}
 
 	snap := []string{"SADD", "semaphore:segment:{snap}", "a", "b", "c"}
@@ -211,22 +206,28 @@ func prepareSegments(dir string, ports []int, traces string) error {
 
 // answered polls until the relay says want, and keeps the last it said.
 func (r running) answered(ctx context.Context, want jsontext.Value) (jsontext.Value, error) {
-	var last jsontext.Value
+	var (
+		last    jsontext.Value
+		partErr error
+	)
 
-	for end := time.Now().Add(time.Minute); time.Now().Before(end) && !r.process.Exited(); {
+	// the limit is not a failure: what the relay said last is then recorded
+	_ = relay.Poll(ctx, time.Minute, 100*time.Millisecond, func(ctx context.Context) bool {
 		config, err := r.config(ctx)
 		if err == nil {
-			last, err = part(config, want)
-			if err != nil {
-				return nil, err
-			}
-
-			if equal(last, want) {
-				break
-			}
+			last, partErr = part(config, want)
 		}
 
-		time.Sleep(100 * time.Millisecond)
+		return r.process.Exited() || partErr != nil || err == nil && equal(last, want)
+	})
+
+	if partErr != nil {
+		return nil, partErr
+	}
+
+	// an interrupt also ends the relay, and Poll then returns nil: ask the context itself
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
 	}
 
 	if last == nil {
@@ -246,7 +247,7 @@ func (r runner) segments(ctx context.Context, docs recording, name, dirName stri
 	}
 
 	// the Valkey port, the two of the relay, and one that nothing listens on
-	ports, err := freePorts(ctx, 4)
+	ports, err := relay.FreePorts(ctx, 4)
 	if err != nil {
 		return err
 	}
@@ -265,16 +266,17 @@ func (r runner) segments(ctx context.Context, docs recording, name, dirName stri
 
 	container := fmt.Sprintf("semaffore-golden-info-%d-%s", os.Getpid(), name)
 
+	// registered before the start: an interrupt during it can leave a container behind
+	defer func() {
+		_, removeErr := docker(context.WithoutCancel(ctx), "rm", "-f", container)
+		err = errors.Join(err, removeErr)
+	}()
+
 	_, err = docker(ctx, "run", "-d", "--rm", "--name", container, "-p",
 		"127.0.0.1:"+strconv.Itoa(ports[0])+":6379", valkeyImage)
 	if err != nil {
 		return err
 	}
-
-	defer func() {
-		_, removeErr := docker(context.WithoutCancel(ctx), "rm", "-f", container)
-		err = errors.Join(err, removeErr)
-	}()
 
 	err = fill(ctx, container, broken)
 	if err != nil {

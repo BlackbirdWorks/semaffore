@@ -92,6 +92,13 @@ impl SdkMeta {
 }
 
 /// Why a metadata key cannot be used. It names fields, never a value.
+///
+/// ```
+/// use semaffore_core::MetaFault;
+///
+/// let fault = MetaFault::Missing(vec!["updatedAt", "mode"]);
+/// assert_eq!(fault.to_string(), "missing updatedAt, mode");
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MetaFault {
     /// The key holds no hash.

@@ -17,10 +17,14 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
+
+	"semaffore.invalid/golden/live/relay"
 )
 
 // otelState is a state of info_otel.rs: the tracing section and the environment.
@@ -53,7 +57,7 @@ func otelStates() ([]otelState, error) {
 func (r runner) otel(ctx context.Context, docs recording, state otelState) (err error) {
 	dir := filepath.Join(r.work, state.name)
 
-	ports, err := freePorts(ctx, 2)
+	ports, err := relay.FreePorts(ctx, 2)
 	if err != nil {
 		return err
 	}
@@ -143,7 +147,14 @@ func main() {
 		os.Exit(2)
 	}
 
-	err := run(context.Background(), runner{relay: os.Args[1], work: os.Args[2]}, os.Args[3], os.Args[4])
+	// an interrupt ends the context, so that the containers and relays of this run are removed; a second one kills
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	context.AfterFunc(ctx, stop)
+
+	err := run(ctx, runner{relay: os.Args[1], work: os.Args[2]}, os.Args[3], os.Args[4])
+
+	stop()
+
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
