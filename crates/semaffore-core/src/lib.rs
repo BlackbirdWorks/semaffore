@@ -101,7 +101,7 @@ pub use segments::{
     default_key, meta_key, normalize_id, segment_id, sent_span,
 };
 pub use source::{
-    BoxFuture, FolderPage, MAX_OBJECT_BYTES, MAX_SET_FILE_BYTES, Object, ObjectInfo, Source,
+    Asked, BoxFuture, FolderPage, MAX_OBJECT_BYTES, MAX_SET_FILE_BYTES, Object, ObjectInfo, Source,
     SourceError, Version,
 };
 pub use state::{
@@ -112,8 +112,8 @@ pub use state::{
 pub use supervisor::{JOIN_BOUND, LaneCount, Schedule, run_lanes};
 pub use text::{document, hex};
 pub use trace::{
-    Attr, BackgroundSpan, Child, Component, Parent, PassTrace, ServerStart, SharedTracer, Span,
-    SpanEnd, SpanKind, SpanLink, Trace, Tracer, ids_span,
+    Attr, BackgroundSpan, Child, Component, HeaderLookup, Parent, PassTrace, ServerStart,
+    SharedTracer, Span, SpanEnd, SpanKind, SpanLink, Trace, Tracer, ids_span,
 };
 pub use usage::{
     AttemptId, SetCounters, Settlement, UsageError, UsageLedger, UsageRecord, UsageSink,

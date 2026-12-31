@@ -4149,6 +4149,37 @@ async fn both_relays_tell_a_source_that_was_never_read_as_an_error(#[case] fault
     assert_eq!(told[1], told[0]);
 }
 
+/// Issue #440: a listing that S3 throttles with `Retry-After` is waited for by both relays, told in the same words.
+#[tokio::test]
+async fn both_relays_wait_as_the_store_asks() {
+    if without_go_image() {
+        return;
+    }
+    let mut behind = Behind::start().await;
+    put(
+        &behind.admin,
+        "sets/a.yaml",
+        "public: true\nflags: [{key: flags.yaml}]\n",
+    )
+    .await;
+    let mut told = Vec::new();
+    for go in [true, false] {
+        let dir = shared_dir();
+        let side = behind.side(dir.path(), go, ONE_SOURCE_POLLED);
+        behind.proxy.set(Fault::Throttle("prefix=sets"));
+        behind.run(&side);
+        let waits = || {
+            lines_of(&side, |message| {
+                message.starts_with("flag source: waiting, as its store asked")
+            })
+        };
+        wait_for("the asked wait", String::new, async || !waits().is_empty()).await;
+        told.push(waits());
+        behind.halt(&side);
+    }
+    assert_eq!(told[1], told[0]);
+}
+
 /// Issue #250: a read past its bound is counted in `slowReads`, the last good content serves, and the late answer is
 /// applied.
 // the GET alone, and every request for the object, its `HeadObject` included
