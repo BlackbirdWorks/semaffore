@@ -129,6 +129,9 @@ pub struct Bindings {
     listed: HashSet<(usize, usize)>,
     held_members: usize,
     lookups: Vec<LookupEntries>,
+    /// The caches whose answers are in `cache_entries`, by address.
+    cached: HashSet<usize>,
+    cache_entries: BTreeMap<String, usize>,
     snapshot_sets: usize,
 }
 
@@ -152,15 +155,23 @@ impl Bindings {
                 // a definition that every flag set skips, for an earlier one of its name, is not loaded: no row. Two
                 // contents of a file that share a cache and a breaker are one row
                 let breaker = seg.breaker.as_ref().map_or(0, |b| Arc::as_ptr(b).addr());
-                if (!holder.shared || Arc::strong_count(seg) > 1)
-                    && self.listed.insert((Arc::as_ptr(&seg.kept).addr(), breaker))
-                {
-                    self.lookups.push(LookupEntries {
-                        connection: seg.spec.connection.clone(),
-                        name: name.clone(),
-                        entries: seg.cache.len(),
-                        breaker: seg.breaker.as_ref().map(|b| b.tuning()),
-                    });
+                if !holder.shared || Arc::strong_count(seg) > 1 {
+                    let cache = Arc::as_ptr(&seg.kept).addr();
+                    if self.listed.insert((cache, breaker)) {
+                        self.lookups.push(LookupEntries {
+                            connection: seg.spec.connection.clone(),
+                            name: name.clone(),
+                            entries: seg.cache.len(),
+                            breaker: seg.breaker.as_ref().map(|b| b.tuning()),
+                        });
+                    }
+                    if self.cached.insert(cache) {
+                        let sum = self
+                            .cache_entries
+                            .entry(seg.spec.connection.clone())
+                            .or_default();
+                        *sum = sum.saturating_add(seg.cache.len());
+                    }
                 }
                 if self.sampled.insert(Arc::as_ptr(&seg.kept).addr())
                     && let Some(held) = (**seg.held.load()).as_ref()
@@ -247,6 +258,19 @@ impl Bindings {
     #[must_use]
     pub fn lookups(&self) -> &[LookupEntries] {
         &self.lookups
+    }
+
+    /// The answers held in the caches of the lookup segments of each connection, by name. A cache is counted once,
+    /// also when it has a row for each of two breakers in [`Bindings::lookups`].
+    ///
+    /// ```
+    /// use semaffore_core::Bindings;
+    ///
+    /// assert!(Bindings::default().cache_entries().is_empty());
+    /// ```
+    #[must_use]
+    pub const fn cache_entries(&self) -> &BTreeMap<String, usize> {
+        &self.cache_entries
     }
 
     /// The number of bindings in use.

@@ -39,9 +39,9 @@ pub fn segment_stats(segments: &Segments) -> SegmentStats {
     let mut bindings = Bindings::default();
     bindings.add(segments);
     let entries = bindings
-        .lookups()
-        .iter()
-        .map(|lookup| u64::try_from(lookup.entries).unwrap_or(u64::MAX))
+        .cache_entries()
+        .values()
+        .map(|count| u64::try_from(*count).unwrap_or(u64::MAX))
         .fold(0, u64::saturating_add);
     let mut found = SegmentStats {
         round_trips: 0,

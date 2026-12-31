@@ -1,7 +1,6 @@
 //! What the segment stores and the usage export count, as metrics. As the rest of the state of the relay, each value is
 //! read when the metrics are exported.
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use opentelemetry::KeyValue;
@@ -202,13 +201,8 @@ fn cache_entries(meter: &Meter, registry: &Arc<Registry>) {
         .with_unit("{entry}")
         .with_description("Lookup answers held in memory")
         .with_callback(move |observer| {
-            let mut entries = BTreeMap::<String, u64>::new();
-            for lookup in bindings(&registry).lookups() {
-                let sum = entries.entry(lookup.connection.clone()).or_default();
-                *sum = sum.saturating_add(wide(lookup.entries));
-            }
-            for (connection, count) in entries {
-                observer.observe(count, &of_connection(connection));
+            for (connection, count) in bindings(&registry).cache_entries() {
+                observer.observe(wide(*count), &of_connection(connection.clone()));
             }
         })
         .build();
