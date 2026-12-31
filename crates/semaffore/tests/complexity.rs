@@ -1,5 +1,6 @@
 //! Functions of `crates/*/src` over cognitive complexity 15 by the published definition (`task complexity` prints
-//! them). Their number may only fall; at zero this becomes a plain gate.
+//! them). Their number may only fall; at zero this becomes a plain gate. The list is printed when the test fails, or when
+//! `SEMAFFORE_COMPLEXITY_LIST` is set, as `task complexity` does.
 
 #![cfg(test)]
 
@@ -56,13 +57,15 @@ fn over_the_limit() -> Vec<String> {
 #[rstest]
 fn no_more_functions_are_over_the_limit_than_before() {
     let over = over_the_limit();
-    let mut out = std::io::stdout().lock();
-    writeln!(out, "{}", over.join("\n")).unwrap();
-    writeln!(out, "{} functions over {LIMIT}", over.len()).unwrap();
+    let list = over.join("\n");
+    if std::env::var_os("SEMAFFORE_COMPLEXITY_LIST").is_some() {
+        let mut out = std::io::stdout().lock();
+        writeln!(out, "{list}\n{} functions over {LIMIT}", over.len()).unwrap();
+    }
 
     assert!(
         over.len() <= CEILING,
-        "{} functions over {LIMIT}, {CEILING} allowed; split the new one (`task complexity` lists them)",
+        "{} functions over {LIMIT}, {CEILING} allowed; split the new one:\n{list}",
         over.len()
     );
 }

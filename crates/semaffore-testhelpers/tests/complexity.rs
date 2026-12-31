@@ -37,6 +37,16 @@ fn complexity_of_the_first_function(#[case] source: &str, #[case] want: u32) {
 #[rstest]
 #[case::a_nested_check(include_str!("../fixtures/complexity/check_finite.rs"), &[("check_finite", 22)])]
 #[case::a_method("struct S; impl S { fn go(&self) { self.go() } }", &[("S::go", 1)])]
+#[case::a_free_function_of_the_method_name(
+    "fn f() {} struct S; impl S { fn f(&self) { f() } }",
+    &[("f", 0), ("S::f", 0)]
+)]
+#[case::a_method_through_self_type("struct S; impl S { fn go() { Self::go() } }", &[("S::go", 1)])]
+#[case::a_free_function_of_a_trait_method_name("trait T { fn b(&self) { b() } }", &[("b", 0)])]
+#[case::a_free_function_nested_in_a_method(
+    "struct S; impl S { fn a() { fn b() { b() } } }",
+    &[("S::a", 0), ("S::b", 1)]
+)]
 #[case::a_trait_default("trait T { fn a(&self); fn b(&self) { if true {} } }", &[("b", 1)])]
 fn complexity_of_every_function(#[case] source: &str, #[case] want: &[(&str, u32)]) {
     let want: Vec<Scored> = want
