@@ -655,11 +655,15 @@ impl S3Source {
         let Some(value) = header.filter(|_| hold::throttles(code_of(err), status_of(err))) else {
             return other;
         };
+        let wait = hold::wait_of(value, (self.wall)());
         self.hold
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .extend(self.clock.elapsed(), hold::wait_of(value, (self.wall)()));
-        self.stats.holds.fetch_add(1, Ordering::AcqRel);
+            .extend(self.clock.elapsed(), wait);
+        // a wait of zero holds nothing (zero, a past date, an unreadable value)
+        if !wait.is_zero() {
+            self.stats.holds.fetch_add(1, Ordering::AcqRel);
+        }
         self.held().err().unwrap_or(other)
     }
 

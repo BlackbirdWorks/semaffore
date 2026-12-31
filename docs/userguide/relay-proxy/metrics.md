@@ -104,7 +104,7 @@ One series for each S3 connection. `semaphore.flagsource.connection` is its name
 | --- | --- | --- | --- | --- | --- |
 | `semaffore.s3.operations` | counter | `{operation}` | `semaphore.flagsource.connection`, `semaphore.s3.operation`: `list`, `get`, `head` | Operations sent to S3. A listing counts once for each page. | An S3 connection is configured |
 | `semaffore.s3.retries` | counter | `{request}` | `semaphore.flagsource.connection` | Requests sent again after a transient failure. | An S3 connection is configured |
-| `semaffore.s3.holds` | counter | `{answer}` | `semaphore.flagsource.connection` | Throttling answers with a `Retry-After` header. The relay sends nothing to that connection until the wait is over. | An S3 connection is configured |
+| `semaffore.s3.holds` | counter | `{answer}` | `semaphore.flagsource.connection` | Throttling answers whose `Retry-After` header asked for a wait. The relay sends nothing to that connection until the wait is over. | An S3 connection is configured |
 
 ### Segments
 

@@ -175,6 +175,9 @@ async fn the_counters_tell_the_retries_of_an_operation_apart(
 #[rstest]
 #[case::throttled_with_a_wait("Retry-After: 30\r\n", 1)]
 #[case::throttled_without_one("", 0)]
+#[case::a_wait_of_zero("Retry-After: 0\r\n", 0)]
+#[case::a_date_in_the_past("Retry-After: Fri, 04 Jan 1980 00:00:00 GMT\r\n", 0)]
+#[case::an_unreadable_value("Retry-After: soon\r\n", 0)]
 #[tokio::test]
 async fn the_counters_tell_the_waits_that_were_asked_for(#[case] header: &str, #[case] want: u64) {
     let (endpoint, _requests) = server(vec![answer(503, header, SLOW_DOWN)]).await;
