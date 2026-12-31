@@ -869,3 +869,51 @@ fn a_long_text_joined_at_many_levels_is_over_the_budget() {
     let (result, usage) = counted(r#"{"cat":[{"var":"v"}]}"#, &attrs);
     assert_eq!(result, Err(EvalError::JsonLogicLimit), "{usage:?}");
 }
+
+const PLAIN: &str = r#"{"==":[1,1]}"#;
+const NESTED: &str = r#"{"and":[{"==":[1,1]},{"==":[2,2]}]}"#;
+
+fn compiled(text: &str) -> JsonLogic {
+    JsonLogic::compile(text).unwrap().0
+}
+
+#[rstest]
+#[case::more_operators_more_nodes(PLAIN, NESTED)]
+#[case::a_comparison_over_a_variable(r#"{"var":"x"}"#, PLAIN)]
+#[case::more_operands_more_nodes(r#"{"+":[1,2]}"#, r#"{"+":[1,2,3,4]}"#)]
+fn nodes(#[case] small: &str, #[case] large: &str) {
+    assert!(compiled(small).nodes() < compiled(large).nodes());
+}
+
+/// The length of a written text is no node.
+#[rstest]
+#[case::a_longer_text(
+    r#"{"==":["a","a"]}"#,
+    r#"{"==":["bbbbbbbbbbbbbbbb","bbbbbbbbbbbbbbbb"]}"#
+)]
+#[case::another_operator(r#"{"==":[1,2]}"#, r#"{"!=":[1,2]}"#)]
+fn nodes_of_rules_of_one_shape(#[case] first: &str, #[case] second: &str) {
+    assert_eq!(compiled(first).nodes(), compiled(second).nodes());
+}
+
+#[rstest]
+#[case::more_operators_more_weight(PLAIN, NESTED)]
+#[case::a_comparison_over_a_variable(r#"{"var":"x"}"#, PLAIN)]
+#[case::a_longer_text_more_weight(
+    r#"{"==":["a","a"]}"#,
+    r#"{"==":["bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"]}"#
+)]
+fn weight(#[case] small: &str, #[case] large: &str) {
+    assert!(compiled(small).weight() < compiled(large).weight());
+}
+
+#[rstest]
+#[case::it_holds(PLAIN, Match::Yes)]
+#[case::it_does_not(r#"{"==":[1,2]}"#, Match::No)]
+fn evaluate_counted_answers(#[case] text: &str, #[case] want: Match) {
+    let attributes = Map::<String, Value>::new();
+    let ctx = EvalContext::new(&attributes, "u1", false);
+    let rule = compiled(text);
+    let (got, _usage) = rule.evaluate_counted(&ctx, &mut |_| Ok(Match::No));
+    assert_eq!(got, Ok(want));
+}

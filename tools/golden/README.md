@@ -39,7 +39,7 @@ from a scratch module that replaces the semaphore module with the semaphore tree
 
     GOWORK=off go run . > <semaffore>/crates/semaffore-rules/tests/rule_text_rows.json
 
-`cargo test -p semaffore-rules --test parse` asserts every field.
+`cargo test -p semaffore-rules --test parse` and `--test query parse::` assert every field.
 
 ## Request bodies
 

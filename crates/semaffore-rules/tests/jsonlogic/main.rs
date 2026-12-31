@@ -6,4 +6,3 @@ mod corpus;
 mod differential;
 mod generated;
 mod jsonlogic;
-mod methods;
