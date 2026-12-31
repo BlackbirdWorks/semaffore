@@ -10989,3 +10989,101 @@ async fn a_wait_past_the_start_deadline_is_told_as_one() {
         (1, Some(wait))
     );
 }
+
+/// What the lanes hold now: set files, segment providers, entry lists.
+fn held_by_lanes(rig: &Rig) -> (usize, usize, usize) {
+    let totals = rig.status.loader_totals();
+    (
+        totals.set_files_held,
+        totals.segment_providers_held,
+        totals.entry_lists_held,
+    )
+}
+
+/// What the lanes have done: documents parsed, queries parsed, flag merges.
+fn done_by_lanes(rig: &Rig) -> [usize; 3] {
+    let totals = rig.status.loader_totals();
+    [
+        totals.documents_parsed,
+        totals.queries_parsed,
+        totals.flag_merges,
+    ]
+}
+
+fn never_down(before: [usize; 3], after: [usize; 3]) -> bool {
+    before.iter().zip(after).all(|(was, is)| is >= *was)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_loader_totals_hold_only_the_places_that_a_reload_left() {
+    let a = Double::new(SET, ONE);
+    // each set has its own key: only one set can be served without a key
+    let keyed = |name: &str, key: &str, rest: &str| {
+        format!("name: {name}\napiKeys: [{}]\n{rest}", word_of(key))
+    };
+    let y = keyed(
+        "y",
+        OTHER_KEY,
+        "flags:\n  - prefix: p/\nsegments:\n  - key: s.yaml\n",
+    );
+    let b = Double::new(&y, ONE);
+    b.put(
+        "p/q.yaml",
+        "q:\n  variations: {a: 1}\n  targeting:\n    - {query: 'targetingKey eq \"u\"', variation: a}\n  defaultRule: {name: d, variation: a}\n",
+    );
+    b.put("s.yaml", SEGMENTS);
+    let c = Double::new(&keyed("z", Y_KEY, "flags:\n  - key: f.yaml\n"), ONE);
+    let rig = Rig::start_with(&[a, b, c], &[0, 1]);
+    rig.tick_until("both places are served and counted", || {
+        rig.serves("y").is_some() && held_by_lanes(&rig) == (2, 1, 2)
+    })
+    .await;
+    let both = done_by_lanes(&rig);
+    let place = |connection: &str| SetSource {
+        connection: connection.to_owned(),
+        prefix: "sets/".to_owned(),
+    };
+
+    rig.sources.send_replace(vec![place("c0")]);
+    rig.tick_until("the place is gone", || rig.serves("y").is_none())
+        .await;
+    assert_eq!(held_by_lanes(&rig), (1, 0, 1), "one place is left");
+    let one = done_by_lanes(&rig);
+    assert!(never_down(both, one), "{both:?} then {one:?}");
+
+    rig.sources.send_replace(vec![place("c0"), place("c2")]);
+    rig.tick_until("the new place is counted", || {
+        rig.serves("z").is_some() && held_by_lanes(&rig).0 >= 2
+    })
+    .await;
+    assert_eq!(held_by_lanes(&rig), (2, 0, 2), "two places again");
+    let added = done_by_lanes(&rig);
+    assert!(never_down(one, added), "{one:?} then {added:?}");
+    rig.stopped().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_loader_totals_leave_out_the_lane_of_a_keyed_block_that_became_public() {
+    let double = Double::new(SET, ONE);
+    double.put(&format!("{BLOCK_PLACE}f.yaml"), ONE);
+    let mut keyed = block_of_one_file();
+    keyed.api_keys.push(ApiKey::from(word_of(SERVED_KEY)));
+    let rig = Rig::start_from(&[double], &[], None, Some(keyed));
+    rig.tick_until("the block is counted", || held_by_lanes(&rig).2 == 1)
+        .await;
+    let before = done_by_lanes(&rig);
+    let lanes = rig.count.started();
+
+    rig.sources.0.send_replace(ReloadedPlaces {
+        set_sources: Vec::new(),
+        default_set: Some(block_of_one_file()),
+    });
+    rig.tick_until("the new lane has parsed", || {
+        rig.count.started() > lanes && done_by_lanes(&rig)[0] > before[0]
+    })
+    .await;
+    assert_eq!(held_by_lanes(&rig), (0, 0, 1), "one lane of the block");
+    let after = done_by_lanes(&rig);
+    assert!(never_down(before, after), "{before:?} then {after:?}");
+    rig.stopped().await;
+}
