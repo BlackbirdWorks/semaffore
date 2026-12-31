@@ -3,7 +3,6 @@
 
 use rstest::rstest;
 use semaffore_testhelpers::LogBuffer;
-use std::time::Duration;
 
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use semaffore_core::{ServerStart, SpanEnd, Tracer};
@@ -152,7 +151,9 @@ fn https_collector_export_trusted_and_untrusted() {
     .unwrap();
     one_span(&tracer);
     one_span(&tracer);
-    tracer.shutdown(Duration::from_secs(10)).unwrap();
+    tracer
+        .shutdown(semaffore_testhelpers::test_timeout())
+        .unwrap();
     let text = log.text();
     assert_eq!(text.matches("export is failing").count(), 1, "{text}");
     assert!(
@@ -172,7 +173,9 @@ fn https_collector_export_trusted_and_untrusted() {
     ))
     .unwrap();
     one_span(&tracer);
-    tracer.shutdown(Duration::from_secs(10)).unwrap();
+    tracer
+        .shutdown(semaffore_testhelpers::test_timeout())
+        .unwrap();
     let line = requests
         .recv_timeout(semaffore_testhelpers::test_timeout())
         .unwrap();
@@ -194,7 +197,9 @@ fn https_collector_export_trusted_and_untrusted() {
     ))
     .unwrap();
     one_span(&tracer);
-    tracer.shutdown(Duration::from_secs(10)).unwrap();
+    tracer
+        .shutdown(semaffore_testhelpers::test_timeout())
+        .unwrap();
     let line = requests
         .recv_timeout(semaffore_testhelpers::test_timeout())
         .unwrap();

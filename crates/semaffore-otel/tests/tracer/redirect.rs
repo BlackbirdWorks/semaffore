@@ -3,7 +3,6 @@
 use semaffore_testhelpers::LogBuffer;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -85,7 +84,7 @@ fn a_redirect_is_refused_and_told(#[case] status_line: &'static str) {
     };
     let tracer = OtelTracer::otlp(&settings).unwrap();
     drop(tracer.background(Component::FlagSource, "poll"));
-    let _ = tracer.shutdown(Duration::from_secs(30));
+    let _ = tracer.shutdown(semaffore_testhelpers::test_timeout());
     // the export is over: a relay that sent none leaves the collector in `accept`, which this empty connection
     // ends, so the test fails on the head instead of waiting for ever
     drop(TcpStream::connect(endpoint.trim_start_matches("http://")));

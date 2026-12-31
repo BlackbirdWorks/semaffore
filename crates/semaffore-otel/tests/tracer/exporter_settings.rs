@@ -62,7 +62,9 @@ fn otlp_headers_reach_collector_and_signal_headers_win(
     let pairs: Vec<(&str, &str)> = pairs.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let tracer = OtelTracer::otlp(&settings(Some(endpoint), vars(&pairs))).unwrap();
     drop(tracer.background(Component::FlagSource, "poll"));
-    tracer.shutdown(Duration::from_secs(5)).unwrap();
+    tracer
+        .shutdown(semaffore_testhelpers::test_timeout())
+        .unwrap();
     let head = rx
         .recv_timeout(semaffore_testhelpers::test_timeout())
         .unwrap();
@@ -95,7 +97,9 @@ fn the_collector_gets_the_headers_that_are_counted(#[case] value: &str, #[case] 
     let pairs = [("OTEL_EXPORTER_OTLP_HEADERS", headers.as_str())];
     let tracer = OtelTracer::otlp(&settings(Some(endpoint), vars(&pairs))).unwrap();
     drop(tracer.background(Component::FlagSource, "poll"));
-    tracer.shutdown(Duration::from_secs(5)).unwrap();
+    tracer
+        .shutdown(semaffore_testhelpers::test_timeout())
+        .unwrap();
     let head = rx
         .recv_timeout(semaffore_testhelpers::test_timeout())
         .unwrap();
