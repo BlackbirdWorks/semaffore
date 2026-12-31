@@ -2,6 +2,7 @@
 
 #![cfg(test)]
 
+mod bindings;
 mod breaker;
 mod breaker_override;
 mod call_bound;
@@ -28,6 +29,7 @@ mod schedule;
 mod segment_lines;
 mod segments;
 mod setup;
+mod_tmp;
 mod store_check;
 mod store_types;
 
