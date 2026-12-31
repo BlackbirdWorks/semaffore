@@ -4,7 +4,6 @@
 use opentelemetry::propagation::{Extractor, TextMapPropagator};
 use opentelemetry::trace::TraceContextExt;
 use rstest::rstest;
-use semaffore_otel::{build_propagator, propagator_fields};
 
 const TRACE_ID: &str = "4bf92f3577b34da6a3ce929d0e0e4736";
 const SPAN_ID: &str = "00f067aa0ba902b7";
@@ -45,8 +44,11 @@ const W3C_FIELDS: &[&str] = &["baggage", "traceparent", "tracestate"];
 #[case::none_produces_no_fields(Some("none"), &[])]
 #[case::unknown_propagator_skipped_while_known_kept(Some("b3,unknown_prop"), &["b3"])]
 #[case::case_and_whitespace_insensitive_with_dedup(Some(" B3 , BAGGAGE , b3 "), &["b3", "baggage"])]
-fn propagator_fields_match_go_autoprop(#[case] spec: Option<&str>, #[case] want: &[&str]) {
-    assert_eq!(propagator_fields(spec), want);
+#[case::none_disables_propagators(Some("none"), &[])]
+#[case::mixed_case_spaces_duplicates_and_unknown_ignored(Some(" B3 , b3, unknown , TRACECONTEXT , "), &["b3", "traceparent", "tracestate"])]
+#[case::empty_defaults_to_w3c_tracecontext_and_baggage(Some("   "), &["baggage", "traceparent", "tracestate"])]
+fn propagator_fields(#[case] spec: Option<&str>, #[case] want: &[&str]) {
+    assert_eq!(semaffore_otel::propagator_fields(spec), want);
 }
 
 const W3C: (&str, &str) = (
@@ -67,12 +69,12 @@ const W3C: (&str, &str) = (
     true
 )]
 #[case::none_ignores_traceparent(Some("none"), &[W3C], false)]
-fn propagator_extracts_trace_context_for_each_format(
+fn build_propagator(
     #[case] spec: Option<&str>,
     #[case] headers: &[(&str, &str)],
     #[case] valid: bool,
 ) {
-    let cx = build_propagator(spec).extract(&MapCarrier(headers));
+    let cx = semaffore_otel::build_propagator(spec).extract(&MapCarrier(headers));
     let sc = cx.span().span_context().clone();
     assert_eq!(sc.is_valid(), valid);
     if valid {
@@ -80,5 +82,56 @@ fn propagator_extracts_trace_context_for_each_format(
             (sc.trace_id().to_string(), sc.span_id().to_string()),
             (TRACE_ID.to_owned(), SPAN_ID.to_owned())
         );
+    }
+}
+
+#[rstest]
+#[case::empty("", true)]
+#[case::every_supported_name("tracecontext,baggage,b3,b3multi,none", true)]
+#[case::case_and_spaces(" B3 , TraceContext ", true)]
+#[case::jaeger("jaeger", false)]
+#[case::one_unsupported_among_supported("b3,unknown_prop", false)]
+fn supported_propagators(#[case] spec: &str, #[case] want: bool) {
+    assert_eq!(semaffore_otel::supported_propagators(spec), want);
+}
+
+fn check_propagator(spec: Option<&str>) -> Result<(), proptest::test_runner::TestCaseError> {
+    let first = semaffore_otel::propagator_fields(spec);
+    let second = semaffore_otel::propagator_fields(spec);
+    proptest::prop_assert_eq!(&first, &second);
+    let mut from_prop: Vec<String> = semaffore_otel::build_propagator(spec)
+        .fields()
+        .map(str::to_owned)
+        .collect();
+    from_prop.sort();
+    from_prop.dedup();
+    proptest::prop_assert_eq!(first, from_prop);
+    Ok(())
+}
+
+proptest::proptest! {
+    #[test]
+    fn build_propagator_and_fields_hold_invariants(
+        raw in proptest::option::of(".*"),
+        tokens in proptest::collection::vec(
+            proptest::sample::select(&[
+                "tracecontext",
+                "baggage",
+                "b3",
+                "b3multi",
+                "none",
+                "TRACECONTEXT",
+                "B3",
+                "unknown",
+                "",
+            ]),
+            0..8,
+        ),
+        spaced in proptest::bool::ANY,
+    ) {
+        check_propagator(raw.as_deref())?;
+        let sep = if spaced { " , " } else { "," };
+        let joined = tokens.join(sep);
+        check_propagator(Some(&joined))?;
     }
 }
