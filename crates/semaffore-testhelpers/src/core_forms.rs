@@ -10,6 +10,28 @@ use semaffore_eval::{Clock, Context, Outcome};
 ///
 /// One segment prefetch for the flag. Under the span of the evaluation the segment lookups are its children and it gets
 /// the counts of the cache and the store.
+///
+/// ```
+/// use jiff::Timestamp;
+/// use semaffore_core::{Child, FlagSetState};
+/// use semaffore_eval::Context;
+///
+/// let set = FlagSetState::shared(
+///     "a".to_owned(),
+///     Vec::new(),
+///     Default::default(),
+///     "1".to_owned(),
+///     Default::default(),
+/// );
+/// let clock = semaffore_testhelpers::FixedClock(Timestamp::UNIX_EPOCH);
+/// let (ctx, mut span) = (Context::default(), Child::default());
+/// let runtime = tokio::runtime::Builder::new_current_thread().build()?;
+/// let got = runtime.block_on(semaffore_testhelpers::evaluate_one_in(
+///     &set, "absent", &ctx, &clock, &mut span,
+/// ));
+/// assert!(got.is_none());
+/// # Ok::<(), std::io::Error>(())
+/// ```
 pub async fn evaluate_one_in<'a>(
     set: &'a FlagSetState,
     key: &str,
@@ -23,6 +45,28 @@ pub async fn evaluate_one_in<'a>(
 
 /// Evaluates the flags of a set (every flag when `wanted` is empty, else the wanted ones that exist), in key order:
 /// [`BulkEvaluation::prepare`] and [`BulkEvaluation::evaluate`].
+///
+/// ```
+/// use jiff::Timestamp;
+/// use semaffore_core::{Child, FlagSetState};
+/// use semaffore_eval::Context;
+///
+/// let set = FlagSetState::shared(
+///     "a".to_owned(),
+///     Vec::new(),
+///     Default::default(),
+///     "1".to_owned(),
+///     Default::default(),
+/// );
+/// let clock = semaffore_testhelpers::FixedClock(Timestamp::UNIX_EPOCH);
+/// let (ctx, mut span) = (Context::default(), Child::default());
+/// let runtime = tokio::runtime::Builder::new_current_thread().build()?;
+/// let got = runtime.block_on(semaffore_testhelpers::evaluate_many_in(
+///     &set, &Default::default(), &ctx, &clock, &mut span,
+/// ));
+/// assert!(got.is_empty());
+/// # Ok::<(), std::io::Error>(())
+/// ```
 pub async fn evaluate_many_in<'a>(
     set: &'a FlagSetState,
     wanted: &BTreeSet<String>,

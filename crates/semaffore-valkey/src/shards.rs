@@ -307,6 +307,19 @@ impl Shards {
         table.shards.get(address).cloned()
     }
 
+    /// Is `node`, as the recovery names one, still a node of the table? It is the address of a shard, or the number of
+    /// a slot that has no owner; with no table every node stands.
+    pub(super) fn serves(&self, node: usize) -> bool {
+        let Some(table) = self.table.load_full() else {
+            return true;
+        };
+        table
+            .shards
+            .values()
+            .any(|shard| Arc::as_ptr(shard).addr() == node)
+            || u16::try_from(node).is_ok_and(|slot| self.owner(slot).is_none())
+    }
+
     /// Ends and joins the dialling task of every shard.
     pub(super) async fn close(&self) {
         let Some(table) = self.table.load_full() else {

@@ -57,7 +57,8 @@ impl FlagSetState {
         bounds.get(first).is_some_and(|date| *date <= to)
     }
 
-    /// The date whose text [`stamp_of`](crate::stamp_of) writes, in nanoseconds since the epoch, which orders two stamps of one publication.
+    /// The latest date of a flag of the set that is at or before `at`, in nanoseconds since the epoch, or `None` when no
+    /// date has passed. [`stamp_of`](crate::stamp_of) writes its text, which orders two stamps of one publication.
     ///
     /// # Examples
     ///
