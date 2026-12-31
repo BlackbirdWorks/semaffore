@@ -7,6 +7,7 @@ pub mod common;
 #[cfg(test)]
 mod rows {
     use crate::common::app_state;
+    use semaffore_testhelpers::snapshot_of;
     use std::collections::BTreeMap;
     use std::net::SocketAddr;
     use std::sync::Arc;
@@ -23,7 +24,7 @@ mod rows {
     use semaffore_config::ApiKey;
     use semaffore_core::{
         BoxFuture, CallBound, Command, ConnStates, InProcess, Members, Registry, Reply,
-        SegmentSetup, SegmentsHandle, Snapshot, Store, StoreError,
+        SegmentSetup, SegmentsHandle, Store, StoreError,
     };
     use semaffore_eval::Queries;
     use semaffore_http::{
@@ -146,7 +147,7 @@ mod rows {
             Some(SegmentsHandle(Arc::new(setup.build(&document.segments)))),
         );
         let registry = Arc::new(Registry::new());
-        registry.store(Snapshot::new(vec![set]));
+        registry.store(snapshot_of(vec![set]));
         let app = router(app_state(
             registry,
             Settings {

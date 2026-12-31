@@ -6,10 +6,11 @@
 use rstest::rstest;
 use semaffore_core::{
     Attr, CallBound, Component, ConnStates, Due, FileId, MetaFault, MetaRead, MetaWatch, PassLines,
-    Registry, SegmentSetup, Segments, SegmentsHandle, ServerStart, SharedTracer, Snapshot, Span,
-    SpanEnd, Store, Trace, Tracer, run_meta_watch,
+    Registry, SegmentSetup, Segments, SegmentsHandle, ServerStart, SharedTracer, Span, SpanEnd,
+    Store, Trace, Tracer, run_meta_watch,
 };
 use semaffore_eval::Queries;
+use semaffore_testhelpers::snapshot_of;
 use semaffore_testhelpers::{ManualTicker, ManualWaiter, MemoryStore, Passes, within_test_timeout};
 use std::collections::BTreeMap;
 use std::sync::atomic::AtomicU64;
@@ -222,7 +223,7 @@ fn publish(registry: &Registry, segments: &[&Arc<Segments>]) {
         )
         .with_segments(BTreeMap::new(), Some(SegmentsHandle(Arc::clone(segments))))
     });
-    registry.store(Snapshot::new(sets.collect()));
+    registry.store(snapshot_of(sets.collect()));
 }
 
 /// Ticks the watcher until `spans` snapshot refresh spans have ended.

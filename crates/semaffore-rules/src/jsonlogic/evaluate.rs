@@ -14,19 +14,11 @@ use crate::eval::{EvalError, Match};
 use crate::num::{float_to_int, int_to_float};
 
 impl JsonLogic {
-    /// Evaluate with the membership answers of `term`, asked by the index in the terms of [`Self::compile`].
+    /// Evaluate with the membership answers of `term`, asked by the index in the terms of [`Self::compile`], and say
+    /// what the evaluation used of its budget.
     ///
     /// # Errors
-    /// [`EvalError`] when the document cannot be applied to the context, or `term` fails.
-    pub fn evaluate<'a>(
-        &'a self,
-        ctx: &EvalContext<'a>,
-        term: &mut dyn FnMut(usize) -> Result<Match, EvalError>,
-    ) -> Result<Match, EvalError> {
-        self.evaluate_counted(ctx, term).0
-    }
-
-    /// [`Self::evaluate`], and what the evaluation used of its budget (for tests and measurements).
+    /// The answer is an [`EvalError`] when the document cannot be applied to the context, or `term` fails.
     pub fn evaluate_counted<'a>(
         &'a self,
         ctx: &EvalContext<'a>,

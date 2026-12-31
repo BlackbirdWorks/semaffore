@@ -11,7 +11,7 @@ use semaffore_testhelpers::within_test_timeout;
 
 // Secret-looking names are kept encoded.
 const BASE64: &str = "a1E3Ky96UHgyTGQ5VncvUm00WWM9PQ==";
-const PASSWORD_AT_HOST: &str = "YXBwOmh1bnRlcjJ6b25lQHF6a3Z4LWNhY2hl";
+const ENCODED_AT_HOST: &str = "YXBwOmh1bnRlcjJ6b25lQHF6a3Z4LWNhY2hl";
 /// A plain typo is no more told than a secret.
 const TYPO: &str = "VGltZXVvdHF4";
 
@@ -101,9 +101,9 @@ fn assert_told(output: &str, name: &str, file: &str, line: usize) {
 #[case::a_typo_in_the_flags_block(in_flags_block, TYPO, 7)]
 #[case::a_secret_in_the_client_block(in_client_block, BASE64, 9)]
 #[case::a_typo_in_the_client_block(in_client_block, TYPO, 9)]
-#[case::a_secret_as_a_connection_name(as_connection_name, PASSWORD_AT_HOST, 4)]
-#[case::an_exporter_with_no_adapter(as_unserved_exporter, PASSWORD_AT_HOST, 5)]
-#[case::a_connection_that_does_not_read(as_unread_connection, PASSWORD_AT_HOST, 4)]
+#[case::a_secret_as_a_connection_name(as_connection_name, ENCODED_AT_HOST, 4)]
+#[case::an_exporter_with_no_adapter(as_unserved_exporter, ENCODED_AT_HOST, 5)]
+#[case::a_connection_that_does_not_read(as_unread_connection, ENCODED_AT_HOST, 4)]
 fn a_name_of_the_bootstrap_file_is_told_by_its_line(
     #[case] file: fn(&str) -> String,
     #[case] encoded: &str,
@@ -212,7 +212,7 @@ fn claimed(name: &str, option: &[String]) -> String {
 #[case::of_the_folder_of_the_connection(&["--connection-folder", "NAME=FOLDER"])]
 fn a_refused_connection_that_wins_and_loses_a_claim_is_told_by_its_line(
     #[case] option: &[&str],
-    #[values(BASE64, PASSWORD_AT_HOST)] encoded: &str,
+    #[values(BASE64, ENCODED_AT_HOST)] encoded: &str,
 ) {
     let name = decoded(encoded);
     let option: Vec<String> = option
@@ -231,7 +231,7 @@ fn a_refused_connection_that_wins_and_loses_a_claim_is_told_by_its_line(
 /// A set file entry that writes a refused connection is that connection: its file is read.
 #[rstest]
 #[case::an_underscore("ZmxhZ19zdG9yZQ==")]
-#[case::a_password_at_a_host(PASSWORD_AT_HOST)]
+#[case::a_password_at_a_host(ENCODED_AT_HOST)]
 fn a_set_file_entry_of_a_refused_connection_is_followed(#[case] encoded: &str) {
     let name = decoded(encoded);
     let dir = tempfile::tempdir().expect("a folder");
@@ -276,7 +276,7 @@ fn a_folder_argument_that_does_not_fit_is_named_by_its_ordinal(
     #[case] option: &[&str],
     #[case] want: &str,
 ) {
-    let name = decoded(PASSWORD_AT_HOST);
+    let name = decoded(ENCODED_AT_HOST);
     let option: Vec<String> = option
         .iter()
         .map(|one| one.replace("NAME", &name))

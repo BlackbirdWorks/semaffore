@@ -269,7 +269,7 @@ fn snapshot_of(segments: Arc<Segments>) -> Snapshot {
         Arc::new(AtomicU64::new(0)),
     )
     .with_segments(BTreeMap::new(), Some(SegmentsHandle(segments)));
-    Snapshot::new(vec![set])
+    semaffore_testhelpers::snapshot_of(vec![set])
 }
 
 fn start_watcher(
@@ -295,7 +295,8 @@ impl HeldPull {
     /// The flag set goes, the watcher lets go of it at its next tick while its pass still waits, and a reload takes the
     /// segment anew, which forgets what was read for it.
     async fn reload_takes_it_anew(&self) -> Arc<Segments> {
-        self.registry.store(Snapshot::new(Vec::new()));
+        self.registry
+            .store(semaffore_testhelpers::snapshot_of(Vec::new()));
         let next = self.waiter.waits().saturating_add(1);
         self.waiter.tick();
         until("the next tick", || self.waiter.waits() >= next).await;
@@ -380,7 +381,8 @@ async fn a_replaced_snapshot_is_not_kept_by_the_watcher() {
         .unwrap();
     let replaced = Arc::downgrade(&held.registry.load());
 
-    held.registry.store(Snapshot::new(Vec::new()));
+    held.registry
+        .store(semaffore_testhelpers::snapshot_of(Vec::new()));
 
     assert_eq!(replaced.strong_count(), 0);
     held.stop.send(true).unwrap();

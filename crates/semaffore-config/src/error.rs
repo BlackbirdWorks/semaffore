@@ -94,12 +94,6 @@ impl Location {
     pub const fn line(self) -> usize {
         self.line
     }
-
-    /// The column.
-    #[must_use]
-    pub const fn column(self) -> usize {
-        self.column
-    }
 }
 
 const UNKNOWN_FIELD: &str = "unknown field";
@@ -113,7 +107,7 @@ const BESIDE_SECRETS: [&str; 2] = ["one of `fromEnv`, `fromEnvB64`, `fromFile`",
 /// ```
 /// use semaffore_config::{ConfigError, SetFile, YamlFault};
 ///
-/// let fault = |text| match SetFile::from_yaml(text) {
+/// let fault = |text| match SetFile::from_yaml_told(text, &Default::default()) {
 ///     Err(ConfigError::Yaml(yaml)) => Some(yaml.fault()),
 ///     _ => None,
 /// };

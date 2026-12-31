@@ -416,8 +416,8 @@ async fn info_config_is_semaphores_through_the_life_of_a_flag_file() {
     let relay = Relay::start(Setup::default()).await;
     let flags = "f.yaml";
     let set = "flagsets/s.yaml";
-    let secret = STANDARD.encode("key-one");
-    let good_set = set_file("s", &secret, "{key: f.yaml}");
+    let encoded = STANDARD.encode("key-one");
+    let good_set = set_file("s", &encoded, "{key: f.yaml}");
     let steps: [Step<'_>; 7] = [
         ("fresh", None, fixture!("fresh")),
         ("changed", Some((flags, Some(FLAG_B))), fixture!("changed")),
@@ -543,8 +543,8 @@ async fn refused_requests_and_cache_saves_are_counted() {
 
 #[tokio::test]
 async fn an_admin_key_collision_is_told_on_the_flag_set_as_semaphore_tells_it() {
-    let secret = STANDARD.decode(STANDARD.encode("key-one")).unwrap();
-    let admin = ApiKey::from(String::from_utf8(secret).unwrap());
+    let opened = STANDARD.decode(STANDARD.encode("key-one")).unwrap();
+    let admin = ApiKey::from(String::from_utf8(opened).unwrap());
     let relay = Relay::start(Setup {
         two: true,
         admin: vec![admin],

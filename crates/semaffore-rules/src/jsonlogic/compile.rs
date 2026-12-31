@@ -27,7 +27,7 @@ impl JsonLogic {
     /// let mut attrs = Map::new();
     /// attrs.insert("plan".to_owned(), json!("pro"));
     /// let ctx = EvalContext::new(&attrs, "user-1", false);
-    /// assert_eq!(logic.evaluate(&ctx, &mut |_| Ok(Match::No))?, Match::Yes);
+    /// assert_eq!(logic.evaluate_counted(&ctx, &mut |_| Ok(Match::No)).0?, Match::Yes);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn compile(text: &str) -> Result<(Self, Vec<SegmentTerm>), JsonLogicError> {

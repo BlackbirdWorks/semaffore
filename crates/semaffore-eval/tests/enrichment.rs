@@ -1,11 +1,12 @@
 //! The enrichment is a layer over the attributes of the request: every reader of an attribute sees it, and it wins.
 
 use semaffore_testhelpers::FixedClock;
+use semaffore_testhelpers::prepare_flag;
 use std::sync::Arc;
 
 use jiff::Timestamp;
 use rstest::rstest;
-use semaffore_eval::{Context, EvalInputs, PreparedFlag, Queries, evaluate};
+use semaffore_eval::{Context, EvalInputs, Queries, evaluate};
 use semaffore_rules::{SegmentAnswer, SegmentLookup, SegmentState, SegmentStatus};
 use serde_json::Value;
 
@@ -73,7 +74,7 @@ fn evaluate_reads_the_enrichment_over_the_request(
 ) {
     let (name, yaml) = flag;
     let flags = semaffore_testhelpers::flags(yaml).unwrap().0;
-    let flag = PreparedFlag::new(flags[name].clone(), &Queries::for_flags(flags.values()));
+    let flag = prepare_flag(flags[name].clone(), &Queries::for_flags(flags.values()));
     let outcome = evaluate(
         &flag,
         name,

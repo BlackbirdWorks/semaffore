@@ -7,14 +7,13 @@
 //! `golden/flag_matrix_gaps.jsonl` with the reason, and a gap that closes fails the test.
 
 use semaffore_testhelpers::FixedClock;
+use semaffore_testhelpers::prepare_flag;
 use semaffore_testhelpers::same_json;
 use std::collections::BTreeMap;
 
 use jiff::Timestamp;
 use semaffore_config::Flags;
-use semaffore_eval::{
-    Context, EvalInputs, PreparedFlag, Queries, Reason, evaluate, validate_flag_file,
-};
+use semaffore_eval::{Context, EvalInputs, Queries, Reason, evaluate, validate_flag_file};
 use semaffore_rules::NoSegments;
 use serde_json::{Map, Value, json};
 
@@ -50,7 +49,7 @@ fn answer(flags: &Flags, name: &str, context: &str) -> Option<Value> {
         attributes,
         ..Context::default()
     };
-    let flag = PreparedFlag::new(flags.0.get("f")?.clone(), &queries);
+    let flag = prepare_flag(flags.0.get("f")?.clone(), &queries);
     let got = evaluate(
         &flag,
         name,

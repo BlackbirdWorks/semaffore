@@ -4,6 +4,7 @@
 
 #![cfg(test)]
 
+use semaffore_testhelpers::evaluate_one_in;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -12,7 +13,7 @@ use semaffore_config::Layout;
 use semaffore_core::{
     BoxFuture, Child, Command, Loader, LoaderConfig, Members, Object, ObjectInfo, Registry, Reply,
     SegmentSetup, SetSource, Source, SourceError, Status, Store, StoreError, SystemTicker, Version,
-    default_key, evaluate_one_in,
+    default_key,
 };
 use semaffore_eval::{Clock, Context};
 use semaffore_testhelpers::{FixedClock, conformance};
