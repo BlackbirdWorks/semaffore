@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use rstest::rstest;
@@ -10,10 +11,10 @@ use semaffore_core::{
     BoxFuture, CacheState, FlushSettings, Flusher, Gather, LaneKey, Limit, LineDrops, LoadReport,
     Loader, LoaderConfig, Monotonic, Object, ObjectInfo, PollSettings, Readiness, Registry,
     RequestLimit, Schedule, SetRecord, SetReport, SetSource, SnapshotCache, Source, SourceError,
-    Spread, StartCause, Status, Stores, TimerWaiter, UsageLedger, Version,
+    Spread, StartCause, Status, Store, Stores, TimerWaiter, UsageLedger, Version,
 };
 use semaffore_testhelpers::{
-    MemoryUsageSink, flag_set, snapshot_of, wait_until, within_test_timeout,
+    MemoryStore, MemoryUsageSink, flag_set, snapshot_of, wait_until, within_test_timeout,
 };
 
 /// What is done to a status, in one row.
@@ -29,12 +30,19 @@ fn flusher(name: &'static str) -> Arc<Flusher> {
 }
 
 /// A cache directory whose restore gives nothing once it is told to.
-struct Restore(Option<tokio::sync::oneshot::Receiver<()>>);
+struct Restore {
+    /// Told once the restore runs.
+    began: Option<tokio::sync::oneshot::Sender<()>>,
+    answer: Option<tokio::sync::oneshot::Receiver<()>>,
+}
 
 impl SnapshotCache for Restore {
     fn restore(&mut self) -> BoxFuture<'_, Vec<Arc<SetRecord>>> {
-        let told = self.0.take();
+        let (began, told) = (self.began.take(), self.answer.take());
         Box::pin(async move {
+            if let Some(began) = began {
+                _ = began.send(());
+            }
             if let Some(told) = told {
                 _ = told.await;
             }
@@ -259,6 +267,7 @@ fn is_waiting(#[case] steps: Steps, #[case] want: bool) {
 #[case::over_one_that_never_started(untouched)]
 fn shutting_down(#[case] before: Steps) {
     let status = after(before);
+    assert_ne!(status.readiness(), Readiness::NotReady("shutting-down"));
     status.shutting_down();
     assert_eq!(status.readiness(), Readiness::NotReady("shutting-down"));
 }
@@ -371,16 +380,23 @@ fn time_out_start() {
 #[case::while_the_cache_is_read(false, true)]
 #[case::once_it_was_read(true, false)]
 #[tokio::test]
-async fn is_restoring(#[case] answered: bool, #[case] want: bool) {
+async fn is_restoring(
+    #[case] answered: bool,
+    #[case] want: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
     let status = Arc::new(Status::new());
     let (answer, waits) = tokio::sync::oneshot::channel();
+    let (began, running) = tokio::sync::oneshot::channel();
     let loader = Loader::new(
         LoaderConfig::default(),
         BTreeMap::new(),
         Arc::new(Registry::default()),
         Arc::clone(&status),
     )
-    .with_cache(Box::new(Restore(Some(waits))));
+    .with_cache(Box::new(Restore {
+        began: Some(began),
+        answer: Some(waits),
+    }));
     let schedule = Schedule {
         settings: PollSettings::default(),
         waits: (Arc::new(TimerWaiter), Arc::new(TimerWaiter)),
@@ -390,8 +406,8 @@ async fn is_restoring(#[case] answered: bool, #[case] want: bool) {
     let task = tokio::spawn(semaffore_core::run_lanes(
         loader, schedule, stopped, None, None,
     ));
-    let asked = wait_until(Duration::from_millis(1), async || status.is_restoring()).await;
-    assert!(asked, "the restore was never seen running");
+    within_test_timeout("the restore", running).await??;
+    assert!(status.is_restoring(), "a restore that runs is not told");
     if answered {
         assert_eq!(answer.send(()), Ok(()));
         let over = wait_until(Duration::from_millis(1), async || !status.is_restoring()).await;
@@ -399,6 +415,7 @@ async fn is_restoring(#[case] answered: bool, #[case] want: bool) {
     }
     assert_eq!(status.is_restoring(), want);
     task.abort();
+    Ok(())
 }
 
 #[rstest]
@@ -518,6 +535,7 @@ fn request_limits(#[case] set: &[&str], #[case] want: &[&str]) {
 #[rstest]
 #[case::the_first_stays("a", "b")]
 #[case::also_when_given_again("a", "a")]
+#[case::whichever_name_came_first("b", "a")]
 fn set_request_limits(#[case] first: &str, #[case] second: &str) {
     let status = Status::new();
     status.set_request_limits(vec![limit(first)]);
@@ -536,11 +554,25 @@ fn segment_stores(#[case] set: bool) {
     assert_eq!(status.segment_stores().is_some(), set);
 }
 
+fn stores(names: &[&str]) -> Stores {
+    let held = names.iter().map(|&name| {
+        let store: Arc<dyn Store> = Arc::new(MemoryStore::new());
+        (name.to_owned(), store)
+    });
+    Stores(held.collect())
+}
+
 #[rstest]
-fn set_adapters() {
+#[case::the_stores_given_are_the_ones_read(&[&["a", "b"] as &[&str]], &["a", "b"])]
+#[case::the_first_stores_stay(&[&["a"] as &[&str], &["b"]], &["a"])]
+fn set_adapters(#[case] given: &[&[&str]], #[case] want: &[&str]) {
     let status = Status::new();
-    status.set_adapters(Stores::default(), Vec::new());
-    assert!(status.segment_stores().is_some());
+    for names in given {
+        status.set_adapters(stores(names), Vec::new());
+    }
+    let held = status.segment_stores().map(|stores| stores.0.keys());
+    let held: Vec<&str> = held.into_iter().flatten().map(String::as_str).collect();
+    assert_eq!(held, want);
 }
 
 #[rstest]
@@ -568,10 +600,18 @@ fn dropped_log_lines(#[case] counts: &[u64], #[case] want: Option<u64>) {
 }
 
 #[rstest]
-fn set_line_drops() {
+#[case::a_count_that_grows(5, 9)]
+#[case::a_count_that_starts_over(9, 0)]
+fn set_line_drops(#[case] first: u64, #[case] later: u64) {
     let status = Status::new();
-    status.set_line_drops(LineDrops::new(Arc::new(|| 5)));
-    assert_eq!(status.dropped_log_lines(), Some(5));
+    let count = Arc::new(AtomicU64::new(first));
+    let read = Arc::clone(&count);
+    status.set_line_drops(LineDrops::new(Arc::new(move || {
+        read.load(Ordering::SeqCst)
+    })));
+    assert_eq!(status.dropped_log_lines(), Some(first));
+    count.store(later, Ordering::SeqCst);
+    assert_eq!(status.dropped_log_lines(), Some(later), "asked again");
 }
 
 #[rstest]
@@ -668,11 +708,13 @@ fn cache_state(#[case] steps: Steps, #[case] want: CacheState) {
 }
 
 #[rstest]
-fn cache_in_use() {
-    assert_eq!(
-        after(Status::cache_in_use).cache_state(),
-        cache(true, 0, 0, false)
-    );
+#[case::said_twice(|s: &Status| { s.cache_in_use(); s.cache_in_use(); }, cache(true, 0, 0, false))]
+#[case::said_after_a_failed_save_whose_count_stays(
+    |s: &Status| { s.saved(false); s.cache_in_use(); },
+    cache(true, 0, 1, true)
+)]
+fn cache_in_use(#[case] steps: Steps, #[case] want: CacheState) {
+    assert_eq!(after(steps).cache_state(), want);
 }
 
 #[rstest]
