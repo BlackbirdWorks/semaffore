@@ -3,14 +3,16 @@
 //!
 //! `jsonlogic_fuzz_rows.jsonl` holds the library's answer for every checked-in input of
 //! `fuzz/corpus/jsonlogic_differential`. `tools/golden/differential.sh` records it, and compares more inputs, through
-//! the variables read here:
+//! the variables read here. Without them the test reads only what was embedded at compile time.
 //!
 //! - `SEMAFFORE_FUZZ_CORPUS`: directories of inputs, separated by `:`; the checked-in one when left out.
 //! - `SEMAFFORE_FUZZ_INPUTS`: a file to write their cases to, sorted, for the recording. Nothing is compared then.
 //! - `SEMAFFORE_FUZZ_ROWS`: a recorded file to compare with in place of the checked-in one.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 
+use include_dir::{Dir, include_dir};
 use rstest::rstest;
 use semaffore_testhelpers::rulecase::differential::{
     DATA_LIST_IN_WRITTEN_LIST, KNOWN, Known, OPERATION_IN_WRITTEN_LIST, answer, case, difference,
@@ -18,21 +20,46 @@ use semaffore_testhelpers::rulecase::differential::{
 };
 use serde_json::{Value, json};
 
+static CHECKED_IN: Dir<'static> =
+    include_dir!("$CARGO_MANIFEST_DIR/../../fuzz/corpus/jsonlogic_differential");
+
+/// The inputs: the files of the directories of `SEMAFFORE_FUZZ_CORPUS`, or the embedded checked-in ones. A recording
+/// (`SEMAFFORE_FUZZ_INPUTS`) without that variable reads the checked-in directory itself, which may have gained inputs
+/// since the build.
+fn inputs() -> Vec<Cow<'static, [u8]>> {
+    let directories = std::env::var("SEMAFFORE_FUZZ_CORPUS").ok().or_else(|| {
+        std::env::var_os("SEMAFFORE_FUZZ_INPUTS").map(|_| {
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../fuzz/corpus/jsonlogic_differential"
+            )
+            .to_owned()
+        })
+    });
+    directories.map_or_else(
+        || {
+            CHECKED_IN
+                .files()
+                .map(|file| Cow::Borrowed(file.contents()))
+                .collect()
+        },
+        |directories| {
+            directories
+                .split(':')
+                .flat_map(|directory| std::fs::read_dir(directory).unwrap())
+                .map(|entry| Cow::Owned(std::fs::read(entry.unwrap().path()).unwrap()))
+                .collect()
+        },
+    )
+}
+
 #[rstest]
 #[cfg_attr(miri, ignore = "reads files, which Miri isolation refuses")]
 fn fuzz_inputs_answer_as_the_library() {
-    let checked_in = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../fuzz/corpus/jsonlogic_differential"
-    );
-    let directories = std::env::var("SEMAFFORE_FUZZ_CORPUS");
     // each case once, in the order of its key
-    let cases: BTreeMap<String, (Value, Value)> = directories
-        .as_deref()
-        .unwrap_or(checked_in)
-        .split(':')
-        .flat_map(|directory| std::fs::read_dir(directory).unwrap())
-        .filter_map(|entry| case(&std::fs::read(entry.unwrap().path()).unwrap()))
+    let cases: BTreeMap<String, (Value, Value)> = inputs()
+        .iter()
+        .filter_map(|input| case(input))
         .map(|(rule, context)| (key(&rule, &context), (rule, context)))
         .collect();
     assert!(!cases.is_empty());

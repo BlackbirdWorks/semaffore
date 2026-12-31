@@ -18,6 +18,8 @@ serde_json.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+# embeds the corpus directories that a test compares as a whole set
+include_dir.workspace = true
 # names a golden seed after its rule
 sha2.workspace = true
 proptest.workspace = true
