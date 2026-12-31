@@ -1,7 +1,8 @@
 //! The bytes of the answers are the bytes of Go's `encoding/json` (rows of issue 51; the `ETag` hashes them).
 
+#![cfg(test)]
+
 use rstest::rstest;
-use semaffore_config::gojson::to_vec;
 use serde_json::Value;
 
 #[rstest]
@@ -28,17 +29,29 @@ use serde_json::Value;
 #[case::negative_small("-2.5e-10", "-2.5e-10")]
 #[case::shortest_digits("0.1", "0.1")]
 #[case::control_characters(r#""\u0001\t\b\f""#, r#""\u0001\t\b\f""#)]
-fn encodes_as_go_does(#[case] json: &str, #[case] want: &str) {
+// the bytes that lead the line separators lead other signs too: those stay, and so does text with nothing to escape
+#[case::an_accented_letter("\"plain \u{e9}\"", "\"plain \u{e9}\"")]
+#[case::signs_led_by_the_same_bytes("\"\u{20ac} 5 \u{2030}\"", "\"\u{20ac} 5 \u{2030}\"")]
+fn to_vec(#[case] json: &str, #[case] want: &str) {
     let value: Value = serde_json::from_str(json).unwrap();
-    let got = String::from_utf8(to_vec(&value).unwrap()).unwrap();
+    let got = String::from_utf8(semaffore_config::gojson::to_vec(&value).unwrap()).unwrap();
     assert_eq!(got, want);
 }
 
-/// The bytes that lead the line separators lead other signs too: those stay, and so does text with nothing to escape.
+/// A list in an object, and a map whose keys are no strings, which has no JSON.
 #[rstest]
-#[case::an_accented_letter("plain \u{e9}")]
-#[case::signs_led_by_the_same_bytes("\u{20ac} 5 \u{2030}")]
-fn text_with_nothing_to_escape_is_written_as_it_is(#[case] text: &str) {
-    let got = String::from_utf8(to_vec(&Value::from(text)).unwrap()).unwrap();
-    assert_eq!(got, format!("\"{text}\""));
+#[case::no_room_to_start_with(0, Ok(r#"{"a":null,"b":[1,"\u003c"]}"#))]
+#[case::too_little(1, Ok(r#"{"a":null,"b":[1,"\u003c"]}"#))]
+#[case::more_than_needed(4096, Ok(r#"{"a":null,"b":[1,"\u003c"]}"#))]
+#[case::a_key_that_is_no_string(16, Err(()))]
+fn to_vec_sized(#[case] capacity: usize, #[case] want: Result<&str, ()>) {
+    let got = if want.is_ok() {
+        let value = serde_json::json!({"b": [1.0, "<"], "a": null});
+        semaffore_config::gojson::to_vec_sized(&value, capacity)
+    } else {
+        let value = std::collections::BTreeMap::from([((1, 2), 3)]);
+        semaffore_config::gojson::to_vec_sized(&value, capacity)
+    };
+    let got = got.map(|bytes| String::from_utf8(bytes).unwrap());
+    assert_eq!(got.as_deref().map_err(|_| ()), want);
 }

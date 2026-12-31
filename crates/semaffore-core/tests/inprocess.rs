@@ -1,16 +1,20 @@
 //! The builds of the in-process answers that requests wait for.
 
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 
 use rstest::rstest;
-use semaffore_config::ApiKey;
+use semaffore_config::{ApiKey, Layout};
 use semaffore_core::{
     Builds, ChangeFeed, EncodeError, FlagMap, FlagSetState, InProcess, Registry, RuleFailureLog,
-    ShownEnrichment, Snapshot, Transport,
+    SegmentSetup, Segments, SegmentsHandle, ShownEnrichment, Snapshot, Store, Transport,
+    default_key,
 };
 use semaffore_eval::Queries;
-use semaffore_testhelpers::{prepare_flag, snapshot_of};
+use semaffore_testhelpers::{
+    MemoryStore, prepare_flag, segment_setup, segments_document, segments_file, snapshot_of,
+};
 
 #[derive(Debug, Clone, Copy)]
 enum Route {
@@ -276,12 +280,76 @@ async fn ended(#[case] building: bool) -> Result<(), Box<dyn std::error::Error>>
     Ok(())
 }
 
+/// A snapshot segment `sa` with one member, read into memory when `loaded`.
+async fn segment_sa(loaded: bool) -> Result<Arc<Segments>, Box<dyn std::error::Error>> {
+    let store = Arc::new(MemoryStore::new());
+    store.put_set(&default_key("", "sa", Layout::Set), &["alice"]);
+    store.put_version("ver", "1");
+    let shared: Arc<dyn Store> = store;
+    let setup = SegmentSetup {
+        stores: BTreeMap::from([("a".to_owned(), shared)]),
+        ..segment_setup()
+    };
+    let yaml = "segments:\n  - {name: sa, connection: a, mode: snapshot, missingKey: notMember, \
+                onError: notMember, version: {key: ver, interval: 1s}}\n";
+    let document = segments_document(&segments_file(yaml))?;
+    let segments = Arc::new(setup.build(&document.segments));
+    if loaded {
+        assert_eq!(segments.refresh().await, 0);
+    }
+    Ok(segments)
+}
+
+/// A keyed set whose flags ask the segment `sa`, served by `segments` when there are any.
+fn asking(
+    names: &[&str],
+    segments: Option<&Arc<Segments>>,
+) -> Result<FlagSetState, Box<dyn std::error::Error>> {
+    let lines: Vec<String> = names
+        .iter()
+        .map(|name| {
+            format!(
+                "{name}:\n  variations: {{a: true, b: false}}\n  targeting:\n    \
+                 - {{query: 'targetingKey in segment(\"sa\")', variation: a}}\n  \
+                 defaultRule: {{variation: b}}\n"
+            )
+        })
+        .collect();
+    let flags = semaffore_testhelpers::flags(&lines.concat())?.0;
+    let queries = Queries::for_flags(flags.values());
+    let terms: BTreeMap<_, _> = flags
+        .iter()
+        .map(|(name, flag)| (name.clone(), queries.segment_terms(flag)))
+        .collect();
+    let set = semaffore_testhelpers::flag_set(
+        "a".to_owned(),
+        vec![ApiKey::from("a".to_owned())],
+        (flags, queries),
+        "1".to_owned(),
+        Arc::default(),
+    );
+    let handle = segments.map(|segments| SegmentsHandle(Arc::clone(segments)));
+    Ok(set.with_segments(terms, handle))
+}
+
 #[rstest]
-#[case::plain(None)]
-#[case::in_process(Some(InProcess::default()))]
-fn flag_change(#[case] on: Option<InProcess>) -> Result<(), Box<dyn std::error::Error>> {
-    let set = serving(&["f"], "a")?;
+#[case::plain_leaves_the_members_out_of_the_tag(None, false)]
+#[case::in_process_puts_them_in(Some(InProcess::default()), true)]
+#[tokio::test]
+async fn flag_change(
+    #[case] on: Option<InProcess>,
+    #[case] marked: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let segments = segment_sa(true).await?;
+    let set = asking(&["f"], Some(&segments))?;
     let made = set.flag_change(on.as_ref())?;
+    let unloaded = segment_sa(false).await?;
+    let without = asking(&["f"], Some(&unloaded))?.flag_change(on.as_ref())?;
+    assert_eq!(
+        made.tag != without.tag,
+        marked,
+        "the members are in the tag"
+    );
     let body: serde_json::Value = serde_json::from_slice(&made.body)?;
     let flags = body.get("flags").and_then(serde_json::Value::as_object);
     assert_eq!(flags.map(serde_json::Map::len), Some(1));
@@ -330,12 +398,23 @@ async fn flag_configuration_once(#[case] names: &[&str]) -> Result<(), Box<dyn s
 }
 
 #[rstest]
-#[case::a_set_without_segments(&["f"], 0)]
-#[case::nor_one_without_flags(&[], 0)]
-fn awaited_snapshots(
+#[case::a_set_without_segments(&["f"], None, 0)]
+#[case::nor_one_without_flags(&[], None, 0)]
+#[case::a_snapshot_segment_that_is_not_loaded(&["f"], Some(false), 1)]
+#[case::nor_one_that_is_loaded(&["f"], Some(true), 0)]
+#[tokio::test]
+async fn awaited_snapshots(
     #[case] names: &[&str],
+    #[case] loaded: Option<bool>,
     #[case] want: usize,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    assert_eq!(serving(names, "a")?.awaited_snapshots(), want);
+    let set = match loaded {
+        Some(loaded) => asking(names, Some(&segment_sa(loaded).await?))?,
+        None => serving(names, "a")?,
+    };
+    // a set looks up what it waits for when it goes into a snapshot
+    let snapshot = snapshot_of(vec![set]);
+    let awaited: usize = snapshot.sets().map(|set| set.awaited_snapshots()).sum();
+    assert_eq!(awaited, want);
     Ok(())
 }

@@ -24,6 +24,7 @@ fn told(calls: &Calls) -> Option<u64> {
 #[rstest]
 #[case::one(&[1], Some(1))]
 #[case::the_first_stays(&[1, 2], Some(1))]
+#[case::whichever_came_first(&[4, 1], Some(4))]
 fn set(#[case] timers: &[u64], #[case] want: Option<u64>) {
     let calls = Calls::default();
     for seconds in timers {

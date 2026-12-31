@@ -61,7 +61,14 @@ async fn pause(#[case] panics: bool, #[case] lines: usize) {
         panics,
         asked: AtomicUsize::new(0),
     });
-    semaffore_core::pause(TASK, waiter.as_ref(), Duration::from_secs(1)).await;
+    let interval = Duration::from_secs(1);
+    let before = tokio::time::Instant::now();
+    semaffore_core::pause(TASK, waiter.as_ref(), interval).await;
+    assert_eq!(
+        before.elapsed() >= interval,
+        panics,
+        "the timer is used exactly when the waiter fails"
+    );
     assert_eq!(waiter.asked.load(Ordering::SeqCst), 1);
     assert_eq!(logs.lines_with(TASK), lines);
 }

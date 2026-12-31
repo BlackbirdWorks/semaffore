@@ -146,11 +146,9 @@ async fn run_bounded_retries_until_the_bound(#[case] class: Class) {
     assert_eq!(usize::try_from(verdict.attempts).ok(), Some(store.tries()));
 }
 
-#[rstest]
-#[case::a_connection_nothing_uses_is_passed_when_the_bound_ends(Check::Failed(Class::NotUsed, ""))]
 #[tokio::test]
-async fn run_bounded_unused(#[case] answer: Check) {
-    let store = Scripted::new(vec![answer]);
+async fn a_connection_nothing_uses_is_passed_when_the_bound_ends() {
+    let store = Scripted::new(vec![Check::Failed(Class::NotUsed, "")]);
     let timer = Virtual::default();
     let verdict = semaffore_core::run_bounded(&store, Duration::from_secs(2), true, &timer).await;
     assert_eq!(verdict.check, Check::Passed);
@@ -278,12 +276,11 @@ async fn run_check_line(
 }
 
 /// The summary counts every connection of the start and comes once, after the last one.
-#[rstest]
-#[case::the_summary_comes_once_after_the_last_connection_with_the_counts(3)]
-fn record(#[case] total: u32) {
-    use semaffore_core::{CheckOutcome, CheckTally};
+#[test]
+fn the_summary_comes_once_after_the_last_connection_with_the_counts() {
+    use semaffore_core::CheckOutcome;
     let log = capture_logs();
-    let tally = CheckTally::new(total);
+    let tally = CheckTally::new(3);
     tally.record(CheckOutcome::Passed);
     tally.record(CheckOutcome::Skipped);
     assert_eq!(log.lines_with("connections checked"), 0);
@@ -322,16 +319,14 @@ impl Awaited for PanicsOnce {
 }
 
 /// The start wait runs in the poller task: a panic that left it would stop flag loading.
-#[rstest]
-#[case::a_check_that_panics_is_told_and_tried_again(true)]
 #[tokio::test]
-async fn run_bounded_panic(#[case] gated: bool) {
+async fn a_check_that_panics_is_told_and_tried_again() {
     let log = capture_logs();
     let timer = Virtual::default();
     let verdict = semaffore_core::run_bounded(
         &PanicsOnce::default(),
         Duration::from_secs(30),
-        gated,
+        true,
         &timer,
     )
     .await;
@@ -451,10 +446,8 @@ async fn run_check_late_use(
 
 /// The bound of a check beside the start is its own, from the first use on: a connection first used just before the
 /// bound of the wait for a use has ended is not reported as timed out for the time it was not used.
-#[rstest]
-#[case::a_check_has_its_whole_bound_from_the_first_use(Check::Passed)]
 #[tokio::test(start_paused = true)]
-async fn run_check_first_use(#[case] answer: Check) {
+async fn a_check_has_its_whole_bound_from_the_first_use() {
     struct Late(Scripted);
     impl Awaited for Late {
         fn check(&self) -> BoxFuture<'_, Check> {
@@ -467,7 +460,7 @@ async fn run_check_first_use(#[case] answer: Check) {
             self.0.target()
         }
     }
-    let store = Late(Scripted::new(vec![answer]));
+    let store = Late(Scripted::new(vec![Check::Passed]));
     let timer = ManualWaiter::new();
     let log = capture_logs();
     let (_stopper, stop) = watch::channel(false);

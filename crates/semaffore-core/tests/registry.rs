@@ -170,6 +170,9 @@ fn count_into(#[case] published_first: bool) {
     if published_first {
         registry.store(snapshot(1));
     }
+    let current = registry.load();
+    let counters = current.told_set("one").and_then(|set| set.counters());
+    assert!(counters.is_none(), "nothing counts yet");
     registry.count_into(Arc::clone(&ledger));
     if !published_first {
         registry.store(snapshot(1));

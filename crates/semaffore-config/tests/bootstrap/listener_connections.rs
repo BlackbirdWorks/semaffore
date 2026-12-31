@@ -15,22 +15,18 @@ fn cap_of(keys: &str) -> Result<Option<NonZeroUsize>, ConfigError> {
         .and_then(Listener::connection_cap))
 }
 
-#[rstest]
-#[case::unset("", None)]
-#[case::null(", maxConnections: null", None)]
-#[case::zero(", maxConnections: 0", None)]
-#[case::a_count(", maxConnections: 500", NonZeroUsize::new(500))]
-fn a_count_is_the_cap_and_zero_or_nothing_is_none(
-    #[case] keys: &str,
-    #[case] want: Option<NonZeroUsize>,
-) {
-    assert_eq!(cap_of(keys).unwrap(), want);
-}
+const NEGATIVE: &str = "server.listeners[0].maxConnections: expected zero (no cap) or more";
 
 #[rstest]
-fn a_negative_count_is_refused_by_its_path() {
+#[case::unset("", Ok(None))]
+#[case::null(", maxConnections: null", Ok(None))]
+#[case::zero(", maxConnections: 0", Ok(None))]
+#[case::a_count(", maxConnections: 500", Ok(NonZeroUsize::new(500)))]
+#[case::a_negative_count_is_refused_by_its_path(", maxConnections: -1", Err(NEGATIVE))]
+fn connection_cap(#[case] keys: &str, #[case] want: Result<Option<NonZeroUsize>, &str>) {
+    let got = cap_of(keys).map_err(|error| error.to_string());
     assert_eq!(
-        cap_of(", maxConnections: -1").unwrap_err().to_string(),
-        "server.listeners[0].maxConnections: expected zero (no cap) or more"
+        got.as_ref().map_err(String::as_str),
+        want.as_ref().map_err(|text| *text)
     );
 }
