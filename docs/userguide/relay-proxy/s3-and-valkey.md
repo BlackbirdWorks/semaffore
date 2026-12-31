@@ -197,9 +197,10 @@ Validate `./bucket` locally, then sync it to your S3 bucket so the `flagsets/`, 
 ```shell
 semaffore check bootstrap.yaml ./bucket
 aws s3 sync ./bucket "s3://<your-bucket>/"
-VALKEY_PASSWORD='<password>' SEMAPHORE_CONFIG=bootstrap.yaml semaffore
+read -rs VALKEY_PASSWORD && export VALKEY_PASSWORD
+SEMAPHORE_CONFIG=bootstrap.yaml semaffore
 ```
 
-The `VALKEY_PASSWORD` prefix applies only to the `semaffore` process because `semaffore check` does not resolve secret references. Inspect `/readyz` and `/info` on `127.0.0.1:1032` to verify `flagSources`, `flagSets`, `segmentStores`, and `segmentBindings`.
+`read -rs` reads the Valkey password without showing it; `semaffore check` does not need it because it does not resolve secret references. Inspect `/readyz` and `/info` on `127.0.0.1:1032` to verify `flagSources`, `flagSets`, `segmentStores`, and `segmentBindings`.
 
 Next: [Bootstrap file](bootstrap-config.md).
