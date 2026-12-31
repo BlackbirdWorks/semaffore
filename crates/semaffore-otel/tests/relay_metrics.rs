@@ -814,7 +814,7 @@ async fn the_work_of_the_loader_is_exported() {
         }],
         default_set: None,
     };
-    let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+    let (registry, status) = (Arc::new(Registry::default()), Arc::new(Status::new()));
     let shared: Arc<dyn Source> = Arc::new(TwoFiles);
     let sources = BTreeMap::from([("mem".to_owned(), shared)]);
     let loader = Loader::new(config, sources, Arc::clone(&registry), Arc::clone(&status));

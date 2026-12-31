@@ -5,7 +5,6 @@ use super::{
     defines_beta, flag_file, named, rig_over, segments_bucket, segments_rig, two_files, value,
 };
 use crate::common_serve::serve;
-use crate::decode;
 use jiff::Timestamp;
 use semaffore_core::{
     LaneKey, Loader, LoaderConfig, LoaderStats, PassReport, Readiness, Registry, SegmentSetup,
@@ -13,7 +12,7 @@ use semaffore_core::{
 };
 use semaffore_eval::Clock;
 use semaffore_http::{AppState, Settings, router};
-use semaffore_testhelpers::{FixedClock, ManualTicker, MemoryStore};
+use semaffore_testhelpers::{FixedClock, ManualTicker, MemoryStore, word_of};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -476,7 +475,7 @@ async fn a_place_that_no_flag_set_names_is_forgotten() {
 /// memory; the dot rule has its own row in `loader.rs`.
 #[tokio::test]
 async fn a_key_ending_in_a_slash_of_a_prefix_listing_is_not_read() {
-    let (key, folder) = (decode("cmVsb2FkLWtleQ=="), decode("Zm9sZGVy"));
+    let (key, folder) = (word_of("reload key"), "folder");
     let mem = Arc::new(Mem::default());
     mem.put(
         "sets/s.yaml",

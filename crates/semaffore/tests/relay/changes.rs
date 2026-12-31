@@ -7,13 +7,13 @@ use std::sync::Arc;
 use semaffore_core::{
     CallBound, Change, ChangeFeed, ChangeLane, ConnStates, Normalize, SegmentSetup, Transport,
 };
-use semaffore_testhelpers::ManualTicker;
+use semaffore_testhelpers::{ManualTicker, word_of};
 use serde::Deserialize;
 
-use crate::{Prepared, Rig, decode};
+use crate::{Prepared, Rig};
 
-const KEY: &str = "dGVuYW50LWtleQ==";
-const OTHER_KEY: &str = "b3RoZXI=";
+const KEY_WORDS: &str = "tenant key";
+const OTHER_KEY_WORDS: &str = "other";
 const FLAG: &str = "  variations: {a: 1, b: 2}\n  defaultRule: {name: d, variation: a}\n";
 
 #[derive(Deserialize)]
@@ -111,13 +111,13 @@ async fn fed(files: &[(&str, String)]) -> (Prepared, ChangeLane, ChangeLane) {
 }
 
 fn set_file(key: &str, flags: &str) -> String {
-    format!("apiKeys: [{}]\nflags:\n  - key: {flags}\n", decode(key))
+    format!("apiKeys: [{}]\nflags:\n  - key: {flags}\n", word_of(key))
 }
 
 fn two_sets() -> Vec<(&'static str, String)> {
     vec![
-        ("flagsets/a.yaml", set_file(KEY, "a.yaml")),
-        ("flagsets/b.yaml", set_file(OTHER_KEY, "b.yaml")),
+        ("flagsets/a.yaml", set_file(KEY_WORDS, "a.yaml")),
+        ("flagsets/b.yaml", set_file(OTHER_KEY_WORDS, "b.yaml")),
         ("a.yaml", format!("f:\n{FLAG}g:\n{FLAG}")),
         ("b.yaml", format!("f:\n{FLAG}")),
     ]
@@ -143,7 +143,7 @@ async fn the_changes_of_files_are_those_of_the_go_relay() {
             "flagsets/a.yaml",
             format!(
                 "{}segments:\n  - key: segs.yaml\n",
-                set_file(KEY, "flags.yaml")
+                set_file(KEY_WORDS, "flags.yaml")
             ),
         ),
         (
@@ -162,7 +162,7 @@ async fn the_changes_of_files_are_those_of_the_go_relay() {
         rig.loader.pass().await;
         let snapshot = rig.registry.load();
         let tag = |set| snapshot.identity(set).tag.to_string();
-        let set = snapshot.resolve(&decode(KEY)).unwrap();
+        let set = snapshot.resolve(&word_of(KEY_WORDS)).unwrap();
         assert_eq!(tag(&set), row.tag, "{}", row.name);
         assert_eq!(tag(&snapshot.public().unwrap()), row.public, "{}", row.name);
         let got: Vec<Told> = drain(&mut lane).await.iter().map(told).collect();
@@ -219,7 +219,7 @@ async fn a_reader_that_does_not_read_holds_one_entry_with_the_newest_state() {
     }
     assert_eq!((sse.merged(), socket.merged()), (37, 37));
     let served = rig.registry.load();
-    let set = served.resolve(&decode(KEY)).unwrap();
+    let set = served.resolve(&word_of(KEY_WORDS)).unwrap();
     for lane in [&mut sse, &mut socket] {
         let all = drain(lane).await;
         assert_eq!(all.len(), 2, "one for each flag set");
@@ -237,7 +237,7 @@ async fn a_reader_that_does_not_read_holds_one_entry_with_the_newest_state() {
 async fn a_flag_that_did_not_change_is_the_same_object_after_its_file_did() {
     let mut rig = Rig::prepare(&two_sets(), "").await;
     rig.loader.pass().await;
-    let before = rig.registry.load().resolve(&decode(KEY)).unwrap();
+    let before = rig.registry.load().resolve(&word_of(KEY_WORDS)).unwrap();
     let changed = FLAG.replace("a: 1", "a: 7");
     std::fs::write(
         rig.dir.path().join("a.yaml"),
@@ -245,7 +245,7 @@ async fn a_flag_that_did_not_change_is_the_same_object_after_its_file_did() {
     )
     .unwrap();
     rig.loader.pass().await;
-    let after = rig.registry.load().resolve(&decode(KEY)).unwrap();
+    let after = rig.registry.load().resolve(&word_of(KEY_WORDS)).unwrap();
     assert!(Arc::ptr_eq(
         &before.flags["f"].prepared,
         &after.flags["f"].prepared
