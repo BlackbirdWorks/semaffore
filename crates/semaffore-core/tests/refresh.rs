@@ -1658,7 +1658,8 @@ async fn with_tracer(
     #[case] want: &[&str],
 ) -> Result<(), Box<dyn std::error::Error>> {
     let noted = Noted::default();
-    let tracer = traced.then(|| Arc::new(noted.clone()) as semaffore_core::SharedTracer);
+    let shared: semaffore_core::SharedTracer = Arc::new(noted.clone());
+    let tracer = traced.then_some(shared);
     let mut gate = gate(SECOND);
     let check = Arc::into_inner(gate.check).ok_or("the check is held once")?;
     gate.check = Arc::new(check.with_tracer(tracer));

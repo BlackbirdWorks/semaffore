@@ -189,7 +189,10 @@ fn with_in_process(
 #[case::none(None)]
 fn with_clock(#[case] want: Option<jiff::Timestamp>) -> Result<(), Box<dyn std::error::Error>> {
     let (gather, _registry, status) = gather(&["a/"]);
-    let clock = want.map(|_| Arc::new(Epoch) as Arc<dyn Clock + Send + Sync>);
+    let clock: Option<Arc<dyn Clock + Send + Sync>> = match want {
+        Some(_) => Some(Arc::new(Epoch)),
+        None => None,
+    };
     let gather = gather.with_clock(clock);
     gather.publish(&place("a/"), answer(&["one"])?);
     let dated: Vec<_> = status

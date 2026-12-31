@@ -117,7 +117,7 @@ fn count_oversized(#[case] events: u64) {
 #[case::since_the_start(false, EventCounts::default())]
 #[case::every_count_is_told(
     true,
-    EventCounts { received: 5, ingested: 1, invalid: 2, oversized: 3, not_public: 1, ..EventCounts::default() }
+    EventCounts { received: 5, ingested: 1, invalid: 2, oversized: 3, not_public: 1 }
 )]
 fn counts(#[case] used: bool, #[case] want: EventCounts) {
     let intake = intake(true);
