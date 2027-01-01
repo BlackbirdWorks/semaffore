@@ -316,8 +316,9 @@ server:
 
 - At the limit a new connection waits in the queue of the kernel and is served once another closes. It is not refused.
 - A TLS handshake has the smallest of the header, read and write timeouts, 10 seconds here, as in `net/http`.
-- At the limit of a TLS listener, a handshake that is 3 seconds old is closed (the oldest first, one at a time), so
-  silent clients do not hold the places for the whole handshake timeout.
+- Nothing is closed to make room: a silent client holds its place until its timeout. Handshakes in progress have no
+  count limit of their own.
+- A client that speaks no TLS to a TLS listener, plain HTTP included, is closed with no HTTP answer.
 - An idle kept-alive connection and a TLS handshake in progress count too. A proxy in front holds many connections by
   design: set the limit well above what it keeps, or its requests wait.
 - The probes on the same listener wait too. Put them on an ops listener without a limit; the relay warns at the start
