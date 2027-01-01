@@ -48,6 +48,8 @@ const DEFAULT_RULE: &str = "semaphore_defaultRule";
 const SEGMENT_STATUS: &str = "semaphore_segmentStatus";
 /// The room the buffer of a bulk answer starts with for each flag: a usual item with a little metadata.
 const BULK_ITEM_BYTES: usize = 192;
+/// The most items of a bulk answer that a worker writes before it gives its turn to others.
+const ITEMS_PER_TURN: usize = 256;
 
 #[derive(Serialize, ToSchema)]
 #[schema(as = serverEvaluationSuccess)]
@@ -187,10 +189,15 @@ struct Bulk<'a> {
 struct Items<'a> {
     outcomes: &'a [(&'a str, Outcome<'a>)],
     legacy_only: bool,
+    /// The items of a large answer, written before in turns: the body is then one pass of copies.
+    ahead: Option<&'a [Cow<'a, RawValue>]>,
 }
 
 impl Serialize for Items<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if let Some(texts) = self.ahead {
+            return serializer.collect_seq(texts);
+        }
         let mut items = serializer.serialize_seq(Some(self.outcomes.len()))?;
         for (key, outcome) in self.outcomes {
             match held_item(key, outcome, self.legacy_only) {
@@ -213,6 +220,28 @@ fn held_item<'a>(
     outcome
         .written?
         .get_or_write(shape, || text_of(&item(key, outcome, legacy_only)))
+}
+
+/// The items of an answer too large to be written in one turn, `ITEMS_PER_TURN` at a time. `None` for an answer that
+/// is written in one pass, and where an item cannot be written ahead: the pass then writes it.
+async fn texts_ahead<'a>(
+    outcomes: &'a [(&'a str, Outcome<'a>)],
+    legacy_only: bool,
+) -> Option<Vec<Cow<'a, RawValue>>> {
+    if outcomes.len() <= ITEMS_PER_TURN {
+        return None;
+    }
+    let mut texts = Vec::with_capacity(outcomes.len());
+    for turn in outcomes.chunks(ITEMS_PER_TURN) {
+        tokio::task::yield_now().await;
+        for (key, outcome) in turn {
+            texts.push(match held_item(key, outcome, legacy_only) {
+                Some(text) => text,
+                None => Cow::Owned(text_of(&item(key, outcome, legacy_only))?),
+            });
+        }
+    }
+    Some(texts)
 }
 
 /// What the written form of an answer to one flag, or of a bulk item, depends on.
@@ -846,23 +875,26 @@ pub async fn evaluate_bulk(
     note_count(&mut span, outcomes.len());
     drop(span);
     count_usage(&state, set.as_deref(), &wanted);
-    written(&headers, &outcomes, legacy_only, streams, tag)
+    let ahead = texts_ahead(&outcomes, legacy_only).await;
+    let items = Items {
+        outcomes: &outcomes,
+        legacy_only,
+        ahead: ahead.as_deref(),
+    };
+    written(&headers, items, streams, tag)
 }
 
 /// The answer of an evaluation: under its input tag, or under the tag of its body where the date decides it.
 fn written(
     headers: &HeaderMap,
-    outcomes: &[(&str, Outcome<'_>)],
-    legacy_only: bool,
+    items: Items<'_>,
     event_streams: Option<[sse::EventStream<'_>; 1]>,
     tag: Option<HeaderValue>,
 ) -> Response {
+    let outcomes = items.outcomes;
     let room = outcomes.len().saturating_mul(BULK_ITEM_BYTES);
     let bulk = Bulk {
-        flags: Items {
-            outcomes,
-            legacy_only,
-        },
+        flags: items,
         event_streams,
     };
     let mut bytes = gojson::to_vec_sized(&bulk, room).unwrap_or_default();

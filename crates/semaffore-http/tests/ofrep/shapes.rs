@@ -250,3 +250,44 @@ fn loader_over(files: &Files, registry: &Arc<Registry>) -> Steps {
         Arc::new(Status::new()),
     ))
 }
+
+/// A flag set too large to be written in one turn, every third flag with a value too long to be kept: the same bytes,
+/// written for the first time and again.
+#[rstest]
+#[case::one_turn(256)]
+#[case::one_more_than_a_turn(257)]
+#[case::several_turns(600)]
+#[tokio::test]
+async fn post_ofrep_v1_evaluate_flags_of_a_large_set(#[case] count: usize) {
+    let long = "a".repeat(1100);
+    let value = |index: usize| {
+        if index.is_multiple_of(3) {
+            format!("\"<{long}\"")
+        } else {
+            format!("{index}")
+        }
+    };
+    let flags: Vec<String> = (0..count)
+        .map(|index| {
+            let value = value(index);
+            format!(
+                "f{index:03}: {{variations: {{on: {value}}}, defaultRule: {{variation: on}}}}\n"
+            )
+        })
+        .collect();
+    let items: Vec<String> = (0..count)
+        .map(|index| {
+            let value = value(index).replace('<', "\\u003c");
+            format!(r#"{{"key":"f{index:03}","value":{value},"reason":"STATIC","variant":"on"}}"#)
+        })
+        .collect();
+    let want = format!("{{\"flags\":[{}]}}\n", items.join(","));
+    let registry = Arc::new(Registry::default());
+    publish(&registry, &flags.concat());
+    for _ in 0..2 {
+        assert_eq!(
+            ask_of(&registry, "/ofrep/v1/evaluate/flags", USER).await,
+            want
+        );
+    }
+}
