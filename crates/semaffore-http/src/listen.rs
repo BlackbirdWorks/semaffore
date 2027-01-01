@@ -580,6 +580,12 @@ where
     S::Future: Send,
 {
     let Conn { stream, peer, tls } = conn;
+    // the time for the first HTTP/1.1 head starts once the handshake is over, as in `net/http`
+    let head_from = if conn.tls {
+        Instant::now()
+    } else {
+        served.accepted
+    };
     let old_at = match speaks {
         Speaks::Http2 => served.accepted,
         Speaks::Http1 | Speaks::Both => served.old_at(),
@@ -599,7 +605,7 @@ where
         first_by: match speaks {
             // the first head, as `ReadHeaderTimeout` of `net/http`; zero is no limit
             Speaks::Http1 => (!limits.read_header.is_zero())
-                .then(|| (after(accepted, limits.read_header), Duration::ZERO)),
+                .then(|| (after(head_from, limits.read_header), Duration::ZERO)),
             Speaks::Http2 | Speaks::Both => Some((after(accepted, limits.idle), GOAWAY_GRACE)),
         },
     };

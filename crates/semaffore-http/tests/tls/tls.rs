@@ -25,8 +25,8 @@ mod rows {
     };
     use semaffore_eval::Clock;
     use semaffore_http::{
-        CertRegistry, CertSource, Identity, PairFault, Redacted, SelfSignedSpec, TlsError,
-        TlsSettings,
+        CertRegistry, CertSource, Identity, PairFault, READ_HEADER_TIMEOUT, Redacted,
+        SelfSignedSpec, TlsError, TlsSettings,
     };
     use semaffore_http::{
         Connections, Counted, DEFAULT_DRAIN, ListenLimits, TlsListener, serve_any, serve_tls,
@@ -582,6 +582,48 @@ mod rows {
         let mut answer = String::new();
         tls.read_to_string(&mut answer).await?;
         Ok(answer)
+    }
+
+    /// The time for the first head starts when the handshake ends: a handshake that took most of it costs none of it.
+    #[rstest]
+    #[tokio::test]
+    async fn a_slow_handshake_leaves_the_whole_time_for_the_first_head() {
+        let Pki {
+            authority, files, ..
+        } = pki();
+        let connections: Arc<Connections> = Arc::default();
+        let running = start_counted(
+            settings(files.source(), false, false),
+            Duration::from_mins(1),
+            clock(),
+            None,
+            Arc::clone(&connections),
+        )
+        .await;
+        let held = hold_clock();
+        let slow = READ_HEADER_TIMEOUT.saturating_sub(Duration::from_secs(1));
+        let tcp = TcpStream::connect(running.address).await.expect("connect");
+        while connections.open() == 0 {
+            tokio::task::yield_now().await;
+        }
+        tokio::time::advance(slow).await;
+        let name = ServerName::try_from("localhost").expect("name");
+        let mut tls = connector(&authority.pem)
+            .connect(name, tcp)
+            .await
+            .expect("handshake");
+        tokio::time::advance(slow).await;
+        tls.write_all(b"GET /ping HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .await
+            .expect("write");
+        let mut answer = String::new();
+        within_test_timeout("the answer", tls.read_to_string(&mut answer))
+            .await
+            .unwrap()
+            .expect("read");
+        assert!(answer.ends_with("pong"), "{answer}");
+        drop(held);
+        running.stop().await;
     }
 
     // the clock does not move, so no silent handshake reaches its bound: the client is served beside all of them

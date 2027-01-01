@@ -316,8 +316,8 @@ server:
 
 - At the limit a new connection waits in the queue of the kernel and is served once another closes. It is not refused.
 - A TLS handshake has the smaller of the header and write timeouts, 10 seconds here, as in `net/http`.
-- The first head of an HTTP/1.1 connection (TLS without `h2`, or cleartext without `h2c`) has 10 s from the accept
-  (`ListenLimits::read_header`).
+- The first head of an HTTP/1.1 connection (TLS without `h2`, or cleartext without `h2c`) has 10 s from the end of the handshake
+  (cleartext: from the accept; `ListenLimits::read_header`).
 - A silent connection is otherwise closed after 120 s: over HTTP/1.1 by hyper's `header_read_timeout` (it counts from the start
   of the wait for a request, so it is the keep-alive idle limit too), over HTTP/2 and cleartext `h2c` by a read timeout
   on the socket, which a cleartext `h2c` listener with change streams does not have. A request body has 30 s from its

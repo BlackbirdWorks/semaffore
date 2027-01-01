@@ -316,8 +316,8 @@ Fixed, as in semaphore: a TLS handshake that is not done after 10 seconds is clo
 TCP keep-alive on (a probe after 15 seconds of silence, then one every 15 seconds; after 9 probes without an answer the
 connection is dropped).
 
-The first request head of an HTTP/1.1 connection has 10 seconds from the accept, the TLS handshake included; a
-connection that has not sent it by then is closed with no status. This holds where HTTP/1.1 is chosen at the accept: on a
+The first request head of an HTTP/1.1 connection has 10 seconds from the end of the TLS handshake (in cleartext, from
+the accept); a connection that has not sent it by then is closed with no status. This holds where HTTP/1.1 is chosen at the accept: on a
 TLS connection that has not agreed on HTTP/2, and in cleartext without `h2c`.
 
 After that, and on every other connection, one that stays silent is closed after 120 seconds, with no status:
