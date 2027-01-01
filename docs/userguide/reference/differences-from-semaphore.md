@@ -78,6 +78,7 @@ Rewrite `.json` and `.toml` flag set, flag and segments files as `.yaml` before 
 - **Content checksums**: `contentChecksum` moves whenever served content changes, using a different hash recipe than Semaphore.
 - **Rule size limits**: Semaffore refuses at load a JSON Logic rule of more than 10,000 nodes (every reference to a variable counts as one), or one that compiles to more than 4 times the length of its text plus 1,024 units. Semaphore has neither limit and serves such a rule. Real rules have tens of nodes.
 - **Very large version numbers**: a version whose pre-release has a number of 2^64 or more is compared as a version in a rule; Semaphore refuses such a version, so the rule does not match there.
+- **A lookup segment the store does not hold**: once the store says such a segment is not there, Semaphore skips its lookups for the segment's negative TTL (5 s by default) and counts them as `not_loaded`. Semaffore has no such skip and asks the store whenever its cache holds no answer, so it can send more Valkey commands and count differently.
 
 ## Reading bootstrap files
 
