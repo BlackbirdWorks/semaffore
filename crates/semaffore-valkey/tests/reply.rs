@@ -2839,8 +2839,8 @@ async fn a_password_file_that_is_never_read_is_given_up_at_the_bound() {
     let fake = Fake::start().await;
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("password");
-    let password = semaffore_testhelpers::word_of("pass word");
-    std::fs::write(&file, &password).unwrap();
+    let word = semaffore_testhelpers::word_of("pass word");
+    std::fs::write(&file, &word).unwrap();
     let extra = format!(", {WORD_FIELD}: {{fromFile: \"{}\"}}", file.display());
     let waiter = Arc::new(ManualWaiter::new());
     let options = GlideOptions {
@@ -2874,7 +2874,7 @@ async fn a_password_file_that_is_never_read_is_given_up_at_the_bound() {
         "{}",
         log.text()
     );
-    assert_eq!(log.lines_with(&password), 0, "{}", log.text());
+    assert_eq!(log.lines_with(&word), 0, "{}", log.text());
     check.abort();
 }
 
