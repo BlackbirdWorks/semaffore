@@ -1,9 +1,9 @@
 {
   "repository": "BlackbirdWorks/semaphore",
-  "commit": "dd4b8a865489fa2a206b481a64b67d30e84333c4",
+  "commit": "c67df138a14b71d1078d1e5011021d948f91b083",
   "rewritten": "every occurrence of the public test API key is __SCENARIO_API_KEY__",
   "files": {
-    "bootstrap.yaml": "4919545d3eb73a70b7333b1653a540477a5d076806df7762420b2e20f84cda6b",
+    "bootstrap.yaml": "b5099736c2b3e40091bc51a0250b2c2145a1240bfb60be9cc96ceed1cc13fe90",
     "flags.yaml": "704663ba9e46e6d24a26f51593fb5e27cde658183c5b03792d71a6ba785bd1b3",
     "ofrep-scenarios/README.md": "cd61f706a30f62d266227b1d652298bdf08b1ddd0285fc10c49c0b0e6777875f",
     "ofrep-scenarios/flags.yaml": "9afa916fe847a48649772fd8236604acc07c92e0018d65a6df2961263823ce0d",
