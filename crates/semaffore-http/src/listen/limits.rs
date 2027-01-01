@@ -14,9 +14,10 @@ use crate::tls::Identity;
 
 /// The time between two looks at the certificate files (`tlscert.DefaultInterval`).
 const DEFAULT_INTERVAL: Duration = Duration::from_secs(30);
-/// `ReadHeaderTimeout` of the Go relay (`defaultReadHeaderTimeout`): the time to send the request line and the headers.
+/// `ReadHeaderTimeout` of the Go relay (`defaultReadHeaderTimeout`). It bounds the TLS handshake here; a request head
+/// is under [`ListenLimits::idle`].
 pub const READ_HEADER_TIMEOUT: Duration = Duration::from_secs(10);
-/// `ReadTimeout` (`defaultReadTimeout`): the time to read a whole request, its body included.
+/// `ReadTimeout` (`defaultReadTimeout`): the time the evaluation and collector routes give the read of a request body.
 pub const READ_TIMEOUT: Duration = Duration::from_secs(30);
 /// `WriteTimeout` (`defaultWriteTimeout`) of the main listener; the ops listener has none. See [`ListenLimits::write`].
 pub const WRITE_TIMEOUT: Duration = Duration::from_secs(60);
@@ -34,21 +35,17 @@ pub const STREAM_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 /// The time limits and the protocols of one listener.
 #[derive(Debug, Clone, Copy)]
 pub struct ListenLimits {
-    /// Time to send the request line and the headers; a connection that is slower is closed, with no status. Over HTTP/2
-    /// no request has a header limit, as in the `http2` server of Go: this is the time to send the connection preface,
-    /// counted after the TLS handshake (cleartext: from the accept), and the first SETTINGS frame then has 2 seconds.
+    /// Bounds the TLS handshake alone, see [`Self::tls_handshake_timeout`].
     pub read_header: Duration,
-    /// Time to read a whole request, its body included. Slower: the read of the body fails and the handler answers, which
-    /// is 400 on the evaluation routes; over HTTP/1.1 the connection then closes, over HTTP/2 it stays open. A handler
-    /// that reads no body is not touched.
-    pub read: Duration,
     /// The write limit; none on the ops listener. A write to the socket that makes no progress for this long ends the
     /// connection: a client that takes something within each such time is not cut, however long the answer takes.
     /// A handler that has not answered by then, counted from the end of the request headers, is dropped. On a listener
     /// without streams an HTTP/2 stream that has not ended by then, for want of a send window too, is reset.
     pub write: Option<Duration>,
-    /// Time a connection may stay without a request. HTTP/1.1: up to the first byte of the next one. HTTP/2: counted
-    /// from the end of the last request, whatever other frames arrive; then a GOAWAY and the close.
+    /// Time a connection may stay silent. HTTP/1.1: the time to send a whole request head, counted from when the
+    /// server starts to wait for it, so the time between two requests too. HTTP/2, and cleartext with `h2c`: the
+    /// longest the socket may give no bytes; there is none on a cleartext `h2c` listener with streams once the client
+    /// has sent its first byte, nor on an HTTP/1.1 connection that carries a stream.
     pub idle: Duration,
     /// Time the connections get to finish after the stop; then they are closed.
     pub drain: Duration,
@@ -68,7 +65,6 @@ impl ListenLimits {
     pub const fn api(h2c: bool, drain: Duration) -> Self {
         Self {
             read_header: READ_HEADER_TIMEOUT,
-            read: READ_TIMEOUT,
             write: Some(WRITE_TIMEOUT),
             idle: IDLE_TIMEOUT,
             drain,
@@ -93,7 +89,7 @@ impl ListenLimits {
     }
 
     /// How long a client has to finish the TLS handshake on a listener with these limits: the smallest of
-    /// `read_header`, `read` and `write` that is not zero, as `tlsHandshakeTimeout` of `net/http`; `None` when there is
+    /// `read_header` and `write` that is not zero, as `tlsHandshakeTimeout` of `net/http`; `None` when there is
     /// none. 10 seconds for [`Self::api`] and [`Self::ops`].
     ///
     /// ```
@@ -106,7 +102,7 @@ impl ListenLimits {
     /// ```
     #[must_use]
     pub fn tls_handshake_timeout(&self) -> Option<Duration> {
-        [Some(self.read_header), Some(self.read), self.write]
+        [Some(self.read_header), self.write]
             .into_iter()
             .flatten()
             .filter(|timeout| !timeout.is_zero())

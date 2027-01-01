@@ -1844,3 +1844,84 @@ async fn a_share_in_use_is_not_dropped() {
     assert_eq!(answer(&relay, small()).await.0, StatusCode::OK);
     assert_eq!(relay.budget.shares(), 1);
 }
+
+/// A body that does not arrive whole is answered when the read time is over, and over HTTP/1.1 the connection closes.
+#[rstest]
+#[case::collector(COLLECT, "408")]
+#[case::bulk_evaluation("/ofrep/v1/evaluate/flags", "400")]
+#[case::single_evaluation("/ofrep/v1/evaluate/flags/a", "400")]
+#[tokio::test(start_paused = true)]
+async fn a_late_body_is_answered_at_the_read_time(#[case] path: &str, #[case] status: &str) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let relay = relay_over(Stopper::at(u64::MAX));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(serve_any(
+        listener,
+        relay.app.clone(),
+        None,
+        ListenLimits::api(false, Duration::from_secs(1)),
+        std::future::pending::<()>(),
+    ));
+    let mut client = tokio::net::TcpStream::connect(address).await.unwrap();
+    let head = format!(
+        "POST {path} HTTP/1.1\r\nHost: relay\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\nabc"
+    );
+    client.write_all(head.as_bytes()).await.unwrap();
+    let mut byte = [0_u8; 1];
+    let early = semaffore_http::READ_TIMEOUT.saturating_sub(Duration::from_secs(1));
+    assert!(
+        tokio::time::timeout(early, client.read(&mut byte))
+            .await
+            .is_err(),
+        "answered before the limit"
+    );
+    let mut seen = Vec::new();
+    tokio::time::timeout(Duration::from_secs(2), client.read_to_end(&mut seen))
+        .await
+        .expect("closed at the read limit")
+        .unwrap();
+    let seen = String::from_utf8_lossy(&seen);
+    assert!(seen.starts_with(&format!("HTTP/1.1 {status} ")), "{seen}");
+    assert!(seen.contains("\r\nconnection: close\r\n"), "{seen}");
+    server.abort();
+}
+
+/// Over HTTP/2 the stream gets the answer and the connection serves on, as the Go `http2` server.
+#[rstest]
+#[tokio::test(start_paused = true)]
+async fn an_h2_body_that_is_late_is_answered_and_the_connection_stays() {
+    let relay = relay_over(Stopper::at(u64::MAX));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(serve_any(
+        listener,
+        relay.app.clone(),
+        None,
+        ListenLimits::api(true, Duration::from_secs(1)),
+        std::future::pending::<()>(),
+    ));
+    let tcp = tokio::net::TcpStream::connect(address).await.unwrap();
+    tcp.set_nodelay(true).unwrap();
+    let (send, connection) = h2::client::handshake::<_>(tcp).await.unwrap();
+    let client = tokio::spawn(connection);
+    let mut send = send.ready().await.unwrap();
+    let request = || {
+        Request::post("http://relay/ofrep/v1/evaluate/flags")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(())
+            .unwrap()
+    };
+    let (response, mut body) = send.send_request(request(), false).unwrap();
+    body.send_data(Bytes::from_static(b"abc"), false).unwrap();
+    assert_eq!(
+        response.await.expect("an answer, not a reset").status(),
+        400
+    );
+    let mut send = send.ready().await.unwrap();
+    let (response, _) = send.send_request(request(), true).unwrap();
+    response.await.expect("still served");
+    client.abort();
+    server.abort();
+}

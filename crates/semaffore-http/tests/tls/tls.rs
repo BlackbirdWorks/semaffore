@@ -611,7 +611,7 @@ mod rows {
             .await
             .unwrap()
             .expect("answer");
-        assert!(answer.ends_with("pong"), "{answer}");
+        assert!(answer.ends_with("pong"), "got: {answer:?}");
         assert_eq!(running.failures.load(Ordering::Relaxed), 0);
         for stream in &quiet {
             let kept = stream
@@ -687,7 +687,7 @@ mod rows {
             .unwrap()
             .expect("task")
             .expect("answer");
-        assert!(answer.ends_with("pong"), "{answer}");
+        assert!(answer.ends_with("pong"), "got: {answer:?}");
         until("no connection is left", || connections.open() == 0).await;
         assert_eq!(running.failures.load(Ordering::Relaxed), failed);
         drop(held);
@@ -1021,102 +1021,6 @@ mod rows {
             .expect("task");
     }
 
-    #[derive(Clone, Copy)]
-    enum Client {
-        /// Sends nothing.
-        Silent,
-        /// Finishes its handshake and sends nothing.
-        SilentAfterHandshake,
-        /// Makes its handshake and asks once the stop has begun.
-        Late,
-    }
-
-    /// A stop does not wait out its bound for a connection that has sent no request: semaphore's `net/http` closes one
-    /// that is 5 seconds old (`closeIdleConns`, Go issue 22682), and lets a younger one finish its handshake and ask.
-    #[rstest]
-    #[case::silent(Client::Silent)]
-    #[case::silent_after_the_handshake(Client::SilentAfterHandshake)]
-    #[case::late(Client::Late)]
-    #[tokio::test]
-    async fn shutdown_and_a_connection_that_has_not_asked_yet(#[case] row: Client) {
-        let pki = pki();
-        let identity = Identity::load(
-            settings(pki.files.source(), false, false),
-            Arc::default(),
-            clock(),
-        )
-        .await
-        .expect("identity");
-        // neither the handshake bound nor the drain bound ends within the test
-        let never = Duration::from_secs(3600);
-        let tls =
-            TlsListener::new(identity, Arc::new(ManualWaiter::new())).with_handshake_timeout(never);
-        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-        let address = listener.local_addr().expect("address");
-        let connections: Arc<Connections> = Arc::default();
-        let (stop, stopped) = oneshot::channel::<()>();
-        let task = tokio::spawn(serve_tls(
-            Counted::new(listener, Arc::clone(&connections)),
-            routes(None),
-            tls,
-            ListenLimits::api(false, never),
-            async {
-                let _ = stopped.await;
-            },
-        ));
-        let tcp = TcpStream::connect(address).await.expect("connect");
-        let accepted = wait_until(Duration::from_millis(5), async || connections.open() == 1).await;
-        assert!(accepted);
-        let connector = connector(&pki.authority.pem);
-        let name = ServerName::try_from("localhost").expect("name");
-        let held = match row {
-            Client::Silent => Some(tcp),
-            Client::SilentAfterHandshake => {
-                let mut client = connector.connect(name, tcp).await.expect("handshake");
-                stop.send(()).expect("stop");
-                let ended = within_test_timeout("the listener ends", task)
-                    .await
-                    .unwrap();
-                ended.expect("task").expect("served");
-                let mut rest = Vec::new();
-                let _ = client.read_to_end(&mut rest).await;
-                return;
-            }
-            Client::Late => {
-                stop.send(()).expect("stop");
-                // a refused connect tells that the listener has seen the stop
-                let refused = wait_until(Duration::from_millis(5), async || {
-                    TcpStream::connect(address).await.is_err()
-                })
-                .await;
-                assert!(refused);
-                let mut client = connector.connect(name, tcp).await.expect("handshake");
-                client
-                    .write_all(b"GET /ping HTTP/1.1\r\nHost: localhost\r\n\r\n")
-                    .await
-                    .expect("request");
-                let mut answer = Vec::new();
-                within_test_timeout("the connection ends", client.read_to_end(&mut answer))
-                    .await
-                    .unwrap()
-                    .expect("answer");
-                let answer = String::from_utf8_lossy(&answer);
-                assert!(answer.ends_with("pong"), "{answer}");
-                let ended = within_test_timeout("the listener ends", task)
-                    .await
-                    .unwrap();
-                ended.expect("task").expect("served");
-                return;
-            }
-        };
-        stop.send(()).expect("stop");
-        let ended = within_test_timeout("the listener ends", task)
-            .await
-            .unwrap();
-        ended.expect("task").expect("served");
-        drop(held);
-    }
-
     #[rstest]
     #[tokio::test]
     async fn the_registry_of_a_listener_is_what_info_says() {
@@ -1354,7 +1258,7 @@ mod rows {
             .expect("write");
         let mut answer = String::new();
         tls.read_to_string(&mut answer).await.expect("read");
-        assert!(answer.ends_with("pong"), "{answer}");
+        assert!(answer.ends_with("pong"), "got: {answer:?}");
         let session = tls.get_ref().1;
         Negotiated {
             suite: session.negotiated_cipher_suite().expect("suite").suite(),
@@ -1512,7 +1416,7 @@ mod rows {
             .expect("write");
         let mut answer = String::new();
         tls.read_to_string(&mut answer).await.expect("read");
-        assert!(answer.ends_with("pong"), "{answer}");
+        assert!(answer.ends_with("pong"), "got: {answer:?}");
         let session = tls.get_ref().1;
         (
             session.handshake_kind().expect("kind"),

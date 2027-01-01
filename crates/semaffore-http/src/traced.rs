@@ -4,7 +4,7 @@
 //! This is a wrapper that the wiring puts around the main service only when a tracer is configured: with no tracer the
 //! relay serves the bare service and no code of this module runs.
 
-use crate::{BodyRead, OverTls, Panicked, server::AppState};
+use crate::{OverTls, Panicked, server::AppState};
 use std::borrow::Cow;
 use std::convert::Infallible;
 use std::future::Future;
@@ -119,7 +119,8 @@ const fn version_text(version: Version) -> &'static str {
 /// the client went away.
 struct Unanswered {
     span: Option<Box<dyn Span>>,
-    body_read: Option<BodyRead>,
+    /// The length the request declares for its body; none for a chunked one.
+    declared: Option<u64>,
     read: Arc<AtomicU64>,
 }
 
@@ -128,11 +129,12 @@ impl Drop for Unanswered {
     /// writer starts with is 200, whether or not the client gets it (Go `tracing.Handler`).
     fn drop(&mut self) {
         if let Some(mut span) = self.span.take() {
-            let whole = self.body_read.as_ref().is_none_or(BodyRead::done);
+            let read = self.read.load(Ordering::Relaxed);
+            let whole = self.declared.is_some_and(|declared| read >= declared);
             span.finish(SpanEnd {
                 status: Some(if whole { 200 } else { 400 }),
                 failed: false,
-                request_body: self.read.load(Ordering::Relaxed),
+                request_body: read,
                 response_body: 0,
             });
         }
@@ -246,7 +248,7 @@ where
         let read = Arc::new(AtomicU64::new(0));
         let mut unanswered = Unanswered {
             span: None,
-            body_read: request.extensions().get::<BodyRead>().cloned(),
+            declared: hyper::body::Body::size_hint(request.body()).exact(),
             read: Arc::clone(&read),
         };
         let request = {

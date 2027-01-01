@@ -154,15 +154,14 @@ mod rows {
         drop(read.await.unwrap());
     }
 
-    /// The limits are `prefaceTimeout` and `firstSettingsTimeout` of the Go `http2` server.
+    /// A connection that does not open HTTP/2 is silent: the read timeout closes it.
     #[rstest]
-    #[case::nothing_sent(b"", semaffore_http::READ_HEADER_TIMEOUT)]
-    #[case::half_a_preface(b"PRI * HTTP", semaffore_http::READ_HEADER_TIMEOUT)]
-    #[case::preface_without_settings(PREFACE, Duration::from_secs(2))]
+    #[case::nothing_sent(b"")]
+    #[case::half_a_preface(b"PRI * HTTP")]
+    #[case::preface_without_settings(PREFACE)]
     #[tokio::test]
-    async fn a_connection_that_does_not_open_h2_is_closed_as_go_closes_it(
+    async fn a_connection_that_does_not_open_h2_is_closed_at_the_idle_time(
         #[case] sent: &[u8],
-        #[case] limit: Duration,
         #[values(true, false)] tls: bool,
     ) {
         tokio::time::pause();
@@ -182,6 +181,7 @@ mod rows {
         drop(clock);
         closed(&mut client).await;
         let held = begun.elapsed();
+        let limit = semaffore_http::IDLE_TIMEOUT;
         assert!(
             held >= limit && held < limit.saturating_add(SECOND),
             "held {held:?}"
@@ -237,12 +237,11 @@ mod rows {
         relay.task.await.expect("task").expect("served");
     }
 
-    /// The bound of `net/http` `Shutdown` for a connection that has not asked: 5 seconds from its accept.
+    /// A connection that has not said what it speaks has no request to finish: the stop closes it.
     #[rstest]
     #[tokio::test]
-    async fn a_stop_closes_a_silent_cleartext_connection_at_five_seconds() {
+    async fn a_stop_closes_a_silent_cleartext_connection_at_once() {
         let relay = start(false).await;
-        let begun = Instant::now();
         let mut client = relay.connect().await;
         let accepted = wait_until(Duration::from_millis(5), async || {
             relay.connections.open() == 1
@@ -250,14 +249,11 @@ mod rows {
         .await;
         assert!(accepted);
         tokio::time::pause();
+        let begun = Instant::now();
         relay.stop.send(()).expect("stop");
         closed(&mut client).await;
         let held = begun.elapsed();
-        let bound = Duration::from_secs(5);
-        assert!(
-            held >= bound && held < bound.saturating_add(SECOND),
-            "held {held:?}"
-        );
+        assert!(held < SECOND, "held {held:?}");
         relay.task.await.expect("task").expect("served");
         tokio::time::resume();
     }

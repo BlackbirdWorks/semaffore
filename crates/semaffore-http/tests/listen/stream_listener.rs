@@ -298,7 +298,6 @@ mod rows {
         let hour = Duration::from_secs(3600);
         let limits = ListenLimits {
             read_header: hour,
-            read: hour,
             idle: hour,
             ..ListenLimits::api(false, DEFAULT_DRAIN)
         };

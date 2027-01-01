@@ -6,7 +6,6 @@
 //! `streams`.
 
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 
 use axum::body::Body;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
@@ -92,6 +91,8 @@ enum ReadError {
     Unsupported,
     TooLarge(u64),
     Bad,
+    /// The body did not arrive within [`READ_TIMEOUT`].
+    Late,
 }
 
 /// Marks the answer of a handler that panicked, for the server span.
@@ -108,20 +109,8 @@ struct Admitted {
     set: Option<Arc<FlagSetState>>,
 }
 
-/// In the extensions of each request: how far its body was read.
-#[derive(Clone)]
-struct BodyRead(Arc<Unread>);
-
-/// The state of a request body that its handler and its connection share.
-struct Unread {
-    done: AtomicBool,
-    /// Whether the body was asked for, which is when a client that expects `100 Continue` is told to send.
-    polled: AtomicBool,
-}
-
-/// In the extensions of an answer that refuses a body for its size, or a request before its body is looked at: over
-/// HTTP/1.1 the connection closes with it and says so, instead of taking what is left of the body (semaphore
-/// `CloseUnreadBody`, and `http.MaxBytesReader` past its limit).
+/// In the extensions of an answer that refuses a body for its size or for being late: over HTTP/1.1 the connection
+/// closes with it and says so (semaphore `CloseUnreadBody`, and `http.MaxBytesReader` past its limit).
 #[derive(Debug, Clone, Copy)]
 struct CloseUnread;
 
