@@ -485,7 +485,13 @@ fn class_of(code: Option<&str>, status: Option<u16>) -> Option<Class> {
 
 /// The class of a request that got no answer, from the errors below it.
 fn unanswered(err: &(dyn std::error::Error + 'static), timed_out: bool) -> Class {
-    let causes = std::iter::successors(Some(err), |err| err.source());
+    // `source` of an `io::Error` skips the error it holds, and the TLS one of a handshake is held that way
+    let causes = std::iter::successors(Some(err), |err| {
+        let held = err
+            .downcast_ref::<std::io::Error>()
+            .and_then(std::io::Error::get_ref);
+        held.map_or_else(|| err.source(), |held| Some(held))
+    });
     let class = causes.into_iter().find_map(|cause| {
         if cause.to_string() == "dns error" {
             return Some(Class::Dns);

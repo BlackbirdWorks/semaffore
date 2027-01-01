@@ -166,6 +166,7 @@ impl Loader {
                 objects: Arc::default(),
                 files: Vec::new(),
                 unkept: None,
+                provider_files: None,
                 unreadable: false,
                 refused: false,
                 content: Content::Own,
@@ -300,12 +301,17 @@ impl Loader {
         });
         for (entry, state, handle) in states {
             let provider = Provider {
-                files: None,
+                files: entry.provider_files.clone(),
                 handle: handle.clone(),
                 keyed: !state.api_keys.is_empty(),
             };
-            let key = FileKey::of(entry.file.as_ref());
-            self.sets.hold(&entry.name, key).segments = Some(provider);
+            let ids = entry.files.iter();
+            let ids = ids.filter(|copy| matches!(copy.content, Copied::Segments(_)));
+            let held = self
+                .sets
+                .hold(&entry.name, FileKey::of(entry.file.as_ref()));
+            held.segments = Some(provider);
+            held.segment_ids = Some(ids.map(|copy| copy.id.clone()).collect());
         }
     }
 
