@@ -32,6 +32,7 @@ opentelemetry = { workspace = true, features = ["trace"] }
 opentelemetry_sdk = { workspace = true, features = ["trace", "testing"] }
 rstest.workspace = true
 semaffore-otel = { path = "../semaffore-otel" }
+semaffore-testhelpers = { path = "../semaffore-testhelpers" }
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt"] }
 
 [lints]

@@ -3976,6 +3976,7 @@ dependencies = [
  "semaffore-config",
  "semaffore-core",
  "semaffore-otel",
+ "semaffore-testhelpers",
  "thiserror 2.0.21",
  "tokio",
 ]

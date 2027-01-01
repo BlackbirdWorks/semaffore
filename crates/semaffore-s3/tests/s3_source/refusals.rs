@@ -3,6 +3,7 @@
 use crate::common::{answer, connection, file_credentials, source_of};
 use rstest::rstest;
 use semaffore_core::{Awaited, Check, Class, Source, SourceError};
+use semaffore_testhelpers::joined;
 
 /// The address of a server that refuses `times` requests with `status`, `code` and `message`.
 async fn scripted(status: u16, code: &str, message: &str, times: usize) -> String {
@@ -86,4 +87,32 @@ async fn list_unusable_answers(
 async fn check(#[case] status: u16, #[case] code: &str, #[case] want: Check) {
     let source = served(status, code, "", 1).await;
     assert_eq!(source.check().await, want);
+}
+
+/// What a compatible store quotes in the message of a refusal: a key id in lower case, a bare host or address. The
+/// words around it, file names and actions stay.
+#[rstest]
+#[case::a_key_id_in_lower_case(joined("akia abcd 2345 efgh 6789"), true)]
+#[case::a_long_word("internationalization".to_owned(), false)]
+#[case::an_ipv4_address("10.1.2.3".to_owned(), true)]
+#[case::an_ipv4_address_and_port("10.1.2.3:9000.".to_owned(), true)]
+#[case::an_ipv6_address("fd00::1".to_owned(), true)]
+#[case::an_ipv6_address_and_port("[fd00::1]:9000".to_owned(), true)]
+#[case::a_host("s3.store.internal".to_owned(), true)]
+#[case::a_host_and_port("minio:9000".to_owned(), true)]
+#[case::a_host_before_a_path("store.example.net/bucket".to_owned(), true)]
+#[case::a_host_after_a_name("host='minio.svc',".to_owned(), true)]
+#[case::an_action("s3:ListBucket".to_owned(), false)]
+#[case::a_file_name("flagsets/a.goff.yaml".to_owned(), false)]
+#[case::a_number("2.5".to_owned(), false)]
+#[tokio::test]
+async fn list_hides(#[case] quoted: String, #[case] hidden: bool) {
+    let message = format!("no right for {quoted} here");
+    let source = served(403, "AccessDenied", &message, 1).await;
+    let refused = source.list("flagsets/").await.unwrap_err();
+    let told = if hidden { "[hidden]" } else { &quoted };
+    assert_eq!(
+        refused.to_string(),
+        format!("the store refuses the listing (denied): AccessDenied: no right for {told} here")
+    );
 }
