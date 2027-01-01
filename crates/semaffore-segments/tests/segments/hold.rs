@@ -40,29 +40,29 @@ fn store_of(members: &[&str]) -> Arc<MemoryStore> {
 
 const DEFAULT: &str = "segments:\n  - {name: s, connection: v, mode: lookup}\n";
 
-// The answer cache runs on its own clock, which no test can move: the row lasts the default negative ttl.
 #[rstest]
 #[tokio::test]
-async fn the_default_negative_ttl_ends_before_the_default_ttl() {
+async fn defaults_ttl_negative_ttl_and_hold_period() {
     // no hold: the defaults alone. A member is cached 30 s, a non-member 5 s.
     let store = store_of(&["alice"]);
-    let (segments, _) = segments_on(
+    let (segments, clock) = segments_on(
         "segments:\n  - {name: s, connection: v, mode: lookup, lru: {hold: false}}\n",
         &store,
     );
     assert_eq!(ask(&segments, "alice").await, Member);
     assert_eq!(ask(&segments, "bob").await, NotMember);
+    assert_eq!(store.calls(), 2);
+    clock.advance(Duration::from_secs(4));
     assert_eq!(ask(&segments, "alice").await, Member);
     assert_eq!(ask(&segments, "bob").await, NotMember);
     assert_eq!(store.calls(), 2, "inside both ttls");
-    let asked_again = wait_until(Duration::from_millis(1), async || {
-        assert_eq!(ask(&segments, "bob").await, NotMember);
-        store.calls() > 2
-    })
-    .await;
-    assert!(asked_again, "bob expired");
+    clock.advance(Duration::from_secs(2));
     assert_eq!(ask(&segments, "alice").await, Member);
-    assert_eq!(store.calls(), 3, "alice did not");
+    assert_eq!(ask(&segments, "bob").await, NotMember);
+    assert_eq!(store.calls(), 3, "bob expired at 5 s, alice not");
+    clock.advance(Duration::from_secs(25));
+    assert_eq!(ask(&segments, "alice").await, Member);
+    assert_eq!(store.calls(), 4, "alice expired at 30 s");
 }
 
 #[rstest]

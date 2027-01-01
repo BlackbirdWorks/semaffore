@@ -1,11 +1,11 @@
-//! The answers a lookup segment holds: `moka`'s bounded cache, least recently used out first, each answer with its own
-//! time to live.
+//! The answers a lookup segment holds: `moka`'s bounded cache, least recently used out first.
 //!
-//! The time to live runs on `moka`'s own clock (the system's monotonic one), which cannot be injected.
+//! Each answer carries the instant it expires at, on the injected [`Ticker`](super::Ticker), and it is compared on
+//! read. `moka` has no time to live of its own here: the bound on the entries bounds the memory, and an expired answer
+//! that nothing reads again is evicted as any other.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use moka::Expiry;
 use moka::policy::EvictionPolicy;
 use moka::sync::Cache;
 use semaffore_rules::SegmentState;
@@ -16,26 +16,8 @@ pub(super) struct Held {
     pub(super) state: SegmentState,
     /// The generation of the segment that the answer was asked in.
     pub(super) epoch: u64,
-    pub(super) ttl: Duration,
-}
-
-/// Each answer lives for the time it was stored with.
-struct OwnTtl;
-
-impl Expiry<String, Held> for OwnTtl {
-    fn expire_after_create(&self, _: &String, held: &Held, _: Instant) -> Option<Duration> {
-        Some(held.ttl)
-    }
-
-    fn expire_after_update(
-        &self,
-        _: &String,
-        held: &Held,
-        _: Instant,
-        _: Option<Duration>,
-    ) -> Option<Duration> {
-        Some(held.ttl)
-    }
+    /// The instant of the ticker from which the answer is no longer served.
+    pub(super) expires: Duration,
 }
 
 /// The cache of one lookup segment.
@@ -50,14 +32,17 @@ impl Answered {
                 .max_capacity(u64::try_from(max_entries).unwrap_or(u64::MAX))
                 // the default policy may refuse a new answer when the cache is full
                 .eviction_policy(EvictionPolicy::lru())
-                .expire_after(OwnTtl)
                 .build(),
         )
     }
 
-    /// The live answer for `id` of the generation `epoch`.
-    pub(super) fn get(&self, id: &str, epoch: u64) -> Option<SegmentState> {
+    /// The live answer for `id` of the generation `epoch` at `now`. An expired one is removed.
+    pub(super) fn get(&self, id: &str, epoch: u64, now: Duration) -> Option<SegmentState> {
         let held = self.0.get(id)?;
+        if now >= held.expires {
+            self.0.invalidate(id);
+            return None;
+        }
         (held.epoch == epoch).then_some(held.state)
     }
 

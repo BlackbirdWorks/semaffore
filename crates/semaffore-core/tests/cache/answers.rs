@@ -1,27 +1,27 @@
 //! Which answers a lookup segment holds: the bound, least recently used out first, the time to live, and that a
-//! change of version drops them. The time to live runs on the cache's own clock, which no test can move: a row that
-//! needs an answer to expire gives it a short one and asks until the store is asked again.
+//! change of version drops them.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use rstest::rstest;
 use semaffore_core::{LookupSpec, Segments, Trace, meta_key};
-use semaffore_testhelpers::{
-    ManualTicker, MemoryStore, announced, lookup_spec, segment_stats, wait_until,
-};
+use semaffore_testhelpers::{ManualTicker, MemoryStore, announced, lookup_spec, segment_stats};
 
-const SHORT: Duration = Duration::from_millis(50);
+const SHORT: Duration = Duration::from_secs(5);
 const LONG: Duration = Duration::from_secs(3600);
 
 /// One lookup segment `s` over a store whose set holds `a`.
-fn rig(spec: impl FnOnce(LookupSpec) -> LookupSpec) -> (Segments, Arc<MemoryStore>) {
+fn rig(
+    spec: impl FnOnce(LookupSpec) -> LookupSpec,
+) -> (Segments, Arc<MemoryStore>, Arc<ManualTicker>) {
     let store = Arc::new(MemoryStore::new());
     store.put_set("set", &["a"]);
-    let mut segments = Segments::new(Arc::new(ManualTicker::default()), 0);
+    let clock = Arc::new(ManualTicker::default());
+    let mut segments = Segments::new(Arc::<ManualTicker>::clone(&clock), 0);
     segments.add_store("v", Arc::<MemoryStore>::clone(&store));
     segments.add_lookup("s", spec(lookup_spec("set".to_owned())));
-    (segments, store)
+    (segments, store, clock)
 }
 
 /// Ask for `id`, and have the cache do its pending work, so that the order of use is the order of the asks.
@@ -41,7 +41,7 @@ async fn ask(segments: &Segments, id: &str) {
 #[case::a_bound_beyond_memory_allocates_nothing_up_front(usize::MAX, &["a", "a"], (1, 1))]
 #[tokio::test]
 async fn held(#[case] max_entries: usize, #[case] asks: &[&str], #[case] want: (u64, u64)) {
-    let (segments, store) = rig(|spec| LookupSpec {
+    let (segments, store, _) = rig(|spec| LookupSpec {
         max_entries,
         negative_ttl: LONG,
         ..spec
@@ -63,22 +63,20 @@ async fn an_answer_expires(
     #[case] expiring: &str,
     #[case] kept: &str,
 ) {
-    let (segments, store) = rig(|spec| LookupSpec {
+    let (segments, store, clock) = rig(|spec| LookupSpec {
         ttl,
         negative_ttl,
         ..spec
     });
     ask(&segments, kept).await;
     ask(&segments, expiring).await;
-    let asked_again = wait_until(Duration::from_millis(1), async || {
-        ask(&segments, expiring).await;
-        store.calls() > 2
-    })
-    .await;
-    assert!(asked_again);
-    let calls = store.calls();
+    clock.advance(Duration::from_millis(4999));
+    ask(&segments, expiring).await;
+    assert_eq!(store.calls(), 2, "inside its time to live");
+    clock.advance(Duration::from_millis(1));
+    ask(&segments, expiring).await;
     ask(&segments, kept).await;
-    assert_eq!(store.calls(), calls);
+    assert_eq!(store.calls(), 3);
 }
 
 // `want`: the entries held after the writer announced `then`, and the round trips once `a` was asked again.
@@ -87,7 +85,7 @@ async fn an_answer_expires(
 #[case::a_new_version_drops_them(2, (0, 2))]
 #[tokio::test]
 async fn a_change_of_version(#[case] then: i64, #[case] want: (u64, u64)) {
-    let (segments, store) = rig(|spec| LookupSpec {
+    let (segments, store, _) = rig(|spec| LookupSpec {
         meta_key: Some(meta_key("", "s")),
         ..spec
     });

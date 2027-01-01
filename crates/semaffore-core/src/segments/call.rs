@@ -11,6 +11,7 @@ use crate::evaluation::SegmentTally;
 use crate::store::{Command, Reply, Store, StoreError};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use semaffore_config::SegmentOnError;
 use semaffore_rules::SegmentState;
@@ -232,7 +233,7 @@ impl Call {
             let seg = &miss.segment;
             let state = states.get(at).copied().unwrap_or(SegmentState::Unknown);
             if cacheable.get(at).copied().unwrap_or(false) {
-                cache_answer(miss, state);
+                cache_answer(miss, state, self.clock.elapsed());
             }
             let missing = note_absent(&miss.name, seg, state, absent.get(at));
             // a missing set is a healthy answer only while its call succeeded (semaphore `deliver`)
@@ -260,7 +261,7 @@ impl Call {
 }
 
 /// Keep the answer of a lookup, for the ttl of its state.
-fn cache_answer(miss: &Asked, state: SegmentState) {
+fn cache_answer(miss: &Asked, state: SegmentState, now: Duration) {
     let seg = &miss.segment;
     let ttl = if state == SegmentState::Member {
         seg.spec.ttl
@@ -270,7 +271,15 @@ fn cache_answer(miss: &Asked, state: SegmentState) {
     // a new generation since the lookup began: the answer is for those that waited only
     if seg.epoch.load(Ordering::Acquire) == miss.epoch {
         let epoch = miss.epoch;
-        seg.cache.put(&miss.id, Held { state, epoch, ttl });
+        let expires = now.saturating_add(ttl);
+        seg.cache.put(
+            &miss.id,
+            Held {
+                state,
+                epoch,
+                expires,
+            },
+        );
     }
 }
 

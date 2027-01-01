@@ -50,7 +50,7 @@ flowchart TB
 
 - **Immutable snapshots via `ArcSwap`**: request paths read whole immutable `Snapshot` / `FlagSetState` values without a map lock.
 - **Documented lock exceptions** (none held across `.await` except `segments/meta.rs` `gate`, which only background work takes):
-  - `segments/lru.rs`: the answer cache of a lookup segment (`moka`, least recently used out first, a time to live of each answer).
+  - `segments/lru.rs`: the answer cache of a lookup segment (`moka`, least recently used out first, each answer with its expiry on the injected ticker).
   - `segments/flight.rs`: concurrent `DashMap` coalescing in-flight segment lookups.
   - `rulefail.rs`: `Mutex` enforcing the 5/s global rule-failure log budget.
 - **Shared segments & answer-cache sizing**:

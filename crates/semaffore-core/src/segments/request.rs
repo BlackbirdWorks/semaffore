@@ -259,7 +259,7 @@ impl Segments {
         let Enlisted {
             by_connection,
             joined,
-        } = self.enlist(misses, out);
+        } = self.enlist(misses, now, out);
         let mut calls = Vec::new();
         for (connection, misses) in by_connection {
             let gate = self.gate(&misses);
@@ -293,7 +293,12 @@ impl Segments {
 
     /// Sort the misses into those this evaluation asks the store about, by connection, and those another call is out
     /// for.
-    fn enlist<'s, 'w>(&'s self, misses: Vec<Miss<'w>>, out: &mut Prefetched) -> Enlisted<'s, 'w> {
+    fn enlist<'s, 'w>(
+        &'s self,
+        misses: Vec<Miss<'w>>,
+        now: Duration,
+        out: &mut Prefetched,
+    ) -> Enlisted<'s, 'w> {
         let mut by_connection: HashMap<&str, Vec<Miss<'w>>> = HashMap::new();
         let mut joined = Vec::new();
         for mut miss in misses {
@@ -304,7 +309,7 @@ impl Segments {
                 Part::Wait(waiting) => joined.push((miss, waiting)),
                 Part::Lead(lead) => {
                     // a call that ended between the first look and this one has filled the cache
-                    let cached = seg.cache.get(&miss.id, miss.epoch);
+                    let cached = seg.cache.get(&miss.id, miss.epoch, now);
                     if let Some(state) = cached {
                         out.tally.hits = out.tally.hits.saturating_add(1);
                         seg.state.count_late_hit();
@@ -431,7 +436,7 @@ impl Segments {
             seg.state.count_lookup(true);
             return Ok(Settled::Cached(state));
         }
-        let hit = seg.cache.get(&id, seg.epoch.load(Ordering::Acquire));
+        let hit = seg.cache.get(&id, seg.epoch.load(Ordering::Acquire), now);
         if let Some(state) = hit {
             seg.state.count_lookup(true);
             return Ok(Settled::Cached(state));
