@@ -24,11 +24,7 @@ use semaffore_stream::limiter::Slot;
 use serde::Serialize;
 use tokio::sync::watch;
 
-use crate::{
-    listen::{CutWrite, Streamed},
-    server::AppState,
-    streams::OpenStream,
-};
+use crate::{server::AppState, streams::OpenStream};
 
 /// The path of the change stream.
 pub const SSE_PATH: &str = "/stream/v1/sse/flag/change";
@@ -184,22 +180,9 @@ impl Live {
     }
 }
 
-/// A write that the client holds back is cut as soon as its access ends (semaphore `DisconnectRevoked`).
-fn cut_on_revocation(registry: &Arc<Registry>, stream: &OpenStream) -> CutWrite {
-    let (registry, allowed) = (Arc::clone(registry), stream.access());
-    CutWrite::new(move || {
-        let (registry, allowed) = (Arc::clone(&registry), allowed.clone());
-        async move {
-            // watched before the look: what was published since the request was admitted counts
-            let mut publications = registry.watch_publications();
-            while allowed(&registry.load()) {
-                if publications.changed().await.is_err() {
-                    return std::future::pending().await;
-                }
-            }
-        }
-    })
-}
+/// In the extensions of an answer that is a stream of events, for the headers of the port.
+#[derive(Clone, Copy)]
+pub(crate) struct Streamed;
 
 fn frame(id: &str, data: &str) -> Event {
     Event::default().id(id).data(data).event("message")
@@ -257,7 +240,6 @@ impl AppState {
             }
         }
         first.extend(catch_up.map(|event| frame(&event.id, &event.data)));
-        let cut = cut_on_revocation(&state.registry, &stream);
         // a HEAD request has no body to take, and its writes do not fail in Go
         let starting = request.method() != Method::HEAD;
         let live = Live {
@@ -277,7 +259,6 @@ impl AppState {
         let frames = live.map(Ok::<_, Infallible>);
         let mut response = Sse::new(frames).into_response();
         response.extensions_mut().insert(Streamed);
-        response.extensions_mut().insert(cut);
         if request.version() < Version::HTTP_2 {
             response
                 .headers_mut()

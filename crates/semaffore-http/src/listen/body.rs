@@ -1,23 +1,19 @@
 //! The bodies of a request and of its answer under their limits, and the counts of the requests of a connection.
 
-use std::net::Shutdown;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock, Weak};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-use arc_swap::ArcSwapOption;
 use axum::extract::Request;
 use axum::http::Version;
 use futures_util::task::AtomicWaker;
 use hyper::body::{Body, Bytes, Frame, Incoming};
-use socket2::SockRef;
-use tokio::net::TcpStream;
 use tokio::sync::{Notify, oneshot};
 use tokio::time::Sleep;
 
-use super::{CutWrite, ListenLimits, StreamClock, set_stream_clock};
+use super::ListenLimits;
 use crate::{BodyRead, Unread};
 
 /// A request body under the read limit, that says when it was read to the end.
@@ -124,26 +120,14 @@ pub(super) fn watched(
     (request, late, left)
 }
 
-/// `Requests::write_until` of an answer that is [`Streamed`]: each write has its own limit.
-pub(super) const EACH_WRITE: u64 = u64::MAX - 1;
-/// `Requests::write_until` of a connection that a handler took over: no limit of the listener holds, as on a hijacked
-/// connection of `net/http`.
-pub(super) const HANDED_OVER: u64 = u64::MAX;
-
 /// The requests of one connection: how many are in flight, how many ended.
 pub(super) struct Requests {
     pub(super) active: AtomicUsize,
     pub(super) ended: AtomicUsize,
-    /// The connection was taken over by a handler and its socket is not closed yet.
-    pub(super) handed: AtomicUsize,
-    /// The end of the write limit of the latest request, as nanoseconds after `base` plus one; zero when it has none, or
-    /// one of [`EACH_WRITE`] and [`HANDED_OVER`].
-    pub(super) write_until: AtomicU64,
-    /// The requests that have started. It tells the write limit of one from that of the one before, also where both
-    /// started at one instant of the clock.
+    /// The requests that have started.
     pub(super) begun: AtomicUsize,
-    /// When the headers of the next request began to arrive, as `write_until` is encoded; zero when unknown (HTTP/2, or
-    /// already taken by a request). The whole-request read limit counts from here, not from the end of the headers.
+    /// When the headers of the next request began to arrive, as nanoseconds after `base` plus one; zero when unknown
+    /// (HTTP/2, or already taken by a request). The whole-request read limit counts from here, not from the end of the headers.
     pub(super) read_from: AtomicU64,
     base: tokio::time::Instant,
     /// The reader of the connection: woken when a request ends, so it starts the idle limit even though the socket
@@ -151,27 +135,12 @@ pub(super) struct Requests {
     pub(super) reader: AtomicWaker,
     /// The connection speaks HTTP/2.
     pub(super) h2: AtomicBool,
-    /// Told when a request starts or ends, when the connection turns out to be HTTP/2 and when its socket is closed.
+    /// Told when a request starts or ends and when the connection turns out to be HTTP/2.
     pub(super) changed: Notify,
-    /// HTTP/1.1: a frame of a stream was taken and has not left the relay; the body gives no other until it has.
-    pub(super) unflushed: AtomicBool,
-    /// The body that waits for that.
-    pub(super) flushed: AtomicWaker,
-    /// HTTP/2: the connection has carried a [`Streamed`] answer, so its socket is under the limit of one write.
-    pub(super) streamed: AtomicBool,
-    /// The writer of a connection that was handed over: woken when the listener closes it.
-    pub(super) writer: AtomicWaker,
-    /// The listener closed a connection that was handed over.
-    pub(super) cut: AtomicBool,
-    /// HTTP/1.1: the [`CutWrite`] of the answer that is [`Streamed`], until the socket takes it.
-    pub(super) cut_write: ArcSwapOption<CutWrite>,
-    /// The socket is closed.
-    pub(super) closed: AtomicBool,
+    /// HTTP/1.1: a handler took the connection over.
+    pub(super) upgraded: AtomicBool,
     /// HTTP/1.1: the body of the last request may be unread, see [`UNREAD_BODY_LINGER`].
     pub(super) unread_body: AtomicBool,
-    /// The socket of a listener that serves streams, so it can close a connection that was handed over whatever its
-    /// handler does.
-    pub(super) socket: OnceLock<Weak<TcpStream>>,
 }
 
 impl Requests {
@@ -183,34 +152,14 @@ impl Requests {
         Self {
             active: AtomicUsize::new(0),
             ended: AtomicUsize::new(0),
-            handed: AtomicUsize::new(0),
-            write_until: AtomicU64::new(0),
             begun: AtomicUsize::new(0),
             read_from: AtomicU64::new(0),
             base: tokio::time::Instant::now(),
             reader: AtomicWaker::new(),
             h2: AtomicBool::new(false),
             changed: Notify::new(),
-            unflushed: AtomicBool::new(false),
-            flushed: AtomicWaker::new(),
-            streamed: AtomicBool::new(false),
-            writer: AtomicWaker::new(),
-            cut: AtomicBool::new(false),
-            cut_write: ArcSwapOption::empty(),
-            closed: AtomicBool::new(false),
+            upgraded: AtomicBool::new(false),
             unread_body: AtomicBool::new(false),
-            socket: OnceLock::new(),
-        }
-    }
-
-    pub(super) fn handed_over(&self) -> bool {
-        self.write_until.load(Ordering::Acquire) == HANDED_OVER
-    }
-
-    /// Resolves when the socket is closed.
-    pub(super) async fn socket_closed(&self) {
-        while !self.closed.load(Ordering::Acquire) {
-            self.changed.notified().await;
         }
     }
 
@@ -219,7 +168,7 @@ impl Requests {
         self.changed.notify_one();
     }
 
-    /// What is left of the read limit of a request that starts now, and the end of its write limit, which is armed.
+    /// What is left of the read limit of a request that starts now, and the end of the time of its handler.
     pub(super) fn begin(
         &self,
         started: tokio::time::Instant,
@@ -230,25 +179,11 @@ impl Requests {
                 .read
                 .saturating_sub(started.saturating_duration_since(from))
         });
-        self.unflushed.store(false, Ordering::Release);
         let until = limits
             .write
             .map(|limit| started.checked_add(limit).unwrap_or(started));
-        if let Some(end) = until {
-            self.arm_write(end);
-        } else if limits.stream_write.is_some() {
-            // the mark of a stream before this request holds no longer
-            self.write_until.store(0, Ordering::Release);
-        }
         self.begun.fetch_add(1, Ordering::AcqRel);
         (read_left, until)
-    }
-
-    fn arm_write(&self, until: tokio::time::Instant) {
-        let nanos = u64::try_from(until.saturating_duration_since(self.base).as_nanos())
-            .unwrap_or(u64::MAX);
-        self.write_until
-            .store(nanos.saturating_add(1), Ordering::Release);
     }
 
     pub(super) fn mark_read_from(&self, at: tokio::time::Instant) {
@@ -266,43 +201,6 @@ impl Requests {
         }
         self.base
             .checked_add(Duration::from_nanos(raw.saturating_sub(1)))
-    }
-
-    /// The end that a value of `write_until` stands for.
-    pub(super) fn end_of(&self, raw: u64) -> tokio::time::Instant {
-        let after = Duration::from_nanos(raw.saturating_sub(1));
-        self.base.checked_add(after).unwrap_or(self.base)
-    }
-}
-
-/// A connection that a handler took over: in flight until its socket is closed. Dropped before that, when the listener
-/// stops hard, it closes the socket through its own handle: the handler need not read or write for that.
-pub(super) struct HandedOver {
-    connection: Arc<Requests>,
-}
-
-impl HandedOver {
-    pub(super) fn new(connection: &Arc<Requests>) -> Self {
-        connection.handed.fetch_add(1, Ordering::AcqRel);
-        Self {
-            connection: Arc::clone(connection),
-        }
-    }
-}
-
-impl Drop for HandedOver {
-    fn drop(&mut self) {
-        self.connection.handed.fetch_sub(1, Ordering::AcqRel);
-        // before the close, so a handler that the close wakes is told the listener ended the connection
-        self.connection.cut.store(true, Ordering::Release);
-        if !self.connection.closed.load(Ordering::Acquire)
-            && let Some(socket) = self.connection.socket.get().and_then(Weak::upgrade)
-        {
-            // a peer that already left is no failure
-            let _ = SockRef::from(&*socket).shutdown(Shutdown::Both);
-        }
-        self.connection.reader.wake();
-        self.connection.writer.wake();
     }
 }
 
@@ -348,19 +246,8 @@ impl Deadline {
     }
 }
 
-/// What bounds the body of an answer.
-#[derive(Clone, Copy)]
-pub(super) enum BodyLimit {
-    /// The whole answer, until then.
-    Whole(Option<tokio::time::Instant>),
-    /// Each write, over HTTP/2; the task of the stream holds the limit.
-    EachOverH2(Duration),
-    /// Each write, over HTTP/1.1; the socket holds the limit, and the body gives one frame at a time.
-    EachOverH1,
-}
-
 /// The response body of a request: it holds the request in flight until the last frame has been handed to the
-/// connection, and it fails at the write limit, as `WriteTimeout` of `net/http` covers the whole response.
+/// connection.
 pub(super) struct Sent {
     inner: axum::body::Body,
     /// HTTP/2 only: the last byte of a data frame, held back to be a frame of its own. `hyper` asks for it at once
@@ -369,35 +256,10 @@ pub(super) struct Sent {
     last: Option<Bytes>,
     h2: bool,
     enter: Option<Enter>,
-    until: Option<Deadline>,
-    /// HTTP/2 only: the limit of each write of a [`Streamed`] answer.
-    each: Option<Duration>,
-    /// HTTP/1.1 only: the connection of a [`Streamed`] answer, which says when the last frame has left.
-    one_at_a_time: Option<Arc<Requests>>,
-}
-
-#[derive(Debug, thiserror::Error)]
-pub(super) enum SentError {
-    #[error("the response exceeded the write limit")]
-    Cut,
-    #[error("the response body failed")]
-    Body(#[source] axum::Error),
 }
 
 impl Sent {
-    pub(super) fn new(inner: axum::body::Body, enter: Enter, limit: BodyLimit, h2: bool) -> Self {
-        let mut one_at_a_time = None;
-        let (until, each) = match limit {
-            BodyLimit::Whole(until) => (until, None),
-            BodyLimit::EachOverH2(each) => {
-                enter.connection.streamed.store(true, Ordering::Release);
-                (None, Some(each))
-            }
-            BodyLimit::EachOverH1 => {
-                one_at_a_time = Some(Arc::clone(&enter.connection));
-                (None, None)
-            }
-        };
+    pub(super) fn new(inner: axum::body::Body, enter: Enter, h2: bool) -> Self {
         let held = if inner.is_end_stream() {
             None
         } else {
@@ -408,19 +270,7 @@ impl Sent {
             last: None,
             h2,
             enter: held,
-            until: until.map(Deadline::new),
-            each,
-            one_at_a_time,
         }
-    }
-
-    /// Whether the last frame of an HTTP/1.1 [`Streamed`] answer has not left yet; the task is woken when it has.
-    fn waits_for_flush(&self, cx: &Context<'_>) -> bool {
-        self.one_at_a_time.as_ref().is_some_and(|connection| {
-            // registered before the look, so a flush between the two is not lost
-            connection.flushed.register(cx.waker());
-            connection.unflushed.load(Ordering::Acquire)
-        })
     }
 
     /// Hold back the last byte of a data frame of more than one byte, for HTTP/2.
@@ -436,57 +286,25 @@ impl Sent {
 
 impl Body for Sent {
     type Data = Bytes;
-    type Error = SentError;
+    type Error = axum::Error;
 
     fn poll_frame(
         self: Pin<&mut Self>,
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
         let this = self.get_mut();
-        if this.until.as_ref().is_some_and(Deadline::passed) {
-            this.enter = None;
-            return Poll::Ready(Some(Err(SentError::Cut)));
-        }
         if let Some(last) = this.last.take() {
             return Poll::Ready(Some(Ok(Frame::data(last))));
         }
-        if this.waits_for_flush(cx) {
-            return Poll::Pending;
-        }
-        if this.each.is_some() {
-            // `hyper` comes for the next frame once the last byte of the one before has a window
-            set_stream_clock(StreamClock::Quiet);
-        }
         let mut polled = Pin::new(&mut this.inner).poll_frame(cx);
-        if let Some(each) = this.each
-            && matches!(polled, Poll::Ready(Some(Ok(_))))
-        {
-            let now = tokio::time::Instant::now();
-            set_stream_clock(StreamClock::Writing(now.checked_add(each).unwrap_or(now)));
-        }
-        if let Some(connection) = &this.one_at_a_time
-            && matches!(polled, Poll::Ready(Some(Ok(_))))
-        {
-            connection.unflushed.store(true, Ordering::Release);
-        }
-        if polled.is_pending()
-            && this
-                .until
-                .as_mut()
-                .is_some_and(|until| until.poll_passed(cx))
-        {
-            this.enter = None;
-            return Poll::Ready(Some(Err(SentError::Cut)));
-        }
         // over HTTP/2 the request stays open until `hyper` drops the body: the last frame may still wait for a window
         if !this.h2 && (matches!(polled, Poll::Ready(None)) || this.inner.is_end_stream()) {
             this.enter = None;
-            this.until = None;
         }
         if this.h2 {
             this.hold_last(&mut polled);
         }
-        polled.map(|frame| frame.map(|frame| frame.map_err(SentError::Body)))
+        polled
     }
 
     fn is_end_stream(&self) -> bool {

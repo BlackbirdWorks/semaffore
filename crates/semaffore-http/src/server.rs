@@ -1,6 +1,7 @@
 //! The HTTP server of the main port: the OFREP routes, the health and the probes, and the headers every answer carries.
 
 mod routes;
+use crate::sse::Streamed;
 pub use routes::EVALUATE_BULK;
 pub use routes::FLAG_CHANGE;
 pub use routes::FLAG_CONFIGURATION;
@@ -61,7 +62,6 @@ use crate::{
     access::{Line, Port},
     auth::Refusal,
     collect::COLLECT,
-    listen::Streamed,
     sse,
     streams::StreamGate,
     ws,

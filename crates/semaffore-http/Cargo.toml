@@ -46,6 +46,7 @@ utoipa = "6"
 utoipa-axum = "0.3"
 # the Swagger UI files, embedded from a crate (`vendored`): the build downloads nothing
 utoipa-swagger-ui = { version = "10", default-features = false, features = ["vendored"] }
+tokio-io-timeout = "1.2.1"
 
 [lints]
 workspace = true

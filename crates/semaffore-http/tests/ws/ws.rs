@@ -436,10 +436,11 @@ mod rows {
         );
     }
 
-    /// The stop of the listener holds for an upgraded connection; `end_all`, as the signal task calls it, closes it.
+    /// The stop of the listener does not wait for an upgraded connection; `end_all`, as the signal task calls it, closes
+    /// it.
     #[rstest]
     #[tokio::test]
-    async fn the_stop_waits_for_the_connections_and_closes_them_with_1001() {
+    async fn the_connections_outlive_the_listener_and_end_all_closes_them_with_1001() {
         let rig = Rig::new();
         let mut client = rig.client(KEY_A).await;
         assert!(rig.stop.send(()).is_ok());
@@ -455,15 +456,15 @@ mod rows {
         let pong = async { while !matches!(client.next().await, Some(Ok(Message::Pong(_)))) {} };
         let pong = tokio::time::timeout(test_timeout(), pong).await;
         assert!(pong.is_ok(), "no pong");
-        assert!(!rig.served.is_finished(), "a connection is open");
+        assert_eq!(rig.limiter.open(), 1, "a connection is open");
+        let served = tokio::time::timeout(test_timeout(), rig.served).await;
+        assert!(matches!(served, Ok(Ok(Ok(())))), "{served:?}");
         rig.limiter.end_all();
         assert_eq!(
             next(&mut client).await,
             Err(Ended::Close(Some(CloseCode::Away)))
         );
         drop(client);
-        let served = tokio::time::timeout(test_timeout(), rig.served).await;
-        assert!(matches!(served, Ok(Ok(Ok(())))), "{served:?}");
         until("released", || rig.limiter.open() == 0).await;
     }
 

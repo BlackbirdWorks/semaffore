@@ -3,7 +3,6 @@
 //! Go to Rust map: `Server.serve` / `Server.ServeTLS` of `net/http` as `internal/relay/api` `serve` sets them up.
 
 use crate::{BodyRead, CloseUnread, OverTls};
-use std::cell::Cell;
 use std::convert::Infallible;
 use std::future::Future;
 use std::net::SocketAddr;
@@ -12,7 +11,6 @@ use std::ops::ControlFlow;
 use std::pin::{Pin, pin};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
-use std::task::{Context, Poll};
 use std::time::Duration;
 
 use axum::extract::{ConnectInfo, Request};
@@ -28,6 +26,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot, watch};
 use tokio::task::{JoinError, JoinSet};
+use tokio_io_timeout::TimeoutStream;
 use tower_service::Service;
 
 use crate::tls::TlsError;
@@ -38,8 +37,8 @@ mod handshake;
 mod keepalive;
 mod limits;
 
-use body::{BodyLimit, EACH_WRITE, Enter, HANDED_OVER, HandedOver, Requests, Sent, watched};
-use guarded::{Guarded, Socket};
+use body::{Enter, Requests, Sent, watched};
+use guarded::Guarded;
 use handshake::{Entry, Handshake, Wire, may_close, stopped};
 
 pub use keepalive::{KeepAlive, keep_alive};
@@ -154,70 +153,6 @@ fn send_without_delay(stream: &TcpStream) -> bool {
     stream.nodelay().unwrap_or(false)
 }
 
-/// In the extensions of an answer that is a stream.
-///
-/// Its body may stay open for as long as it likes, and each write of it has to end within [`ListenLimits::stream_write`]. A
-/// listener that serves no streams ignores the mark.
-///
-/// ```
-/// use axum::body::Body;
-/// use axum::response::Response;
-/// use semaffore_http::Streamed;
-///
-/// let mut answer = Response::new(Body::empty());
-/// answer.extensions_mut().insert(Streamed);
-/// assert!(answer.extensions().get::<Streamed>().is_some());
-/// ```
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Streamed;
-
-/// Cuts a write of a [`Streamed`] answer.
-///
-/// Next to [`Streamed`] in the extensions of an answer: once it resolves, a write of the answer that waits for the client
-/// is cut, without waiting for [`ListenLimits::stream_write`]. Over HTTP/1.1 the connection is closed, over HTTP/2 the stream
-/// is reset. An answer that writes freely ends through its body. semaphore does the same with a write deadline in the
-/// past, when the access of a caller ends.
-///
-/// The listener makes the future it waits on with [`CutWrite::signal`]. It is polled only while a write waits, or a frame
-/// over HTTP/1.1 has not left yet, and is
-/// kept until the connection moves on: it should hold nothing that has to be given back when the answer ends.
-///
-/// ```
-/// use futures_util::FutureExt as _;
-/// use semaffore_http::CutWrite;
-///
-/// let cut = CutWrite::new(|| std::future::ready(()));
-/// assert!(cut.signal().now_or_never().is_some());
-/// ```
-#[derive(Clone)]
-pub struct CutWrite(Arc<dyn Fn() -> CutSignal + Send + Sync>);
-
-/// The future of a [`CutWrite`].
-type CutSignal = Pin<Box<dyn Future<Output = ()> + Send>>;
-
-impl CutWrite {
-    /// Cut once a future of `signal` resolves.
-    #[must_use]
-    pub fn new<F>(signal: impl Fn() -> F + Send + Sync + 'static) -> Self
-    where
-        F: Future<Output = ()> + Send + 'static,
-    {
-        Self(Arc::new(move || Box::pin(signal())))
-    }
-
-    /// A signal of its own, for the one that waits on it. A future is not [`Sync`], as the extensions of an answer have
-    /// to be, so the answer carries what makes it.
-    pub fn signal(&self) -> Pin<Box<dyn Future<Output = ()> + Send>> {
-        (self.0)()
-    }
-}
-
-impl std::fmt::Debug for CutWrite {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("CutWrite")
-    }
-}
-
 /// The request counts of the connections of a listener, held by its accept loop and summed at the hard stop only: no
 /// count that all requests write is kept.
 #[derive(Default)]
@@ -238,12 +173,7 @@ impl Flight {
         self.0
             .iter()
             .filter_map(Weak::upgrade)
-            .map(|requests| {
-                requests
-                    .active
-                    .load(Ordering::Acquire)
-                    .saturating_add(requests.handed.load(Ordering::Acquire))
-            })
+            .map(|requests| requests.active.load(Ordering::Acquire))
             .sum()
     }
 }
@@ -415,8 +345,16 @@ fn discard(joined: Result<(), JoinError>) {
     }
 }
 
-/// One accepted connection, until its socket is closed: a connection that a handler took over with an upgrade is held
-/// here too, so what this task holds (a place among the connections) is given back only then.
+/// An accepted socket under the write timeout of its listener: a write, flush or shutdown that makes no progress for
+/// `stall` fails, and the connection ends. It sits under TLS, which takes bytes into a buffer of its own while the socket
+/// takes none.
+fn bounded(stream: TcpStream, stall: Option<Duration>) -> Wire {
+    let mut stream = TimeoutStream::new(stream);
+    stream.set_write_timeout(stall);
+    Box::pin(stream)
+}
+
+/// One accepted connection. A handler that answers 101 takes the socket with it, and the task ends.
 async fn connection<S>(
     stream: TcpStream,
     peer: SocketAddr,
@@ -427,7 +365,7 @@ async fn connection<S>(
     S: Service<Request, Response = Response, Error = Infallible> + Clone + Send + 'static,
     S::Future: Send,
 {
-    let shared = served.limits.stream_write.is_some();
+    let stream = bounded(stream, served.limits.stream_write.or(served.limits.write));
     match entry {
         None => {
             let speaks = if served.limits.h2c {
@@ -436,7 +374,7 @@ async fn connection<S>(
                 Speaks::Http1
             };
             let conn = Conn {
-                stream: Wire::new(stream, shared),
+                stream,
                 peer,
                 h2: None,
                 // as `net/http`: a connection that has not asked yet is not closed at once
@@ -447,7 +385,7 @@ async fn connection<S>(
         Some(entry) => {
             let since = tokio::time::Instant::now();
             let stop = (served.drained.clone(), since);
-            let handshake = entry.accept(stream, shared, stop).await;
+            let handshake = entry.accept(stream, stop).await;
             let Handshake::Done(tls) = handshake else {
                 return;
             };
@@ -465,78 +403,12 @@ async fn connection<S>(
     }
 }
 
-/// Runs the HTTP/2 streams of a connection, each under the write limit, as the timer `net/http` arms for a stream.
-/// The limit of the response body is not enough: `hyper` does not poll a body again while a frame of it waits for a
-/// send window.
-/// `hyper` gives no other handle on a stream, and dropping its task makes `h2` reset it, with `CANCEL`.
+/// Runs the HTTP/2 streams of a connection. On a listener without streams each is under the write limit: a client that
+/// opens no send window leaves the socket idle, which no write timeout sees. `hyper` gives no other handle on a stream,
+/// and dropping its task makes `h2` reset it, with `CANCEL`.
 #[derive(Debug, Clone, Copy)]
 struct Streams {
     write: Option<Duration>,
-    /// The limit of one write of a [`Streamed`] answer, on a listener that serves streams.
-    each: Option<Duration>,
-}
-
-/// What bounds the HTTP/2 stream that runs now.
-#[derive(Debug, Clone, Copy)]
-enum StreamClock {
-    /// The write limit of its request.
-    Request,
-    /// It is [`Streamed`] and all it wrote has gone to the connection.
-    Quiet,
-    /// It is [`Streamed`] and what it wrote has to be with the connection by then.
-    Writing(tokio::time::Instant),
-}
-
-tokio::task_local! {
-    /// Set for the tasks of [`Streams`] on a listener that serves streams. The body of the answer tells it of its writes,
-    /// and the task looks at it: `hyper` polls a body for a frame first and then waits, without it, for the window.
-    static STREAM_CLOCK: Cell<StreamClock>;
-    /// The [`CutWrite`] of the answer of that stream.
-    static STREAM_CUT: Cell<Option<CutSignal>>;
-}
-
-/// Tell the stream task of an answer body; outside such a task there is nothing to tell.
-fn set_stream_clock(clock: StreamClock) {
-    let _ = STREAM_CLOCK.try_with(|cell| cell.set(clock));
-}
-
-/// Whether the signal in `cell` says to cut; it is put back while it does not.
-fn is_cut(cell: &Cell<Option<CutSignal>>, cx: &mut Context<'_>) -> bool {
-    let Some(mut signal) = cell.take() else {
-        return false;
-    };
-    let cut = signal.as_mut().poll(cx).is_ready();
-    if !cut {
-        cell.set(Some(signal));
-    }
-    cut
-}
-
-/// Resolves when the stream of this task is past its limit: `until`, or the end of a write once it is [`Streamed`].
-/// Every change of the clock is made while the stream is polled, and this is polled right after it.
-async fn overdue(until: Option<tokio::time::Instant>) {
-    let mut timer = pin!(tokio::time::sleep_until(
-        until.unwrap_or_else(tokio::time::Instant::now)
-    ));
-    std::future::poll_fn(|cx| {
-        let clock = STREAM_CLOCK.with(Cell::get);
-        if matches!(clock, StreamClock::Writing(_)) && STREAM_CUT.with(|cell| is_cut(cell, cx)) {
-            return Poll::Ready(());
-        }
-        let end = match clock {
-            StreamClock::Request => until,
-            StreamClock::Quiet => None,
-            StreamClock::Writing(end) => Some(end),
-        };
-        let Some(end) = end else {
-            return Poll::Pending;
-        };
-        if timer.deadline() != end {
-            timer.as_mut().reset(end);
-        }
-        timer.as_mut().poll(cx)
-    })
-    .await;
 }
 
 impl<F> Executor<F> for Streams
@@ -545,25 +417,8 @@ where
     F::Output: Send,
 {
     fn execute(&self, stream: F) {
-        let until = self.write.map(|limit| {
-            let now = tokio::time::Instant::now();
-            now.checked_add(limit).unwrap_or(now)
-        });
-        // the stream is polled first, so one that ends at once arms no timer
-        if self.each.is_some() {
-            let bounded = async move {
-                tokio::select! {
-                    biased;
-                    _ = stream => {}
-                    () = overdue(until) => {}
-                }
-            };
-            let clocked = STREAM_CLOCK.scope(Cell::new(StreamClock::Request), bounded);
-            drop(tokio::spawn(STREAM_CUT.scope(Cell::new(None), clocked)));
-            return;
-        }
-        match until {
-            Some(until) => drop(tokio::spawn(tokio::time::timeout_at(until, stream))),
+        match self.write {
+            Some(limit) => drop(tokio::spawn(tokio::time::timeout(limit, stream))),
             None => drop(tokio::spawn(stream)),
         }
     }
@@ -593,8 +448,7 @@ fn http1_builder() -> http1::Builder {
 /// The explicit bounds of both protocols.
 fn builder(limits: &ListenLimits, speaks: Speaks) -> Builder<Streams> {
     let mut builder = Builder::new(Streams {
-        write: limits.write,
-        each: limits.stream_write,
+        write: limits.write.filter(|_| limits.stream_write.is_none()),
     });
     builder
         .http1()
@@ -653,7 +507,8 @@ fn headers_refused() -> Response {
     response
 }
 
-/// The request that was cut by the write limit: the connection is closed and no status is written, as `net/http` does.
+/// The request whose handler was cut by the write limit: the connection is closed and no status is written, as
+/// `net/http` does.
 #[derive(Debug, thiserror::Error)]
 #[error("the request exceeded the write limit of the connection")]
 struct Cut;
@@ -681,9 +536,8 @@ async fn idle_h2(requests: &Requests, limit: Duration) {
     }
 }
 
-/// The request under the write limit that ends at `until`. That instant is the one the stream task takes before it
-/// starts, or an earlier one: this cut then comes first, and `hyper` resets the stream with `INTERNAL_ERROR`, as Go
-/// does.
+/// The handler of a request under the write limit that ends at `until`. The answer it returns is under the write timeout
+/// of the socket alone.
 async fn within<F>(call: F, until: Option<tokio::time::Instant>) -> Result<Response, Cut>
 where
     F: Future<Output = Response>,
@@ -718,34 +572,13 @@ struct Served {
     drained: watch::Receiver<bool>,
 }
 
-/// The limit of the body of `response`: a [`Streamed`] one has a limit for each write on a listener that serves
-/// streams, any other keeps `until`. A handler that answers 101 over HTTP/1.1 takes the connection over.
-fn limit_of(
-    response: &Response,
-    requests: &Requests,
-    limits: &ListenLimits,
-    until: Option<tokio::time::Instant>,
-    h2: bool,
-) -> BodyLimit {
-    let Some(each) = limits.stream_write else {
-        return BodyLimit::Whole(until);
-    };
-    if !h2 && response.status() == StatusCode::SWITCHING_PROTOCOLS {
-        requests.write_until.store(HANDED_OVER, Ordering::Release);
-        return BodyLimit::Whole(None);
+/// Over HTTP/1.1 a handler that answers 101 takes the connection over on a listener that serves streams: the read
+/// deadlines of the listener hold no longer.
+fn note_upgrade(response: &Response, requests: &Requests, limits: &ListenLimits, h2: bool) {
+    if !h2 && limits.stream_write.is_some() && response.status() == StatusCode::SWITCHING_PROTOCOLS
+    {
+        requests.upgraded.store(true, Ordering::Release);
     }
-    if response.extensions().get::<Streamed>().is_none() {
-        return BodyLimit::Whole(until);
-    }
-    let cut = response.extensions().get::<CutWrite>();
-    if h2 {
-        set_stream_clock(StreamClock::Quiet);
-        let _ = STREAM_CUT.try_with(|cell| cell.set(cut.map(CutWrite::signal)));
-        return BodyLimit::EachOverH2(each);
-    }
-    requests.cut_write.store(cut.cloned().map(Arc::new));
-    requests.write_until.store(EACH_WRITE, Ordering::Release);
-    BodyLimit::EachOverH1
 }
 
 /// Whether an answer may leave some of the request body unread: the body was not read to its end, or it was refused for
@@ -828,14 +661,6 @@ async fn close_or_take(
     unread
 }
 
-/// Keep a weak handle of a shared socket, for the listener to close a connection that was handed over.
-fn remember_socket(requests: &Requests, stream: &impl Socket) {
-    if let Some(socket) = stream.shared() {
-        // nothing else sets it
-        let _ = requests.socket.set(Arc::downgrade(socket));
-    }
-}
-
 /// `net/http` ends a connection whose body it could not read; an HTTP/2 connection serves its other streams.
 fn close_if_late(response: &mut Response, h2: bool, late: &std::sync::atomic::AtomicBool) {
     if !h2 && late.load(Ordering::Acquire) {
@@ -847,7 +672,7 @@ fn close_if_late(response: &mut Response, h2: bool, late: &std::sync::atomic::At
 
 async fn run<I, S>(speaks: Speaks, conn: Conn<I>, service: S, served: Served)
 where
-    I: AsyncRead + AsyncWrite + Socket + Unpin + Send + 'static,
+    I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     S: Service<Request, Response = Response, Error = Infallible> + Clone + Send + 'static,
     S::Future: Send,
 {
@@ -864,7 +689,6 @@ where
     } = served;
     // `h2` is settled only by a TLS handshake
     let tls = h2.is_some();
-    remember_socket(&active, &stream);
     let io = TokioIo::new(Guarded::new(stream, Arc::clone(&active), limits, h2));
     let requests = Arc::clone(&active);
     let hyper_service = service_fn(move |request: hyper::Request<Incoming>| {
@@ -876,8 +700,7 @@ where
         async move {
             if too_many_header_values(&request) {
                 drop(request);
-                return Ok(headers_refused()
-                    .map(|body| Sent::new(body, entered, BodyLimit::Whole(until), h2)));
+                return Ok(headers_refused().map(|body| Sent::new(body, entered, h2)));
             }
             let read_until = started.checked_add(read_left).unwrap_or(started);
             // `None` for a chunked body
@@ -909,8 +732,8 @@ where
                 let unread = close_or_take(&mut response, request, body_read.as_ref(), left).await;
                 entered.connection.left_unread(unread);
             }
-            let limit = limit_of(&response, &entered.connection, &limits, until, h2);
-            Ok::<_, Cut>(response.map(|body| Sent::new(body, entered, limit, h2)))
+            note_upgrade(&response, &entered.connection, &limits, h2);
+            Ok::<_, Cut>(response.map(|body| Sent::new(body, entered, h2)))
         }
     });
     let ends = Ends {
@@ -941,10 +764,6 @@ where
             let connection = pin!(builder.serve_connection(io, hyper_service));
             drive(connection, Connection::graceful_shutdown, ends).await;
         }
-    }
-    if requests.handed_over() {
-        let _open = HandedOver::new(&requests);
-        requests.socket_closed().await;
     }
 }
 

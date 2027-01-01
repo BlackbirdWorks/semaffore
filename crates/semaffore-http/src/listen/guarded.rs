@@ -7,12 +7,10 @@ use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
-use tokio::net::TcpStream;
 use tokio::time::Sleep;
 
-use super::body::{Deadline, EACH_WRITE, HANDED_OVER, Requests};
-use super::handshake::{Secured, Wire};
-use super::{CutSignal, ListenLimits, UNREAD_BODY_TAKEN};
+use super::body::Requests;
+use super::{ListenLimits, UNREAD_BODY_TAKEN};
 
 /// `firstSettingsTimeout` of the Go `http2` server: the time for the first SETTINGS frame once the preface is in.
 const H2_FIRST_SETTINGS_TIMEOUT: Duration = Duration::from_secs(2);
@@ -33,9 +31,8 @@ enum Phase {
     Waiting,
 }
 
-/// The stream of a connection with the deadlines of `net/http`: the read deadlines, and the write deadline of
-/// HTTP/1.1, which is absolute from the end of the request headers and holds until the response has left the socket.
-/// A read or write that passes a deadline fails and the connection ends, with no status.
+/// The stream of a connection with the read deadlines of `net/http`. A read that passes one fails and the connection
+/// ends, with no status.
 pub(super) struct Guarded<S> {
     inner: S,
     requests: Arc<Requests>,
@@ -56,16 +53,6 @@ pub(super) struct Guarded<S> {
     opening: Option<usize>,
     /// The payload length that the header of the first frame says, read while `opening`.
     first_frame: usize,
-    /// The write limit being watched: the marker of its request, and its deadline, until the response is flushed.
-    write_seen: u64,
-    /// `Requests::begun` of that request.
-    begun_seen: usize,
-    write: Option<Deadline>,
-    /// HTTP/1.1: what cuts a waiting write of a stream, and whether it did.
-    cut_write: Option<CutSignal>,
-    revoked: bool,
-    /// HTTP/2 over TLS: what the socket had taken at the last look.
-    taken: usize,
     /// The wait before a close that would reset the client, once the write side is shut down.
     linger: Option<Pin<Box<Sleep>>>,
     /// Bytes taken and dropped during that wait.
@@ -75,7 +62,7 @@ pub(super) struct Guarded<S> {
 /// The HTTP/2 connection preface: what `hyper` asks for before it speaks HTTP/2 over cleartext.
 const H2_PREFACE: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
 
-impl<S: Socket> Guarded<S> {
+impl<S> Guarded<S> {
     pub(super) fn new(
         inner: S,
         requests: Arc<Requests>,
@@ -102,32 +89,9 @@ impl<S: Socket> Guarded<S> {
             sniffed: Vec::new(),
             opening: Some(0),
             first_frame: 0,
-            write_seen: 0,
-            begun_seen: 0,
-            write: None,
-            cut_write: None,
-            revoked: false,
-            taken: 0,
             linger: None,
             taken_after_end: 0,
         }
-    }
-
-    /// Whether the waiting write of a stream is to be cut now.
-    fn poll_cut_write(&mut self, cx: &mut Context<'_>) -> bool {
-        if self.write_seen != EACH_WRITE {
-            return false;
-        }
-        if let Some(cut) = self.requests.cut_write.swap(None) {
-            self.cut_write = Some(cut.signal());
-        }
-        if let Some(signal) = &mut self.cut_write
-            && signal.as_mut().poll(cx).is_ready()
-        {
-            self.cut_write = None;
-            self.revoked = true;
-        }
-        self.revoked
     }
 
     fn arm(&mut self, limit: Duration) {
@@ -186,124 +150,9 @@ impl<S: Socket> Guarded<S> {
             self.arm(H2_FIRST_SETTINGS_TIMEOUT);
         }
     }
-
-    /// Fails when the write limit of the request being answered has passed; HTTP/2 holds its limit per stream, in the
-    /// response body and in the task of the stream.
-    fn check_write(&mut self) -> std::io::Result<()> {
-        if self.h2 == Some(true) {
-            return Ok(());
-        }
-        let marker = self.requests.write_until.load(Ordering::Acquire);
-        if self.revoked {
-            return Err(std::io::ErrorKind::ConnectionAborted.into());
-        }
-        let begun = self.requests.begun.load(Ordering::Acquire);
-        if marker != self.write_seen || begun != self.begun_seen {
-            self.begun_seen = begun;
-            self.cut_write = None;
-            self.write_seen = marker;
-            self.write = match marker {
-                0 | EACH_WRITE | HANDED_OVER => None,
-                end => Some(Deadline::new(self.requests.end_of(end))),
-            };
-        }
-        if marker == EACH_WRITE && self.write.is_none() {
-            // the first write since the last flush
-            self.write = self.limits.stream_write.map(|limit| {
-                let now = tokio::time::Instant::now();
-                Deadline::new(now.checked_add(limit).unwrap_or(now))
-            });
-        }
-        if marker == HANDED_OVER {
-            return self.check_cut();
-        }
-        if self.write.as_ref().is_some_and(Deadline::passed) {
-            return Err(std::io::ErrorKind::TimedOut.into());
-        }
-        Ok(())
-    }
-
-    fn register_writer(&self, cx: &Context<'_>) {
-        if self.write_seen == HANDED_OVER {
-            self.requests.writer.register(cx.waker());
-        }
-    }
-
-    /// Fails when the listener closed the connection that a handler took over. The waker of the caller is registered
-    /// before the look, so a close between the two is not lost.
-    fn check_cut(&self) -> std::io::Result<()> {
-        if self.requests.cut.load(Ordering::Acquire) {
-            return Err(std::io::ErrorKind::ConnectionAborted.into());
-        }
-        Ok(())
-    }
-
-    /// A write or flush that the socket holds back fails at the write limit.
-    fn within_write<T>(
-        &mut self,
-        cx: &mut Context<'_>,
-        polled: Poll<std::io::Result<T>>,
-    ) -> Poll<std::io::Result<T>> {
-        if self.h2 == Some(true) {
-            return self.within_stream_socket(cx, polled);
-        }
-        if polled.is_pending() && self.poll_cut_write(cx) {
-            return Poll::Ready(Err(std::io::ErrorKind::ConnectionAborted.into()));
-        }
-        if polled.is_pending()
-            && self
-                .write
-                .as_mut()
-                .is_some_and(|limit| limit.poll_passed(cx))
-        {
-            return Poll::Ready(Err(std::io::ErrorKind::TimedOut.into()));
-        }
-        polled
-    }
-
-    /// HTTP/2: what a stream has sent waits in the connection, past the limit of its task, once the windows let it. So
-    /// from its first stream on the socket has to take something within the limit of one write. This holds after the last
-    /// stream has ended too: what it sent may still be queued, and a flush that completes does not say otherwise (`h2`
-    /// flushes between frames).
-    ///
-    /// TLS takes a write into a buffer of its own while the socket takes nothing. That is no progress: the limit runs
-    /// for as long as something is held there, and only what the socket takes starts it again.
-    fn within_stream_socket<T>(
-        &mut self,
-        cx: &mut Context<'_>,
-        polled: Poll<std::io::Result<T>>,
-    ) -> Poll<std::io::Result<T>> {
-        let Some(each) = self.limits.stream_write else {
-            return polled;
-        };
-        let (held, moved) = match self.inner.held() {
-            Some(held) => {
-                let moved = held.taken != self.taken;
-                self.taken = held.taken;
-                (held.unsent, moved)
-            }
-            None => (false, false),
-        };
-        let waiting = polled.is_pending() || held;
-        if !waiting || !self.requests.streamed.load(Ordering::Acquire) {
-            self.write = None;
-            return polled;
-        }
-        if moved {
-            self.write = None;
-        }
-        let limit = self.write.get_or_insert_with(|| {
-            let now = tokio::time::Instant::now();
-            Deadline::new(now.checked_add(each).unwrap_or(now))
-        });
-        if limit.poll_passed(cx) {
-            return Poll::Ready(Err(std::io::ErrorKind::TimedOut.into()));
-        }
-        polled
-    }
 }
 
-impl<S: AsyncRead + Socket + Unpin> Guarded<S> {
+impl<S: AsyncRead + Unpin> Guarded<S> {
     /// The read of an HTTP/2 connection: once it has opened, the socket is read as it is.
     fn poll_read_http2(
         &mut self,
@@ -341,7 +190,7 @@ impl<S: AsyncRead + Socket + Unpin> Guarded<S> {
     }
 }
 
-impl<S: AsyncRead + Socket + Unpin> AsyncRead for Guarded<S> {
+impl<S: AsyncRead + Unpin> AsyncRead for Guarded<S> {
     fn poll_read(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -355,8 +204,7 @@ impl<S: AsyncRead + Socket + Unpin> AsyncRead for Guarded<S> {
             self.phase = Phase::Busy;
             return Pin::new(&mut self.inner).poll_read(cx, buf);
         }
-        if self.write_seen == HANDED_OVER {
-            self.check_cut()?;
+        if self.requests.upgraded.load(Ordering::Acquire) {
             return Pin::new(&mut self.inner).poll_read(cx, buf);
         }
         let ended = self.requests.ended.load(Ordering::Acquire);
@@ -382,88 +230,17 @@ impl<S: AsyncRead + Socket + Unpin> AsyncRead for Guarded<S> {
     }
 }
 
-/// The shared socket under a connection, on a listener that serves streams.
-pub(super) trait Socket {
-    fn shared(&self) -> Option<&Arc<TcpStream>>;
-
-    /// What a layer above the socket holds; none for a bare socket, whose writes are taken or wait.
-    fn held(&self) -> Option<Held> {
-        None
-    }
-}
-
-pub(super) struct Held {
-    /// Something written has not reached the socket yet.
-    unsent: bool,
-    /// The bytes the socket has taken, wrapped around.
-    taken: usize,
-}
-
-impl Socket for Wire {
-    fn shared(&self) -> Option<&Arc<TcpStream>> {
-        match self {
-            Self::Owned(_) => None,
-            Self::Shared(socket) => Some(socket),
-        }
-    }
-}
-
-impl Socket for Secured {
-    fn shared(&self) -> Option<&Arc<TcpStream>> {
-        self.get_ref().0.inner.shared()
-    }
-
-    fn held(&self) -> Option<Held> {
-        let (socket, session) = self.get_ref();
-        Some(Held {
-            unsent: session.wants_write(),
-            taken: socket.taken,
-        })
-    }
-}
-
-impl<S: AsyncRead + AsyncWrite + Socket + Unpin> AsyncWrite for Guarded<S> {
+impl<S: AsyncRead + AsyncWrite + Unpin> AsyncWrite for Guarded<S> {
     fn poll_write(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
         data: &[u8],
     ) -> Poll<std::io::Result<usize>> {
-        self.register_writer(cx);
-        if let Err(error) = self.check_write() {
-            return Poll::Ready(Err(error));
-        }
-        // HTTP/1.1: a frame of a stream that is still waiting when access has ended does not leave, though the socket
-        // may have room again; in Go every write after the deadline of the revocation fails
-        if self.requests.unflushed.load(Ordering::Acquire) && self.poll_cut_write(cx) {
-            return Poll::Ready(Err(std::io::ErrorKind::ConnectionAborted.into()));
-        }
-        let written = Pin::new(&mut self.inner).poll_write(cx, data);
-        self.within_write(cx, written)
+        Pin::new(&mut self.inner).poll_write(cx, data)
     }
 
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-        self.register_writer(cx);
-        if let Err(error) = self.check_write() {
-            return Poll::Ready(Err(error));
-        }
-        // the same for what TLS still holds of it, which the flush alone would send
-        if self.requests.unflushed.load(Ordering::Acquire)
-            && self.inner.held().is_some_and(|held| held.unsent)
-            && self.poll_cut_write(cx)
-        {
-            return Poll::Ready(Err(std::io::ErrorKind::ConnectionAborted.into()));
-        }
-        let flushed = Pin::new(&mut self.inner).poll_flush(cx);
-        if matches!(flushed, Poll::Ready(Ok(())))
-            && (self.requests.active.load(Ordering::Acquire) == 0 || self.write_seen == EACH_WRITE)
-        {
-            // the answer, or the one write of a stream, has left the socket: the limit is met until the next one
-            self.write = None;
-            if self.requests.unflushed.swap(false, Ordering::AcqRel) {
-                self.requests.flushed.wake();
-            }
-        }
-        self.within_write(cx, flushed)
+        Pin::new(&mut self.inner).poll_flush(cx)
     }
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
@@ -492,12 +269,5 @@ impl<S: AsyncRead + AsyncWrite + Socket + Unpin> AsyncWrite for Guarded<S> {
             }
         }
         Poll::Pending
-    }
-}
-
-impl<S> Drop for Guarded<S> {
-    fn drop(&mut self) {
-        self.requests.closed.store(true, Ordering::Release);
-        self.requests.changed.notify_one();
     }
 }

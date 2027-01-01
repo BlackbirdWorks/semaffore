@@ -52,8 +52,8 @@ pub use docs::ApiDocs;
 pub use etag::{etag_matches, etag_matches_any};
 pub use flag_routes::{ConfigurationFailure, ConfiguredFlag, FlagConfigurationAnswer};
 pub use listen::{
-    Connections, Counted, CutWrite, DEFAULT_DRAIN, IDLE_TIMEOUT, KeepAlive, ListenLimits,
-    READ_HEADER_TIMEOUT, READ_TIMEOUT, STREAM_WRITE_TIMEOUT, ServeError, Streamed, TlsListener,
+    Connections, Counted, DEFAULT_DRAIN, IDLE_TIMEOUT, KeepAlive, ListenLimits,
+    READ_HEADER_TIMEOUT, READ_TIMEOUT, STREAM_WRITE_TIMEOUT, ServeError, TlsListener,
     WRITE_TIMEOUT, keep_alive, serve_any, serve_tls,
 };
 pub use ofrep::{evaluate_bulk, evaluate_one};

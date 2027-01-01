@@ -9,7 +9,7 @@ use semaffore_core::Waiter;
 use tokio::net::TcpListener;
 
 #[cfg(doc)]
-use super::{Streamed, keep_alive};
+use super::keep_alive;
 use crate::tls::Identity;
 
 /// The time between two looks at the certificate files (`tlscert.DefaultInterval`).
@@ -18,8 +18,7 @@ const DEFAULT_INTERVAL: Duration = Duration::from_secs(30);
 pub const READ_HEADER_TIMEOUT: Duration = Duration::from_secs(10);
 /// `ReadTimeout` (`defaultReadTimeout`): the time to read a whole request, its body included.
 pub const READ_TIMEOUT: Duration = Duration::from_secs(30);
-/// `WriteTimeout` (`defaultWriteTimeout`) of the main listener, counted from the end of the request headers; the ops
-/// listener has none.
+/// `WriteTimeout` (`defaultWriteTimeout`) of the main listener; the ops listener has none. See [`ListenLimits::write`].
 pub const WRITE_TIMEOUT: Duration = Duration::from_secs(60);
 /// `IdleTimeout` (`defaultIdleTimeout`): a kept-alive connection may stay silent this long between two requests.
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(120);
@@ -28,7 +27,8 @@ pub const IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 /// A caller that embeds the listeners and has no shutdown timeout of its own passes it to [`ListenLimits::api`] or
 /// [`ListenLimits::ops`].
 pub const DEFAULT_DRAIN: Duration = Duration::from_secs(5);
-/// How long one write to a change stream may take (`defaultWriteTimeout` of semaphore `internal/relay/service/stream`).
+/// How long a write may make no progress on a listener that serves streams (`defaultWriteTimeout` of semaphore
+/// `internal/relay/service/stream`).
 pub const STREAM_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The time limits and the protocols of one listener.
@@ -42,10 +42,10 @@ pub struct ListenLimits {
     /// is 400 on the evaluation routes; over HTTP/1.1 the connection then closes, over HTTP/2 it stays open. A handler
     /// that reads no body is not touched.
     pub read: Duration,
-    /// Time from the end of the request headers to the end of the response, body included; none on the ops listener.
-    /// HTTP/1.1: absolute, the connection is closed when a write is still open at the end, as `WriteTimeout` of
-    /// `net/http`. HTTP/2: per stream, as the `http2` server of Go: a stream that has not handed all of its answer
-    /// to the connection by then, for want of a send window too, is reset.
+    /// The write limit; none on the ops listener. A write to the socket that makes no progress for this long ends the
+    /// connection: a client that takes something within each such time is not cut, however long the answer takes.
+    /// A handler that has not answered by then, counted from the end of the request headers, is dropped. On a listener
+    /// without streams an HTTP/2 stream that has not ended by then, for want of a send window too, is reset.
     pub write: Option<Duration>,
     /// Time a connection may stay without a request. HTTP/1.1: up to the first byte of the next one. HTTP/2: counted
     /// from the end of the last request, whatever other frames arrive; then a GOAWAY and the close.
@@ -54,12 +54,11 @@ pub struct ListenLimits {
     pub drain: Duration,
     /// Serve HTTP/2 over cleartext (prior knowledge) next to HTTP/1.1 (`protocols: [h2c]`).
     pub h2c: bool,
-    /// How long one write of an answer marked [`Streamed`] may take, counted from the moment the stream has something to
-    /// send, with or without a send window; `write` does not hold for such an answer. Over HTTP/1.1 the next frame is
-    /// taken from the body once the one before has left the relay. Over HTTP/2 a connection that has carried a stream, open
-    /// or ended, is closed when its socket takes nothing for this long. Set, the
-    /// listener serves streams: it also hands a connection over to the handler that answers 101 over HTTP/1.1. None: a
-    /// mark is not looked at and no connection is handed over.
+    /// Set, the listener serves streams, and this takes the place of `write` for the writes to the socket: a write that
+    /// makes no progress for this long ends the connection. No HTTP/2 stream has a time limit then, so one whose client
+    /// opens no send window stays as long as its connection. The listener also hands a connection over to the handler
+    /// that answers 101 over HTTP/1.1; the drain and `maxConnections` do not count it from then on. None: no connection
+    /// is handed over.
     pub stream_write: Option<Duration>,
 }
 

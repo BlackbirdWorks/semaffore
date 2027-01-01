@@ -487,6 +487,13 @@ impl<S> Socket for S where
 {
 }
 
+/// Whether a write failed because its time was over.
+fn timed_out(error: &(dyn std::error::Error + 'static)) -> bool {
+    std::iter::successors(Some(error), |inner| inner.source())
+        .filter_map(|inner| inner.downcast_ref::<std::io::Error>())
+        .any(|inner| inner.kind() == std::io::ErrorKind::TimedOut)
+}
+
 /// The task of one connection: serve the client on `socket` until either side ends it.
 ///
 /// The client is registered in `broadcaster` until the connection ends: it leaves before the hold that may follow a
@@ -659,8 +666,9 @@ impl<S: Socket> Connection<S> {
             () = revoked => return Some(End::Gone),
             written = &mut write => match written {
                 Ok(Ok(())) => return None,
-                Ok(Err(_)) => &self.broadcaster.write_errors,
-                Err(_) => &self.broadcaster.write_timeouts,
+                // the write timeout of the listener's socket may end the write first
+                Ok(Err(error)) if !timed_out(&error) => &self.broadcaster.write_errors,
+                Ok(Err(_)) | Err(_) => &self.broadcaster.write_timeouts,
             },
         };
         counter.fetch_add(1, Ordering::Relaxed);
