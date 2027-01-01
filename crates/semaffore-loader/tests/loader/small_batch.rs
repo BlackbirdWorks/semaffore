@@ -9,7 +9,13 @@ use semaffore_rules::{SegmentLookup, SegmentState};
 use semaffore_testhelpers::{ManualTicker, MemoryStore, lookup_spec};
 use serde_json::Value;
 
-/// `count` segments; `alice` is a member of the even ones.
+/// `alice` is a member of every second segment of `count`, the last among them: an answer that is lost reads as no
+/// member.
+const fn member(at: usize, count: usize) -> bool {
+    count.saturating_sub(at) % 2 == 1
+}
+
+/// `count` segments, with `alice` in those that [`member`] says.
 fn segments(count: usize) -> Segments {
     let store = Arc::new(MemoryStore::new());
     let mut segments = Segments::new(Arc::new(ManualTicker::default()), 0);
@@ -17,7 +23,7 @@ fn segments(count: usize) -> Segments {
     for at in 0..count {
         let name = format!("s{at}");
         let key = default_key("", &name, Layout::Set);
-        store.put_set(&key, &[if at % 2 == 0 { "alice" } else { "bob" }]);
+        store.put_set(&key, &[if member(at, count) { "alice" } else { "bob" }]);
         segments.add_lookup(&name, lookup_spec(key));
     }
     segments
@@ -29,13 +35,17 @@ fn segments(count: usize) -> Segments {
 #[case::one_over_the_scan_size(9)]
 #[case::twenty(20)]
 #[tokio::test]
-async fn answers_are_the_same_below_and_above_a_small_batch(#[case] count: usize) {
+async fn answers_are_the_same_below_and_above_a_small_batch(
+    #[case] count: usize,
+    // the store that holds the answers is chosen by the number of pairs asked, repeats included: asked once, eight pairs
+    // fill the list and nine go to the map; asked twice, five already do
+    #[values(1, 2)] times: usize,
+) {
     let segments = segments(count);
     let names: Vec<String> = (0..count).map(|at| format!("s{at}")).collect();
-    // each pair twice: it is asked and answered once
-    let wanted: Vec<(&str, &str)> = names
-        .iter()
-        .chain(&names)
+    // a pair asked twice is asked of the store and answered once
+    let wanted: Vec<(&str, &str)> = std::iter::repeat_n(&names, times)
+        .flatten()
         .map(|name| (name.as_str(), "alice"))
         .collect();
     let fetched = segments.prefetch_traced(&wanted, &Trace::off()).await;
@@ -46,7 +56,7 @@ async fn answers_are_the_same_below_and_above_a_small_batch(#[case] count: usize
         .collect();
     let want: Vec<SegmentState> = (0..count)
         .map(|at| {
-            if at % 2 == 0 {
+            if member(at, count) {
                 SegmentState::Member
             } else {
                 SegmentState::NotMember

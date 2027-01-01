@@ -2,9 +2,8 @@
 //! semaphore, which writes each line before it goes on.
 //!
 //! No row depends on how fast the machine is: a signal is sent after something that shows where the process is, and the
-//! one bound of a wait is `TEST_TIMEOUT`. One row is the exception:
-//! `a_second_signal_during_the_telemetry_stop_is_reported_by_the_run` needs its signal to arrive within the 3 s bound
-//! of the telemetry stop.
+//! one bound of a wait is `TEST_TIMEOUT`. A row that sends its signal into the stop of OpenTelemetry holds that stage
+//! open with [`Program::telemetry_bound`].
 
 use parking_lot::Mutex;
 use std::io::{ErrorKind, Read, Write};
@@ -687,7 +686,7 @@ const SECOND_SIGNAL_CHILD: &str = "SEMAFFORE_TEST_SECOND_SIGNAL_CHILD";
 async fn a_second_signal_after_the_servers_are_down_is_still_heard_by_the_run() {
     if let Ok(file) = std::env::var(SECOND_SIGNAL_CHILD) {
         let stopping: Box<dyn FnOnce() + Send> = Box::new(interrupt_until_delivered);
-        std::process::exit(second_signal_child(file.into(), Some(stopping)).await);
+        std::process::exit(second_signal_child(file.into(), Some(stopping), None).await);
     }
     // a collector that never answers: it holds the end of the run open while the signal task takes the signal
     let collector = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -709,13 +708,13 @@ async fn a_second_signal_after_the_servers_are_down_is_still_heard_by_the_run() 
 
 /// A second signal that only cuts the stop of OpenTelemetry leaves the outcome of the run, and the run still reports it.
 ///
-/// The collector's connection shows that the stage began. The signal has to arrive within the bound of that stage
-/// (`TELEMETRY_BOUND`): a later one finds nobody who records it, and the row fails.
+/// The collector's connection shows that the stage began. It never answers, and the run gives the stage as long as the
+/// guard, so the signal finds it whenever it comes.
 #[rstest]
 #[tokio::test]
 async fn a_second_signal_during_the_telemetry_stop_is_reported_by_the_run() {
     if let Ok(file) = std::env::var(SECOND_SIGNAL_CHILD) {
-        std::process::exit(second_signal_child(file.into(), None).await);
+        std::process::exit(second_signal_child(file.into(), None, Some(test_timeout())).await);
     }
     // a collector that takes a connection and never answers
     let collector = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -781,9 +780,11 @@ fn traced_child(name: &str, collector: &TcpListener) -> (Child, u16, tempfile::T
 async fn second_signal_child(
     file: std::path::PathBuf,
     stopping: Option<Box<dyn FnOnce() + Send>>,
+    telemetry_bound: Option<Duration>,
 ) -> i32 {
     let mut program = Program {
         stopping,
+        telemetry_bound,
         ..Program::default()
     };
     let (overrides, variables) = (Overrides::default(), Variables::default());

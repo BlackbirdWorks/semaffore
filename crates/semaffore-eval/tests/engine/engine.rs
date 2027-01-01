@@ -329,9 +329,11 @@ fn a_configuration_error_keeps_the_cost_of_the_rules_that_ran() {
 #[rstest]
 #[case::flags_that_share_their_folds_answer_as_each_alone(
     include_str!("../fixtures/engine/shared_folds.yaml"),
-    &["on", "on"]
+    &["on", "on"],
+    // three comparisons of `team` without regard to case, in two flags: one copy in lower case
+    r#"Folds([("RED", "red")])"#
 )]
-fn evaluate_folding(#[case] file: &str, #[case] want: &[&str]) {
+fn evaluate_folding(#[case] file: &str, #[case] want: &[&str], #[case] held: &str) {
     let flags = semaffore_testhelpers::flags(file).unwrap().0;
     let context = Context {
         key: "u1".into(),
@@ -350,6 +352,8 @@ fn evaluate_folding(#[case] file: &str, #[case] want: &[&str]) {
         })
         .collect();
     assert_eq!(got, want);
+    // the cache has no accessor: its `Debug` form is what it holds
+    assert_eq!(format!("{folds:?}"), held);
 }
 
 fn layered(request: &str, enrichment: &str) -> Context {
