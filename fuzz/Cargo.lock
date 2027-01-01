@@ -3099,6 +3099,7 @@ dependencies = [
  "semaffore-config",
  "semaffore-core",
  "semaffore-eval",
+ "thiserror 2.0.21",
  "tokio",
  "tracing",
 ]
