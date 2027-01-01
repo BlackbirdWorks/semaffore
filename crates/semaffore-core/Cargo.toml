@@ -18,6 +18,8 @@ arc-swap.workspace = true
 base64.workspace = true
 dashmap.workspace = true
 governor.workspace = true
+# lower-case hex of digests and tags (already in the tree through the AWS SDK)
+hex = "0.4"
 # the 64-bit FNV-1a that semaphore names a flag configuration with
 fnv = "1"
 # a faster hasher than SipHash, only for maps whose keys come from configuration (already in the tree through the AWS SDK)

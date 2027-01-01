@@ -11,6 +11,7 @@ use crate::engine::{Stage, rule_requires_bucketing};
 use crate::metadata::AnswerMetadata;
 use crate::queries::Queries;
 use crate::schedule;
+use crate::written::AnswerSlot;
 
 /// How many scheduled dates after the current one have their flag ready. With the current one a [`PreparedFlag`] holds
 /// its flag at most five times (as loaded and four stages), whatever the number of steps. The dates of a rollout are
@@ -76,7 +77,7 @@ impl PreparedFlag {
                 .any(|rule| rule.progressive_rollout.is_some());
         let dates = (!dates.is_empty()).then(|| Arc::from(dates));
         let mut prepared = Self {
-            base: Arc::new(Stage::new(flag, queries, metadata)),
+            base: Arc::new(Stage::new(flag, queries, metadata, true)),
             dates,
             queries: own_queries,
             first: 0,
@@ -114,6 +115,50 @@ impl PreparedFlag {
     #[must_use]
     pub fn content_hash(&self) -> Option<u64> {
         self.base.content_hash()
+    }
+
+    /// How many answer slots ([`crate::AnswerSlot`]) the ready stages of the flag hold. A stage has one for each
+    /// different answer of its rules (a variation, by a default rule or by targeting rules of one name), at most 32;
+    /// a progressive rollout has none.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_eval::{PreparedFlag, Queries};
+    ///
+    /// let flags = semaffore_testhelpers::flags("f: {variations: {a: 1, b: 2, c: 3}, defaultRule: {variation: a}}")?.0;
+    /// let flag = PreparedFlag::new_at(flags["f"].clone(), &Queries::default(), i128::MIN);
+    /// assert_eq!(flag.answer_slots(), 1);
+    /// # Ok::<(), semaffore_config::ConfigError>(())
+    /// ```
+    #[must_use]
+    pub fn answer_slots(&self) -> usize {
+        self.slots().count()
+    }
+
+    /// The bytes of the answer texts that the flag keeps: at most two texts of [`crate::LONGEST_HELD_TEXT`] bytes for
+    /// each of its [`Self::answer_slots`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_eval::{PreparedFlag, Queries};
+    ///
+    /// let flags = semaffore_testhelpers::flags("f: {variations: {a: 1}, defaultRule: {variation: a}}")?.0;
+    /// let flag = PreparedFlag::new_at(flags["f"].clone(), &Queries::default(), i128::MIN);
+    /// assert_eq!(flag.held_text_bytes(), 0);
+    /// # Ok::<(), semaffore_config::ConfigError>(())
+    /// ```
+    #[must_use]
+    pub fn held_text_bytes(&self) -> usize {
+        self.slots()
+            .fold(0, |sum, slot| sum.saturating_add(slot.held_text_bytes()))
+    }
+
+    fn slots(&self) -> impl Iterator<Item = &AnswerSlot> {
+        std::iter::once(&self.base)
+            .chain(&self.stages)
+            .flat_map(|stage| stage.slots())
     }
 
     /// The `segment()` terms of the flag, without repeats.
@@ -222,6 +267,7 @@ impl PreparedFlag {
                     current.clone(),
                     queries,
                     self.base.metadata.clone(),
+                    true,
                 )));
             }
         }
@@ -253,7 +299,7 @@ impl PreparedFlag {
             schedule::with_due_steps(self.flag(), now).unwrap_or_else(|| self.flag().clone());
         let empty = Queries::default();
         let queries = self.queries.as_deref().unwrap_or(&empty);
-        Stage::new(flag, queries, self.base.metadata.clone())
+        Stage::new(flag, queries, self.base.metadata.clone(), false)
     }
 
     pub(crate) fn metadata(&self) -> &AnswerMetadata {

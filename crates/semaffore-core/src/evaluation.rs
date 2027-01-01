@@ -534,8 +534,10 @@ impl<'a, 'c> BulkEvaluation<'a, 'c> {
         }
         let content = self.set.pre_tag(self.wanted)?;
         let eval_ctx = self.ctx.eval_context();
+        // more distinct terms than the array holds are asked flag by flag: no list for the request
         let answers = if self.wanted.is_empty()
             && let Some(whole) = self.set.whole_looked_up()
+            && whole.unique.len() <= SHARED_TERMS
         {
             self.whole_tag_answers(whole, &eval_ctx)
         } else {
@@ -566,26 +568,10 @@ impl<'a, 'c> BulkEvaluation<'a, 'c> {
         eval_ctx: &EvalContext<'_>,
     ) -> String {
         let mut answers = String::with_capacity(whole.order.len().saturating_mul(2));
-        if whole.unique.len() <= 8 {
-            let mut resolved = [['-', '-']; 8];
-            for ((segments, term), slot) in whole.unique.iter().zip(&mut resolved) {
-                *slot = self.resolve_one_tag_answer(segments.as_ref(), term, eval_ctx);
-            }
-            for &idx in &whole.order {
-                let pair = usize::try_from(idx)
-                    .ok()
-                    .and_then(|at| resolved.get(at))
-                    .copied()
-                    .unwrap_or(['-', '-']);
-                answers.extend(pair);
-            }
-            return answers;
+        let mut resolved = [['-', '-']; SHARED_TERMS];
+        for ((segments, term), slot) in whole.unique.iter().zip(&mut resolved) {
+            *slot = self.resolve_one_tag_answer(segments.as_ref(), term, eval_ctx);
         }
-        let resolved: Vec<[char; 2]> = whole
-            .unique
-            .iter()
-            .map(|(segments, term)| self.resolve_one_tag_answer(segments.as_ref(), term, eval_ctx))
-            .collect();
         for &idx in &whole.order {
             let pair = usize::try_from(idx)
                 .ok()
@@ -613,45 +599,16 @@ impl<'a, 'c> BulkEvaluation<'a, 'c> {
         answers
     }
 
-    /// Evaluates the flags, handing each `(key, outcome)` to `on_outcome` in key order without allocating a result
-    /// list. Returns the number of flags evaluated. Between two flags it yields to the runtime once enough steps are
-    /// spent, so other requests and the probes are answered meanwhile; the steps limit nothing.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use std::collections::BTreeSet;
-    ///
-    /// use semaffore_core::{BulkEvaluation, Child};
-    /// use semaffore_eval::{Context, Queries};
-    /// use semaffore_testhelpers::{FixedClock, flag_set, flags};
-    ///
-    /// # tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {
-    /// let file = "a:\n  variations: {on: true}\n  defaultRule: {variation: on}\n";
-    /// let flags = flags(file).unwrap().0;
-    /// let queries = Queries::for_flags(flags.values());
-    /// let parts = (flags, queries);
-    /// let set = flag_set("s".to_owned(), Vec::new(), parts, "1".to_owned(), Default::default());
-    /// let (wanted, context) = (BTreeSet::new(), Context::default());
-    /// let bulk = BulkEvaluation::prepare(&set, &wanted, &context, &mut Child::default()).await;
-    /// let clock = FixedClock::epoch();
-    /// let mut keys = Vec::new();
-    /// assert_eq!(bulk.evaluate_each(&clock, |key, _| keys.push(key)).await, 1);
-    /// assert_eq!(keys, ["a"]);
-    /// # });
-    /// ```
-    pub async fn evaluate_each(
-        self,
-        clock: &(dyn Clock + Send + Sync),
-        mut on_outcome: impl FnMut(&'a str, Outcome<'a>),
-    ) -> usize {
+    /// Evaluates the flags. Between two flags it yields to the runtime once enough steps are spent, so other requests and
+    /// the probes are answered meanwhile; the steps limit nothing.
+    pub async fn evaluate(self, clock: &(dyn Clock + Send + Sync)) -> Vec<(&'a str, Outcome<'a>)> {
         let set = self.set;
         let only_lookup = match self.batches.groups.list() {
             [] => Some(None),
             [(_, only)] if set.segments.is_some() => Some(Some(only)),
             _ => None,
         };
-        let mut count = 0_usize;
+        let mut out = Vec::with_capacity(self.flag_count());
         let mut spent = 0_usize;
         // one for the request: the flags that compare one attribute fold it once
         let mut folds = Folds::default();
@@ -672,19 +629,8 @@ impl<'a, 'c> BulkEvaluation<'a, 'c> {
             spent = spent.saturating_add(steps.get());
             set.failures.note(&set.name, key, &outcome.rule_failures);
             set.failures.note_cost(&set.name, key, outcome.costly_rule);
-            on_outcome(key.as_str(), outcome);
-            count = count.saturating_add(1);
+            out.push((key.as_str(), outcome));
         }
-        count
-    }
-
-    /// Evaluates the flags. Between two flags it yields to the runtime once enough steps are spent, so other requests and
-    /// the probes are answered meanwhile; the steps limit nothing.
-    pub async fn evaluate(self, clock: &(dyn Clock + Send + Sync)) -> Vec<(&'a str, Outcome<'a>)> {
-        let mut out = Vec::with_capacity(self.flag_count());
-        let _ = self
-            .evaluate_each(clock, |key, outcome| out.push((key, outcome)))
-            .await;
         out
     }
 }
@@ -710,6 +656,9 @@ pub struct TagInputs {
     /// Two letters for each such term: the membership, and how it was had.
     pub answers: String,
 }
+
+/// The distinct segment terms of a whole flag set that a bulk tag asks once each.
+const SHARED_TERMS: usize = 8;
 
 /// One letter for the membership and one for how it was had: an answer shows both.
 const fn letters(answer: SegmentAnswer) -> [char; 2] {

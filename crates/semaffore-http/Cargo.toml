@@ -8,6 +8,8 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+# hex of the bulk tag into a stack array (already in the tree through the core crate)
+hex = "0.4"
 arc-swap.workspace = true
 aws-lc-rs.workspace = true
 axum = { workspace = true, features = ["http1", "tokio", "ws"] }
@@ -26,7 +28,7 @@ semaffore-eval = { path = "../semaffore-eval" }
 semaffore-rules = { path = "../semaffore-rules" }
 semaffore-stream = { path = "../semaffore-stream" }
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 # `all`: the getters of the keep-alive values and its probe count
 socket2 = { workspace = true, features = ["all"] }
 thiserror.workspace = true
@@ -38,7 +40,8 @@ tower-service = "0.3"
 tracing.workspace = true
 jiff = { workspace = true, features = ["serde"] }
 percent-encoding = "2"
-pin-project-lite = "0.2"
+# walks two sorted maps as one, for the bulk tag (already in the tree through the Valkey client)
+itertools = "0.14"
 base64.workspace = true
 dashmap.workspace = true
 # the error of a connection that hyper ended, to tell a client that sent too much (the version hyper uses)

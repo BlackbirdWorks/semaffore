@@ -77,7 +77,7 @@ async fn post_ofrep_v1_evaluate_flags_errors(
 }
 
 #[tokio::test]
-async fn direct_gojson_escapes_html_separators_and_merges_metadata() {
+async fn post_ofrep_v1_evaluate_flags_writes_go_json() {
     let yaml = "
 alpha:
   variations: {on: \"a<b>&\\u2028\", off: \"z\"}

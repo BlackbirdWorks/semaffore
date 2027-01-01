@@ -56,7 +56,7 @@ fn to_vec_sized(#[case] capacity: usize, #[case] want: Result<&str, ()>) {
     assert_eq!(got.as_deref().map_err(|_| ()), want);
 }
 
-// numbers at the ends of the forms, whose text goes through a buffer of a fixed size; the wanted texts are Go's
+// numbers at the ends of the forms, with long or exponent texts; the wanted texts are Go's
 #[rstest]
 #[case::the_largest(f64::MAX, "1.7976931348623157e+308")]
 #[case::the_most_negative(f64::MIN, "-1.7976931348623157e+308")]
@@ -72,36 +72,34 @@ fn to_vec_of_a_float(#[case] value: f64, #[case] want: &str) {
 }
 
 #[rstest]
-#[case::plain_ascii("hello-world_123")]
-#[case::empty("")]
-#[case::quotes_and_backslash("a\"b\\c")]
-#[case::control_chars("\u{0001}\t\n\r")]
-#[case::html_bytes("<a>&b")]
-#[case::line_separators("x\u{2028}y\u{2029}z")]
-#[case::utf8_non_separator("plain \u{e9} \u{20ac}")]
-fn write_str_matches_to_vec(#[case] text: &str) {
-    let mut got = Vec::new();
-    semaffore_config::gojson::write_str(&mut got, text);
-    let want = semaffore_config::gojson::to_vec(&text).unwrap();
+#[case::plain_ascii("hello-world_123", r#""hello-world_123""#)]
+#[case::empty("", r#""""#)]
+#[case::quotes_and_backslash("a\"b\\c", r#""a\"b\\c""#)]
+#[case::control_chars("\u{0001}\t\n\r", r#""\u0001\t\n\r""#)]
+#[case::html_bytes("<a>&b", r#""\u003ca\u003e\u0026b""#)]
+#[case::line_separators("x\u{2028}y\u{2029}z", r#""x\u2028y\u2029z""#)]
+#[case::utf8_non_separator("plain \u{e9} \u{20ac}", "\"plain \u{e9} \u{20ac}\"")]
+fn to_vec_of_a_text(#[case] text: &str, #[case] want: &str) {
+    let got = String::from_utf8(semaffore_config::gojson::to_vec(&text).unwrap()).unwrap();
     assert_eq!(got, want);
 }
 
 #[rstest]
-#[case::null("null")]
-#[case::bool_true("true")]
-#[case::bool_false("false")]
-#[case::negative_int("-42")]
-#[case::large_uint("18446744073709551615")]
-#[case::integral_float("100.0")]
-#[case::scientific_large("1.5e30")]
-#[case::scientific_small("1e-7")]
-#[case::text_escaped("\"<>&\u{2028}\"")]
-#[case::array("[1.0,\"<\",true,null]")]
-#[case::object("{\"z\":1.0,\"a\":\"\u{2029}\"}")]
-fn write_value_matches_to_vec(#[case] json: &str) {
+#[case::null("null", "null")]
+#[case::bool_true("true", "true")]
+#[case::bool_false("false", "false")]
+#[case::negative_int("-42", "-42")]
+#[case::large_uint("18446744073709551615", "18446744073709551615")]
+#[case::integral_float("100.0", "100")]
+#[case::negative_zero("-0.0", "-0")]
+#[case::a_fraction("1.25", "1.25")]
+#[case::scientific_large("1.5e30", "1.5e+30")]
+#[case::scientific_small("1e-7", "1e-7")]
+#[case::text_escaped("\"<>&\u{2028}\"", r#""\u003c\u003e\u0026\u2028""#)]
+#[case::array("[1.0,\"<\",true,null]", r#"[1,"\u003c",true,null]"#)]
+#[case::object("{\"z\":1.0,\"a\":\"\u{2029}\"}", r#"{"a":"\u2029","z":1}"#)]
+fn to_vec_of_a_value(#[case] json: &str, #[case] want: &str) {
     let value: Value = serde_json::from_str(json).unwrap();
-    let mut got = Vec::new();
-    semaffore_config::gojson::write_value(&mut got, &value);
-    let want = semaffore_config::gojson::to_vec(&value).unwrap();
+    let got = String::from_utf8(semaffore_config::gojson::to_vec(&value).unwrap()).unwrap();
     assert_eq!(got, want);
 }

@@ -15,15 +15,13 @@ use std::fmt;
 use std::sync::Arc;
 
 use semaffore_eval::Context;
-use semaffore_rules::num::{float_to_int, int_to_float, is_integral};
+use semaffore_rules::num::{float_to_int, is_integral};
 use serde::Deserializer as _;
 use serde::de::{self, DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Number, Value};
 use thiserror::Error;
 
 const MAX_CONVERT_DEPTH: u8 = 16;
-const EXACT_INT_LIMIT: i64 = 1_i64 << 53;
-const EXACT_UINT_LIMIT: u64 = 1_u64 << 53;
 
 /// A request body that is not a request.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -172,29 +170,6 @@ fn normalize_f64(v: f64, depth: u8) -> Option<Number> {
     whole.map(Number::from).or_else(|| Number::from_f64(v))
 }
 
-fn normalize_i64(v: i64, depth: u8) -> Option<Number> {
-    if depth <= MAX_CONVERT_DEPTH && (-EXACT_INT_LIMIT..=EXACT_INT_LIMIT).contains(&v) {
-        return Some(Number::from(v));
-    }
-    normalize_f64(int_to_float(v), depth)
-}
-
-fn normalize_u64(v: u64, depth: u8) -> Option<Number> {
-    if depth <= MAX_CONVERT_DEPTH && v <= EXACT_UINT_LIMIT {
-        return Some(Number::from(v));
-    }
-    let float = i64::try_from(v).map_or_else(
-        |_| {
-            // above i64::MAX: Go rounds through float64, keeping the top bits
-            let hi = u32::try_from(v >> 32).unwrap_or(0);
-            let lo = u32::try_from(v & 0xffff_ffff).unwrap_or(0);
-            f64::mul_add(f64::from(hi), 4_294_967_296.0, f64::from(lo))
-        },
-        int_to_float,
-    );
-    normalize_f64(float, depth)
-}
-
 /// Decoded slots of an evaluation context object.
 #[derive(Default)]
 struct ContextSlots {
@@ -315,6 +290,17 @@ impl<'de> DeserializeSeed<'de> for Merge<'_> {
     }
 }
 
+impl Merge<'_> {
+    /// An integer goes through float64 first, as every number does in Go.
+    fn put_whole_or_float<E: de::Error>(self, read: &Number) -> Result<(), E> {
+        let number = read
+            .as_f64()
+            .and_then(|float| normalize_f64(float, self.depth))
+            .ok_or_else(|| E::custom("number out of range"))?;
+        self.put(Value::Number(number))
+    }
+}
+
 impl<'de> Visitor<'de> for Merge<'_> {
     type Value = ();
 
@@ -332,15 +318,11 @@ impl<'de> Visitor<'de> for Merge<'_> {
     }
 
     fn visit_i64<E: de::Error>(self, v: i64) -> Result<(), E> {
-        let number =
-            normalize_i64(v, self.depth).ok_or_else(|| E::custom("number out of range"))?;
-        self.put(Value::Number(number))
+        self.put_whole_or_float(&Number::from(v))
     }
 
     fn visit_u64<E: de::Error>(self, v: u64) -> Result<(), E> {
-        let number =
-            normalize_u64(v, self.depth).ok_or_else(|| E::custom("number out of range"))?;
-        self.put(Value::Number(number))
+        self.put_whole_or_float(&Number::from(v))
     }
 
     fn visit_f64<E: de::Error>(self, v: f64) -> Result<(), E> {
