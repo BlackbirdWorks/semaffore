@@ -259,7 +259,7 @@ impl Segments {
         let Enlisted {
             by_connection,
             joined,
-        } = self.enlist(misses, now, out);
+        } = self.enlist(misses, out);
         let mut calls = Vec::new();
         for (connection, misses) in by_connection {
             let gate = self.gate(&misses);
@@ -278,7 +278,7 @@ impl Segments {
             match place(gate, full, connection, now) {
                 Ok(place) => {
                     let admitted = Admitted { permits, place };
-                    calls.push(self.start(misses, admitted, now, trace));
+                    calls.push(self.start(misses, admitted, trace));
                 }
                 // the permits of the breakers drop with nothing recorded: a refusal here is no failure of the store
                 Err(limit) => self.refuse_capped(misses, limit, out, trace.is_on()),
@@ -293,12 +293,7 @@ impl Segments {
 
     /// Sort the misses into those this evaluation asks the store about, by connection, and those another call is out
     /// for.
-    fn enlist<'s, 'w>(
-        &'s self,
-        misses: Vec<Miss<'w>>,
-        now: Duration,
-        out: &mut Prefetched,
-    ) -> Enlisted<'s, 'w> {
+    fn enlist<'s, 'w>(&'s self, misses: Vec<Miss<'w>>, out: &mut Prefetched) -> Enlisted<'s, 'w> {
         let mut by_connection: HashMap<&str, Vec<Miss<'w>>> = HashMap::new();
         let mut joined = Vec::new();
         for mut miss in misses {
@@ -309,7 +304,7 @@ impl Segments {
                 Part::Wait(waiting) => joined.push((miss, waiting)),
                 Part::Lead(lead) => {
                     // a call that ended between the first look and this one has filled the cache
-                    let cached = seg.cache.get(&miss.id, now);
+                    let cached = seg.cache.get(&miss.id, miss.epoch);
                     if let Some(state) = cached {
                         out.tally.hits = out.tally.hits.saturating_add(1);
                         seg.state.count_late_hit();
@@ -436,7 +431,7 @@ impl Segments {
             seg.state.count_lookup(true);
             return Ok(Settled::Cached(state));
         }
-        let hit = seg.cache.get(&id, now);
+        let hit = seg.cache.get(&id, seg.epoch.load(Ordering::Acquire));
         if let Some(state) = hit {
             seg.state.count_lookup(true);
             return Ok(Settled::Cached(state));

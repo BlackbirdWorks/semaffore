@@ -175,7 +175,7 @@ async fn a_definition_of_an_undefined_connection_is_not_served() {
 #[tokio::test]
 async fn the_entries_of_a_cache_are_counted() {
     let (segments, store) = rig(
-        "segments:\n  - {name: s, connection: v, mode: lookup, lru: {hold: false, maxEntries: 2, shards: 1}}\n",
+        "segments:\n  - {name: s, connection: v, mode: lookup, lru: {hold: false, maxEntries: 2}}\n",
     );
     assert_eq!(pass(&segments).await, 0);
     let counted = || {

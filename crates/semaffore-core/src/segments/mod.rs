@@ -26,7 +26,7 @@ mod snapshots;
 use crate::{Waiter, report::ContentDigest};
 use arc_swap::ArcSwap;
 use flight::Flights;
-use lru::ShardedLru;
+use lru::Answered;
 use semaffore_config::Layout;
 use semaffore_config::MissingKey;
 use semaffore_config::SegmentDefinition;
@@ -53,7 +53,6 @@ pub use info::{
     Bindings, ConnectionCounts, HeldSets, LookupEntries, SegmentStates, SnapshotState,
     VersionSource, connection_counts,
 };
-pub use lru::Lru;
 pub use meta::{
     ConnState, ConnStates, Due, LookupOutcome, LookupTimer, PassShare, Plan, StoreCalls,
 };
@@ -204,8 +203,6 @@ pub struct LookupSpec {
     pub negative_ttl: Duration,
     /// Entries of the cache (semaphore default 10000); 0 turns the cache off.
     pub max_entries: usize,
-    /// Locks of the cache (`lru.shards`, semaphore default 16), never more than `max_entries` nor 4096.
-    pub shards: usize,
     /// Hold the whole set in memory when it fits in `max_entries` (semaphore default on; the set layout only).
     pub hold: bool,
     /// The metadata key of the segment, always set by the build (semaphore `metaKeyOf`): the format and the writer's
@@ -297,7 +294,7 @@ impl std::ops::Deref for LookupSegment {
 struct Kept {
     /// The metadata is in a format that is not read: nothing is asked of the store and the answer is unknown.
     unsupported: AtomicBool,
-    cache: ShardedLru,
+    cache: Answered,
     held: ArcSwap<Option<HeldSet>>,
     /// Also keeps a version change and the holder's apply apart; the request path never takes it.
     hold_due: Mutex<Option<Duration>>,
@@ -305,8 +302,8 @@ struct Kept {
     followed: Mutex<Option<String>>,
     /// The generation of the cached answers: a change of version and an install of a held set each start a new one
     /// (semaphore `segState.epoch`), as does forgetting the segment. It is
-    /// bumped before the shards of `cache` are cleared and read under the lock of the shard that is written, so an answer that was asked in an older generation is told to its
-    /// evaluation and never cached (the newest change wins).
+    /// bumped before `cache` is cleared and held with each answer of `cache`, so an answer that was asked in an older
+    /// generation is told to its evaluation and never served from the cache (the newest change wins).
     epoch: AtomicU64,
     /// The store's last answer was that it has no such set, and `missingKey` is `unknown`: told once for each change.
     absent: AtomicBool,
@@ -590,7 +587,7 @@ impl std::ops::Deref for StaticMembers {
 //   `holders` > every lock below.
 //   `meta` > `SnapshotSegment::said` > `ConnState::said`; `meta` > `SaidCell`; `meta` > `seen_version`;
 //   `meta` > `hold_due`.
-//   `seen_version` > `generations`.  `hold_due` > the shards of the cache.  `probes` > `Probe`.
+//   `seen_version` > `generations`.  `hold_due` > the cache (`moka` locks inside).  `probes` > `Probe`.
 // Every other lock is held alone. A guard made inside an expression lives to the end of the statement or of the
 // lazy operand around it: read it into a local before the next lock.
 pub struct Segments {

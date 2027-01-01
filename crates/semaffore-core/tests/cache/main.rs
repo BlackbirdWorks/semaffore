@@ -2,7 +2,7 @@
 
 #![cfg(test)]
 
+mod answers;
 mod cache;
-mod lru;
 mod lru_bounds;
 mod reload_cache;

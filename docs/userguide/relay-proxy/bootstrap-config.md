@@ -126,7 +126,6 @@ segments:
   waitForStores: true
   lru:
     maxEntries: 50000
-    shards: 16
     ttl: 30s
     negativeTtl: 10s
   resolver:

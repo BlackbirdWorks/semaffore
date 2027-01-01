@@ -11,7 +11,6 @@ use crate::evaluation::SegmentTally;
 use crate::store::{Command, Reply, Store, StoreError};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::time::Duration;
 
 use semaffore_config::SegmentOnError;
 use semaffore_rules::SegmentState;
@@ -22,7 +21,7 @@ use super::meta::UnknownReason;
 use super::request::{Decoded, Miss, Slot, after_call, decode, resolve};
 use super::{
     CallBound, CallOutcome, LookupOutcome, LookupSegment, Permit, Prefetched, Segments, Ticker,
-    ended, flight::Lead, flight::Told,
+    ended, flight::Lead, flight::Told, lru::Held,
 };
 use crate::{guarded, poll, trace::Trace};
 
@@ -54,7 +53,6 @@ struct Call {
     /// The place of this call under the cap of its connection; `None` with no cap.
     place: Option<OwnedSemaphorePermit>,
     bound: CallBound,
-    now: Duration,
     /// Times the store call.
     clock: Arc<dyn Ticker>,
     trace: Trace,
@@ -67,7 +65,6 @@ impl Segments {
         &self,
         misses: Vec<Miss<'w>>,
         admitted: Admitted,
-        now: Duration,
         trace: &Trace,
     ) -> impl Future<Output = Prefetched> + use<'w> {
         let (commands, slots) = self.plan(&misses);
@@ -110,7 +107,6 @@ impl Segments {
             permits: admitted.permits,
             place: admitted.place,
             bound: self.call.clone(),
-            now,
             clock: Arc::clone(&self.clock),
             trace: trace.clone(),
         };
@@ -236,7 +232,7 @@ impl Call {
             let seg = &miss.segment;
             let state = states.get(at).copied().unwrap_or(SegmentState::Unknown);
             if cacheable.get(at).copied().unwrap_or(false) {
-                cache_answer(miss, state, self.now);
+                cache_answer(miss, state);
             }
             let missing = note_absent(&miss.name, seg, state, absent.get(at));
             // a missing set is a healthy answer only while its call succeeded (semaphore `deliver`)
@@ -264,7 +260,7 @@ impl Call {
 }
 
 /// Keep the answer of a lookup, for the ttl of its state.
-fn cache_answer(miss: &Asked, state: SegmentState, now: Duration) {
+fn cache_answer(miss: &Asked, state: SegmentState) {
     let seg = &miss.segment;
     let ttl = if state == SegmentState::Member {
         seg.spec.ttl
@@ -272,9 +268,10 @@ fn cache_answer(miss: &Asked, state: SegmentState, now: Duration) {
         seg.spec.negative_ttl
     };
     // a new generation since the lookup began: the answer is for those that waited only
-    seg.cache.put_if(&miss.id, state, (now, ttl), || {
-        seg.epoch.load(Ordering::Acquire) == miss.epoch
-    });
+    if seg.epoch.load(Ordering::Acquire) == miss.epoch {
+        let epoch = miss.epoch;
+        seg.cache.put(&miss.id, Held { state, epoch, ttl });
+    }
 }
 
 /// Why a lookup of this call that failed is unknown.

@@ -1,7 +1,7 @@
 //! [`Segments`]: how they are made, checked and released.
 
 use super::build::CallBound;
-use super::lru::ShardedLru;
+use super::lru::Answered;
 use super::meta::ConnStates;
 use super::{
     DEFAULT_MAX_ID_BYTES, Guard, Kept, LookupSegment, LookupSpec, MetaTable, NameMap, OversizeLog,
@@ -566,7 +566,7 @@ impl Segments {
         spec: LookupSpec,
         declares_version: bool,
     ) {
-        let cache = ShardedLru::new(spec.max_entries, spec.shards);
+        let cache = Answered::new(spec.max_entries);
         let state = self.states.of(&spec.connection);
         self.lookups.insert(
             name.to_owned(),
