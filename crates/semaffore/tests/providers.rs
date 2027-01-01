@@ -162,18 +162,17 @@ async fn scenario_row(kind: Kind, feature: Feature) {
 /// The flags of every type, and the types each is asked as though it were.
 const TYPED_FLAGS: &str = include_str!("fixtures/typed_flags.yaml");
 
-/// The flags of [`TYPED_FLAGS`] disabled, each named `off-` and its type.
+/// The flags of [`TYPED_FLAGS`] disabled, each named `off-` and its type: one line a flag, to follow that text.
 fn disabled_typed_flags() -> String {
     let flags: serde_json::Map<String, Value> =
         semaffore_config::yaml::from_str(TYPED_FLAGS).unwrap();
-    let disabled: serde_json::Map<String, Value> = flags
+    flags
         .into_iter()
         .map(|(name, mut flag)| {
             flag["disable"] = json!(true);
-            (format!("off-{name}"), flag)
+            ["off-", &name, ": ", &flag.to_string(), "\n"].concat()
         })
-        .collect();
-    serde_json::to_string(&disabled).unwrap()
+        .collect()
 }
 
 const TYPES: [(&str, Type); 5] = [
