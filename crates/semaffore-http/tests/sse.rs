@@ -5,33 +5,23 @@ pub mod common;
 
 use common::app_state;
 use semaffore_testhelpers::snapshot_of;
-use std::convert::Infallible;
-use std::io::Read as _;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::task::Poll;
 use std::time::Duration;
 
-use axum::Router;
 use axum::body::{Body, BodyDataStream};
 use axum::extract::Request;
 use axum::http::{Method, StatusCode};
 use axum::response::Response;
-use axum::routing::get;
 use common::sample_value;
-use futures_util::FutureExt as _;
 use futures_util::StreamExt as _;
 use rstest::rstest;
 use semaffore_config::ApiKey;
 use semaffore_core::{FlagSetState, Monotonic, Registry, Snapshot};
 use semaffore_http::{AppState, Settings, router};
-use semaffore_http::{CutWrite, DEFAULT_DRAIN, ListenLimits, serve_any};
-use semaffore_http::{SSE_PATH, SseSettings, Streamed};
+use semaffore_http::{DEFAULT_DRAIN, ListenLimits, serve_any};
+use semaffore_http::{SSE_PATH, SseSettings};
 use semaffore_stream::hub::{Hub, config_of};
 use semaffore_stream::limiter::{Caps, Limiter};
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-use tokio::net::TcpSocket;
-use tokio::sync::Notify;
 use tower::ServiceExt as _;
 
 const KEY_A: &str = "a";
@@ -55,6 +45,11 @@ struct Rig {
 
 impl Rig {
     fn new() -> Self {
+        Self::capped(None)
+    }
+
+    /// A relay with at most `max` open streams.
+    fn capped(max: Option<u64>) -> Self {
         let registry = Arc::new(Registry::default());
         registry.store(snapshot_of(vec![
             set("a", Some(sample_value(KEY_A)), "1"),
@@ -63,6 +58,7 @@ impl Rig {
         ]));
         let hub = Arc::new(Hub::default());
         let caps = Caps {
+            max,
             reconnect_min: Duration::from_secs(2),
             reconnect_max: Duration::from_secs(2),
             ..Caps::default()
@@ -308,32 +304,6 @@ async fn a_slow_client_gets_the_newest_event_and_the_others_are_counted() {
     assert_eq!(rig.hub.stale(), 2);
 }
 
-/// What cuts a write that the client holds back resolves with the access of the caller, not with another change.
-#[rstest]
-#[tokio::test]
-async fn a_stream_hands_the_listener_a_cut_that_resolves_when_its_key_is_revoked() {
-    let rig = Rig::new();
-    let response = rig.open(Some(KEY_A), None).await;
-    let cut = response
-        .extensions()
-        .get::<CutWrite>()
-        .map(CutWrite::signal);
-    let mut cut = cut.expect("a stream has a cut");
-    let previous = rig.state.registry.load();
-    let same = vec![
-        set("a", Some(sample_value(KEY_A)), "2"),
-        set("b", Some(sample_value(KEY_B)), "1"),
-    ];
-    rig.state.registry.store(Snapshot::after(&previous, same));
-    assert!((&mut cut).now_or_never().is_none());
-    let previous = rig.state.registry.load();
-    let revoked = vec![set("b", Some(sample_value(KEY_B)), "1")];
-    rig.state
-        .registry
-        .store(Snapshot::after(&previous, revoked));
-    assert!(cut.now_or_never().is_some());
-}
-
 /// semaphore `resume_test`, a configuration that goes back: it is a change like any other, for an open stream and for a
 /// client that resumes with the id of the one in between.
 #[rstest]
@@ -378,49 +348,6 @@ async fn a_configuration_that_goes_back_is_told_again() {
         Some("retry: 2000\n\n")
     );
     assert_eq!(frame(&mut resumed).await, Some(first));
-}
-
-/// A client that takes nothing is closed at the write limit and gives its place back. Its window is empty from the
-/// start, so the first frame waits; the clock is the mock clock of the runtime.
-#[rstest]
-#[tokio::test(start_paused = true)]
-async fn a_client_that_reads_nothing_is_closed_at_the_write_limit() {
-    let rig = Rig::new();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind");
-    let address = listener.local_addr().expect("address");
-    let limits = ListenLimits::api(true, DEFAULT_DRAIN).with_streams();
-    let served = tokio::spawn(serve_any(
-        listener,
-        router(rig.state.clone()),
-        None,
-        limits,
-        std::future::pending(),
-    ));
-    let socket = tokio::net::TcpStream::connect(address)
-        .await
-        .expect("connect");
-    let (send, connection) = h2::client::Builder::new()
-        .initial_window_size(0)
-        .handshake::<_, axum::body::Bytes>(socket)
-        .await
-        .expect("handshake");
-    tokio::spawn(connection);
-    let request = Request::get(format!("http://x{SSE_PATH}"))
-        .header("X-API-Key", sample_value(KEY_A))
-        .body(())
-        .expect("request");
-    let mut send = send.ready().await.expect("ready");
-    let (response, _) = send.send_request(request, true).expect("send");
-    let response = response.await.expect("head");
-    assert_eq!(response.status(), 200);
-    assert_eq!(rig.limiter.open(), 1);
-    let mut body = response.into_body();
-    let reset = body.data().await.expect("an end").expect_err("a reset");
-    assert!(reset.is_reset(), "{reset}");
-    assert_eq!(rig.limiter.open(), 0);
-    served.abort();
 }
 
 #[rstest]
@@ -509,6 +436,85 @@ async fn a_stop_does_not_wait_for_a_stream_that_is_not_read() {
     }
     assert_eq!(read, whole);
     assert_eq!(rig.limiter.open(), 0);
+    served.abort();
+}
+
+/// An HTTP/2 connection whose client takes `window` bytes of each stream, and no more until it says so.
+async fn h2_client(
+    socket: std::io::Result<tokio::net::TcpStream>,
+    window: u32,
+) -> Result<h2::client::SendRequest<axum::body::Bytes>, Box<dyn std::error::Error>> {
+    let socket = socket?;
+    let (send, connection) = h2::client::Builder::new()
+        .initial_window_size(window)
+        .handshake::<_, axum::body::Bytes>(socket)
+        .await?;
+    tokio::spawn(connection);
+    Ok(send.ready().await?)
+}
+
+/// On a listener with streams the write limit still resets an ordinary answer whose client opens no send window, and
+/// not a change stream. Real time with a short limit: the paused clock jumps over socket reads.
+#[rstest]
+#[tokio::test]
+async fn with_streams_the_write_limit_resets_an_ordinary_answer_and_not_a_change_stream() {
+    let rig = Rig::new();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let address = listener.local_addr().expect("address");
+    let write = Duration::from_secs(2);
+    let mut limits = ListenLimits::api(true, DEFAULT_DRAIN).with_streams();
+    limits.write = Some(write);
+    let served = tokio::spawn(serve_any(
+        listener,
+        router(rig.state.clone()),
+        None,
+        limits,
+        std::future::pending(),
+    ));
+    // one byte of the preamble, so the stream waits for its window from its first frame on
+    let request = Request::get(format!("http://x{SSE_PATH}"))
+        .header("X-API-Key", sample_value(KEY_A))
+        .body(())
+        .expect("request");
+    let (response, _) = h2_client(tokio::net::TcpStream::connect(address).await, 1)
+        .await
+        .expect("connection")
+        .send_request(request, true)
+        .expect("send");
+    let mut stream = response.await.expect("head").into_body();
+    // asked after the stream, so its limit ends after that of the stream
+    let began = tokio::time::Instant::now();
+    let request = Request::get("http://x/health").body(()).expect("request");
+    let (response, _) = h2_client(tokio::net::TcpStream::connect(address).await, 0)
+        .await
+        .expect("connection")
+        .send_request(request, true)
+        .expect("send");
+    let mut ordinary = response.await.expect("head").into_body();
+    let cut = tokio::time::timeout(semaffore_testhelpers::test_timeout(), ordinary.data())
+        .await
+        .expect("an end");
+    let reason = cut.and_then(Result::err).and_then(|error| error.reason());
+    assert_eq!(reason, Some(h2::Reason::CANCEL));
+    assert!(began.elapsed() >= write, "{:?}", began.elapsed());
+
+    rig.publish("a");
+    let want = format!(": connected\n\nretry: 2000\n\n{}", rig.event("a"));
+    let mut read = Vec::new();
+    while read.len() < want.len() {
+        let next = tokio::time::timeout(semaffore_testhelpers::test_timeout(), stream.data())
+            .await
+            .expect("due");
+        let bytes = next.expect("a frame").expect("no reset");
+        stream
+            .flow_control()
+            .release_capacity(bytes.len())
+            .expect("release");
+        read.extend_from_slice(&bytes);
+    }
+    assert_eq!(String::from_utf8(read).expect("text"), want);
     served.abort();
 }
 
@@ -626,96 +632,63 @@ async fn nothing_of_one_flag_set_reaches_the_stream_of_another() {
     }
 }
 
-/// A write that waits is not taken up again once access has ended: the frame the server library holds does not leave
-/// when the client makes room, as with the write deadline in the past of semaphore. The signal of the cut wakes nobody,
-/// so only the writable socket brings the connection back, as when both happen at once. The buffers are small, and
-/// each frame ends in the one `!` of it.
+/// A change stream whose client grants no send window is never polled again: it is reset and gives its slot back all the
+/// same when its key is revoked, or when the relay stops. `want`: what the next client gets, at a cap of one stream.
 #[rstest]
+#[case::the_key_is_revoked(false, StatusCode::OK)]
+#[case::the_relay_stops(true, StatusCode::SERVICE_UNAVAILABLE)]
 #[tokio::test]
-async fn a_waiting_frame_does_not_leave_when_the_socket_frees_after_access_ended() {
-    let pulled = Arc::new(AtomicUsize::new(0));
-    let revoked = Arc::new(AtomicBool::new(false));
-    let waiting = Arc::new(Notify::new());
-    let route = {
-        let (pulled, revoked, waiting) = (
-            Arc::clone(&pulled),
-            Arc::clone(&revoked),
-            Arc::clone(&waiting),
-        );
-        get(move || {
-            let pulled = Arc::clone(&pulled);
-            let (revoked, waiting) = (Arc::clone(&revoked), Arc::clone(&waiting));
-            async move {
-                let frames = futures_util::stream::repeat_with(move || {
-                    pulled.fetch_add(1, Ordering::SeqCst);
-                    Ok::<_, Infallible>(format!("{}!", "x".repeat(1023)))
-                });
-                let cut = CutWrite::new(move || {
-                    let (revoked, waiting) = (Arc::clone(&revoked), Arc::clone(&waiting));
-                    std::future::poll_fn(move |_| {
-                        if revoked.load(Ordering::SeqCst) {
-                            return Poll::Ready(());
-                        }
-                        waiting.notify_one();
-                        Poll::Pending
-                    })
-                });
-                let mut response = Response::new(Body::from_stream(frames));
-                response.extensions_mut().insert(Streamed);
-                response.extensions_mut().insert(cut);
-                response
-            }
-        })
-    };
-    let socket = TcpSocket::new_v4().expect("socket");
-    socket.set_send_buffer_size(4096).expect("send buffer");
-    socket
-        .bind("127.0.0.1:0".parse().expect("address"))
+async fn a_stream_with_no_send_window_gives_its_slot_back(
+    #[case] stop: bool,
+    #[case] want: StatusCode,
+) {
+    let rig = Rig::capped(Some(1));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
         .expect("bind");
-    let listener = socket.listen(1).expect("listen");
     let address = listener.local_addr().expect("address");
-    let mut limits = ListenLimits::api(true, DEFAULT_DRAIN).with_streams();
-    // the write is not to be ended by its limit
-    limits.stream_write = Some(Duration::from_secs(3600));
     let served = tokio::spawn(serve_any(
         listener,
-        Router::new().route("/", route),
+        router(rig.state.clone()),
         None,
-        limits,
+        ListenLimits::api(true, DEFAULT_DRAIN).with_streams(),
         std::future::pending(),
     ));
-    let socket = TcpSocket::new_v4().expect("socket");
-    socket.set_recv_buffer_size(4096).expect("receive buffer");
-    let mut client = socket.connect(address).await.expect("connect");
-    client
-        .write_all(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")
-        .await
+    let request = Request::get(format!("http://x{SSE_PATH}"))
+        .header("X-API-Key", sample_value(KEY_A))
+        .body(())
         .expect("request");
-    tokio::time::timeout(semaffore_testhelpers::test_timeout(), waiting.notified())
+    let (response, _) = h2_client(tokio::net::TcpStream::connect(address).await, 0)
         .await
-        .expect("a write that waits");
-    let handed = pulled.load(Ordering::SeqCst);
-    revoked.store(true, Ordering::SeqCst);
+        .expect("connection")
+        .send_request(request, true)
+        .expect("send");
+    let mut held = response.await.expect("head").into_body();
+    assert_eq!(rig.limiter.open(), 1);
+    assert_eq!(
+        rig.open(Some(KEY_B), None).await.status(),
+        StatusCode::SERVICE_UNAVAILABLE,
+        "the cap is taken"
+    );
 
-    // room is made while the server cannot run
-    let mut client = client.into_std().expect("std");
-    let mut read = Vec::new();
-    let mut chunk = [0; 4096];
-    while let Ok(n @ 1..) = client.read(&mut chunk) {
-        read.extend_from_slice(chunk.get(..n).unwrap_or_default());
+    if stop {
+        rig.limiter.end_all();
+    } else {
+        rig.state
+            .registry
+            .store(snapshot_of(vec![set("b", Some(sample_value(KEY_B)), "2")]));
     }
-    let mut client = tokio::net::TcpStream::from_std(client).expect("tokio");
-    // the end may be a reset
-    while let Ok(n @ 1..) = tokio::time::timeout(
-        semaffore_testhelpers::test_timeout(),
-        client.read(&mut chunk),
-    )
-    .await
-    .expect("an end")
-    {
-        read.extend_from_slice(chunk.get(..n).unwrap_or_default());
-    }
-    let whole = String::from_utf8_lossy(&read).matches('!').count();
-    assert!(whole < handed, "{whole} frames of {handed} arrived");
+    let timeout = semaffore_testhelpers::test_timeout();
+    tokio::time::timeout(timeout, rig.limiter.all_closed())
+        .await
+        .expect("the slot is given back");
+    let stats = rig.limiter.stats();
+    assert_eq!((stats.open.sse, stats.keys), (0, 0));
+    let next = tokio::time::timeout(timeout, held.data())
+        .await
+        .expect("an end");
+    let reason = next.and_then(Result::err).and_then(|error| error.reason());
+    assert_eq!(reason, Some(h2::Reason::CANCEL));
+    assert_eq!(rig.open(Some(KEY_B), None).await.status(), want);
     served.abort();
 }

@@ -2,6 +2,7 @@
 
 use crate::signals::StopSignals;
 use semaffore_core::{Awaited, Builds, ConnStates, START_CUT, Status, Waiter};
+use semaffore_http::Broadcaster;
 use semaffore_http::VERSION;
 use semaffore_stream::limiter::Limiter;
 use semaffore_usage::Flusher;
@@ -28,12 +29,17 @@ pub(super) fn bounds_of(parts: &Parts) -> Bounds {
     }
 }
 
+/// The cap on change streams, and the clients of the WebSocket stream when it is on.
+pub(super) type OpenStreams = (Arc<Limiter>, Option<Arc<Broadcaster>>);
+
 /// What the end of the run waits for.
 pub(super) struct Shutdown<'a> {
     pub(super) ended: Ended,
     pub(super) telemetry: Telemetry,
     pub(super) bound: Duration,
     pub(super) drained_at: Arc<OnceLock<tokio::time::Instant>>,
+    /// The change streams, when streams are on.
+    pub(super) streams: Option<OpenStreams>,
     /// Set when a second signal arrived, also one that only cut the last stage and left the outcome of the run.
     pub(super) second_signal: &'a mut bool,
     /// [`super::Program::stopping`].
@@ -151,12 +157,18 @@ pub(super) async fn finish(
         telemetry,
         bound,
         drained_at,
+        streams,
         second_signal,
         stopping,
     } = shutdown;
     // before the signal task stops, so that no signal falls between it and what the program registers here
     if let Some(stopping) = stopping {
         stopping();
+    }
+    // an upgraded WebSocket is no longer a connection of its listener: its close frame is waited for here
+    if let (Some((limiter, sockets)), Some(at)) = (&streams, drained_at.get()) {
+        let left = bound.saturating_sub(at.elapsed());
+        streams_closed(limiter, sockets.as_deref(), left, hard.clone()).await;
     }
     // what the servers left of the timeout: the drain delay is not part of it
     let spent = drained_at
@@ -174,6 +186,33 @@ pub(super) async fn finish(
     .await;
     *second_signal = *watching.borrow();
     result
+}
+
+/// Waits for the open change streams to end, and for the WebSocket clients to have had the time to read their close
+/// frames, no longer than `left` and not past a second signal.
+async fn streams_closed(
+    streams: &Limiter,
+    sockets: Option<&Broadcaster>,
+    left: Duration,
+    mut hard: watch::Receiver<bool>,
+) {
+    let second_signal = async {
+        let _ = hard.wait_for(|hard| *hard).await;
+    };
+    let ended = async {
+        streams.all_closed().await;
+        if let Some(sockets) = sockets {
+            sockets.connections_ended().await;
+        }
+    };
+    tokio::select! {
+        closed = tokio::time::timeout(left, ended) => {
+            if closed.is_err() {
+                tracing::warn!(open = streams.open(), "shutdown: change streams still open at the timeout");
+            }
+        }
+        () = second_signal => {}
+    }
 }
 
 /// The stages after the servers: `tasks` stops the exporter and the loops and says whether every loop ended by itself;

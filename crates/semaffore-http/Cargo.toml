@@ -14,7 +14,9 @@ axum = { workspace = true, features = ["http1", "tokio", "ws"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 http-body-util = "0.1"
 hyper = { version = "1", default-features = false, features = ["http1", "http2", "server"] }
+tokio-util = { workspace = true, features = ["rt"] }
 hyper-util = { version = "0.1", default-features = false, features = ["http1", "http2", "server-auto", "tokio"] }
+pem.workspace = true
 rcgen.workspace = true
 rustls = { workspace = true, features = ["aws_lc_rs", "std", "tls12"] }
 semaffore-config = { path = "../semaffore-config" }
@@ -46,6 +48,7 @@ utoipa = "6"
 utoipa-axum = "0.3"
 # the Swagger UI files, embedded from a crate (`vendored`): the build downloads nothing
 utoipa-swagger-ui = { version = "10", default-features = false, features = ["vendored"] }
+tokio-io-timeout = "1.2.1"
 
 [lints]
 workspace = true

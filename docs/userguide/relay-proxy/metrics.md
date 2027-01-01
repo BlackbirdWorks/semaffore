@@ -164,7 +164,7 @@ One series for each exporter. `semaphore.exporter.name` is its name in `exporter
 | Metric | Kind | Unit | Attributes | Meaning | Exported |
 | --- | --- | --- | --- | --- | --- |
 | `semaffore.http.server.connections.no_delay` | counter | `{connection}` | `semaphore.listener`: `api`, `ops` | Connections accepted that send without delay (`TCP_NODELAY`), as every one should. | Always |
-| `semaffore.http.server.tls.handshake_failures` | counter | `{handshake}` | `semaphore.listener`: `api`, `ops` | TLS handshakes that did not complete: not TLS, too slow, closed to make room or refused. A steady rise points at a client with a wrong certificate setup or at an attack. | A listener has TLS |
+| `semaffore.http.server.tls.handshake_failures` | counter | `{handshake}` | `semaphore.listener`: `api`, `ops` | TLS handshakes that did not complete: not TLS, too slow or refused. A steady rise points at a client with a wrong certificate setup or at an attack. | A listener has TLS |
 
 ### Streams
 
@@ -177,7 +177,7 @@ Only when a change stream is turned on. `transport` is `sse` or `websocket`.
 | `semaphore.streams.refused` | counter | `{stream}` | `transport`: `sse`, `websocket`, `reason`: `cap`, `draining`, `key_cap`, `anonymous_cap` | Streams refused with `503`. | Streams on |
 | `semaphore.streams.registered` | gauge | `{stream}` | `transport`: `sse`, `websocket` | Streams that the next flag change will reach. | Streams on |
 | `semaphore.streams.stale_events` | counter | `{event}` | `transport`: `sse`, `websocket` | Changes skipped because the client already had a newer state. | Streams on |
-| `semaphore.streams.start_write_errors` | counter | `{stream}` | | Streams that ended before their first data was written. | SSE on |
+| `semaphore.streams.start_write_errors` | counter | `{stream}` | | Streams that ended before the connection took their first data; a client lost after it was buffered is not counted. | SSE on |
 | `semaphore.streams.websocket.writes` | counter | `{message}` | | Change messages delivered. | WebSocket on |
 | `semaphore.streams.websocket.flagsets` | gauge | `{flagset}` | | Flag sets with connected clients. | WebSocket on |
 | `semaphore.streams.websocket.closed` | counter | `{client}` | `reason`: `queue_full`, `write_timeout`, `write_error` | Clients the relay disconnected. | WebSocket on |

@@ -154,15 +154,14 @@ mod rows {
         drop(read.await.unwrap());
     }
 
-    /// The limits are `prefaceTimeout` and `firstSettingsTimeout` of the Go `http2` server.
+    /// A connection that does not open HTTP/2 is silent: the read timeout closes it.
     #[rstest]
-    #[case::nothing_sent(b"", semaffore_http::READ_HEADER_TIMEOUT)]
-    #[case::half_a_preface(b"PRI * HTTP", semaffore_http::READ_HEADER_TIMEOUT)]
-    #[case::preface_without_settings(PREFACE, Duration::from_secs(2))]
+    #[case::nothing_sent(b"")]
+    #[case::half_a_preface(b"PRI * HTTP")]
+    #[case::preface_without_settings(PREFACE)]
     #[tokio::test]
-    async fn a_connection_that_does_not_open_h2_is_closed_as_go_closes_it(
+    async fn a_connection_that_does_not_open_h2_is_closed_at_the_idle_time(
         #[case] sent: &[u8],
-        #[case] limit: Duration,
         #[values(true, false)] tls: bool,
     ) {
         tokio::time::pause();
@@ -182,6 +181,7 @@ mod rows {
         drop(clock);
         closed(&mut client).await;
         let held = begun.elapsed();
+        let limit = semaffore_http::IDLE_TIMEOUT;
         assert!(
             held >= limit && held < limit.saturating_add(SECOND),
             "held {held:?}"
@@ -218,7 +218,7 @@ mod rows {
 
     #[rstest]
     #[tokio::test]
-    async fn a_stop_says_goaway_at_once_to_a_cleartext_h2_connection_with_no_request() {
+    async fn a_stop_says_goaway_to_a_cleartext_h2_connection_with_no_request_once_it_is_not_new() {
         let relay = start(false).await;
         let mut client = relay.connect().await;
         client
@@ -232,7 +232,11 @@ mod rows {
         relay.stop.send(()).expect("stop");
         while frame(&mut client).await.0 != GOAWAY {}
         let waited = begun.elapsed();
-        assert!(waited < SECOND, "GOAWAY after {waited:?}");
+        let bound = Duration::from_secs(5);
+        assert!(
+            waited >= bound.saturating_sub(SECOND) && waited < bound.saturating_add(SECOND),
+            "GOAWAY after {waited:?}"
+        );
         drop(client);
         relay.task.await.expect("task").expect("served");
     }

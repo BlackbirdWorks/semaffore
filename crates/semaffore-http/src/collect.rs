@@ -23,7 +23,7 @@ use budget::Held;
 use budget::Share;
 
 use crate::server::MainRoute;
-use crate::{Admitted, BodyRead, CloseUnread, ReadError, json_body};
+use crate::{Admitted, CloseUnread, READ_TIMEOUT, ReadError, json_body};
 use crate::{EVALUATION_TAG, Refused};
 use std::collections::BTreeMap;
 use std::fmt;
@@ -122,8 +122,16 @@ impl IntoResponse for CollectError {
                 answer.extensions_mut().insert(CloseUnread);
                 answer
             }
-            Self::Busy => say(StatusCode::SERVICE_UNAVAILABLE, "Service Unavailable"),
-            Self::Late => say(StatusCode::REQUEST_TIMEOUT, "Request Timeout"),
+            Self::Busy => {
+                let mut answer = say(StatusCode::SERVICE_UNAVAILABLE, "Service Unavailable");
+                answer.extensions_mut().insert(CloseUnread);
+                answer
+            }
+            Self::Late => {
+                let mut answer = say(StatusCode::REQUEST_TIMEOUT, "Request Timeout");
+                answer.extensions_mut().insert(CloseUnread);
+                answer
+            }
             Self::Unread => say(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error"),
             Self::Empty => say(StatusCode::BAD_REQUEST, "Bad Request"),
             Self::Invalid => say(
@@ -165,13 +173,7 @@ async fn read_body(
     let mut buffer = Buffer::default();
     let mut chunks = body.into_data_stream();
     while let Some(chunk) = chunks.next().await {
-        let chunk = chunk.map_err(|error| {
-            if BodyRead::is_late(&error) {
-                CollectError::Late
-            } else {
-                CollectError::Unread
-            }
-        })?;
+        let chunk = chunk.map_err(|_| CollectError::Unread)?;
         if chunk.len() > room.saturating_sub(buffer.bytes.len()) {
             return Err(CollectError::TooLarge);
         }
@@ -557,7 +559,10 @@ async fn collect(
         limit: limits.body_bytes,
         registry: &state.registry,
     };
-    let (body, held) = read_body(&headers, body, share, budget).await?;
+    let read = read_body(&headers, body, share, budget);
+    let (body, held) = tokio::time::timeout(READ_TIMEOUT, read)
+        .await
+        .map_err(|_| CollectError::Late)??;
     let mut span = trace
         .map_or_else(Trace::off, |Extension(trace)| trace)
         .child("collectEventData", SpanKind::Internal);
