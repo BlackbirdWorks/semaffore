@@ -18,7 +18,10 @@ const NESTING_BYTES: usize = 64 * 1024;
 const OPENERS: [&str; 4] = ["[", "{a: ", "- ", "? "];
 
 /// Documents that crashed or hung a run, by name.
-const REGRESSIONS: &[(&str, &str)] = &[];
+const REGRESSIONS: &[(&str, &str)] = &[(
+    "merges of merges under a key nobody reads, past the replay limit",
+    include_str!("../../../../fuzz/corpus/flag_file/alias_merge_bomb"),
+)];
 
 fn read(text: String) -> bool {
     gofuzz::bounded(LIMIT, STACK, move || {
