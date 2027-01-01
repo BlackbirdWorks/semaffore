@@ -1296,6 +1296,18 @@ async fn a_scheduled_pass_does_not_take_the_link_of_a_check_that_waits_for_its_t
     assert_eq!(got, [vec![], vec![checks[1].span_context.span_id()]]);
 }
 
+/// As the evaluation routes: a body that is late is answered 400. One that arrives is never answered.
+async fn bounded_body(body: Body) -> StatusCode {
+    let read = axum::body::to_bytes(body, 16);
+    if tokio::time::timeout(semaffore_http::READ_TIMEOUT, read)
+        .await
+        .is_err()
+    {
+        return StatusCode::BAD_REQUEST;
+    }
+    std::future::pending().await
+}
+
 /// A request that meets a time limit has a status in the duration metric, as in semaphore: the 400 it is answered with
 /// when its body did not arrive, else the 200 the writer of semaphore starts with. A request that is dropped without an
 /// answer has the 400 when its body was not read to the end.
@@ -1331,25 +1343,10 @@ async fn a_cut_request_has_a_status_in_the_duration_metric(
     )
     .with_meter_provider(&provider);
     let shared: SharedTracer = Arc::new(tracer);
-    let routes = Router::new()
-        .route(
-            "/stuck",
-            // as the evaluation routes: a body that is late is answered 400
-            post(|body: Body| async {
-                let read = axum::body::to_bytes(body, 16);
-                if tokio::time::timeout(semaffore_http::READ_TIMEOUT, read)
-                    .await
-                    .is_err()
-                {
-                    return StatusCode::BAD_REQUEST;
-                }
-                std::future::pending().await
-            }),
-        )
-        .route(
-            "/unread",
-            post(|| async { std::future::pending::<()>().await }),
-        );
+    let routes = Router::new().route("/stuck", post(bounded_body)).route(
+        "/unread",
+        post(|| async { std::future::pending::<()>().await }),
+    );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
