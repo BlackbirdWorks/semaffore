@@ -19,6 +19,7 @@ targets:
   jsonlogic_recorded: { max_len: 16 }
   # one byte is one choice of the grammar
   jsonlogic_differential: { max_len: 512, seconds: 600 }
+  valkey_reply: { max_len: 4096 }
   if_none_match: { max_len: 4096 }
   otel_parsers: { max_len: 4096 }
   stream_key_query: { max_len: 4096 }
