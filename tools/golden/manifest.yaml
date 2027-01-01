@@ -50,6 +50,8 @@ entries:
     recorder: "flag_json/main.go"
   - path: "crates/semaffore-config/tests/fixtures/golden/after_document_rows.jsonl"
     recorder: "after_document/main.go"
+  - path: "crates/semaffore-config/tests/fixtures/golden/aliases.jsonl"
+    recorder: "aliases/record_test.go"
   - path: "crates/semaffore-core/tests/fixtures/golden/stamps.jsonl"
     recorder: "stamps/record_test.go"
   - path: "crates/semaffore-config/tests/fixtures/golden/flag_documents.jsonl"

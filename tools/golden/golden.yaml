@@ -125,6 +125,13 @@ commands:
       - {"run": ["go", "test", "-count=1", "-run", "TestRecordStamps", "./internal/relay/flagruntime"], "dir": "{work}/semaphore", "env": ["DATES={root}/crates/semaffore-core/tests/fixtures/golden/stamps.jsonl", "ROWS={out}/stamps.jsonl"]}
     outputs:
       - {"path": "crates/semaffore-core/tests/fixtures/golden/stamps.jsonl"}
+  - name: aliases
+    copy:
+      - {"from": "tools/golden/aliases/record_test.go", "to": "{work}/semaphore/internal/relay/flagsource/zz_record_test.go"}
+    steps:
+      - {"run": ["go", "test", "-count=1", "-run", "TestRecordAliases", "./internal/relay/flagsource"], "dir": "{work}/semaphore", "env": ["DOCUMENTS={root}/crates/semaffore-config/tests/fixtures/golden/aliases.jsonl", "ROWS={out}/aliases.jsonl"]}
+    outputs:
+      - {"path": "crates/semaffore-config/tests/fixtures/golden/aliases.jsonl"}
   - name: change_feed
     copy:
       - {"from": "tools/golden/change_feed/record_test.go", "to": "{work}/semaphore/internal/relay/flagruntime/zz_record_test.go"}
