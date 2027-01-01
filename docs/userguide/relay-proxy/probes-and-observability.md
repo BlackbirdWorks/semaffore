@@ -36,7 +36,7 @@ Query `GET /info` on the ops listener (`role: ops`):
 - `rules`: `failures`, `overBudget`, `mostSteps`, and `mostNodes` (omitted when all rules are cheap and succeed).
 - `publications`: `snapshots` and `setsRebuilt` counters.
 - `flagsetDigests`: a content digest of each flag set served. Two relays with the same digest hold the same flags and static segments. The digest is not the bulk evaluation `ETag` and does not predict it: the `ETag` also covers the request, relay settings, release and segment answers, a request for listed flags ignores edits of other flags, and flags that a date decides are tagged by the answer itself.
-- `heldQueryTexts`: how many distinct rule query texts are held parsed. Flag sets with the same text share one; a text that no flag set names any more is gone after the following passes.
+- `heldQueryTexts`: how many distinct rule query texts are held parsed. Flag sets with the same text share one; a text that no flag set names any more is gone after the following passes. The number is taken at the end of each loader pass, so it is `0` until the first pass has ended, also when flag sets restored from a cache are already served.
 - `openTelemetry` and `listeners`: effective telemetry summary and TLS listener certificate info.
 
 ## OpenAPI document

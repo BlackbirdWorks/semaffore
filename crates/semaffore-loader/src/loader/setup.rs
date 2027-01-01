@@ -525,7 +525,8 @@ impl Loader {
     }
 
     /// How many distinct query texts the loader holds a parsed query for. Flag sets with the same rule text share one
-    /// parsed query, and its entry is gone after the first pass on which no flag set names it any more.
+    /// parsed query. The text of a removed flag set is gone after the first pass that finds nothing holding it, which may
+    /// be the pass after the one that saw the removal.
     ///
     /// ```
     /// # use std::sync::Arc;
