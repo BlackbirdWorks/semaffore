@@ -50,6 +50,7 @@ const SEGMENT_STATUS: &str = "semaphore_segmentStatus";
 const BULK_ITEM_BYTES: usize = 192;
 /// The most items of a bulk answer that a worker writes before it gives its turn to others.
 const ITEMS_PER_TURN: usize = 256;
+const NO_CONTEXT: &str = "Semaphore requires an evaluation context in the request.";
 
 #[derive(Serialize, ToSchema)]
 #[schema(as = serverEvaluationSuccess)]
@@ -568,17 +569,13 @@ pub async fn evaluate_one(
     };
     // after the authentication: the `Path` extractor would answer a bad key before it, in its own words
     let flag_key = flag_key_of(uri.path());
-    let context = match read_eval_context(&headers, body, &state.settings, false).await {
-        Ok(context) => context,
+    // matched where it is read: a binding of the whole result would be held across the evaluation
+    let ctx = match read_eval_context(&headers, body, &state.settings, false).await {
+        Ok(Some((ctx, _))) => ctx,
+        Ok(None) => return invalid_context_response(&flag_key, NO_CONTEXT.to_owned()),
         Err(err) => {
             return err.closing(invalid_context_response(&flag_key, err.details()));
         }
-    };
-    let Some((ctx, _)) = context else {
-        return invalid_context_response(
-            &flag_key,
-            "Semaphore requires an evaluation context in the request.".to_owned(),
-        );
     };
     let details_text = || format!("Error while evaluating the flag: {flag_key}");
     let asked = Asked {
@@ -698,16 +695,6 @@ fn config_target(state: &AppState, uri: &axum::http::Uri) -> Option<configsync::
     configsync::Target::from_query(uri.query()?)
 }
 
-/// The bulk evaluation of a request that has a flag set.
-async fn prepared<'a, 'c>(
-    set: Option<&'a FlagSetState>,
-    wanted: &'c BTreeSet<String>,
-    ctx: &'c Context,
-    span: &mut Child,
-) -> Option<BulkEvaluation<'a, 'c>> {
-    Some(BulkEvaluation::prepare(set?, wanted, ctx, span).await)
-}
-
 /// Go `noteBulk`: the size of the bulk evaluation on its span.
 fn note_count(span: &mut Child, flags: usize) {
     span.set(
@@ -805,18 +792,16 @@ pub async fn evaluate_bulk(
             Err(refusal) => return Refusal::response(refusal),
         };
     }
-    let context = match read_eval_context(&headers, body, &state.settings, true).await {
-        Ok(context) => context,
+    let (ctx, wanted) = match read_eval_context(&headers, body, &state.settings, true).await {
+        Ok(Some(context)) => context,
+        Ok(None) => {
+            let missing = invalid_context(NO_CONTEXT.to_owned());
+            return json_body(StatusCode::BAD_REQUEST, &missing);
+        }
         Err(err) => {
             let answer = json_body(StatusCode::BAD_REQUEST, &invalid_context(err.details()));
             return err.closing(answer);
         }
-    };
-    let Some((ctx, wanted)) = context else {
-        return json_body(
-            StatusCode::BAD_REQUEST,
-            &invalid_context("Semaphore requires an evaluation context in the request.".to_owned()),
-        );
     };
     let set = match checked_set(&state, &headers, compared, (set, trace.as_ref())).await {
         Ok(set) => set,
@@ -854,7 +839,11 @@ pub async fn evaluate_bulk(
     if let Some(response) = not_modified(known.as_ref(), &headers) {
         return counted(&state, set.as_deref(), &wanted, response);
     }
-    let bulk = prepared(set.as_deref(), &wanted, &ctx, &mut span).await;
+    // awaited here: a helper would keep its arguments a second time in the future of the handler
+    let bulk = match set.as_deref() {
+        Some(set) => Some(BulkEvaluation::prepare(set, &wanted, &ctx, &mut span).await),
+        None => None,
+    };
     let looked_up = match (&bulk, &known) {
         (Some(bulk), None) => bulk.tag_inputs().and_then(|inputs| asked.tag(&inputs)),
         _ => None,
