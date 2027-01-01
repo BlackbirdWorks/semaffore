@@ -12,7 +12,9 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use semaffore_config::ApiKey;
-use semaffore_core::{DefaultSet, Readiness, ReloadedPlaces, SetRecord, SetSource, SnapshotCache};
+use semaffore_core::{
+    DefaultSet, IncompleteSource, Readiness, ReloadedPlaces, SetRecord, SetSource, SnapshotCache,
+};
 use semaffore_testhelpers::{FixedClock, capture_logs, test_timeout};
 use tokio::sync::watch;
 
@@ -658,7 +660,8 @@ async fn the_loader_totals_leave_out_the_lane_of_a_keyed_block_that_became_publi
 const SEGMENTED: &str =
     "name: x\npublic: true\nflags:\n  - key: f.yaml\nsegments:\n  - key: seg/a.yaml\n";
 
-/// The segments of what was served stand in for a listing that fails, for the new lane as for the one before.
+/// The segments of what was served stand in for a listing that fails, for the new lane as for the one before, and
+/// neither tells of a key that still reads as an entry that cannot be listed.
 #[rstest]
 #[case::the_lane_that_never_ended(false)]
 #[case::the_lane_that_was_started_again(true)]
@@ -681,6 +684,18 @@ async fn a_segments_listing_that_fails_keeps_only_the_segments(#[case] ended: bo
         rig.passes(2).await;
     }
     assert_eq!((rig.flags_of_x(), rig.segmented("x")), (Some(2), true));
+    let place = rig.status.report().place.clone();
+    assert_eq!(
+        (place.invalid, place.incomplete_entries),
+        (
+            Vec::new(),
+            vec![IncompleteSource {
+                source: "c0/seg/a.yaml".to_owned(),
+                code: "unavailable",
+                detail: "the store refuses the object (denied)".to_owned(),
+            }]
+        )
+    );
     rig.stopped().await;
 }
 
