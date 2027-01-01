@@ -203,7 +203,7 @@ How segments are written: [segments](../configure-flags/segments.md).
 | `segments.waitForStores` | boolean | `true` | `/readyz` waits for the first dial of each segment store in use, at most `startTimeout`. |
 | `segments.lru` | mapping | defaults | The answer cache of lookup segments; a segment's own `lru` wins. |
 | `segments.lru.maxEntries` | 1 or more | `10000` | Cached answers of a segment. |
-| `segments.lru.shards` | 1 or more | none | Accepted and checked; has no effect. |
+| `segments.lru.shards` | 1 or more | none | Accepted and checked; has no effect, and a `warn` line at start names it. |
 | `segments.lru.ttl` | duration | `30s` | Time a member is cached. |
 | `segments.lru.negativeTtl` | duration | `5s` | Time a non-member is cached. |
 | `segments.resolver` | mapping | defaults | How ids are looked up. |
