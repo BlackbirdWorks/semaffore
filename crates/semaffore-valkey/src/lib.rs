@@ -411,6 +411,8 @@ impl ValkeyStore {
             owned.end().await;
         }
         self.endpoint.shards.close().await;
+        // last: every task above may have started a read of the password file
+        self.cluster_link.login.end_read().await;
     }
 }
 

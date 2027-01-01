@@ -392,6 +392,8 @@ impl Dial {
     async fn connected(&self, client: Client, span: Option<Box<dyn Span>>) {
         // before the connection is told to be made, so that the first lookup finds the node clients
         if matches!(client, Client::Cluster(_)) {
+            // the read gives the claim back, so it is taken first
+            self.endpoint.shards.claim_after_running().await;
             self.endpoint
                 .shards
                 .load(&self.link, &client, self.bound)

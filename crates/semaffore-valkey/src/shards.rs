@@ -378,7 +378,8 @@ impl Shards {
     }
 
     /// Makes the table from the first seed that says the slots, all seeds asked at once, each within `bound`; false
-    /// when none does.
+    /// when none does. The table is put in place under the claim on the slot read, so that a read that runs cannot put
+    /// back the shards that are closed here.
     pub(super) async fn seed(&self, link: &Link, bound: Duration) -> bool {
         let mut asked: FuturesUnordered<_> = link
             .addresses
@@ -399,6 +400,8 @@ impl Shards {
             .collect();
         while let Some(answer) = asked.next().await {
             if let Some(ranges) = answer {
+                self.claim_after_running().await;
+                let _loading = Loading(&self.loading);
                 let shards = self.shards(link, None, &ranges, bound).await;
                 self.replace(Table { ranges, shards }).await;
                 return true;

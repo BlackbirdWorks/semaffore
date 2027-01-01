@@ -239,6 +239,8 @@ pub(super) struct SecretFile {
     /// The one read under way, put here as it is spawned and taken out by its task when the file answers. A caller
     /// that is dropped leaves it here, so no other read is started beside it.
     under_way: Arc<ArcSwapOption<watch::Receiver<Reading>>>,
+    /// The task of the last read.
+    task: Owned,
 }
 
 /// What the read under way has to tell.
@@ -256,6 +258,7 @@ impl SecretFile {
             waiter,
             bound,
             under_way: Arc::default(),
+            task: Owned::default(),
         })
     }
 
@@ -288,7 +291,7 @@ impl SecretFile {
         let slot = Arc::downgrade(&self.under_way);
         let (waiter, bound) = (Arc::clone(&self.waiter), self.bound);
         let secret = secret.clone();
-        tokio::spawn(async move {
+        self.task.keep(tokio::spawn(async move {
             let text = semaffore_core::guarded(
                 "the read of the password file",
                 bounded_read(&secret, &told, waiter.as_ref(), bound),
@@ -305,7 +308,7 @@ impl SecretFile {
                 // the store is dropped and no caller waits
                 () = told.closed() => {}
             }
-        });
+        }));
         read
     }
 }
@@ -346,6 +349,14 @@ fn server_credentials(user: Option<&str>, password: String) -> ServerCredentials
 pub(super) const PASSWORD_UNREAD: &str = "password: the secret cannot be read or is empty";
 
 impl Login {
+    /// Ends the task that reads the password file and waits for its end. A read that the file never answers runs in
+    /// `spawn_blocking`, which cannot be cancelled: it keeps its thread until the file answers, and nothing waits for it.
+    pub(super) async fn end_read(&self) {
+        if let Self::File { file, .. } = self {
+            file.task.end().await;
+        }
+    }
+
     /// The credentials of a client that is made now. A file that cannot be read, or holds nothing, makes no client:
     /// never a login without the password.
     pub(super) async fn read(&self) -> Result<Option<ServerCredentials>, GlideError> {
