@@ -529,6 +529,8 @@ struct Stop {
     /// When the connection is no longer new; the accept for one that speaks HTTP/2 over TLS, which `net/http` never
     /// counts as new.
     old_at: Instant,
+    /// A connection still without a request then is closed, not drained: all but HTTP/2 over TLS.
+    closes_unasked: bool,
     /// When a connection that has had no request is closed; none over HTTP/1.1 alone, whose header timeout does that.
     first_by: Option<Instant>,
 }
@@ -554,6 +556,7 @@ where
         drained,
         told: Arc::clone(&told),
         old_at,
+        closes_unasked: !matches!(speaks, Speaks::Http2),
         first_by: match speaks {
             Speaks::Http1 => None,
             Speaks::Http2 | Speaks::Both => Some(after(accepted, limits.idle)),
@@ -632,8 +635,8 @@ fn say_close(response: &mut Response, stopping: bool) {
 }
 
 /// Run `connection` to its end; once the listener stops, `shut` asks it to finish the requests in flight and take no
-/// more. A new connection that has sent none is asked only after its first, or once it is no longer new. One that has
-/// sent none by [`Stop::first_by`] is asked to go, and dropped [`GOAWAY_GRACE`] later.
+/// more. A new connection that has sent none is asked only after its first, or closed once it is no longer new, as
+/// `closeIdleConns` of `net/http`. One that has sent none by [`Stop::first_by`] is asked to go, and dropped [`GOAWAY_GRACE`] later.
 async fn drive<C, E>(mut connection: Pin<&mut C>, shut: impl Fn(Pin<&mut C>), mut stop: Stop)
 where
     C: Future<Output = Result<(), E>>,
@@ -646,15 +649,24 @@ where
                 ended
             } else {
                 shut(connection.as_mut());
-                connection.await
+                if stop.closes_unasked && !stop.told.asked.load(Ordering::Relaxed) {
+                    // one more poll, which sends the GOAWAY of an h2c connection; `hyper` would wait for the rest of
+                    // a head or of a preface
+                    let Ok(ended) = tokio::time::timeout(Duration::ZERO, connection).await else {
+                        return;
+                    };
+                    ended
+                } else {
+                    connection.await
+                }
             }
         }
         () = never_asked(&stop.told, stop.first_by) => {
             shut(connection.as_mut());
-            match tokio::time::timeout(GOAWAY_GRACE, connection).await {
-                Ok(ended) => ended,
-                Err(_) => return,
-            }
+            let Ok(ended) = tokio::time::timeout(GOAWAY_GRACE, connection).await else {
+                return;
+            };
+            ended
         }
     };
     log_end(ended);

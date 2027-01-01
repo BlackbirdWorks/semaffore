@@ -473,6 +473,8 @@ mod rows {
     #[case::http1(ListenLimits::api(false, DEFAULT_DRAIN), b"")]
     #[case::h2c(ListenLimits::api(true, DEFAULT_DRAIN), b"")]
     #[case::h2c_with_streams(ListenLimits::api(true, DEFAULT_DRAIN).with_streams(), b"")]
+    #[case::half_a_head(ListenLimits::api(false, DEFAULT_DRAIN), b"GET /ok HTTP/1.1\r\n")]
+    #[case::half_a_preface(ListenLimits::api(true, DEFAULT_DRAIN), b"PRI * HT")]
     #[case::half_a_preface_with_streams(ListenLimits::api(true, DEFAULT_DRAIN).with_streams(), b"PRI * HT")]
     #[tokio::test(start_paused = true)]
     async fn a_connection_that_never_asks_is_closed_once_it_is_no_longer_new(

@@ -434,42 +434,18 @@ mod rows {
         server.end().await;
     }
 
+    /// An HTTP/2 stream has the write limit to end in, whatever the socket does; one of a change stream has none
+    /// (`tests/sse.rs`).
     #[rstest]
+    #[case::with_streams(Some(STREAM_WRITE_TIMEOUT))]
+    #[case::without_streams(None)]
     #[tokio::test(start_paused = true)]
-    async fn a_stream_outlives_the_write_limit_over_http2() {
-        let (events, received) = mpsc::channel(1);
-        let ends = Ends::default();
-        *ends.events.lock().unwrap() = Some(received);
-        let server = start(&ends, short_limits(true)).await;
-        let (_send, mut body) = ask_h2(server.address, "/events").await;
-        tokio::time::sleep(SHORT_WRITE.saturating_add(SECOND)).await;
-        events
-            .send(Bytes::from_static(b"late"))
-            .await
-            .expect("open");
-        let mut seen = Vec::new();
-        while seen.len() < 4 {
-            let data = body.data().await.expect("open").expect("no reset");
-            seen.extend_from_slice(&data);
-        }
-        assert_eq!(seen, b"late");
-        drop(events);
-        assert!(
-            body.data()
-                .await
-                .is_none_or(|end| end.is_ok_and(|end| end.is_empty()))
-        );
-        server.stop.send(()).expect("runs");
-        server.task.await.expect("ends");
-    }
-
-    /// Without streams an HTTP/2 stream has the write limit to end in, whatever the socket does.
-    #[rstest]
-    #[tokio::test(start_paused = true)]
-    async fn an_http2_answer_that_does_not_end_is_reset_at_the_write_limit_without_streams() {
+    async fn an_http2_answer_that_does_not_end_is_reset_at_the_write_limit(
+        #[case] stream_write: Option<Duration>,
+    ) {
         let (ends, events, cut) = Ends::fed();
         let limits = ListenLimits {
-            stream_write: None,
+            stream_write,
             ..short_limits(true)
         };
         let server = start(&ends, limits).await;
