@@ -579,13 +579,14 @@ where
 {
     let ended = tokio::select! {
         ended = connection.as_mut() => ended,
-        () = stopped(&mut stop.drained) => match first_request(connection.as_mut(), &stop).await {
-            Some(ended) => ended,
-            None => {
+        () = stopped(&mut stop.drained) => {
+            if let Some(ended) = first_request(connection.as_mut(), &stop).await {
+                ended
+            } else {
                 shut(connection.as_mut());
                 connection.await
             }
-        },
+        }
     };
     log_end(ended);
 }
