@@ -534,70 +534,6 @@ impl<'a, 'c> BulkEvaluation<'a, 'c> {
         }
         let content = self.set.pre_tag(self.wanted)?;
         let eval_ctx = self.ctx.eval_context();
-        let answers = if self.wanted.is_empty()
-            && let Some(whole) = self.set.whole_looked_up()
-        {
-            self.whole_tag_answers(whole, &eval_ctx)
-        } else {
-            self.chosen_tag_answers(&eval_ctx)
-        };
-        Some(TagInputs {
-            content,
-            dynamic: true,
-            answers,
-        })
-    }
-
-    fn resolve_one_tag_answer(
-        &self,
-        segments: Option<&SegmentsHandle>,
-        term: &SegmentTerm,
-        eval_ctx: &EvalContext<'_>,
-    ) -> [char; 2] {
-        let fetched = segments.and_then(|handle| self.batches.groups.get(&handle.0));
-        fetched
-            .and_then(|fetched| fetched.answer_to(term, eval_ctx))
-            .map_or(['-', '-'], letters)
-    }
-
-    fn whole_tag_answers(
-        &self,
-        whole: &crate::pretag::WholeLookedUp,
-        eval_ctx: &EvalContext<'_>,
-    ) -> String {
-        let mut answers = String::with_capacity(whole.order.len().saturating_mul(2));
-        if whole.unique.len() <= 8 {
-            let mut resolved = [['-', '-']; 8];
-            for ((segments, term), slot) in whole.unique.iter().zip(&mut resolved) {
-                *slot = self.resolve_one_tag_answer(segments.as_ref(), term, eval_ctx);
-            }
-            for &idx in &whole.order {
-                let pair = usize::try_from(idx)
-                    .ok()
-                    .and_then(|at| resolved.get(at))
-                    .copied()
-                    .unwrap_or(['-', '-']);
-                answers.extend(pair);
-            }
-            return answers;
-        }
-        let resolved: Vec<[char; 2]> = whole
-            .unique
-            .iter()
-            .map(|(segments, term)| self.resolve_one_tag_answer(segments.as_ref(), term, eval_ctx))
-            .collect();
-        for &idx in &whole.order {
-            let pair = usize::try_from(idx)
-                .ok()
-                .and_then(|at| resolved.get(at))
-                .copied()
-                .unwrap_or(['-', '-']);
-            answers.extend(pair);
-        }
-        answers
-    }
-
-    fn chosen_tag_answers(&self, eval_ctx: &EvalContext<'_>) -> String {
         let mut answers = String::new();
         for (_, entry) in self.chosen().filter(|(_, entry)| !entry.never_asks()) {
             let segments = self.set.segments_for(entry);
@@ -606,11 +542,15 @@ impl<'a, 'c> BulkEvaluation<'a, 'c> {
                 segments.is_none_or(|segments| segments.static_digest(&term.name).is_none())
             });
             for term in looked_up {
-                let answer = fetched.and_then(|fetched| fetched.answer_to(term, eval_ctx));
+                let answer = fetched.and_then(|fetched| fetched.answer_to(term, &eval_ctx));
                 answers.extend(answer.map_or(['-', '-'], letters));
             }
         }
-        answers
+        Some(TagInputs {
+            content,
+            dynamic: true,
+            answers,
+        })
     }
 
     /// Evaluates the flags. Between two flags it yields to the runtime once enough steps are spent, so other requests and
