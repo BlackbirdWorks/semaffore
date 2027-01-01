@@ -6,6 +6,7 @@ use std::sync::{Arc, Weak};
 
 use semaffore_config::UnknownKeys;
 use semaffore_eval::Queries;
+use semaffore_eval::SharedQueries;
 
 use super::UnknownFields;
 use semaffore_core::{ContentDigest, FlagMap, Version};
@@ -168,19 +169,39 @@ pub(crate) struct Parsed {
 /// `flagruntime/refcache.go`): the same content in two objects, or an object written again unchanged, is parsed once.
 /// Every lane shares the one of the relay; it is read when an object is loaded, never by a request.
 #[derive(Debug, Default)]
-pub(crate) struct Parses(Mutex<HashMap<ContentDigest, Weak<Parse>>>);
+pub(crate) struct Parses {
+    files: Mutex<HashMap<ContentDigest, Weak<Parse>>>,
+    /// One parsed query for each distinct text, over every flag set and every reload.
+    queries: QueryShare,
+}
+
+/// Locked only while the queries of a file that is loaded are looked up and parsed.
+pub(crate) type QueryShare = Mutex<SharedQueries>;
 
 impl Parses {
+    pub(crate) const fn queries(&self) -> &QueryShare {
+        &self.queries
+    }
+
+    /// Forget the query texts that nothing holds any more.
+    pub(crate) fn sweep_queries(&self) {
+        self.queries.lock().sweep();
+    }
+
+    pub(crate) fn query_texts(&self) -> usize {
+        self.queries.lock().len()
+    }
+
     /// The parse of this content, when an object refers to one.
     pub(crate) fn find(&self, digest: &ContentDigest) -> Option<Arc<Parse>> {
-        let held = self.0.lock();
+        let held = self.files.lock();
         held.get(digest).and_then(Weak::upgrade)
     }
 
     /// Keep a parse for as long as the caller, or a later one, holds what is returned; the parse another lane kept
     /// first for this content is the one that stays.
     pub(crate) fn keep(&self, digest: ContentDigest, parse: Parse) -> Arc<Parse> {
-        let mut held = self.0.lock();
+        let mut held = self.files.lock();
         held.retain(|_, parse| parse.strong_count() > 0);
         if let Some(first) = held.get(&digest).and_then(Weak::upgrade) {
             return first;
@@ -192,7 +213,7 @@ impl Parses {
 
     /// How many parses some object refers to.
     pub(crate) fn len(&self) -> usize {
-        let held = self.0.lock();
+        let held = self.files.lock();
         held.values().filter(|p| p.strong_count() > 0).count()
     }
 }
