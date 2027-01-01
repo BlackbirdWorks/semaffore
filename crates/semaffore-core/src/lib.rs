@@ -78,9 +78,9 @@ pub use source::{
 };
 pub use state::{
     CacheState, Collisions, ConfigCheck, DEFINED_TWICE, DefaultSet, FlagEntry, FlagMap,
-    FlagSetState, Followed, IgnoredReloads, KeyId, LaneCount, LineDrops, LoaderStats, PUBLIC_NAME,
-    Publications, Readiness, Registry, RejectedReloads, ReloadedPlaces, RunningChecks, START_CUT,
-    SegmentsHandle, SetSource, Snapshot, StartCause, StartPlaces, Status,
+    FlagSetState, FlagTerms, Followed, IgnoredReloads, KeyId, LaneCount, LineDrops, LoaderStats,
+    PUBLIC_NAME, Publications, Readiness, Registry, RejectedReloads, ReloadedPlaces, RunningChecks,
+    START_CUT, SegmentsHandle, SetSource, Snapshot, StartCause, StartPlaces, Status,
 };
 pub use store::{
     Command, DialState, InitError, Members, MetaFault, MetaRead, PROBE_ID, ProbePlan, ProbeSegment,

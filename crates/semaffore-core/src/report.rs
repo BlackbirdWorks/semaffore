@@ -454,7 +454,7 @@ fn segment_counts(set: &FlagSetState) -> Option<SegmentCounts> {
     let unresolved: BTreeSet<&str> = set
         .terms
         .values()
-        .flatten()
+        .flat_map(|terms| terms.iter())
         .map(|term| term.name.as_str())
         .filter(|name| !handle.is_some_and(|handle| handle.0.defines(name)))
         .collect();

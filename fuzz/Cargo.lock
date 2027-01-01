@@ -3124,7 +3124,6 @@ dependencies = [
  "semaffore-config",
  "semaffore-core",
  "semaffore-eval",
- "semaffore-rules",
  "serde_json",
  "thiserror 2.0.21",
  "tokio",

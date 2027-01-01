@@ -21,12 +21,12 @@ use semaffore_config::check_span_header;
 use semaffore_config::require_yaml;
 use semaffore_config::valid_name;
 use semaffore_core::FlagMap;
+use semaffore_core::FlagTerms;
 use semaffore_core::Object;
 use semaffore_eval::FlagFinding;
 use semaffore_eval::PreparedFlag;
 use semaffore_eval::Queries;
 use semaffore_eval::validate_flag_file;
-use semaffore_rules::SegmentTerm;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -37,11 +37,10 @@ pub(super) fn parse_set(object: Object, key: &str) -> (Object, SetParsed) {
 }
 
 /// The `segment()` terms of each flag that has some.
-pub(super) fn terms_of(flags: &FlagMap, queries: &Queries) -> BTreeMap<String, Vec<SegmentTerm>> {
+pub(super) fn terms_of(flags: &FlagMap) -> FlagTerms {
     flags
         .iter()
-        .map(|(key, flag)| (key.clone(), queries.segment_terms(flag)))
-        .filter(|(_, terms)| !terms.is_empty())
+        .filter_map(|(key, flag)| Some((key.clone(), Arc::clone(flag.shared_segment_terms()?))))
         .collect()
 }
 

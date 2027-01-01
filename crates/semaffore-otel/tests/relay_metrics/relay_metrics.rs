@@ -1108,7 +1108,7 @@ async fn the_member_lists_stay_counted_after_a_reload_without_segments() {
     let queries = Queries::for_flags(flags.values());
     let terms: BTreeMap<_, _> = flags
         .iter()
-        .map(|(key, flag)| (key.clone(), queries.segment_terms(flag)))
+        .map(|(key, flag)| (key.clone(), Arc::<[_]>::from(queries.segment_terms(flag))))
         .collect();
     let flag_set = semaffore_testhelpers::flag_set(
         "main".to_owned(),

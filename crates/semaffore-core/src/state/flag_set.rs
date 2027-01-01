@@ -28,6 +28,15 @@ pub const PUBLIC_NAME: &str = "@public";
 /// pointers to it (semaphore `map[string]*InternalFlag`).
 pub type FlagMap = BTreeMap<String, FlagEntry>;
 
+/// The `segment()` terms of each flag that has some, in the allocation the flag itself holds.
+///
+/// ```
+/// use semaffore_core::FlagTerms;
+///
+/// assert!(FlagTerms::new().is_empty());
+/// ```
+pub type FlagTerms = BTreeMap<String, Arc<[SegmentTerm]>>;
+
 /// Everything a request needs of one flag, found by one search of the flag set.
 ///
 /// The prepared flag holds the definition, rules, percentages, scheduled stages, metadata and `segment()` terms; the
@@ -96,7 +105,7 @@ pub struct FlagSetState {
     /// Version of the content: changes when any object of the flag set changes.
     pub version: String,
     /// The `segment()` terms of each flag that has some.
-    pub terms: Arc<BTreeMap<String, Vec<SegmentTerm>>>,
+    pub terms: Arc<FlagTerms>,
     /// The segments of the flag set; none when the relay has no segment setup.
     pub segments: Option<SegmentsHandle>,
     /// In the public flag set of one keyless set, which shares its flags: the segments of that set.
@@ -220,7 +229,7 @@ impl FlagSetState {
     #[must_use]
     pub fn with_segments(
         mut self,
-        terms: impl Into<Arc<BTreeMap<String, Vec<SegmentTerm>>>>,
+        terms: impl Into<Arc<FlagTerms>>,
         segments: Option<SegmentsHandle>,
     ) -> Self {
         self.terms = terms.into();

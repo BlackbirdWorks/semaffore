@@ -58,7 +58,7 @@ impl Held {
             let Some(segments) = set.segments_of(flag) else {
                 continue;
             };
-            for term in terms {
+            for term in terms.iter() {
                 if out.find(segments, &term.name).is_some() {
                     continue;
                 }

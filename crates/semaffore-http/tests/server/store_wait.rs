@@ -29,7 +29,7 @@ async fn unready_after(wait: StoreWait, ticker: &ManualTicker, after: Duration) 
     let queries = Queries::for_flags(flags.values());
     let terms: BTreeMap<_, _> = flags
         .iter()
-        .map(|(key, flag)| (key.clone(), queries.segment_terms(flag)))
+        .map(|(key, flag)| (key.clone(), Arc::<[_]>::from(queries.segment_terms(flag))))
         .collect();
     let (segments, _clock) = segments_on(
         "segments:\n  - {name: s, connection: v, mode: snapshot}\n",

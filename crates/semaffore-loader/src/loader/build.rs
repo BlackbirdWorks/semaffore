@@ -30,6 +30,7 @@ use crate::loader::Content;
 use semaffore_core::BOOTSTRAP_CONNECTION;
 use semaffore_core::FlagMap;
 use semaffore_core::FlagSetState;
+use semaffore_core::FlagTerms;
 use semaffore_core::ObjectInfo;
 use semaffore_core::ObjectRecord;
 use semaffore_core::SegmentsHandle;
@@ -39,8 +40,6 @@ use semaffore_core::SnapshotCache;
 use semaffore_core::SourceError;
 use semaffore_core::set_id;
 use semaffore_eval::Queries;
-use semaffore_rules::SegmentTerm;
-use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -68,7 +67,7 @@ pub(super) fn segment_objects_of(good: &Good) -> impl Iterator<Item = ServedObje
 /// As semaphore: a rule that uses a segment nobody defines is kept and matches nobody; (flag, segment) of each.
 pub(super) fn undefined_in(
     segments: Option<&SegmentsHandle>,
-    terms: &BTreeMap<String, Vec<SegmentTerm>>,
+    terms: &FlagTerms,
 ) -> Vec<(String, String)> {
     let all = terms
         .iter()
@@ -167,7 +166,7 @@ impl Loader {
         def: &SetDef,
         version: &str,
         parts: Vec<FlagFile>,
-    ) -> (FlagFile, Arc<BTreeMap<String, Vec<SegmentTerm>>>) {
+    ) -> (FlagFile, Arc<FlagTerms>) {
         // a flag set whose files are all unchanged keeps the flags, queries, terms and rule failure log of the last
         // build: nothing is merged, parsed or copied again (semaphore: a changed object rebuilds only the flag sets
         // that name it), unless a flag has the next scheduled dates to take over from the advanced files
@@ -176,7 +175,7 @@ impl Loader {
         let made = unchanged.map_or_else(
             || {
                 let (flags, queries) = Self::merge_parts(parts);
-                let terms = terms_of(&flags, &queries);
+                let terms = terms_of(&flags);
                 ((flags, queries), Arc::new(terms))
             },
             |held| {
