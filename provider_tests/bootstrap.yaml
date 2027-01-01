@@ -4,6 +4,7 @@
 version: 2
 server:
   inProcessEvaluation: true
+  streams: {sse: {enabled: true}, websocket: {enabled: true}}
   listeners:
     - {name: api, address: ":1031"}
     - {name: ops, address: ":2031", role: ops}

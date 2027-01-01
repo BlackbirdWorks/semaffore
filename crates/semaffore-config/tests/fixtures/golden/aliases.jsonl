@@ -1,0 +1,24 @@
+{"name":"no_api_keys","reader":"api_keys","input":"name: x\n","want":[]}
+{"name":"nothing_after_the_key","reader":"api_keys","input":"apiKeys:\n","want":[]}
+{"name":"null","reader":"api_keys","input":"apiKeys: null\n","want":[]}
+{"name":"a_tilde","reader":"api_keys","input":"apiKeys: ~\n","want":[]}
+{"name":"an_empty_list","reader":"api_keys","input":"apiKeys: []\n","want":[]}
+{"name":"one_key","reader":"api_keys","input":"apiKeys: [a]\n","want":["a"]}
+{"name":"a_tilde_entry","reader":"api_keys","input":"apiKeys: [~]\n","want":"refused: not a flag set file: line 1: apiKeys must not contain a null entry"}
+{"name":"a_null_entry","reader":"api_keys","input":"apiKeys: [null]\n","want":"refused: not a flag set file: line 1: apiKeys must not contain a null entry"}
+{"name":"a_null_entry_and_a_comma","reader":"api_keys","input":"apiKeys: [null,]\n","want":"refused: not a flag set file: line 1: apiKeys must not contain a null entry"}
+{"name":"an_empty_block_entry","reader":"api_keys","input":"apiKeys:\n  -\n","want":"refused: not a flag set file: line 2: apiKeys must not contain a null entry"}
+{"name":"a_tagged_null_entry","reader":"api_keys","input":"apiKeys: [!!null \"\"]\n","want":"refused: not a flag set file: line 1: apiKeys must not contain a null entry"}
+{"name":"an_empty_text_entry","reader":"api_keys","input":"apiKeys: [\"\"]\n","want":"refused: not a flag set file: line 1: apiKeys must not contain an empty key"}
+{"name":"a_null_before_a_key","reader":"api_keys","input":"apiKeys: [~, a]\n","want":"refused: not a flag set file: line 1: apiKeys must not contain a null entry"}
+{"name":"a_null_after_a_key","reader":"api_keys","input":"apiKeys: [a, ~]\n","want":"refused: not a flag set file: line 1: apiKeys must not contain a null entry"}
+{"name":"a_number","reader":"enrichment","input":"version: 2\nconnections:\n  c: {type: file, path: /d}\nflagSets:\n  sources: [{connection: c, prefix: p/}]\nevaluation:\n  contextEnrichment: {1: a}\n","want":"1=a"}
+{"name":"a_hex_number_keeps_its_text","reader":"enrichment","input":"version: 2\nconnections:\n  c: {type: file, path: /d}\nflagSets:\n  sources: [{connection: c, prefix: p/}]\nevaluation:\n  contextEnrichment: {0x10: a}\n","want":"0x10=a"}
+{"name":"a_fraction","reader":"enrichment","input":"version: 2\nconnections:\n  c: {type: file, path: /d}\nflagSets:\n  sources: [{connection: c, prefix: p/}]\nevaluation:\n  contextEnrichment: {1.5: a}\n","want":"1.5=a"}
+{"name":"a_bool","reader":"enrichment","input":"version: 2\nconnections:\n  c: {type: file, path: /d}\nflagSets:\n  sources: [{connection: c, prefix: p/}]\nevaluation:\n  contextEnrichment: {true: a}\n","want":"true=a"}
+{"name":"a_date","reader":"enrichment","input":"version: 2\nconnections:\n  c: {type: file, path: /d}\nflagSets:\n  sources: [{connection: c, prefix: p/}]\nevaluation:\n  contextEnrichment: {2024-01-01: a}\n","want":"2024-01-01=a"}
+{"name":"a_tag_of_the_file","reader":"enrichment","input":"version: 2\nconnections:\n  c: {type: file, path: /d}\nflagSets:\n  sources: [{connection: c, prefix: p/}]\nevaluation:\n  contextEnrichment: {!own k: a}\n","want":"k=a"}
+{"name":"a_quoted_null_is_a_key","reader":"enrichment","input":"version: 2\nconnections:\n  c: {type: file, path: /d}\nflagSets:\n  sources: [{connection: c, prefix: p/}]\nevaluation:\n  contextEnrichment: {\"~\": a}\n","want":"~=a"}
+{"name":"the_value_of_a_null_key_is_checked","reader":"enrichment","input":"version: 2\nconnections:\n  c: {type: file, path: /d}\nflagSets:\n  sources: [{connection: c, prefix: p/}]\nevaluation:\n  contextEnrichment: {~: 2024-01-01}\n","want":"refused"}
+{"name":"headers_of_an_exporter_with_no_adapter","reader":"bootstrap","input":"version: 2\nconnections:\n  c: {type: file, path: /d}\nflagSets:\n  sources: [{connection: c, prefix: p/}]\nexporters:\n  w: {kind: webhook, endpointUrl: {fromEnv: U}, headers: {1: {fromEnv: U}}}\n","want":"read"}
+{"name":"meta_of_a_notifier","reader":"bootstrap","input":"version: 2\nconnections:\n  c: {type: file, path: /d}\nflagSets:\n  sources: [{connection: c, prefix: p/}]\nnotifiers:\n  n: {kind: webhook, endpointUrl: {fromEnv: U}, meta: {1: a}}\n","want":"read"}

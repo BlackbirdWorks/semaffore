@@ -278,6 +278,11 @@ tool copied to `zz_golden/valkey_client`:
 
     GOWORK=off go run ./zz_golden/valkey_client <commit of the tree> > <semaffore>/crates/semaffore-config/tests/fixtures/golden/valkey_client.jsonl
 
+## Aliases and dates of documents
+
+`aliases/record_test.go` writes what semaphore's `DecodeSetFile` and `bootstrap.Parse` take from each document of
+`crates/semaffore-config/tests/fixtures/golden/aliases.jsonl`; `golden.yaml` copies it into semaphore's tree and runs it.
+
 ## Schedule stamps
 
 `stamps/record_test.go` writes what semaphore's `stampOf` gives for each date of
