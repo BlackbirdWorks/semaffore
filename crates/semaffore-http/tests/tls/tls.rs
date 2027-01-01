@@ -1808,6 +1808,32 @@ mod rows {
         Kept,
     }
 
+    /// net/http `tlsHandshakeTimeout`: the shortest of the header, read and write timeouts, which is the header's.
+    #[rstest]
+    #[case::still_in_time(9, 0)]
+    #[case::past_the_header_timeout(11, 1)]
+    #[tokio::test]
+    async fn the_default_handshake_timeout(#[case] seconds: u64, #[case] cut: u64) {
+        let pki = pki();
+        let running = shaped(pki.files.source(), true, |tls| tls).await;
+        let served = async || {
+            let client = client(&pki.authority.pem, running.address, false);
+            let answer = client.get(url(running.address, "/ping")).send().await;
+            assert_eq!(answer.expect("answer").status(), reqwest::StatusCode::OK);
+        };
+        let silent = TcpStream::connect(running.address).await.expect("connect");
+        // accepted after the silent one, whose time therefore runs
+        served().await;
+        let held = hold_clock();
+        tokio::time::advance(Duration::from_secs(seconds)).await;
+        // the listener has had its turn since
+        served().await;
+        assert_eq!(running.failures.load(Ordering::SeqCst), cut);
+        drop(held);
+        drop(silent);
+        running.stop().await;
+    }
+
     #[rstest]
     #[case::a_client_with_time_to_finish(test_timeout(), Asker::Served)]
     #[case::a_silent_client_with_no_time_at_all(Duration::ZERO, Asker::Cut)]
