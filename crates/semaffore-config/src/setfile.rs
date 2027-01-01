@@ -89,40 +89,31 @@ const NO_KEYS: &str = "flag set has no API keys (add apiKeys or set public: true
 // marks a reason of the two fields, so that it is told from any other reason of the reader
 const KEYS_MARK: &str = "set-file-keys:";
 
-/// One entry of `apiKeys`: a string as written, not empty. A number or a null is not coerced.
-struct StrictKey(String);
-
-impl<'de> Deserialize<'de> for StrictKey {
-    fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
-        match Value::deserialize(from)? {
-            Value::String(text) if text.is_empty() => Err(refused(EMPTY_KEY)),
-            Value::String(text) => Ok(Self(text)),
-            Value::Null => Err(refused(NULL_KEY)),
-            Value::Bool(_) | Value::Number(_) | Value::Array(_) | Value::Object(_) => {
-                Err(refused(NOT_A_STRING))
-            }
-        }
-    }
-}
-
 fn refused<E: Error>(reason: &str) -> E {
     E::custom(format_args!("{KEYS_MARK}{reason}"))
 }
 
+// read as a value first: an error of the text itself stays the reader's own, and is never a fault of the keys
 fn strict_keys<'de, D: Deserializer<'de>>(from: D) -> Result<Vec<ApiKey>, D::Error> {
-    let keys = Option::<Vec<StrictKey>>::deserialize(from).map_err(|error| {
-        // an entry says its own reason; anything else is a value that is no list
-        if error.to_string().contains(KEYS_MARK) {
-            error
-        } else {
-            refused(WRONG_TYPE)
+    match Value::deserialize(from)? {
+        Value::Null => Ok(Vec::new()),
+        Value::Array(entries) => entries.into_iter().map(strict_key).collect(),
+        Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Object(_) => {
+            Err(refused(WRONG_TYPE))
         }
-    })?;
-    Ok(keys
-        .into_iter()
-        .flatten()
-        .map(|key| ApiKey::from(key.0))
-        .collect())
+    }
+}
+
+/// One entry of `apiKeys`: a string as written, not empty. A number or a null is not coerced.
+fn strict_key<E: Error>(entry: Value) -> Result<ApiKey, E> {
+    match entry {
+        Value::String(text) if text.is_empty() => Err(refused(EMPTY_KEY)),
+        Value::String(text) => Ok(ApiKey::from(text)),
+        Value::Null => Err(refused(NULL_KEY)),
+        Value::Bool(_) | Value::Number(_) | Value::Array(_) | Value::Object(_) => {
+            Err(refused(NOT_A_STRING))
+        }
+    }
 }
 
 fn strict_flag<'de, D: Deserializer<'de>>(from: D) -> Result<bool, D::Error> {

@@ -129,12 +129,12 @@
 {"yaml": "{0x7FFFFFFFFFFFFFFF: v}", "reason": "a map key that is no text is served as its text"}
 {"yaml": "0x8000000000000000", "reason": "an unsigned 64-bit integer is served, Go refuses the file"}
 {"yaml": "{0x8000000000000000: v}", "reason": "a map key that is no text is served as its text"}
-{"yaml": "0xFFFFFFFFFFFFFFFF", "reason": "an unsigned 64-bit integer is served, Go refuses the file"}
+{"yaml": "0x{F4}{F4}{F4}{F4}", "reason": "an unsigned 64-bit integer is served, Go refuses the file"}
 {"yaml": "{0xFFFFFFFFFFFFFFFF: v}", "reason": "a map key that is no text is served as its text"}
 {"yaml": "0x10000000000000000", "reason": "an integer beyond 64 bits with a base prefix or past the range of a float refuses the file"}
 {"yaml": "[0x10000000000000000]", "reason": "an integer beyond 64 bits with a base prefix or past the range of a float refuses the file"}
 {"yaml": "{k: 0x10000000000000000}", "reason": "an integer beyond 64 bits with a base prefix or past the range of a float refuses the file"}
-{"yaml": "0xFFFFFFFFFFFFFFFFFFFF", "reason": "an integer beyond 64 bits with a base prefix or past the range of a float refuses the file"}
+{"yaml": "0x{F4}{F4}{F4}{F4}{F4}", "reason": "an integer beyond 64 bits with a base prefix or past the range of a float refuses the file"}
 {"yaml": "[0xFFFFFFFFFFFFFFFFFFFF]", "reason": "an integer beyond 64 bits with a base prefix or past the range of a float refuses the file"}
 {"yaml": "{k: 0xFFFFFFFFFFFFFFFFFFFF}", "reason": "an integer beyond 64 bits with a base prefix or past the range of a float refuses the file"}
 {"yaml": "{-0x8000000000000000: v}", "reason": "a map key that is no text is served as its text"}
