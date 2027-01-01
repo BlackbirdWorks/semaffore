@@ -527,6 +527,10 @@ jobs:
         env:
           RUSTFLAGS: --cfg loom
         run: cargo test --locked --release -p semaffore-breaker --test loom
+      - name: loom - clippy on the model build
+        env:
+          RUSTFLAGS: --cfg loom
+        run: cargo clippy --locked -p semaffore-breaker --lib --test loom -- -D warnings
 
   # The one required check: every required job succeeded (skipped or cancelled counts as failed). Then, in the same job
   # so that it takes no runner of its own, the coverage floor:
