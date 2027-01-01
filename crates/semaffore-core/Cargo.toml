@@ -31,6 +31,7 @@ radix_fmt = "1"
 semaffore-config = { path = "../semaffore-config" }
 semaffore-eval = { path = "../semaffore-eval" }
 semaffore-rules = { path = "../semaffore-rules" }
+simdutf8 = "0.1.5"
 serde.workspace = true
 serde_json.workspace = true
 aws-lc-rs.workspace = true

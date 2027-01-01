@@ -29,3 +29,33 @@ fn hex(#[case] bytes: &[u8], #[case] want: &str) {
 fn document(#[case] body: &[u8], #[case] want: Option<&str>) {
     assert_eq!(semaffore_core::document(body).as_deref(), want);
 }
+
+/// A text long enough for the vector check, with `bad` written at `at`.
+fn long(at: usize, bad: &[u8]) -> Vec<u8> {
+    let mut body = "a".repeat(512).into_bytes();
+    body.splice(at..at, bad.iter().copied());
+    body
+}
+
+/// The place of the first byte that is not UTF-8 is the one `std` gives, also behind the vector check.
+#[rstest]
+#[case::short_text(b"ok".to_vec(), Ok(2))]
+#[case::long_text(long(0, b""), Ok(512))]
+#[case::long_text_not_ascii(long(300, "é".as_bytes()), Ok(514))]
+#[case::short_and_invalid(b"o\xffk".to_vec(), Err(1))]
+#[case::invalid_first(long(0, b"\xff"), Err(0))]
+#[case::invalid_behind_a_long_start(long(300, b"\xff"), Err(300))]
+#[case::cut_sequence_at_the_end(long(512, b"\xc3"), Err(512))]
+fn utf8(#[case] body: Vec<u8>, #[case] want: Result<usize, usize>) {
+    let got = semaffore_core::utf8(&body)
+        .map(str::len)
+        .map_err(|error| error.valid_up_to());
+    assert_eq!(got, want);
+}
+
+#[rstest]
+#[case::long_text(long(0, b""), true)]
+#[case::invalid_behind_a_long_start(long(300, b"\xff"), false)]
+fn long_document(#[case] body: Vec<u8>, #[case] read: bool) {
+    assert_eq!(semaffore_core::document(&body).is_some(), read);
+}

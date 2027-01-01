@@ -87,7 +87,7 @@ pub use store::{
     Reply, SdkMeta, SnapshotProbe, SpanNames, Store, StoreError, Stores, WatchRead, WriterHints,
     client_span, sent_span,
 };
-pub use text::{document, hex};
+pub use text::{document, hex, utf8};
 pub use trace::{
     Attr, BackgroundSpan, Child, Component, HeaderLookup, Parent, PassTrace, ServerStart,
     SharedTracer, Span, SpanEnd, SpanKind, SpanLink, Trace, Tracer, ids_span,
