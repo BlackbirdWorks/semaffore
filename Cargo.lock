@@ -3770,6 +3770,7 @@ dependencies = [
  "utoipa-axum",
  "utoipa-swagger-ui",
  "x509-parser",
+ "yaml_serde",
 ]
 
 [[package]]
@@ -3868,6 +3869,7 @@ dependencies = [
  "semaffore-otel",
  "thiserror 2.0.21",
  "tokio",
+ "yaml_serde",
 ]
 
 [[package]]
@@ -3945,6 +3947,7 @@ dependencies = [
  "semaffore-core",
  "semaffore-eval",
  "semaffore-testhelpers",
+ "thiserror 2.0.21",
  "tokio",
  "tracing",
 ]

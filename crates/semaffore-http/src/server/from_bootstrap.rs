@@ -139,19 +139,10 @@ fn store_wait(bootstrap: &Bootstrap, start_bound: Duration, clock: Arc<dyn Elaps
 
 /// The port of the api listener as the page of the API document names it; empty when there is not one api listener.
 fn api_port(bootstrap: &Bootstrap) -> String {
-    let mut api = bootstrap
+    bootstrap
         .server
-        .listeners
-        .iter()
-        .filter(|l| l.role.unwrap_or(Role::Api) == Role::Api);
-    let first = api.next();
-    if api.next().is_some() {
-        return String::new();
-    }
-    first
-        .and_then(|l| l.address.as_deref())
-        .unwrap_or(semaffore_config::DEFAULT_API_ADDRESS)
-        .rsplit_once(':')
+        .api_address()
+        .and_then(|address| address.rsplit_once(':'))
         .map_or_default(|(_, port)| format!("port {port}"))
 }
 

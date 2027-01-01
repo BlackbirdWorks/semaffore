@@ -220,6 +220,34 @@ impl Server {
             .enumerate()
             .find(|(_, l)| l.role.unwrap_or(Role::Api) == role)
     }
+
+    /// The address the api is served on: that of its one listener, the default one when no listener names an address;
+    /// `None` when there is more than one api listener.
+    ///
+    /// ```
+    /// use semaffore_config::{Bootstrap, DEFAULT_API_ADDRESS};
+    ///
+    /// let text = "version: 2\nconnections: {fs: {type: file, path: .}}\nflags: {sources: [{connection: fs, key: a.json}]}\n";
+    /// let bootstrap = Bootstrap::from_yaml_with(text, &Default::default())?;
+    /// assert_eq!(bootstrap.server.api_address(), Some(DEFAULT_API_ADDRESS));
+    /// # Ok::<(), semaffore_config::ConfigError>(())
+    /// ```
+    #[must_use]
+    pub fn api_address(&self) -> Option<&str> {
+        let mut api = self
+            .listeners
+            .iter()
+            .filter(|l| l.role.unwrap_or(Role::Api) == Role::Api);
+        let first = api.next();
+        if api.next().is_some() {
+            return None;
+        }
+        Some(
+            first
+                .and_then(|l| l.address.as_deref())
+                .unwrap_or(crate::DEFAULT_API_ADDRESS),
+        )
+    }
 }
 
 /// The most hosts of `tls.selfSigned.hosts` (`maxSelfSignedHosts`).

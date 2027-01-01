@@ -726,18 +726,11 @@ fn ops_address(bootstrap: &Bootstrap) -> Result<Option<String>, WireError> {
 
 /// The address of the api listener: one is served, so a second is refused and not left unbound.
 fn api_address(bootstrap: &Bootstrap) -> Result<String, WireError> {
-    let mut api = bootstrap
+    bootstrap
         .server
-        .listeners
-        .iter()
-        .filter(|l| l.role.unwrap_or(Role::Api) == Role::Api);
-    let first = api.next();
-    if api.next().is_some() {
-        return Err(WireError::Listeners("more than one api listener"));
-    }
-    Ok(first
-        .and_then(|l| l.address.clone())
-        .unwrap_or_else(|| DEFAULT_ADDRESS.to_owned()))
+        .api_address()
+        .map(str::to_owned)
+        .ok_or(WireError::Listeners("more than one api listener"))
 }
 
 /// The stores that have a start-up check, by what the connection's `startup` asks of the start.

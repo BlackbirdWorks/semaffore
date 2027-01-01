@@ -118,11 +118,13 @@ impl Default for FlushSettings {
 /// let error = ExporterSettingError::MaxAttempts;
 /// assert_eq!(error.to_string(), error.reason());
 /// ```
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum ExporterSettingError {
     /// `maxEventInMemory`.
+    #[error("{}", Self::MaxInMemory.reason())]
     MaxInMemory,
     /// `retry.maxAttempts`.
+    #[error("{}", Self::MaxAttempts.reason())]
     MaxAttempts,
 }
 
@@ -136,14 +138,6 @@ impl ExporterSettingError {
         }
     }
 }
-
-impl std::fmt::Display for ExporterSettingError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.reason())
-    }
-}
-
-impl std::error::Error for ExporterSettingError {}
 
 impl FlushSettings {
     /// The flush settings of an exporter entry, defaults of semaphore `bootstrap/defaults.go` for what it leaves out.
