@@ -15,6 +15,8 @@ Working rules of this repository.
   is not taken. Own code of this kind needs the owner's accept, named in the pull request. Accepted so far, both kept
   for parity with the Go relay: the Go forms of JSON strings and numbers behind `serde_json`'s formatter hook
   (`semaffore-config/src/gojson.rs`) and the flag date reader (`semaffore-config/src/date.rs`).
+  Accepted as well, for the model build only and never in a shipped build: the loom stand-ins for `parking_lot`'s
+  mutex and `arc-swap` (`semaffore-breaker/src/sync.rs`, under `cfg(loom)`), since neither crate runs under loom.
 - Reading a document: unknown keys are errors where semaphore's reader is strict. A bootstrap key that semaphore knows
   and semaffore does not implement is ignored, the relay starts, and one `warn` line names it. Refused all the same: what
   the relay cannot run without or what would widen exposure (flags, segments or usage counts through a connection with

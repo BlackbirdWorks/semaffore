@@ -4,6 +4,7 @@
 
 mod breaker;
 mod recovery;
+mod sync;
 
 pub use breaker::{Breaker, BreakerState, BreakerTuning, CallOutcome, Refusal, Turn};
 pub use recovery::{

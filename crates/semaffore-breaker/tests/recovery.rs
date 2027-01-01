@@ -255,6 +255,48 @@ async fn served(#[case] gone: bool, #[case] looked: usize) {
     assert_eq!(asked.load(Ordering::SeqCst), looked);
 }
 
+/// A node that left while it still waited to be asked about stays noted through [`Recovery::forget_gone`]: the probe of
+/// the reconnect goes to whichever node holds the slot now, and that reconnect takes it out. Before the connection was
+/// made no reconnect can start; the next call starts the one that is owed, though its lookup was served.
+#[rstest]
+#[case::the_reconnect_starts_with_the_failure(false)]
+#[case::lost_before_the_connection_was_made(true)]
+#[tokio::test]
+async fn gone_before_it_was_asked(#[case] down_at_first: bool) {
+    let recovery = Arc::new(Recovery::default());
+    let call = |key: Key, looked: Looked, up: bool| {
+        let wire = Wire {
+            replied: looked == Looked::Served,
+            cluster: true,
+            up,
+            node: second_node,
+            ask: Some,
+            now: at_start,
+        };
+        recovery.looked_up(&wire, std::iter::once((key, looked)))
+    };
+    let lost = call("a", Looked::Unanswered, !down_at_first);
+    recovery.forget_gone(|_| false);
+    // later than a count is kept: what waits to be asked about does not age
+    recovery.served(["b"], second_node, || Duration::from_secs(40));
+    assert_eq!(
+        (lost.is_none(), recovery.noted(), recovery.idle()),
+        (down_at_first, true, false)
+    );
+    let script = Script {
+        cluster: true,
+        probed: Mutex::new([Some(Probed::Answered)].into()),
+        gone: true,
+        ..Script::default()
+    };
+    let claim = lost.or_else(|| call("b", Looked::Served, true)).unwrap();
+    claim.run(&script).await;
+    assert_eq!(
+        (recovery.noted(), recovery.idle(), recovery.succeeded()),
+        (false, true, 1)
+    );
+}
+
 /// How the store of [`Traffic`] behaves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Store {

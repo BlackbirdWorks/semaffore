@@ -336,6 +336,9 @@ pub trait Store: Send + Sync {
 
     /// How many times the store has opened a lost connection again (semaphore `Reconnects().Succeeded`): an open
     /// circuit breaker that sees a new count probes at once. A store that does not tell keeps it at zero.
+    ///
+    /// The count must never decrease, also when the store makes its client again: a breaker acts only on a count above
+    /// the highest it has seen.
     fn reconnects(&self) -> u64 {
         0
     }
