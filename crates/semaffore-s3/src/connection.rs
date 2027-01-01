@@ -2,8 +2,8 @@
 
 use super::{
     CountAttempts, MAX_ATTEMPTS, MAX_BACKOFF, MAX_PAGE, S3BuildError, S3Error, S3Source, S3Stats,
-    TimeCalls, WallTime, WebIdentity, adaptive, client_config, code_of, end, entry_of, hold,
-    listing_error, status_of, timeouts, version_of, whole_seconds,
+    TimeCalls, WallTime, WebIdentity, adaptive, answer, client_config, code_of, end, entry_of,
+    hold, listing_error, status_of, timeouts, version_of, whole_seconds,
 };
 use aws_config::BehaviorVersion;
 use aws_config::SdkConfig;
@@ -388,7 +388,9 @@ impl S3Source {
         })
     }
 
-    /// Keeps the wait that a throttling answer asks for; the failure is then told as that wait.
+    /// Keeps the wait that a throttling answer asks for. The request of that answer was sent, so it failed and is not a
+    /// wait: only a request that the wait stops is told as one (semaphore `noteOf`: a sent request is `otherFailed`, a
+    /// held one `storeHeld`).
     pub(super) fn failed<E: ProvideErrorMetadata>(
         &self,
         err: &S3Error<E>,
@@ -404,10 +406,12 @@ impl S3Source {
         let wait = hold::wait_of(value, now);
         self.hold.lock().extend(self.clock.elapsed(), wait, now);
         // a wait of zero holds nothing (zero, a past date, an unreadable value)
-        if !wait.is_zero() {
-            self.stats.holds.fetch_add(1, Ordering::AcqRel);
+        if wait.is_zero() {
+            return other;
         }
-        self.held().err().unwrap_or(other)
+        self.stats.holds.fetch_add(1, Ordering::AcqRel);
+        // not `other`: a `HeadObject` that was throttled must not be read as a key the store did not describe
+        answer(err)
     }
 
     pub(super) fn take(&self) -> Result<(), SourceError> {
@@ -458,6 +462,8 @@ impl S3Source {
                         Ok(found)
                     }
                     Err(err @ (SourceError::Throttled | SourceError::Waiting { .. })) => Err(err),
+                    // a listing that started a wait fails as itself: no read is sent during the wait
+                    Err(err) if self.waiting().is_some() => Err(err),
                     Err(_) => Err(SourceError::Unseen { down: true }),
                 };
                 return (found, paged);

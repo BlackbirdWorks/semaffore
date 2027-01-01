@@ -102,16 +102,22 @@ async fn asked_wait(
 ) {
     let (source, clock, _) = held(&[(status, header, code)]).await;
     clock.0.store(answered_at_ms, Ordering::Release);
+    // the request that was throttled was sent, so it failed; only the next one, which the wait stops, waits
     let failed = source.list("p/").await.unwrap_err();
+    let next = want.map(|_| source.list("p/"));
+    let stopped = match next {
+        Some(next) => next.await.err(),
+        None => None,
+    };
     let wait = want.map(|(left_ms, end)| Asked {
         left: Duration::from_millis(left_ms),
         until: at(NOW.saturating_add(end)),
     });
-    let told = wait.map_or_else(
-        || SourceError::failed("service"),
-        |asked| SourceError::Waiting { until: asked.until },
+    let waiting = wait.map(|asked| SourceError::Waiting { until: asked.until });
+    assert_eq!(
+        (failed, stopped, source.asked_wait()),
+        (SourceError::failed("service"), waiting, wait)
     );
-    assert_eq!((failed, source.asked_wait()), (told, wait));
 }
 
 /// The end that is told is that of the answer: a later look, when both clocks have moved by a part of a second, gives
@@ -180,4 +186,29 @@ async fn a_wait_is_extended_and_never_shortened(#[case] first: &str, #[case] sec
     let _both = tokio::join!(source.list("a/"), source.list("b/"));
     let left = source.asked_wait().map(|asked| asked.left);
     assert_eq!(left, Some(Duration::from_secs(120)));
+}
+
+/// A throttled `HeadObject`, or the listing that confirms a missing key, is a failure of the pass and not a key that
+/// the store did not describe, which would be read next.
+#[rstest]
+#[case::the_head(&[503, 503, 503])]
+#[case::the_listing_after_a_missing_key(&[404, 503, 503, 503])]
+#[tokio::test]
+async fn head(#[case] statuses: &[u16]) {
+    let steps = statuses
+        .iter()
+        .map(|status| answer(*status, "Retry-After: 60\r\n", ""))
+        .collect();
+    let endpoint = crate::common::server(steps).await.0;
+    let source = source_of(&connection(&endpoint, &file_credentials())).await;
+    let source = source.with_clocks(Arc::new(Clock::default()), Arc::new(|| at(NOW)));
+    let first = source.head("k").await.0.err();
+    let next = source.head("k").await.0.err();
+    let waiting = SourceError::Waiting {
+        until: at(NOW_AND_A_MINUTE),
+    };
+    assert_eq!(
+        (first, next),
+        (Some(SourceError::failed("service")), Some(waiting))
+    );
 }
