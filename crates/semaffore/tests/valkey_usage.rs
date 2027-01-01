@@ -1089,7 +1089,7 @@ async fn info_tells_of_segments_exporters_and_unknown_fields_as_semaphore_does(
     let held = want["segmentBindings"]["snapshots"][0]["members"].clone();
     let mut with_held = want.clone();
     with_held["unknownFields"][0]["fields"] =
-        serde_json::json!(["control/f.yaml: f.<name on line 2 column 3>"]);
+        serde_json::json!(["control/f.yaml: f.<name not shown>"]);
     with_held["unknownFields"][1]["fields"] =
         serde_json::json!(["control/segs.yaml: <name not shown>"]);
     with_held["segmentBindings"]["heldMembers"] = held;
