@@ -7,6 +7,7 @@ mod items;
 mod limit_round;
 mod loader_lifetimes;
 mod pass_definitions;
+mod prefix_listing;
 mod publish_order;
 mod reload_lines;
 mod shared_file;
