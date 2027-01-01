@@ -34,6 +34,10 @@ struct Node {
     /// What a lookup of the other half is answered with before the failover.
     refusal: &'static str,
     failed_over: AtomicBool,
+    /// The slots stay as before the failover, as a node that answers again keeps them.
+    keeps_table: AtomicBool,
+    /// The lower half is asked for at the node that is `dead`: a key of it that is moving there.
+    asks_away: AtomicBool,
     /// The lookups of the other half that were refused.
     refused: AtomicUsize,
     /// Every command on a key that the node received, its words joined.
@@ -51,11 +55,9 @@ impl Node {
                 .replace("@port@", &port.to_string())
                 .replacen("@_@", &(id.repeat(40)), 1)
         };
-        let upper = if self.failed_over.load(Ordering::SeqCst) {
-            self.live
-        } else {
-            self.dead
-        };
+        let moved =
+            self.failed_over.load(Ordering::SeqCst) && !self.keeps_table.load(Ordering::SeqCst);
+        let upper = if moved { self.live } else { self.dead };
         format!(
             "*2\r\n{}{}",
             range(0, LAST_LIVE_SLOT, self.live, "0"),
@@ -82,6 +84,9 @@ impl Node {
                 } else {
                     "-CLUSTERDOWN The cluster is down\r\n".to_owned()
                 }
+            }
+            (Some("SMISMEMBER" | "EXISTS"), Some(key)) if self.asks_away.load(Ordering::SeqCst) => {
+                format!("-ASK {} 127.0.0.1:{}\r\n", slot_of(key), self.dead)
             }
             (Some("SMISMEMBER"), _) => "*1\r\n:1\r\n".to_owned(),
             (Some("EXISTS"), _) => ":1\r\n".to_owned(),
@@ -197,6 +202,8 @@ async fn a_reconnect_is_counted_when_the_slot_is_answered(#[case] refusal: &'sta
         dead: free_port(),
         refusal,
         failed_over: AtomicBool::new(false),
+        keeps_table: AtomicBool::new(false),
+        asks_away: AtomicBool::new(false),
         refused: AtomicUsize::new(0),
         received: Mutex::default(),
     });
@@ -242,6 +249,8 @@ async fn one_unanswered_lookup_of_a_node_is_followed_until_the_node_answers(
         dead: free_port(),
         refusal: "MOVED",
         failed_over: AtomicBool::new(false),
+        keeps_table: AtomicBool::new(false),
+        asks_away: AtomicBool::new(false),
         refused: AtomicUsize::new(0),
         received: Mutex::default(),
     });
@@ -283,6 +292,8 @@ async fn a_reconnect_does_not_send_the_lookups_of_a_request_again(#[case] member
         dead: free_port(),
         refusal: "CLUSTERDOWN",
         failed_over: AtomicBool::new(false),
+        keeps_table: AtomicBool::new(false),
+        asks_away: AtomicBool::new(false),
         refused: AtomicUsize::new(0),
         received: Mutex::default(),
     });
@@ -328,6 +339,8 @@ async fn a_reconnect_asks_each_node_once() {
         dead: free_port(),
         refusal: "CLUSTERDOWN",
         failed_over: AtomicBool::new(false),
+        keeps_table: AtomicBool::new(false),
+        asks_away: AtomicBool::new(false),
         refused: AtomicUsize::new(0),
         received: Mutex::default(),
     });
@@ -374,6 +387,8 @@ async fn a_failure_that_arrives_as_the_reconnect_ends_gets_one_more_round() {
         dead: free_port(),
         refusal: "MOVED",
         failed_over: AtomicBool::new(false),
+        keeps_table: AtomicBool::new(false),
+        asks_away: AtomicBool::new(false),
         refused: AtomicUsize::new(0),
         received: Mutex::default(),
     });
@@ -425,6 +440,8 @@ async fn a_node_that_the_slot_read_kept_keeps_its_count() {
         dead: port,
         refusal: "CLUSTERDOWN",
         failed_over: AtomicBool::new(false),
+        keeps_table: AtomicBool::new(false),
+        asks_away: AtomicBool::new(false),
         refused: AtomicUsize::new(0),
         received: Mutex::default(),
     });
@@ -464,4 +481,86 @@ async fn a_node_that_the_slot_read_kept_keeps_its_count() {
     let again = probes().saturating_sub(before);
     fake.stop().await;
     assert_eq!((first, second, again), (true, true, 2));
+}
+
+fn key_where(wanted: impl Fn(u16) -> bool) -> String {
+    (0..1000)
+        .map(|n| format!("set-{n}"))
+        .find(|key| wanted(slot_of(key)))
+        .unwrap()
+}
+
+/// The node that a reconnect counted is dropped by a later read of the slots, which no reconnect makes: what was
+/// counted for it is forgotten, so served lookups have nothing left to look up.
+#[rstest]
+#[tokio::test]
+async fn a_counted_node_that_another_slot_read_drops_is_forgotten() {
+    let first = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let second = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (live, dead) = (
+        first.local_addr().unwrap().port(),
+        second.local_addr().unwrap().port(),
+    );
+    let node = || {
+        Arc::new(Node {
+            live,
+            dead,
+            refusal: "CLUSTERDOWN",
+            failed_over: AtomicBool::new(false),
+            keeps_table: AtomicBool::new(true),
+            asks_away: AtomicBool::new(false),
+            refused: AtomicUsize::new(0),
+            received: Mutex::default(),
+        })
+    };
+    // the upper half is the second node's: the first refuses nothing, the second refuses until its failover
+    let (stays, leaves) = (node(), node());
+    stays.failed_over.store(true, Ordering::SeqCst);
+    let fakes = [
+        Served::start(first, Arc::clone(&stays)),
+        Served::start(second, Arc::clone(&leaves)),
+    ];
+    let waiter = Arc::new(ManualWaiter::new());
+    let hand = RetryWaiter(Arc::<ManualWaiter>::clone(&waiter));
+    let store = cluster_store_waiting(live, "1m", Some(hand)).await;
+    let upper = [Command::Exists {
+        key: key_where(|slot| slot > LAST_LIVE_SLOT),
+    }];
+    let lower = [Command::Exists {
+        key: key_where(|slot| slot <= LAST_LIVE_SLOT),
+    }];
+    let healthy = store.round_trip(&lower).await;
+    assert!(matches!(healthy.as_deref(), Ok([Ok(_)])), "{healthy:?}");
+    let noted_while_healthy = store.recovery_noted();
+    let refused = store.round_trip(&upper).await;
+    assert!(!matches!(refused.as_deref(), Ok([Ok(_)])), "{refused:?}");
+    leaves.failed_over.store(true, Ordering::SeqCst);
+    let counted = wait_until(EVERY, async || {
+        waiter.tick();
+        store.reconnects() > 0
+    })
+    .await;
+    let noted_after_the_count = store.recovery_noted();
+    // the second node gives its slots up, and only a redirect of the first node's lookup says that they moved
+    stays.keeps_table.store(false, Ordering::SeqCst);
+    leaves.keeps_table.store(false, Ordering::SeqCst);
+    stays.asks_away.store(true, Ordering::SeqCst);
+    let forgotten = wait_until(EVERY, async || {
+        let followed = store.round_trip(&lower).await;
+        assert!(followed.is_ok(), "{followed:?}");
+        !store.recovery_noted()
+    })
+    .await;
+    for fake in fakes {
+        fake.stop().await;
+    }
+    assert_eq!(
+        (
+            noted_while_healthy,
+            counted,
+            noted_after_the_count,
+            forgotten
+        ),
+        (false, true, true, true)
+    );
 }

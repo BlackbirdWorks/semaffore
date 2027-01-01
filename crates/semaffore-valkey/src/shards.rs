@@ -19,7 +19,8 @@ use arc_swap::{ArcSwap, ArcSwapOption};
 use futures_util::future::BoxFuture;
 use futures_util::stream::{FuturesUnordered, StreamExt};
 use glide::PipelineExt;
-use semaffore_core::{Class, Waiter};
+use semaffore_breaker::Recovery;
+use semaffore_core::{Class, Command, Waiter};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
@@ -277,9 +278,10 @@ impl Shards {
         matches!(value, ValkeyValue::ServerError(e) if moved(e.err_code()))
     }
 
-    pub(super) fn new(waiter: Arc<dyn Waiter>) -> Self {
+    pub(super) fn new(waiter: Arc<dyn Waiter>, revival: Arc<Recovery<Command>>) -> Self {
         Self {
             waiter,
+            revival,
             table: ArcSwapOption::empty(),
             stale: AtomicBool::new(false),
             loading: LoadGate::default(),
@@ -409,7 +411,10 @@ impl Shards {
     /// them.
     async fn replace(&self, table: Table) {
         let table = Arc::new(table);
-        let Some(previous) = self.table.swap(Some(Arc::clone(&table))) else {
+        let previous = self.table.swap(Some(Arc::clone(&table)));
+        // here for every read of the slots, not only the one the recovery makes
+        self.revival.forget_gone(|node| self.serves(node));
+        let Some(previous) = previous else {
             return;
         };
         let gone: Vec<_> = previous
