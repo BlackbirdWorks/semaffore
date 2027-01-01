@@ -542,26 +542,22 @@ async fn a_node_hung_at_the_first_connect_holds_only_itself() {
         state(&bounded, &hung, "alice").await,
         (SegmentState::Unknown, true)
     );
-    // one batch of hung and healthy keys: the hung node fails its own key only. The node groups of this store end at its
-    // `lookupTimeout`, well inside the bound of the call
-    let grouped = connect_timed(
-        &nodes,
-        "2s",
-        &format!(", timeouts: {{io: {FAR}, connect: 1s}}"),
-        &GlideOptions {
-            cluster: true,
-            ..GlideOptions::default()
-        },
-    )
-    .await;
-    assert!(
-        semaffore_testhelpers::wait_up(test_timeout(), async || grouped.ping().await).await,
-        "the hung node held the connect"
-    );
-    let mixed = Arc::new(segments_bounded(grouped, &defs, far_call()));
+    // one batch of hung and healthy keys: the hung node fails its own key only. No bound ends its node group: the
+    // end of the node does, once the batch is sent, so no healthy node is given a short time to answer
+    // (new segments: those above would join the hung key to a lookup still waiting, and leave it out of the batch)
+    let mixed = Arc::new(segments_bounded(Arc::clone(&store), &defs, far_call()));
     let mut wanted = only_healthy.clone();
     wanted.push((hung.as_str(), "alice"));
-    let got = mixed.prefetch_traced(&wanted, &Trace::off()).await;
+    let sent = store.lookup_sends();
+    let trace = Trace::off();
+    let (got, ()) = tokio::join!(mixed.prefetch_traced(&wanted, &trace), async {
+        let asked = wait_until(Duration::from_millis(5), async || {
+            store.lookup_sends() > sent
+        })
+        .await;
+        servers.get(1).unwrap().signal("kill");
+        assert!(asked, "the batch is not sent");
+    });
     let subject = Value::String("alice".to_owned());
     let states: Vec<SegmentState> = wanted
         .iter()
@@ -570,7 +566,6 @@ async fn a_node_hung_at_the_first_connect_holds_only_itself() {
     let mut want = vec![SegmentState::Member; only_healthy.len()];
     want.push(SegmentState::Unknown);
     assert_eq!(states, want);
-    servers.get(1).unwrap().signal("unpause");
 }
 
 /// A cluster of three primaries with a replica each, every node behind a proxy that the clients are told to use.

@@ -2892,21 +2892,38 @@ async fn close_ends_the_read_of_the_password_file() {
     assert!(made.unwrap().success());
     let asking = Arc::clone(&client);
     let check = tokio::spawn(async move { asking.ping().await });
-    // opening the pipe to write returns once the read has opened it, and the read then lasts as long as the writer
-    let pipe = file.clone();
-    let opened =
-        tokio::task::spawn_blocking(move || std::fs::OpenOptions::new().write(true).open(pipe));
-    let writer = opened.await.unwrap().unwrap();
     let reading = wait_until(Duration::from_millis(10), async || {
         held.load(Ordering::SeqCst) == 1
     });
-    let reading = reading.await;
-    client.close().await;
+    // a pipe opened to read and write never blocks, and lets go of whoever waits in an open of it: a failed step
+    // leaves no thread that the runtime would wait for
+    let release = || {
+        std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&file)
+    };
+    if !reading.await {
+        let _released = release();
+        panic!("the password file is not read");
+    }
+    // opening the pipe to write returns once the read has opened it, and the read then lasts as long as the writer
+    let pipe = file.clone();
+    let mut opened =
+        tokio::task::spawn_blocking(move || std::fs::OpenOptions::new().write(true).open(pipe));
+    let limit = semaffore_testhelpers::test_timeout();
+    let Ok(writer) = tokio::time::timeout(limit, &mut opened).await else {
+        let _released = release();
+        panic!("the password file is not opened");
+    };
+    let writer = writer.unwrap().unwrap();
+    let closed = tokio::time::timeout(limit, client.close()).await;
+    assert!(closed.is_ok(), "close did not end");
     let left = held.load(Ordering::SeqCst);
     // let the read end, or the runtime waits for its thread
     drop(writer);
     check.abort();
-    assert_eq!((reading, left), (true, 0));
+    assert_eq!(left, 0);
 }
 
 /// The login of the check is tried at every configured address: the one that refuses it names the cause, though the
