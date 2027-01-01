@@ -52,9 +52,9 @@ pub use docs::ApiDocs;
 pub use etag::{etag_matches, etag_matches_any};
 pub use flag_routes::{ConfigurationFailure, ConfiguredFlag, FlagConfigurationAnswer};
 pub use listen::{
-    Connections, Counted, CutWrite, DEFAULT_DRAIN, IDLE_TIMEOUT, ListenLimits, Prefixed,
+    Connections, Counted, CutWrite, DEFAULT_DRAIN, IDLE_TIMEOUT, KeepAlive, ListenLimits, Prefixed,
     READ_HEADER_TIMEOUT, READ_TIMEOUT, STREAM_WRITE_TIMEOUT, ServeError, Streamed, TlsListener,
-    WRITE_TIMEOUT, serve_any, serve_tls, speaks_http,
+    WRITE_TIMEOUT, keep_alive, serve_any, serve_tls, speaks_http,
 };
 pub use ofrep::{evaluate_bulk, evaluate_one};
 pub use otel_info::{OpenTelemetryInfo, SignalInfo};

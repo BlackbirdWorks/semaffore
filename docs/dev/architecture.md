@@ -315,6 +315,7 @@ server:
 ```
 
 - At the limit a new connection waits in the queue of the kernel and is served once another closes. It is not refused.
+- A TLS handshake has the smallest of the header, read and write timeouts, 10 seconds here, as in `net/http`.
 - At the limit of a TLS listener, a handshake that is 3 seconds old is closed (the oldest first, one at a time), so
   silent clients do not hold the places for the whole handshake timeout.
 - An idle kept-alive connection and a TLS handshake in progress count too. A proxy in front holds many connections by

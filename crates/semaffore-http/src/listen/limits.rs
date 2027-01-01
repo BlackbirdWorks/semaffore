@@ -2,15 +2,15 @@
 
 use std::num::NonZeroUsize;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use semaffore_core::Waiter;
 use tokio::net::TcpListener;
 
-#[cfg(doc)]
-use super::Streamed;
 use super::handshake::MAX_PENDING_HANDSHAKES;
+#[cfg(doc)]
+use super::{Streamed, keep_alive};
 use crate::tls::Identity;
 
 /// The time between two looks at the certificate files (`tlscert.DefaultInterval`).
@@ -19,9 +19,6 @@ const DEFAULT_INTERVAL: Duration = Duration::from_secs(30);
 pub const READ_HEADER_TIMEOUT: Duration = Duration::from_secs(10);
 /// `ReadTimeout` (`defaultReadTimeout`): the time to read a whole request, its body included.
 pub const READ_TIMEOUT: Duration = Duration::from_secs(30);
-/// How long a client has to finish the TLS handshake: `net/http` gives it the shortest of the header, read and write
-/// timeouts (`tlsHandshakeTimeout`), which is [`READ_HEADER_TIMEOUT`].
-const DEFAULT_HANDSHAKE_TIMEOUT: Duration = READ_HEADER_TIMEOUT;
 /// `WriteTimeout` (`defaultWriteTimeout`) of the main listener, counted from the end of the request headers; the ops
 /// listener has none.
 pub const WRITE_TIMEOUT: Duration = Duration::from_secs(60);
@@ -97,6 +94,27 @@ impl ListenLimits {
         self
     }
 
+    /// How long a client has to finish the TLS handshake on a listener with these limits: the smallest of
+    /// `read_header`, `read` and `write` that is not zero, as `tlsHandshakeTimeout` of `net/http`; `None` when there is
+    /// none. 10 seconds for [`Self::api`] and [`Self::ops`].
+    ///
+    /// ```
+    /// use std::time::Duration;
+    ///
+    /// use semaffore_http::{DEFAULT_DRAIN, ListenLimits};
+    ///
+    /// let limits = ListenLimits::api(false, DEFAULT_DRAIN);
+    /// assert_eq!(limits.tls_handshake_timeout(), Some(Duration::from_secs(10)));
+    /// ```
+    #[must_use]
+    pub fn tls_handshake_timeout(&self) -> Option<Duration> {
+        [Some(self.read_header), Some(self.read), self.write]
+            .into_iter()
+            .flatten()
+            .filter(|timeout| !timeout.is_zero())
+            .min()
+    }
+
     /// The limits of the ops listener: no write timeout (it serves long profiles).
     #[must_use]
     pub const fn ops(h2c: bool, drain: Duration) -> Self {
@@ -129,6 +147,9 @@ pub struct Connections {
     max: Option<NonZeroUsize>,
     pub(super) open: AtomicUsize,
     pub(super) without_delay: AtomicUsize,
+    pub(super) with_keep_alive: AtomicUsize,
+    /// A socket that refuses the option is logged once for the listener.
+    pub(super) keep_alive_warned: AtomicBool,
 }
 
 impl Connections {
@@ -139,6 +160,8 @@ impl Connections {
             max,
             open: AtomicUsize::new(0),
             without_delay: AtomicUsize::new(0),
+            with_keep_alive: AtomicUsize::new(0),
+            keep_alive_warned: AtomicBool::new(false),
         }
     }
 
@@ -165,6 +188,19 @@ impl Connections {
     #[must_use]
     pub fn accepted_without_delay(&self) -> usize {
         self.without_delay.load(Ordering::Relaxed)
+    }
+
+    /// How many of the connections accepted so far have a socket with TCP keep-alive set ([`keep_alive`]), as every
+    /// one should.
+    ///
+    /// ```
+    /// use semaffore_http::Connections;
+    ///
+    /// assert_eq!(Connections::new(None).accepted_with_keep_alive(), 0);
+    /// ```
+    #[must_use]
+    pub fn accepted_with_keep_alive(&self) -> usize {
+        self.with_keep_alive.load(Ordering::Relaxed)
     }
 
     pub(super) fn full(&self) -> bool {
@@ -201,7 +237,8 @@ pub struct TlsListener {
     pub(super) identity: Identity,
     pub(super) waiter: Arc<dyn Waiter>,
     pub(super) interval: Duration,
-    pub(super) handshake_timeout: Duration,
+    /// None: [`ListenLimits::tls_handshake_timeout`] of the limits it is served with.
+    pub(super) handshake_timeout: Option<Duration>,
     pub(super) max_pending: usize,
     pub(super) failures: Arc<AtomicU64>,
 }
@@ -214,13 +251,14 @@ impl TlsListener {
             identity,
             waiter,
             interval: DEFAULT_INTERVAL,
-            handshake_timeout: DEFAULT_HANDSHAKE_TIMEOUT,
+            handshake_timeout: None,
             max_pending: MAX_PENDING_HANDSHAKES,
             failures: Arc::new(AtomicU64::new(0)),
         }
     }
 
-    /// The time a client has to finish the handshake. An embedding caller raises it for clients on slow links, or
+    /// The time a client has to finish the handshake, in place of
+    /// [`ListenLimits::tls_handshake_timeout`] of the limits the listener is served with. An embedding caller raises it for clients on slow links, or
     /// lowers it to free the places of silent ones sooner.
     ///
     /// # Examples
@@ -236,7 +274,7 @@ impl TlsListener {
     /// ```
     #[must_use]
     pub const fn with_handshake_timeout(mut self, timeout: Duration) -> Self {
-        self.handshake_timeout = timeout;
+        self.handshake_timeout = Some(timeout);
         self
     }
 
