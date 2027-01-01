@@ -1091,7 +1091,7 @@ async fn info_tells_of_segments_exporters_and_unknown_fields_as_semaphore_does(
     with_held["unknownFields"][0]["fields"] =
         serde_json::json!(["control/f.yaml: f.<name on line 2 column 3>"]);
     with_held["unknownFields"][1]["fields"] =
-        serde_json::json!(["control/segs.yaml: <name on line 3 column 1>"]);
+        serde_json::json!(["control/segs.yaml: <name not shown>"]);
     with_held["segmentBindings"]["heldMembers"] = held;
     with_held["exporters"][0]["usageDropped"] = serde_json::json!(0);
     let got = info_when(ops, segment_fields, &with_held).await;
