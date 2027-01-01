@@ -55,11 +55,11 @@ Rewrite `.json` and `.toml` flag set, flag and segments files as `.yaml` before 
 - **`lastPass` in `/info`**: not shown, neither for the flag sources nor for a single source. `staleness.lastConfirmed` and `staleness.ageSeconds` follow any one source; for a single source, read its `failures` and `lastError` in `flagSources.sources`, and the `semaffore.flagsource.last_pass.age` metric (sent when an OTLP endpoint is set).
 - **HTTP/2 & URL checks**: Semaffore checks URL settings by browser (WHATWG) rules, and stalled HTTP/2 streams reset with `CANCEL` rather than `INTERNAL_ERROR`.
 - **Requests reset before they are taken**: Semaffore ends an HTTP/2 connection when more than 250 streams of it were reset by the client before the relay took them. Semaphore ends it only when more than four times its stream limit of 250 wait for a handler.
-- **Unknown and refused names**: Semaphore prints the name of every unknown key, connection and OTLP header. Semaffore never prints an unknown or refused key or connection name; it shows the file and line instead (see [`semaffore check`](../tooling/check.md#keys-and-names-that-are-not-shown)). For OTLP headers, the start log gives a count and where they are configured, and names no header.
+- **Unknown and refused names**: Semaphore prints the name of every unknown key, connection and OTLP header. Semaffore never prints an unknown or refused key or connection name; it shows where it is instead (see [`semaffore check`](../tooling/check.md#keys-and-names-that-are-not-shown)). For OTLP headers, the start log gives a count and where they are configured, and names no header.
 - **Unknown field paths**: Semaphore names each unknown field of a flag file or segments file as `<object hash>/<key path>`, with the key in the path. Semaffore names it as `<connection>/<file>: <key path>`, with the line and column where the key stands in its place, both under `unknownFields` on `/info` and in the warning log. An unknown key of a segments file is told by the path to its mapping only, as `segments[0].<name not shown>`.
 - **Aliased text**: Semaffore refuses a YAML document whose aliases repeat more than 64 MiB of text (`the document is too deep or too large`), since it copies each repetition. Semaphore shares the text and has no such bound.
 - **Closing a WebSocket change stream**: close codes are the same as on Semaphore, with three differences. After a message that is too long (`1009`), Semaffore always drops the connection 500 ms after the close frame and reads nothing more; Semaphore reads and discards some of the rest and can end sooner. If a client loses access while a message is still being written to it, the connection is dropped with no close frame; Semaphore waits up to 20 ms for the write and, if it ends, sends `1001`. A client that falls too far behind on changes is disconnected only once the message being written to it is finished or fails; Semaphore notices as soon as the change is queued.
-- **Config error reporting**: Malformed bootstrap files format as `yaml: <path>: <reason> at line N column M`.
+- **Config error reporting**: A bootstrap file that does not read is reported with its first fault, as `yaml: <reason> at line N column M`.
 - **`SIGHUP` on `flags` block**: Removing all API keys from `flags` drops the set immediately and re-serves it publicly only after a fresh pass reads the new block.
 - **S3 read timeout and ahead-buffer**: Per-file read bound is `pollInterval` clamped to `5s..=30s`, with up to 8 concurrent slow reads; `HeadObject` uses the same bound (Semaphore uses its 60s store timeout).
 - **A flag set turned `public: true` while a flag file is slow**: A set that had API keys is withheld until every one of its files has been read, so it is never served with flags missing. Semaphore can serve the set without the slow file.
@@ -68,6 +68,16 @@ Rewrite `.json` and `.toml` flag set, flag and segments files as `.yaml` before 
 - **`If-None-Match` on spans**: the header sends a bulk tag back, which can be derived from an API key. Semaffore refuses to start when `observability.tracing.spanAttributes.requestHeaders` names it; a flag that names it in its own `spanAttributes` is served, and the header is left out of its spans. Semaphore records it in both cases.
 - **Content checksums**: `contentChecksum` moves whenever served content changes, using a different hash recipe than Semaphore.
 - **Rule size limits**: Semaffore refuses at load a JSON Logic rule of more than 10,000 nodes (every reference to a variable counts as one), or one that compiles to more than 4 times the length of its text plus 1,024 units. Semaphore has neither limit and serves such a rule. Real rules have tens of nodes.
+
+## Reading bootstrap files
+
+The bootstrap file is read as segments files are (see below). On unusual input:
+
+- A number, boolean or date in free-form settings (`contextEnrichment`, a `client` block) keeps its YAML 1.2 type or is text: `since: 2024-01-01` is the text `2024-01-01`. Semaphore refuses a date.
+- `.inf` and `.nan` in free-form settings are read as null: `ratio: .inf`. Semaphore refuses them.
+- An empty list entry in free-form settings is a null: `ids: [a, ~]`. Semaphore refuses it.
+- A key that is not text, or a null key, refuses the file: `{1: a}`.
+- A file with several unknown keys, connection names or refused values is told by the mapping and an ordinal, as `flagSets: unknown key 1 of 2`, without line numbers.
 
 ## Reading segments files
 

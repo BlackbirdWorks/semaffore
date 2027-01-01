@@ -35,7 +35,7 @@ warning: flags/search.yaml: unknown key ranking.<name on line 4 column 3> is ign
 
 ## Keys and names that are not shown
 
-A key or a name that is unknown or refused is never printed, because an API key or a password can be typed where a name stands. The start log and `semaffore check` show where it is instead, such as `<name on line 4 column 3>`, in a line that also names the file. A key the relay knows at that place, a documented option of the client library and a name the file accepts are shown whole, so do not use a secret as a name. A line number is given only when it is certain. Where it is not, the line shows `<name not shown>` with the file and the key path: a JSON document has no line numbers, and an unknown key of a connection has none when another key of that connection has the same name. Other lines have no line number too: a few start refusals give only the file and the key path (a listener name, a segments file that names a refused connection, a missing `flags.sources`), an OTLP header is reported by the environment variable that holds it, and a `--connection-folder` argument by its position. A connection with a refused name can still be given its folder: `--connection-folder` takes the name as the bootstrap file writes it.
+A key or a name that is unknown or refused is never printed, because an API key or a password can be typed where a name stands. In the bootstrap file it is told by its mapping and its place among the others, such as `flagSets: unknown key 1 of 2` or `connections: name 2 of 3`, and a name that no connection declares as `<name not shown>` after the key path. In flag and flag set files the line shows where it is, such as `<name on line 4 column 3>`. A key the relay knows at that place, a documented option of the client library and a name the file accepts are shown whole, so do not use a secret as a name. An OTLP header is reported by the environment variable that holds it, and a `--connection-folder` argument by its position.
 
 ## Exit codes
 
@@ -47,9 +47,9 @@ A key or a name that is unknown or refused is never printed, because an API key 
 
 ## What `semaffore check` verifies
 
-Unlike startup (which stops at the first error in a file), `semaffore check` keeps reading so you see multiple problems in one run:
+Unlike startup (which stops at the first error), `semaffore check` reports every broken rule of a file that reads. The folders of a bootstrap file with a refused connection or exporter name, or one that does not read, are not checked.
 
-- Bootstrap YAML syntax, strict keys, `SEMAPHORE_*` overrides, listener/TLS rules, connection settings (including Valkey `client` block rules), ignored keys, and unsupported `OTEL_*` variables.
+- Bootstrap YAML syntax and types (the first fault, with line and column), strict keys, `SEMAPHORE_*` overrides, listener/TLS rules, connection settings (including Valkey `client` block rules), ignored keys, and unsupported `OTEL_*` variables.
 - Every flag set file (including `apiKeys` vs. `public: true`, duplicate names, conflicting API keys, conflicting public flag keys, and invalid entries).
 - Every flag file referenced by sound entries (variations, targeting queries, JsonLogic syntax, rule limits, progressive/scheduled rollouts, and unknown-key typo warnings).
 - Every segments file (duplicate segment names within a flag set, rules referencing undefined segments, and segment definitions pointing to connections that cannot serve them — reported as an error with exit code `1`).
