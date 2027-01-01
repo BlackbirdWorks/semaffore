@@ -681,7 +681,8 @@ fn body_and_string_cases() -> Vec<Case> {
             .json(&format!(
                 "{{\"context\":{{\"targetingKey\":\"{}\"}}}}",
                 "x".repeat(70_000)
-            )),
+            ))
+            .expect_continue(),
         ev("float/list", "float-list-flag", r#"{"targetingKey":"u1"}"#),
         ev(
             "float/in-object",
@@ -1163,7 +1164,8 @@ fn wire_cases(k: &str, one: &str, bulk: &str) -> Vec<Case> {
             .json(&format!(
                 "{{\"context\":{{\"targetingKey\":\"{}\"}}}}",
                 "x".repeat(70_000)
-            )),
+            ))
+            .expect_continue(),
         case(
             "wire/key-with-escapes",
             "POST",
