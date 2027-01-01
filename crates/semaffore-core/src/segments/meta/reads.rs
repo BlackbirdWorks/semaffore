@@ -139,15 +139,13 @@ impl Segments {
         let named = (!state.is_off())
             .then(|| self.failed_meta_text(connection))
             .flatten();
-        let outcome = if let Some(text) = named {
-            MetaOutcome::Failed(text)
-        } else if let Err(err) = &*watched {
-            MetaOutcome::Failed(err.to_string())
-        } else if any_failed {
-            MetaOutcome::Failed(StoreError::Unavailable.to_string())
-        } else {
-            MetaOutcome::Ok
+        let unnamed = || match watched {
+            Err(err) => Some(err.to_string()),
+            Ok(_) => any_failed.then(|| StoreError::Unavailable.to_string()),
         };
+        let outcome = named
+            .or_else(unnamed)
+            .map_or(MetaOutcome::Ok, MetaOutcome::Failed);
         (outcome, unread, newly_bad)
     }
 
