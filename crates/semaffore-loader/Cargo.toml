@@ -13,7 +13,7 @@ semaffore-config = { path = "../semaffore-config" }
 semaffore-eval = { path = "../semaffore-eval" }
 semaffore-rules = { path = "../semaffore-rules" }
 arc-swap.workspace = true
-dashmap = "6"
+dashmap.workspace = true
 jiff.workspace = true
 serde_json.workspace = true
 aws-lc-rs.workspace = true
@@ -27,7 +27,7 @@ tracing.workspace = true
 rstest.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "test-util", "time"] }
 semaffore-testhelpers = { path = "../semaffore-testhelpers" }
-tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
+tracing-subscriber = { workspace = true, features = ["fmt", "std"] }
 
 [lints]
 workspace = true

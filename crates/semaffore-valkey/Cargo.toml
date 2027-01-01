@@ -25,7 +25,7 @@ rustls-native-certs = "0.8"
 # the error type behind a certificate that rustls has no name for (a CA certificate shown by the server)
 rustls-webpki = { version = "0.103", default-features = false, features = ["std"] }
 base64.workspace = true
-tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
+tokio-rustls = { workspace = true, features = ["aws_lc_rs", "tls12"] }
 tracing.workspace = true
 
 [features]
@@ -43,7 +43,7 @@ semaffore-testhelpers = { path = "../semaffore-testhelpers" }
 semaffore-usage = { path = "../semaffore-usage" }
 serde.workspace = true
 serde_json.workspace = true
-tempfile = "3"
+tempfile.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "time", "test-util"] }
 
 [lints]

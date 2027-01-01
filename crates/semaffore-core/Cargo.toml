@@ -15,7 +15,7 @@ utoipa = "6"
 lru.workspace = true
 arc-swap.workspace = true
 base64.workspace = true
-dashmap = "6"
+dashmap.workspace = true
 # the 64-bit FNV-1a that semaphore names a flag configuration with
 fnv = "1"
 # a faster hasher than SipHash, only for maps whose keys come from configuration (already in the tree through `lru`)
@@ -42,8 +42,8 @@ proptest.workspace = true
 rstest.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "test-util", "time"] }
 semaffore-testhelpers = { path = "../semaffore-testhelpers" }
-tempfile = "3"
-tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
+tempfile.workspace = true
+tracing-subscriber = { workspace = true, features = ["fmt", "std"] }
 
 [lints]
 workspace = true

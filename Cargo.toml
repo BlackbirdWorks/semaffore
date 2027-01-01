@@ -78,6 +78,22 @@ rstest = { version = "0.29", default-features = false }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 # checked float to integer conversions (it is already in the tree)
 num-traits = { version = "0.2", default-features = false, features = ["std"] }
+# maps that requests read while background work writes, locked by shard
+dashmap = "6"
+# the request, header and URI types that hyper, axum and the AWS SDK share
+http = "1"
+# socket options that tokio does not set
+socket2 = "0.6"
+# dev-dependency only: a directory a test owns and that goes with it
+tempfile = "3"
+# TLS on tokio streams, with rustls
+tokio-rustls = { version = "0.26", default-features = false }
+# the WebSocket protocol on tokio (the version axum locks)
+tokio-tungstenite = { version = "0.29", default-features = false }
+# writes the logs; in tests, captures them
+tracing-subscriber = { version = "0.3", default-features = false }
+# reads URL settings
+url = "2"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

@@ -9,7 +9,7 @@ license.workspace = true
 
 [dependencies]
 jiff.workspace = true
-dashmap = "6"
+dashmap.workspace = true
 semaffore-config = { path = "../semaffore-config" }
 semaffore-core = { path = "../semaffore-core" }
 serde = { workspace = true, features = ["derive"] }

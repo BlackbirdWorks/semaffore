@@ -31,5 +31,5 @@ semaffore-testhelpers = { path = "../semaffore-testhelpers" }
 semaffore-loader = { path = "../semaffore-loader" }
 proptest.workspace = true
 rstest.workspace = true
-tempfile = "3"
+tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "time"] }

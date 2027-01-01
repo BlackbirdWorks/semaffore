@@ -20,9 +20,9 @@ constant_time_eq = "0.6"
 serde.workspace = true
 yaml_serde.workspace = true
 # whether a URL setting is a URL; already in the tree through the S3 client
-url = "2"
+url.workspace = true
 # the host and port of an origin as written; already in the tree through axum
-http = "1"
+http.workspace = true
 thiserror.workspace = true
 # which characters of a name are format characters; already in the lock file
 unicode-general-category = "1.1"

@@ -14,7 +14,7 @@ opentelemetry-otlp = { workspace = true, features = ["http-proto", "reqwest-bloc
 opentelemetry_sdk = { workspace = true, features = ["trace", "metrics", "internal-logs"] }
 async-trait = "0.1"
 bytes = "1"
-http = "1"
+http.workspace = true
 opentelemetry-http = { workspace = true, features = ["reqwest-blocking"] }
 # W3C/B3 single- and multi-header trace context propagation for OTEL_PROPAGATORS
 opentelemetry-propagator-b3.workspace = true
@@ -45,7 +45,7 @@ rustls = { workspace = true, default-features = true }
 semaffore-testhelpers = { path = "../semaffore-testhelpers" }
 semaffore-loader = { path = "../semaffore-loader" }
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }
-tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
+tracing-subscriber = { workspace = true, features = ["fmt", "std"] }
 opentelemetry_sdk = { workspace = true, features = ["trace", "metrics", "testing"] }
 
 [lints]
