@@ -39,6 +39,15 @@ use std::sync::Arc;
 use std::sync::OnceLock;
 use std::sync::atomic::Ordering;
 
+/// What the store answered to one call of [`S3Source::pages`].
+#[derive(Default)]
+pub(super) struct Answered {
+    /// A page of the call was answered.
+    pub(super) paged: bool,
+    /// An answer to this call started a wait. A wait that another request started does not set it.
+    pub(super) started_wait: bool,
+}
+
 impl S3Source {
     /// The source of an `s3` connection of a relay: its calls are timed under `pass_trace`, and its request limit,
     /// when the connection has one, counts every page of a listing and every read.
@@ -404,22 +413,31 @@ impl S3Source {
         err: &S3Error<E>,
         other: SourceError,
     ) -> SourceError {
+        // not `other`: a `HeadObject` that was throttled must not be read as a key the store did not describe
+        if self.starts_wait(err) {
+            answer(err)
+        } else {
+            other
+        }
+    }
+
+    /// Whether this answer asks for a wait, which is then kept.
+    fn starts_wait<E: ProvideErrorMetadata>(&self, err: &S3Error<E>) -> bool {
         let header = err
             .raw_response()
             .and_then(|answer| answer.headers().get("retry-after"));
         let Some(value) = header.filter(|_| hold::throttles(code_of(err), status_of(err))) else {
-            return other;
+            return false;
         };
         let now = (self.wall)();
         let wait = hold::wait_of(value, now);
         self.hold.lock().extend(self.clock.elapsed(), wait, now);
         // a wait of zero holds nothing (zero, a past date, an unreadable value)
         if wait.is_zero() {
-            return other;
+            return false;
         }
         self.stats.holds.fetch_add(1, Ordering::AcqRel);
-        // not `other`: a `HeadObject` that was throttled must not be read as a key the store did not describe
-        answer(err)
+        true
     }
 
     pub(super) fn take(&self) -> Result<(), SourceError> {
@@ -462,8 +480,8 @@ impl S3Source {
             // an answer to a HEAD has no body, so a missing bucket looks like a missing key: a list of the key tells
             // them apart (semaphore `confirmAbsent`)
             Err(err) if status_of(&err) == Some(404) => {
-                let mut paged = false;
-                let found = self.pages(key, usize::MAX, &mut paged).await;
+                let mut answered = Answered::default();
+                let found = self.pages(key, usize::MAX, &mut answered).await;
                 let found = match found {
                     Ok(mut found) => {
                         found.retain(|o| o.key == key);
@@ -471,10 +489,10 @@ impl S3Source {
                     }
                     Err(err @ (SourceError::Throttled | SourceError::Waiting { .. })) => Err(err),
                     // a listing that started a wait fails as itself: no read is sent during the wait
-                    Err(err) if self.waiting().is_some() => Err(err),
+                    Err(err) if answered.started_wait => Err(err),
                     Err(_) => Err(SourceError::Unseen { down: true }),
                 };
-                return (found, paged);
+                return (found, answered.paged);
             }
             // the object is read next, and that read says why the store does not give it (semaphore `probe`)
             Err(err) => {
@@ -487,12 +505,12 @@ impl S3Source {
         (Ok(vec![info]), false)
     }
 
-    /// The pages of a listing; `paged` is set once a page of this call was answered.
+    /// The pages of a listing; `answered` is filled in with what the store answered to this call.
     pub(super) async fn pages(
         &self,
         prefix: &str,
         max_keys: usize,
-        paged: &mut bool,
+        answered: &mut Answered,
     ) -> Result<Vec<ObjectInfo>, SourceError> {
         // a listing the request limit stopped resumes after its last good page (semaphore keeps the same pages)
         let (mut token, mut found) = self.partial.lock().remove(prefix).unwrap_or_default();
@@ -518,8 +536,15 @@ impl S3Source {
                 .send()
                 .await;
             end(span, sent.is_ok());
-            let page = sent.map_err(|e| self.failed(&e, listing_error(&e)))?;
-            *paged = true;
+            let page = sent.map_err(|e| {
+                answered.started_wait = self.starts_wait(&e);
+                if answered.started_wait {
+                    answer(&e)
+                } else {
+                    listing_error(&e)
+                }
+            })?;
+            answered.paged = true;
             found.extend(page.contents().iter().filter_map(entry_of));
             if found.len() > max_keys {
                 break;

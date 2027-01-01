@@ -5,11 +5,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
-use crate::common::{answer, connection, file_credentials, source_of};
+use crate::common::{answer, connection, file_credentials, request_of, source_of};
 use jiff::Timestamp;
 use rstest::rstest;
 use semaffore_core::{Asked, Awaited, Check, Class, Elapsed, Source, SourceError};
 use semaffore_s3::S3Source;
+use tokio::io::AsyncWriteExt;
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Notify;
 
 /// Sat, 05 Jan 2030 00:00:00 GMT.
 const NOW: i64 = 1_893_801_600;
@@ -210,5 +213,64 @@ async fn head(#[case] statuses: &[u16]) {
     assert_eq!(
         (first, next),
         (Some(SourceError::failed("service")), Some(waiting))
+    );
+}
+
+/// Where the answer to the confirming listing of the key `first` stands.
+#[derive(Default)]
+struct Gate {
+    asked: Notify,
+    open: Notify,
+}
+
+/// `first` is missing and its listing is refused, once the gate opens; `second` is throttled.
+async fn answer_by_key(mut stream: TcpStream, gate: Arc<Gate>) {
+    let request = request_of(&mut stream).await;
+    let line = request.lines().next().unwrap();
+    let reply = if line.contains("prefix=first") {
+        gate.asked.notify_one();
+        gate.open.notified().await;
+        answer(403, "", "<Error><Code>AccessDenied</Code></Error>")
+    } else if line.contains("/second") {
+        answer(503, "Retry-After: 60\r\n", "")
+    } else {
+        answer(404, "", "")
+    };
+    stream.write_all(&reply).await.unwrap();
+    stream.shutdown().await.unwrap();
+}
+
+/// The wait that the answer for another key started leaves a refused confirming listing as it is: the key is not seen,
+/// and is read next.
+#[rstest]
+#[tokio::test]
+async fn a_wait_of_another_request_is_not_that_of_a_refused_listing() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let gate = Arc::new(Gate::default());
+    let served = Arc::clone(&gate);
+    let server = tokio::spawn(async move {
+        loop {
+            let (stream, _) = listener.accept().await.unwrap();
+            tokio::spawn(answer_by_key(stream, Arc::clone(&served)));
+        }
+    });
+    let once = format!("{}    retry: {{maxAttempts: 1}}\n", file_credentials());
+    let source = source_of(&connection(&endpoint, &once)).await;
+    let source = source.with_clocks(Arc::new(Clock::default()), Arc::new(|| at(NOW)));
+    let throttled = async {
+        gate.asked.notified().await;
+        let second = source.head("second").await.0;
+        gate.open.notify_one();
+        second
+    };
+    let (first, second) = tokio::join!(source.head("first"), throttled);
+    server.abort();
+    assert_eq!(
+        (first.0, second),
+        (
+            Err(SourceError::Unseen { down: true }),
+            Err(SourceError::failed("service"))
+        )
     );
 }

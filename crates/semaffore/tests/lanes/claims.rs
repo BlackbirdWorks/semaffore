@@ -467,5 +467,10 @@ async fn a_later_place_that_loads_first_gives_way_to_the_earlier_one() {
     let moved = "a claim moved to the file of an earlier source";
     rig.tick_until("the move is told", || logs.lines_with(moved) > 0)
         .await;
+    let passes = rig.status.subscribe();
+    let later = passes.borrow().saturating_add(6);
+    rig.tick_until("more passes end", || *passes.borrow() >= later)
+        .await;
+    assert_eq!(logs.lines_with(moved), 1);
     rig.stopped().await;
 }

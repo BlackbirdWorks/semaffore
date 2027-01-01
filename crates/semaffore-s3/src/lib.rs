@@ -18,6 +18,7 @@ mod connection;
 use aws_config::SdkConfig;
 use aws_credential_types::provider::error::CredentialsError;
 use aws_credential_types::provider::{ProvideCredentials, future};
+use connection::Answered;
 use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
@@ -383,7 +384,9 @@ fn shown(word: &str) -> &str {
         .any(looks_like_key_id);
     // `host=name`, `'address',` and `name:9000/bucket` are looked at part by part
     let address = word
-        .split(['/', '=', '"', '\'', '(', ')', ',', ';', '<', '>'])
+        .split([
+            '/', '=', '"', '\'', '`', '(', ')', '[', ']', '{', '}', '@', ',', ';', '<', '>',
+        ])
         .any(looks_like_address);
     if key_id
         || address
@@ -413,8 +416,7 @@ fn looks_like_address(part: &str) -> bool {
         .strip_suffix(':')
         .filter(|rest| !rest.ends_with(':'))
         .unwrap_or(part);
-    let bare = part.trim_start_matches('[').trim_end_matches(']');
-    if bare.parse::<IpAddr>().is_ok() || part.parse::<SocketAddr>().is_ok() {
+    if part.parse::<IpAddr>().is_ok() || part.parse::<SocketAddr>().is_ok() {
         return true;
     }
     match part.rsplit_once(':') {
@@ -684,7 +686,10 @@ impl Source for S3Source {
     }
 
     fn list<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
-        Box::pin(async move { self.pages(prefix, usize::MAX, &mut false).await })
+        Box::pin(async move {
+            self.pages(prefix, usize::MAX, &mut Answered::default())
+                .await
+        })
     }
 
     fn head<'a>(
@@ -706,9 +711,9 @@ impl Source for S3Source {
         prefix: &'a str,
     ) -> BoxFuture<'a, (Result<Vec<ObjectInfo>, SourceError>, bool)> {
         Box::pin(async move {
-            let mut paged = false;
-            let found = self.pages(prefix, usize::MAX, &mut paged).await;
-            (found, paged)
+            let mut answered = Answered::default();
+            let found = self.pages(prefix, usize::MAX, &mut answered).await;
+            (found, answered.paged)
         })
     }
 
@@ -718,9 +723,9 @@ impl Source for S3Source {
         max_keys: usize,
     ) -> BoxFuture<'a, (Result<Vec<ObjectInfo>, SourceError>, bool)> {
         Box::pin(async move {
-            let mut paged = false;
-            let found = self.pages(prefix, max_keys, &mut paged).await;
-            (found, paged)
+            let mut answered = Answered::default();
+            let found = self.pages(prefix, max_keys, &mut answered).await;
+            (found, answered.paged)
         })
     }
 
