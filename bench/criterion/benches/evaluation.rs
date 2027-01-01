@@ -157,7 +157,7 @@ fn json_substring_rules(c: &mut Criterion) -> Result<(), Box<dyn Error>> {
         "ua": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
         "url": url,
     });
-    let short = serde_json::json!({"ua": "plan-pro", "url": "se-no"});
+    let short = serde_json::json!({"ua": "plan-pro", "url": "session=abc"});
     let rule =
         r#"{"or": [{"in": ["firefox/", {"var": "ua"}]}, {"in": ["session=abc", {"var": "url"}]}]}"#;
     let query = Query::parse(rule)?;
