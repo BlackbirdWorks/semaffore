@@ -1,7 +1,7 @@
 //! The typed tree of a parsed query.
 
 use crate::jsonlogic::JsonLogic;
-use crate::version::Version;
+use semver::Version;
 
 /// An attribute path: `a.b.c` is `["a", "b", "c"]`.
 pub type Path = Vec<String>;

@@ -13,7 +13,7 @@ use crate::limits::{
     Limit, LimitError, MAX_LIST_ELEMENTS, MAX_NESTING_DEPTH, MAX_PATH_DEPTH, MAX_QUERY_BYTES,
     MAX_SEGMENT_NAME_LEN, MAX_SEGMENT_TERMS, MAX_TOKENS,
 };
-use crate::version::Version;
+use semver::Version;
 
 /// The elements of a list literal as they are read, by kind.
 #[derive(Default)]
@@ -687,7 +687,7 @@ fn classify(raw: &str, offset: usize) -> Result<Literal, ParseError> {
         "null" => return Ok(Literal::Null),
         _ => {}
     }
-    if let Some(version) = Version::parse(raw) {
+    if let Ok(version) = Version::parse(raw) {
         return Ok(Literal::Version(version));
     }
     let body = raw.strip_prefix('-').unwrap_or(raw);

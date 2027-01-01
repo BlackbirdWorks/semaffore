@@ -6,7 +6,6 @@ use std::collections::BTreeSet;
 use arbitrary::{Result, Unstructured};
 use semaffore_rules::jsonlogic::{BYTES_PER_STEP, MAX_STEPS};
 use semaffore_rules::limits::{MAX_LIST_ELEMENTS, MAX_SEGMENT_TERMS};
-use semaffore_rules::version::Version;
 use semaffore_rules::{
     EvalContext, EvalError, Literal, Match, NoSegments, Node, ParseError, Query, SegmentAnswer,
     SegmentLookup, SegmentState, SegmentStatus,
@@ -355,30 +354,5 @@ fn check_negation(context: &EvalContext<'_>, parse: Parser, rule: &str, query: &
         ),
         // one failed and the other did not, or they failed in two ways
         (plain, other) => assert_eq!(plain, other, "{rule:?} and, negated"),
-    }
-}
-
-/// Two texts read as versions by the engine and by the `semver` crate: both read the same texts and give the same order,
-/// and the order of b and a is the reverse of that of a and b.
-///
-/// # Panics
-/// When the two differ.
-pub fn check_versions(left: &str, right: &str) {
-    // the engine holds a number of a prerelease in 64 bits, `semver` as text of any length
-    let long = |text: &str| {
-        text.split(|c: char| !c.is_ascii_digit())
-            .any(|digits| digits.len() >= 20)
-    };
-    if long(left) || long(right) {
-        return;
-    }
-    let ours = [left, right].map(Version::parse);
-    let library = [left, right].map(|text| semver::Version::parse(text).ok());
-    for (ours, library) in ours.iter().zip(&library) {
-        assert_eq!(ours.is_some(), library.is_some(), "{left:?} {right:?}");
-    }
-    if let ([Some(a), Some(b)], [Some(x), Some(y)]) = (ours, library) {
-        assert_eq!(a.compare(&b), x.cmp_precedence(&y), "{left:?} {right:?}");
-        assert_eq!(a.compare(&b), b.compare(&a).reverse(), "{left:?} {right:?}");
     }
 }

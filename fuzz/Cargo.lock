@@ -3045,6 +3045,7 @@ dependencies = [
  "icu_properties",
  "num-traits",
  "regex-lite",
+ "semver",
  "serde_json",
  "thiserror 2.0.21",
 ]
@@ -3079,7 +3080,6 @@ dependencies = [
  "semaffore-loader",
  "semaffore-rules",
  "semaffore-usage",
- "semver",
  "serde",
  "serde_json",
  "sha2",

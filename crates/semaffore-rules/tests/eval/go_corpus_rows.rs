@@ -28,13 +28,12 @@ fn state_of(name: &str) -> Option<SegmentState> {
     }
 }
 
-const KNOWN_DIVERGENCES: [&str; 6] = [
+const KNOWN_DIVERGENCES: [&str; 5] = [
     "key eq \"user-1\" and a.b eq \"user-1\"",
     "u.missing.y eq 1 or x pr",
     "key ne \"x\" and missing.deep eq \"user-1\"",
     "v gt 99999999999999999999.0.0",
     "v gt 99999999999999999999.0.0 or w lt 2.0.0",
-    "v lt 1.2.3-99999999999999999999",
 ];
 
 fn segment_row(

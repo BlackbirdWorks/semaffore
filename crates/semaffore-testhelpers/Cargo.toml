@@ -13,8 +13,6 @@ arbitrary = { version = "1", features = ["derive"] }
 # the golden corpora that the repository holds as base64
 base64.workspace = true
 sha2.workspace = true
-# the order of versions as an independent library sees it
-semver = { version = "1", default-features = false, features = ["std"] }
 # the parser of the cognitive complexity checker (`complexity.rs`)
 syn = { version = "3", features = ["full", "visit"] }
 semaffore-rules = { path = "../semaffore-rules" }
