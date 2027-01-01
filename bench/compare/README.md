@@ -1,17 +1,20 @@
 # Relay comparison: semaffore (Rust) vs semaphore (Go)
 
-`compare.py` (standard library Python; needs docker, the aws CLI and `loadgen`) compares both relays on one HTTP-only
+`toolkit bench compare` (needs [toolkit](https://github.com/BlackbirdWorks/toolkit), docker, the aws CLI and `loadgen`) compares both relays on one HTTP-only
 OFREP deployment shape: 100 flag sets of 20 boolean flags (one YAML file per set in S3, an API key per set, plain
 strings generated at run time), segment members in Valkey 9.1, pod limits 0.5 CPU and 250 MB.
 
 Run (RUN is a scratch directory; build both binaries in release form first):
 
-    python3 compare.py gen RUN
-    python3 compare.py up RUN                 # gopherstack (S3) and Valkey containers, upload, seed
-    python3 compare.py relay RUN go GO_BINARY
-    python3 compare.py relay RUN rust RUST_BINARY
-    python3 compare.py down RUN
-    python3 compare.py report RUN             # RUN/result.md
+    toolkit bench compare gen RUN
+    toolkit bench compare up RUN                 # gopherstack (S3) and Valkey containers, upload, seed
+    toolkit bench compare relay RUN go GO_BINARY
+    toolkit bench compare relay RUN rust RUST_BINARY
+    toolkit bench compare down RUN
+    toolkit bench compare report RUN             # RUN/result.md
+
+Run from the repository root, where `loadgen` is found at `target/release/loadgen` (`--loadgen` or `LOADGEN` names
+another one).
 
 What it does: one relay at a time in a `debian:stable-slim` container (`--cpus 0.5 --memory 250m --network host`,
 binary mounted in), 200 sampled requests sent to both and compared (status and body), then five cases (single plain,
@@ -29,10 +32,10 @@ streams, a replica or cluster Valkey.
 
 ## Before/after of two semaffore builds
 
-`proving.py` takes two semaffore binaries and runs them interleaved (A, B, A, B) on the data set, containers and
-`loadgen` of `compare.py`, natively and with no CPU or memory limit, and records the relay's CPU time per request
+`toolkit bench proving` takes two semaffore binaries and runs them interleaved (A, B, A, B) on the data set, containers and
+`loadgen` of `bench compare`, natively and with no CPU or memory limit, and records the relay's CPU time per request
 (`/proc/<pid>/stat`), latency and the calls the store saw. `request` covers the request path (`PROVING_CASES=a,b` picks cases; `single_enrichment` runs with eight
 `contextEnrichment` entries), `public` a bulk over
 several public flag sets with a segment store 5 ms away, `cluster` a bulk of cache misses on three Valkey nodes.
 
-    python3 proving.py request|public|cluster RUN BEFORE_BINARY AFTER_BINARY     # results in RUN/<mode>.jsonl
+    toolkit bench proving request|public|cluster RUN BEFORE_BINARY AFTER_BINARY     # results in RUN/<mode>.jsonl
