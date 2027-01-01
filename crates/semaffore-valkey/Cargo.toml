@@ -24,7 +24,8 @@ rustls = { workspace = true, features = ["aws_lc_rs", "std", "tls12"] }
 rustls-native-certs = "0.8"
 # the error type behind a certificate that rustls has no name for (a CA certificate shown by the server)
 rustls-webpki = { version = "0.103", default-features = false, features = ["std"] }
-base64.workspace = true
+# the PEM text of the system roots, as the GLIDE client takes them (already in the tree through rcgen)
+pem.workspace = true
 tokio-rustls = { workspace = true, features = ["aws_lc_rs", "tls12"] }
 tracing.workspace = true
 

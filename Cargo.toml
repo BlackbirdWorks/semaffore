@@ -68,6 +68,7 @@ lru = "0.19"
 base64 = "0.23"
 # test certificates only
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
+pem = "4"
 # dev-dependency only: the property tests of the parsers of outside input (AGENTS.md "Fuzz and property tests"); no default
 # features, so no fork or timeout support and no extra crates
 proptest = { version = "1", default-features = false, features = ["std"] }
