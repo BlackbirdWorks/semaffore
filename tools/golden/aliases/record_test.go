@@ -1,5 +1,7 @@
 // Records what semaphore's readers take from the documents of crates/semaffore-config/tests/fixtures/golden/aliases.jsonl,
-// one {"name","reader","input","want"} object a line: a refused document has a want that starts with "refused", with the message for a set file. It is copied into semaphore's
+// one {"name","reader","input","want"} object a line. The want of a read set file is the list of its API keys, so that no keys
+// and one empty key differ; any other want is a string. A refused document has a want that starts with "refused", with the
+// message for a set file. It is copied into semaphore's
 // `internal/relay/flagsource`, since the readers are internal (`golden.yaml`).
 package flagsource_test
 
@@ -23,7 +25,7 @@ type aliasRow struct {
 	Name   string `json:"name"`
 	Reader string `json:"reader"`
 	Input  string `json:"input"`
-	Want   string `json:"want"`
+	Want   any    `json:"want"`
 }
 
 // lookup gives the one variable that the documents name.
@@ -35,7 +37,7 @@ func lookup(name string) (string, bool) {
 	return "http://localhost", true
 }
 
-func read(t *testing.T, reader, input string) string {
+func read(t *testing.T, reader, input string) any {
 	t.Helper()
 
 	if reader == "api_keys" {
@@ -44,7 +46,8 @@ func read(t *testing.T, reader, input string) string {
 			return "refused: " + err.Error()
 		}
 
-		return strings.Join(file.APIKeys, " ")
+		// A list in every case: a nil slice would be written as null.
+		return append([]string{}, file.APIKeys...)
 	}
 
 	require.Contains(t, []string{"enrichment", "bootstrap"}, reader)

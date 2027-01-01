@@ -3,6 +3,7 @@
 
 use semaffore_config::ConfigError;
 use serde::Deserialize;
+use serde_json::Value;
 
 const ROWS: &str = include_str!("../fixtures/golden/aliases.jsonl");
 
@@ -11,14 +12,15 @@ struct Row {
     name: String,
     reader: Reader,
     input: String,
-    /// A refused document starts with `refused`; for a set file the message follows.
-    want: String,
+    /// The list of API keys of a read set file, else a string. A refused document starts with
+    /// `refused`; for a set file the message follows.
+    want: Value,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Reader {
-    /// The API keys of a flag set file, joined by a space. No list or an empty list reads as no keys.
+    /// The API keys of a flag set file, as a list. No list or an empty list reads as no keys.
     ApiKeys,
     /// The keys of the enrichment and the text of each value.
     Enrichment,
@@ -26,18 +28,15 @@ enum Reader {
     Bootstrap,
 }
 
-fn read(reader: &Reader, input: &str) -> String {
+fn read(reader: &Reader, input: &str) -> Value {
     match reader {
         Reader::ApiKeys => match semaffore_config::SetFile::from_yaml(input) {
-            Ok(file) => {
-                let keys: Vec<&str> = file
-                    .api_keys
-                    .iter()
-                    .map(semaffore_config::ApiKey::expose)
-                    .collect();
-                keys.join(" ")
-            }
-            Err(error) => format!("refused: {error}"),
+            Ok(file) => file
+                .api_keys
+                .iter()
+                .map(semaffore_config::ApiKey::expose)
+                .collect(),
+            Err(error) => format!("refused: {error}").into(),
         },
         Reader::Enrichment => match semaffore_testhelpers::bootstrap(input) {
             Ok(file) => {
@@ -47,12 +46,13 @@ fn read(reader: &Reader, input: &str) -> String {
                     .iter()
                     .map(|(key, value)| format!("{key}={}", value.as_str().unwrap_or("?")))
                     .collect();
-                entries.join(" ")
+                entries.join(" ").into()
             }
-            Err(error) => refused(&error),
+            Err(error) => refused(&error).into(),
         },
         Reader::Bootstrap => semaffore_testhelpers::bootstrap(input)
-            .map_or_else(|error| refused(&error), |_| "read".to_owned()),
+            .map_or_else(|error| refused(&error), |_| "read".to_owned())
+            .into(),
     }
 }
 
@@ -70,19 +70,15 @@ fn documents_are_read_as_semaphore_reads_them() -> Result<(), serde_json::Error>
         .lines()
         .map(serde_json::from_str)
         .collect::<Result<_, _>>()?;
-    let got: Vec<(&str, String)> = rows
+    let got: Vec<(&str, Value)> = rows
         .iter()
         .map(|row| (row.name.as_str(), read(&row.reader, &row.input)))
         .collect();
-    let want: Vec<(&str, &str)> = rows
+    let want: Vec<(&str, Value)> = rows
         .iter()
-        .map(|row| (row.name.as_str(), row.want.as_str()))
+        .map(|row| (row.name.as_str(), row.want.clone()))
         .collect();
     assert_eq!(rows.len(), 24);
-    let got: Vec<(&str, &str)> = got
-        .iter()
-        .map(|(name, read)| (*name, read.as_str()))
-        .collect();
     assert_eq!(got, want);
     Ok(())
 }

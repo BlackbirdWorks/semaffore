@@ -1,9 +1,9 @@
-{"name":"no_api_keys","reader":"api_keys","input":"name: x\n","want":""}
-{"name":"nothing_after_the_key","reader":"api_keys","input":"apiKeys:\n","want":""}
-{"name":"null","reader":"api_keys","input":"apiKeys: null\n","want":""}
-{"name":"a_tilde","reader":"api_keys","input":"apiKeys: ~\n","want":""}
-{"name":"an_empty_list","reader":"api_keys","input":"apiKeys: []\n","want":""}
-{"name":"one_key","reader":"api_keys","input":"apiKeys: [a]\n","want":"a"}
+{"name":"no_api_keys","reader":"api_keys","input":"name: x\n","want":[]}
+{"name":"nothing_after_the_key","reader":"api_keys","input":"apiKeys:\n","want":[]}
+{"name":"null","reader":"api_keys","input":"apiKeys: null\n","want":[]}
+{"name":"a_tilde","reader":"api_keys","input":"apiKeys: ~\n","want":[]}
+{"name":"an_empty_list","reader":"api_keys","input":"apiKeys: []\n","want":[]}
+{"name":"one_key","reader":"api_keys","input":"apiKeys: [a]\n","want":["a"]}
 {"name":"a_tilde_entry","reader":"api_keys","input":"apiKeys: [~]\n","want":"refused: not a flag set file: line 1: apiKeys must not contain a null entry"}
 {"name":"a_null_entry","reader":"api_keys","input":"apiKeys: [null]\n","want":"refused: not a flag set file: line 1: apiKeys must not contain a null entry"}
 {"name":"a_null_entry_and_a_comma","reader":"api_keys","input":"apiKeys: [null,]\n","want":"refused: not a flag set file: line 1: apiKeys must not contain a null entry"}
