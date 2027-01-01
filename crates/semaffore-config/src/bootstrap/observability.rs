@@ -33,7 +33,7 @@ pub enum LogFormat {
 
 /// The `logging` block.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct Logging {
     /// Level.
@@ -44,7 +44,7 @@ pub struct Logging {
 
 /// The `metrics` block.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct Metrics {
     /// On (default true).
@@ -65,7 +65,7 @@ pub struct Metrics {
 
 /// Span attribute lists.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct SpanAttributes {
     /// Request headers to record.
@@ -100,7 +100,7 @@ pub enum Sampler {
 
 /// The `tracing` block.
 #[derive(Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct Tracing {
     /// OTLP endpoint.
@@ -263,7 +263,7 @@ fn valid_otlp_url(endpoint: &str) -> bool {
 
 /// The `observability` block.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct Observability {
     /// Logging.

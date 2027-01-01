@@ -10,9 +10,9 @@ use super::scalars::node_tag;
 use super::scalars::scalar_value;
 use super::{
     ALIAS_MIN_COUNT, ALIAS_MIN_DECODES, Beside, Builder, Entry, Id, Keys, MAX_ALIASED_BYTES,
-    MAX_CHECKED_PATHS, MAX_CLIENT_DEPTH, MAX_DEPTH, NOT_STRING, NameReading, Named, Node, Notes,
-    ReadError, SECOND_DOCUMENT, Scalar, Step, Stop, TAG_AT, TOO_BIG, Tree, UnknownKeys, Values,
-    after_close, allowed_alias_ratio, is_merge_key, push_capped,
+    MAX_CHECKED_PATHS, MAX_DEPTH, NOT_STRING, NameReading, Named, Node, Notes, ReadError,
+    SECOND_DOCUMENT, Scalar, Step, Stop, TAG_AT, TOO_BIG, Tree, UnknownKeys, Values, after_close,
+    allowed_alias_ratio, is_merge_key, push_capped,
 };
 use crate::Names;
 use crate::Place;
@@ -351,30 +351,6 @@ impl Tree {
         }
     }
 
-    /// The keys of the mapping `id` and of the mappings below it, `\0` between the steps of a nested one. No setting
-    /// is deeper than three steps.
-    pub(super) fn keys_below(
-        &self,
-        id: Id,
-        (depth, prefix): (usize, &str),
-        keys: &mut Vec<(String, Place)>,
-        reading: &mut NameReading,
-    ) {
-        for (key, value) in self.mapping(Some(id)) {
-            let text = self.scalar_text(*key).unwrap_or_default();
-            if !reading.pay(prefix.len().saturating_add(text.len())) {
-                return;
-            }
-            let joined = format!("{prefix}{text}");
-            // an alias that names its own anchor ends here too
-            if depth < MAX_CLIENT_DEPTH {
-                let below = format!("{joined}\0");
-                self.keys_below(*value, (depth.saturating_add(1), &below), keys, reading);
-            }
-            keys.push((joined, self.key_place(*key)));
-        }
-    }
-
     /// The values that name a connection, and the `name` of a flag set file: by key path, as written. `exporters` are
     /// the entries of that block.
     pub(super) fn references(
@@ -435,20 +411,10 @@ impl Tree {
         }
         let mut reading = NameReading::new();
         let connections = self.written_keys("connections", &mut reading);
-        let mut clients = BTreeMap::new();
-        for (name, connection, _) in self.entries_of("connections", &mut reading) {
-            let mut keys = Vec::new();
-            if let Some(block) = self.field_in(connection, "client", &mut reading) {
-                self.keys_below(block, (0, ""), &mut keys, &mut reading);
-            }
-            clients.insert(name, keys);
-        }
         let exporters = self.entries_of("exporters", &mut reading);
         Names {
             connections,
             references: self.references(&exporters, &mut reading),
-            exporters: self.written_keys("exporters", &mut reading),
-            clients,
         }
     }
 
@@ -671,7 +637,6 @@ impl Tree {
             (_, Keys::Strings) => false,
             _ if self.any_keys.get() => true,
             ("!!bool" | "!!int" | "!!float" | "!!timestamp", _) => true,
-            ("!!null", _) => keys == Keys::ScalarsOrNull,
             ("!!binary", _) => false,
             _ => self.bootstrap,
         }

@@ -270,7 +270,7 @@ fn a_secret_is_told_nowhere() {
 /// Everything a check reads of a bootstrap file.
 fn checked(yaml: &str) -> String {
     let checked = Bootstrap::check_rules(yaml, &Overrides::default());
-    format!("{:?} {:?}", checked.faults, checked.rules)
+    format!("{:?} {:?}", checked.rules, checked.rules)
 }
 
 /// A key of a mapping written where a secret or an address belongs, `{M}`.

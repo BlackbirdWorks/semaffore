@@ -8,7 +8,7 @@ use crate::scalar::Duration;
 
 /// LRU settings of lookup segments.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct LruSettings {
     /// Cached answers, 1 or more.
@@ -34,7 +34,7 @@ pub enum Normalize {
 
 /// The circuit breaker of the lookup segments (`breaker`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct BreakerSettings {
     /// `false` turns the breaker off; on when unset.
@@ -53,7 +53,7 @@ pub struct BreakerSettings {
 /// # Ok::<(), yaml_serde::Error>(())
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct ConcurrencySettings {
     /// The most that run at once; 0 or unset is no cap.
@@ -62,7 +62,7 @@ pub struct ConcurrencySettings {
 
 /// Tuning of the segment resolver.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct SegmentTuning {
     /// The circuit breaker.
@@ -104,7 +104,7 @@ fn no_breaker<'de, D: serde::Deserializer<'de>>(
 
 /// The segment resolver.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct SegmentResolver {
     /// Timeout of one call.
@@ -121,7 +121,7 @@ pub struct SegmentResolver {
 
 /// The `segments` block.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct Segments {
     /// Whether `/readyz` waits for the first dial of each segment store in use (default true).

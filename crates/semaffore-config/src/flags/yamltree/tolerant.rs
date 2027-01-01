@@ -8,12 +8,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::de;
 
 use super::{
-    Id, MAX_DEPTH, MAX_FAULTS, Marked, Node, Notes, Part, PathStep, Reader, Scalar, ScalarStyle,
-    Tree, Values, is_named, path_text, told_fault, whole_fault,
+    Id, MAX_DEPTH, Marked, Node, Notes, Part, PathStep, Reader, Scalar, ScalarStyle, Tree, Values,
+    is_named, path_text, told_fault,
 };
-use crate::Names;
-use crate::error::{ConfigError, YamlError};
-use crate::rules::{Tolerant, written_places};
+use crate::error::YamlError;
+use crate::rules::written_places;
 use crate::{Told, UNWRITTEN, schema};
 
 /// The keys that say which kind a mapping of a document without a schema is: nothing else of it can be judged without
@@ -73,8 +72,6 @@ const PROBES_AT_LEAST: usize = 4096;
 /// The most entries of one mapping or list that are added one by one, which costs a decode of all of them each.
 const MAX_JOINT: usize = 256;
 
-const CUT: &str = "parts of the file hold more values than are read and are not checked";
-
 /// The most missing fields that one decode supplies: each costs a decode of its own.
 const MAX_SUPPLIED: usize = 256;
 
@@ -112,59 +109,6 @@ struct Item {
     key: Option<(String, Id)>,
     value: Id,
     at: usize,
-}
-
-impl ConfigError {
-    /// Read `T` of a bootstrap file field by field, and `R` of the whole text without its repeated keys. With
-    /// `stand_in` a refused value that a stand-in fits still counts as written, so that the rules of a value's presence
-    /// hold; it is told and listed as not read all the same.
-    pub(crate) fn read_tolerant<T: de::DeserializeOwned, R: de::DeserializeOwned>(
-        text: &str,
-        stand_in: bool,
-    ) -> (Tolerant<T>, Option<R>) {
-        let mut answer = Tolerant {
-            value: None,
-            faults: Vec::new(),
-            lost: Vec::new(),
-            places: BTreeMap::new(),
-            cut: false,
-            written: Names::default(),
-        };
-        let mut tree = match Tree::parse_as(text, false) {
-            Ok(tree) => tree,
-            Err(error) => {
-                answer.faults.push(whole_fault(text, &error));
-                return (answer, None);
-            }
-        };
-        tree.bootstrap = true;
-        tree.schema = Some(schema::BOOTSTRAP);
-        // before a repeated key is dropped: every place that is shown counts the keys as written
-        answer.written = tree.names();
-        answer.faults = tree.drop_repeated_hiding(true, MAX_FAULTS);
-        let Some(root) = tree.root else {
-            return (answer, None);
-        };
-        let raw = tree.whole().and_then(|_| {
-            tree.reset();
-            R::deserialize(tree.reader(root)).ok()
-        });
-        let mut reading = Reading::new(&mut tree, root);
-        reading.stand_in = stand_in;
-        reading.at = At::Known(schema::BOOTSTRAP);
-        answer.value = reading.run::<T>();
-        let more = reading.found.len().saturating_sub(MAX_FAULTS);
-        reading.found.truncate(MAX_FAULTS);
-        answer.faults.append(&mut reading.found);
-        answer
-            .faults
-            .extend((more > 0).then(|| format!("{more} more faults are not told")));
-        answer.faults.extend(reading.cut.then(|| CUT.to_owned()));
-        answer.cut = reading.cut;
-        answer.lost = reading.lost;
-        answer.places = reading.places;
-        (answer, raw)
-    }
 }
 
 /// What a part of a flag, flag set or segments file gives field by field.

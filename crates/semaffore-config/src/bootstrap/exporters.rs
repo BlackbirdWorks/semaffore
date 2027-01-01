@@ -4,7 +4,6 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
-use super::AnyKeys;
 use crate::ignored::IgnoredKey;
 use crate::scalar::{ByteSize, DelayOrZero, Duration};
 use crate::valid_name;
@@ -113,10 +112,9 @@ pub struct Exporter {
 pub(super) fn served_exporters<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<BTreeMap<String, Exporter>, D::Error> {
-    Option::<BTreeMap<String, AnyKeys>>::deserialize(deserializer)?
+    Option::<BTreeMap<String, serde_json::Value>>::deserialize(deserializer)?
         .unwrap_or_default()
         .into_iter()
-        .map(|(name, AnyKeys(entry))| (name, entry))
         .filter(|(_, entry)| !IgnoredKey::unserved_exporter(entry))
         .map(|(name, entry)| match Exporter::deserialize(entry) {
             Ok(exporter) => Ok((name, exporter)),

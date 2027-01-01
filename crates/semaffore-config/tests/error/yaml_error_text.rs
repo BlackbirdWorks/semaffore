@@ -68,16 +68,5 @@ fn a_bad_value_in_a_free_form_block_keeps_its_reason(
         .map_err(|error| error.to_string());
     assert_eq!(started, Err(start.to_owned()));
     let checked = Bootstrap::check_rules(text, &Overrides::default());
-    assert_eq!(checked.faults, check);
-}
-
-/// A written key that reads like the place of a refused name wins over the key at that place.
-#[rstest]
-#[case::a_written_key_like_a_place("flags.<name on line 2 column 3>.db", 5)]
-#[case::the_key_before_it("flags.first.db", 3)]
-#[case::a_place_that_is_no_written_key("flags.<name on line 4 column 3>.db", 5)]
-fn a_written_key_wins_over_a_place(#[case] path: &str, #[case] line: usize) {
-    let text = "flags:\n  first:\n    db: -1\n  \"<name on line 2 column 3>\":\n    db: -2\n";
-    let lines = Bootstrap::lines_of(text, [path].into_iter());
-    assert_eq!(lines, [Some(line)]);
+    assert_eq!(checked.rules, check);
 }

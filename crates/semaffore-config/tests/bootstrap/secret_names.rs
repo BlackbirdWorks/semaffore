@@ -4,52 +4,9 @@
 use proptest::prelude::{prop_assert, prop_assume, proptest};
 use rstest::rstest;
 use semaffore_config::{Bootstrap, Overrides, Place, SetFile, Told, valid_name};
-use semaffore_testhelpers::joined;
 
 // Sample names are built at run time from plain words.
-const USER_AT_HOST: &str = "svcuser: hunter2 zone @cache.internal";
 const SPACED: [&str; 2] = ["CorrectHorse", "BatteryStaple"];
-
-/// A key that is written twice is told by the line of the second one, and the keys after it by theirs.
-#[rstest]
-fn places_are_those_of_the_file_when_a_key_is_written_twice() {
-    let (first, after) = (SPACED.join(" "), joined(USER_AT_HOST));
-    let yaml = format!(
-        "version: 2\nflags:\n  sources: []\n  \"{first}\": 1\n  \"{first}\": 2\n  \"{after}\": 3\n"
-    );
-    let checked = Bootstrap::check_rules(&yaml, &Overrides::default());
-    let told = format!("{:?} {:?}", checked.faults, checked.rules);
-    for line in [4, 5, 6] {
-        let want = format!("<name on line {line} column 3>");
-        assert!(told.contains(&want), "{want} in {told}");
-    }
-    assert!(!told.contains(&first) && !told.contains(&after), "{told}");
-}
-
-/// What is not read is listed under the name as it is told, which the rules are built with too.
-#[rstest]
-fn what_is_not_read_is_listed_under_the_name_as_told() {
-    let name = SPACED.join(" ");
-    let yaml = format!(
-        "version: 2\nconnections:\n  \"{name}\": {{type: valkey, sentinel: {{addresses: ['h:1']}}, database: x}}\n"
-    );
-    let checked = Bootstrap::check_rules(&yaml, &Overrides::default());
-    let told_name = Told::at(Place::At(3, 3));
-    let lost = [
-        format!("connections.{told_name}.<name on line 3 column 80>"),
-        format!("connections.{told_name}.masterName"),
-    ];
-    for path in &lost {
-        assert!(checked.lost.contains(path), "{path} in {:?}", checked.lost);
-    }
-    let part = checked.part.expect("a mapping");
-    assert!(part.connections.contains_key(&told_name.to_string()));
-    let held = format!("{part:?}");
-    assert!(!held.contains(&name), "{held}");
-    let told = format!("{:?} {:?}", checked.faults, checked.rules);
-    assert!(!told.contains(&name), "{told}");
-    assert!(!format!("{:?}", checked.lost).contains(&name));
-}
 
 proptest! {
     #![proptest_config(semaffore_testhelpers::proptest_config!(256))]
@@ -70,7 +27,7 @@ proptest! {
             let checked = Bootstrap::check_rules(&yaml, &Overrides::default());
             let started = Bootstrap::from_yaml_with(&yaml, &Overrides::default())
                 .map_or_else(|error| format!("{error} {error:?}"), |read| format!("{read:?}"));
-            format!("{started} {:?} {:?}", checked.faults, checked.rules)
+            format!("{started} {:?}", checked.rules)
         };
         let told = told_of(&name);
         // what is told of any name, such as the word `column`, is the wording and not the name

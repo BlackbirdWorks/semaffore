@@ -179,10 +179,7 @@ impl ValkeyConnection {
         self.check_own_settings(name, errs);
         valkey_options::check(
             &format!("connections.{name}.client"),
-            self.client
-                .iter()
-                .map(|(key, value)| (self.client.place(key), key.as_str(), value)),
-            &self.client,
+            self.client.iter().map(|(key, value)| (key.as_str(), value)),
             errs,
         );
         self.check_dialer_timeout(name, errs);

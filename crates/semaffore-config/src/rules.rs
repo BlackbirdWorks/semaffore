@@ -1038,23 +1038,6 @@ impl Bootstrap {
     }
 }
 
-/// What a tolerant reading of a file gives.
-#[derive(Debug)]
-pub(crate) struct Tolerant<T> {
-    /// What decodes, a missing required field written in its place; `None` for a file with no readable mapping.
-    pub(crate) value: Option<T>,
-    /// Every fault, as the load words one.
-    pub(crate) faults: Vec<String>,
-    /// The key paths, as the file writes them, of what is not read.
-    pub(crate) lost: Vec<String>,
-    /// For each list an element was taken out of, the place in the file of each element that is left.
-    pub(crate) places: BTreeMap<String, Vec<usize>>,
-    /// Some of the file was not read at all: no rule may then say that the file lacks a thing.
-    pub(crate) cut: bool,
-    /// The names of the connections and exporters in the order the file writes them, repeated ones too.
-    pub(crate) written: crate::Names,
-}
-
 /// `line` with each place in a list that an element was taken out of written as the file has it.
 pub(crate) fn written_places(line: &str, places: &BTreeMap<String, Vec<usize>>) -> String {
     if places.is_empty() {

@@ -8,7 +8,6 @@ mod enrichment_numbers;
 mod exporter_bounds;
 mod listener_tls;
 mod methods;
-mod read_faults;
 mod retry_mode;
 mod sentinel;
 mod tracing;

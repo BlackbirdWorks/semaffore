@@ -15,9 +15,7 @@ use crate::marker::{MARKER, Marked, document};
 pub(crate) fn check_markers(case: &str, text: &str) {
     if let Some(marked) = nested_key(text) {
         let checked = Bootstrap::check_rules(&marked.text, &Overrides::default());
-        for lines in [&checked.faults, &checked.rules, &checked.lost] {
-            check_told(case, &marked, &lines.join(" "));
-        }
+        check_told(case, &marked, &checked.rules.join(" "));
         if let Err(error) = Bootstrap::from_yaml_with(&marked.text, &Overrides::default()) {
             check_told(case, &marked, &format!("{error} {error:?}"));
         }
@@ -29,7 +27,7 @@ pub(crate) fn check_markers(case: &str, text: &str) {
         let read = Bootstrap::from_yaml_with(&marked.text, &Overrides::default());
         marked.check(case, &read);
         let checked = Bootstrap::check_rules(&marked.text, &Overrides::default());
-        check_told(case, &marked, &checked.faults.join(" "));
+        check_told(case, &marked, &checked.rules.join(" "));
         // the reader writes no log; the relay logs the error and the names of the ignored keys
         if let Ok(read) = &read {
             let ignored: Vec<String> = read.ignored.iter().map(ToString::to_string).collect();

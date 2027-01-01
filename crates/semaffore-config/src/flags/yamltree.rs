@@ -26,7 +26,6 @@ pub(super) use reader::Reader;
 pub(super) use reader::read;
 
 mod scalars;
-use scalars::node_tag;
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -36,7 +35,6 @@ use std::sync::Arc;
 
 use serde::de::{self};
 
-mod blocks;
 mod tolerant;
 
 pub(super) use tolerant::fields_of;
@@ -61,8 +59,6 @@ const MAX_ALIASED_BYTES: usize = 64 << 20;
 /// What [`NameReading`] may spend on one document: the nodes it steps over, and the bytes it copies.
 const MAX_NAME_VISITS: usize = ALIAS_RATIO_HIGH;
 const MAX_NAME_BYTES: usize = 1 << 20;
-/// How many mappings below a `client` block are walked for the places of their keys.
-const MAX_CLIENT_DEPTH: usize = 3;
 /// The deepest nesting the Go reader walks.
 const MAX_DEPTH: usize = 200;
 /// The struct name that tells the deserializer the values of the map are variation values.
@@ -79,8 +75,6 @@ enum Values {
     Variation,
     /// A metadata value: a timestamp is not a string (the answer leaves it out, as semaphore's does).
     Metadata,
-    /// A value of the context enrichment: read as any other one, but its map takes a null key.
-    Enrichment,
 }
 
 /// What a file holds beside its names.
@@ -100,8 +94,6 @@ enum Keys {
     /// A map with string keys: a bool, a number or a date is its written text; in the bootstrap file a tag of the
     /// file's own too.
     Scalars,
-    /// As `Scalars`, and a null key, whose entry the reader leaves out.
-    ScalarsOrNull,
 }
 
 const TOO_BIG: &str = "the document is too deep or too large";

@@ -5,13 +5,11 @@
 use std::collections::BTreeMap;
 
 use serde::Deserialize;
-use serde::de::{MapAccess, Visitor};
 use serde_json::Value;
 
 use crate::connection::Connection;
 use crate::ignored::{IgnoredKey, Unread};
 use crate::scalar::Duration;
-use crate::{ANY_KEYS, ENRICHMENT};
 
 mod connections;
 mod exporters;
@@ -59,7 +57,7 @@ const MAX_JITTER: f64 = 1.0;
 
 /// The `auth` block.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct Auth {
     /// Admin keys.
@@ -69,11 +67,11 @@ pub struct Auth {
 
 /// The `evaluation` block.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct Evaluation {
     /// Merged into the context of every evaluation (user data by nature).
-    #[serde(default, deserialize_with = "enrichment")]
+    #[serde(default, deserialize_with = "crate::rules::null_default")]
     pub context_enrichment: BTreeMap<String, Value>,
     /// Added to the enrichment under the key `env`.
     #[serde(default, deserialize_with = "crate::rules::strict_opt_string")]
@@ -90,11 +88,11 @@ fn written<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bool, D:
 
 /// The bootstrap file.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct Bootstrap {
     /// Connections by name.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::rules::null_default")]
     pub connections: BTreeMap<String, Connection>,
     /// The exporters of a kind with an adapter here, by name.
     #[serde(default, deserialize_with = "served_exporters")]
@@ -136,8 +134,6 @@ pub struct Bootstrap {
     /// The settings that hold a URL as the file wrote them, for a reload to compare.
     #[serde(skip)]
     pub written: Written,
-    #[serde(skip)]
-    pub(crate) names: crate::Names,
 }
 
 /// The settings that hold a URL, as the file wrote them: semaphore compares that text in a reload, and the fields of
@@ -180,52 +176,6 @@ impl std::fmt::Debug for Written {
             .field("public_url", &self.public_url.is_some())
             .finish()
     }
-}
-
-/// A value of the bootstrap file that is only looked at for some of its keys: a key of any type is its text, as
-/// `yaml.v3` gives it to a map with string keys.
-#[derive(Debug)]
-struct AnyKeys(Value);
-
-impl<'de> Deserialize<'de> for AnyKeys {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct Looked;
-        impl<'de> Visitor<'de> for Looked {
-            type Value = AnyKeys;
-            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("a value")
-            }
-            fn visit_newtype_struct<D: serde::Deserializer<'de>>(
-                self,
-                deserializer: D,
-            ) -> Result<AnyKeys, D::Error> {
-                Value::deserialize(deserializer).map(AnyKeys)
-            }
-        }
-        deserializer.deserialize_newtype_struct(ANY_KEYS, Looked)
-    }
-}
-
-/// `evaluation.contextEnrichment`: a top-level key is any scalar, and an entry with a null key is checked and left out,
-/// as `yaml.v3` leaves it out of a map with string keys.
-fn enrichment<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<BTreeMap<String, Value>, D::Error> {
-    struct Entries;
-    impl<'de> Visitor<'de> for Entries {
-        type Value = BTreeMap<String, Value>;
-        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.write_str("a map")
-        }
-        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-            let mut out = BTreeMap::new();
-            while let Some((name, value)) = map.next_entry::<String, Value>()? {
-                out.insert(name, value);
-            }
-            Ok(out)
-        }
-    }
-    deserializer.deserialize_struct(ENRICHMENT, &[], Entries)
 }
 
 /// Whether `name` matches `^[a-z][a-z0-9-]{0,62}$`, the name rule of semaphore (`flagspec.ValidName`) for flag sets,

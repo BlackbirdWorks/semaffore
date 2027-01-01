@@ -8,8 +8,6 @@ use super::{
     CONTAINS_ITSELF, Entry, Id, Keys, MAX_DEPTH, METADATA, MISFIT, NOT_YAML, Node, PathStep,
     ReadError, Scalar, Step, TAG_AT, TOO_BIG, Tree, VARIATIONS, Values,
 };
-use crate::ANY_KEYS;
-use crate::ENRICHMENT;
 use crate::MEMBER;
 use crate::error::ConfigError;
 use crate::error::ReadFault;
@@ -254,13 +252,11 @@ impl<'de> de::Deserializer<'de> for Reader<'de> {
         let values = match name {
             VARIATIONS => Values::Variation,
             METADATA => Values::Metadata,
-            ENRICHMENT => Values::Enrichment,
             _ => Values::Plain,
         };
         let keys = match values {
             Values::Plain => Keys::Strings,
             Values::Variation | Values::Metadata => Keys::Scalars,
-            Values::Enrichment => Keys::ScalarsOrNull,
         };
         self.map_or_null(keys, values, visitor)
     }
@@ -315,12 +311,6 @@ impl<'de> de::Deserializer<'de> for Reader<'de> {
             if !matches!(node, Some(Node::Scalar(scalar)) if node_tag(scalar) == "!!str") {
                 return Err(ReadError::Decode("expected a string".to_owned()));
             }
-        }
-        if name == ANY_KEYS {
-            let before = self.tree.any_keys.replace(true);
-            let read = visitor.visit_newtype_struct(self);
-            self.tree.any_keys.set(before);
-            return read;
         }
         visitor.visit_newtype_struct(self)
     }
@@ -524,18 +514,8 @@ impl<'de> de::MapAccess<'de> for Entries<'de> {
         &mut self,
         seed: K,
     ) -> Result<Option<K::Value>, ReadError> {
-        let (key, value, aliased, key_id) = loop {
-            let Some(entry) = self.pairs.next() else {
-                return Ok(None);
-            };
-            let left_out = self.top_values == Values::Enrichment
-                && self.parent.tree.is_null(self.parent.tree.target(entry.3));
-            if !left_out {
-                break entry;
-            }
-            // semaphore checks the value all the same
-            self.value = Some((entry.1, entry.0, entry.2, entry.3));
-            de::MapAccess::next_value_seed(self, std::marker::PhantomData::<Value>)?;
+        let Some((key, value, aliased, key_id)) = self.pairs.next() else {
+            return Ok(None);
         };
         self.value = Some((value, key, aliased, key_id));
         let key: StrDeserializer<'_, ReadError> = key.into_deserializer();

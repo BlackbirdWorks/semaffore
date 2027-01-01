@@ -29,11 +29,6 @@ const MEMBER: &str = "$member";
 /// fault that names it is not told.
 // with a character that no name takes and nobody writes, so no text of a file reads as the stand-in
 const UNWRITTEN: &str = "unwritten\u{b7}field";
-/// The newtype name under which every scalar is a key of the tree reader.
-const ANY_KEYS: &str = "$anyKeys";
-/// The struct name of the context enrichment, whose map takes a null key in the tree reader.
-const ENRICHMENT: &str = "$enrichment";
-
 /// `apiVersion` and `kind` of a segments file as written, before any decoding (`headerOf`).
 type Header = [Option<String>; 2];
 
@@ -149,12 +144,8 @@ use std::sync::Arc;
 struct Names {
     /// The keys of the `connections` block, in the order of the file.
     connections: Vec<(Arc<str>, Place)>,
-    /// The keys of the `exporters` block, in the order of the file.
-    exporters: Vec<(Arc<str>, Place)>,
     /// The values that name a connection, and the `name` of a flag set file, with their places: by key path.
     references: std::collections::BTreeMap<String, (Arc<str>, Place)>,
-    /// The keys of each `client` block, by connection.
-    clients: std::collections::BTreeMap<Arc<str>, Vec<(String, Place)>>,
 }
 
 /// It holds names as written, so it shows none.
@@ -186,24 +177,7 @@ impl Names {
         written.map_or_default(|(_, place)| *place)
     }
 
-    /// The connection that the value at `path` names: by its declaration if there is one, so that a reference and its
-    /// block are told alike. A name that no connection declares is unknown, whatever its shape: it is told by where
-    /// this value stands.
-    fn reference<'a>(&self, path: &str, name: &'a str) -> Told<'a> {
-        let declared = self.connections.iter().any(|(one, _)| **one == *name);
-        // the empty name and the one that stands in for a value that is not written are no user's text
-        if declared || name.is_empty() || name == UNWRITTEN {
-            self.connection(name)
-        } else {
-            Told::at(self.value_place(path, name))
-        }
-    }
-
     fn connection<'a>(&self, name: &'a str) -> Told<'a> {
         Told::chosen(name, Self::place_in(&self.connections, name))
-    }
-
-    fn exporter<'a>(&self, name: &'a str) -> Told<'a> {
-        Told::chosen(name, Self::place_in(&self.exporters, name))
     }
 }

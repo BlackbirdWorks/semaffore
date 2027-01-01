@@ -1,6 +1,5 @@
 //! The connections of the bootstrap file: one module per kind and the one place that tells them apart.
 
-use crate::Place;
 use std::collections::BTreeMap;
 
 use serde::Deserialize;
@@ -8,7 +7,7 @@ use serde_json::Value;
 
 use crate::error::ConfigError;
 use crate::rules::SourceEntry;
-use crate::{Names, Told};
+use crate::{Names, Place, Told};
 
 mod file;
 mod s3;
@@ -58,8 +57,6 @@ pub struct Serves {
 #[derive(Clone, Default)]
 pub struct ClientBlock {
     values: BTreeMap<String, Value>,
-    /// Where the file writes each key: a key that is not told is named by its line.
-    written: BTreeMap<String, Place>,
 }
 
 /// As Go compares a map: the order of the keys is no part of what the block says.
@@ -70,20 +67,6 @@ impl PartialEq for ClientBlock {
 }
 
 impl Eq for ClientBlock {}
-
-impl ClientBlock {
-    /// Where `key` of the block stands.
-    pub(crate) fn place(&self, key: &str) -> Place {
-        self.written.get(key).copied().unwrap_or_default()
-    }
-
-    /// Take the places of `keys`, every key of the block as the file writes it. Of a repeated key the first stays, as
-    /// its value does.
-    pub(crate) fn as_written(&mut self, keys: &[(String, Place)]) {
-        // the last one collected wins
-        self.written = keys.iter().rev().cloned().collect();
-    }
-}
 
 impl<'de> Deserialize<'de> for ClientBlock {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -130,7 +113,7 @@ impl std::fmt::Debug for ClientBlock {
             .entries(
                 self.values
                     .keys()
-                    .map(|key| Told::at(self.place(key)).to_string()),
+                    .map(|_| Told::at(Place::Unknown).to_string()),
             )
             .finish()
     }
@@ -230,15 +213,6 @@ impl Connection {
             Self::Valkey(valkey) => valkey.ignored_keys(),
             Self::Unsupported => vec!["type"],
             Self::File(_) | Self::S3(_) => Vec::new(),
-        }
-    }
-
-    /// The `client` block, for the reader of a refused file to count its places.
-    pub(crate) const fn client_block_mut(&mut self) -> Option<&mut ClientBlock> {
-        match self {
-            Self::S3(s3) => Some(&mut s3.client),
-            Self::Valkey(valkey) => Some(&mut valkey.client),
-            Self::File(_) | Self::Unsupported => None,
         }
     }
 

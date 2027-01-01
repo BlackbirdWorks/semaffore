@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-use serde::{Deserialize, Deserializer, de::IgnoredAny};
+use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
 use crate::bootstrap::{Bootstrap, OverflowPolicy};
@@ -16,7 +16,8 @@ pub struct Unread;
 
 impl<'de> Deserialize<'de> for Unread {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        IgnoredAny::deserialize(deserializer).map(|_| Self)
+        // not `IgnoredAny`: the keys it passes over would be told as unknown
+        Value::deserialize(deserializer).map(|_| Self)
     }
 }
 
@@ -82,24 +83,6 @@ impl IgnoredKey {
         exporters(tree, file, &mut out);
         settings(file, &mut out);
         out
-    }
-}
-
-impl IgnoredKey {
-    /// Keep its names only as they are told.
-    pub(crate) fn drop_written(&mut self) {
-        let told = |name: &mut Name| {
-            let text = name.to_string();
-            *name = Name::of(Told::accepted(&text));
-        };
-        match self {
-            Self::Connection { name, .. } | Self::Exporter { name, .. } => told(name),
-            Self::Client { name, key } => {
-                told(name);
-                told(key);
-            }
-            Self::Setting(_) | Self::CollectorOff | Self::StreamsOff | Self::StreamUnused(_) => {}
-        }
     }
 }
 
@@ -173,7 +156,7 @@ fn connections(file: &Bootstrap, out: &mut Vec<IgnoredKey>) {
                     key: Name::of(if connection.documents_option(key) {
                         Told::accepted(key)
                     } else {
-                        Told::at(client.place(key))
+                        Told::at(crate::Place::Unknown)
                     }),
                 }),
         );

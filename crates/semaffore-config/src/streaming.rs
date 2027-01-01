@@ -11,7 +11,7 @@ use std::time;
 use semaffore_rules::go_quoted;
 use serde::Deserialize;
 use serde::de::value::MapAccessDeserializer;
-use serde::de::{self, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
+use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
 
 use crate::bootstrap::Server;
 use crate::error::ConfigError;
@@ -84,12 +84,12 @@ impl<'de, T> Visitor<'de> for Only<T> {
     }
 
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-        while seq.next_element::<IgnoredAny>()?.is_some() {}
+        while seq.next_element::<crate::Unread>()?.is_some() {}
         Err(de::Error::custom(self.wrong))
     }
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-        while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+        while map.next_entry::<crate::Unread, crate::Unread>()?.is_some() {}
         Err(de::Error::custom(self.wrong))
     }
 }
@@ -142,7 +142,7 @@ fn size<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<ByteSize>, 
 
 /// The object form of `server.streams.sse`.
 #[derive(Clone, Default, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[serde(rename_all = "camelCase")]
 struct Sse {
     #[serde(default, deserialize_with = "plain_boolean")]
     enabled: bool,
@@ -180,7 +180,7 @@ impl fmt::Debug for Sse {
 
 /// The object form of `server.streams.websocket`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[serde(rename_all = "camelCase")]
 struct WebSocket {
     #[serde(default, deserialize_with = "plain_boolean")]
     enabled: bool,
@@ -261,7 +261,7 @@ impl<'de, T: Deserialize<'de> + Default> Visitor<'de> for StreamVisitor<T> {
     }
 
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-        while seq.next_element::<IgnoredAny>()?.is_some() {}
+        while seq.next_element::<crate::Unread>()?.is_some() {}
         Ok(Stream::Refused(self.hint))
     }
 }
@@ -297,7 +297,7 @@ fn websocket<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Stream<WebSoc
 /// # Ok::<(), semaffore_config::ConfigError>(())
 /// ```
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[serde(rename_all = "camelCase")]
 pub struct Streams {
     #[serde(default, deserialize_with = "sse")]
     sse: Stream<Sse>,
@@ -315,18 +315,6 @@ pub struct Streams {
 }
 
 impl Streams {
-    /// Read `sse`, for its faults alone.
-    pub(crate) fn read_sse<'de, D: Deserializer<'de>>(deserializer: D) -> Result<(), D::Error> {
-        sse(deserializer).map(drop)
-    }
-
-    /// Read `websocket`, for its faults alone.
-    pub(crate) fn read_websocket<'de, D: Deserializer<'de>>(
-        deserializer: D,
-    ) -> Result<(), D::Error> {
-        websocket(deserializer).map(drop)
-    }
-
     /// Whether the SSE stream is on (default false).
     #[must_use]
     pub fn sse_on(&self) -> bool {
@@ -655,7 +643,7 @@ fn origin_problem(origin: &str) -> Option<String> {
 
 /// The bounds of one segment whose members are written into a rule.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[serde(rename_all = "camelCase")]
 struct SegmentSize {
     ids: Option<i64>,
     #[serde(default, deserialize_with = "size")]
@@ -664,7 +652,7 @@ struct SegmentSize {
 
 /// The object form of `server.inProcessEvaluation`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[serde(rename_all = "camelCase")]
 struct InProcessObject {
     // a plain boolean, so that an absent key and `false` compare equal in a reload
     #[serde(default, deserialize_with = "plain_boolean")]
@@ -707,18 +695,6 @@ impl Default for Form {
 }
 
 impl InProcess {
-    /// Read `maxInlinedSegmentSize`, for its faults alone.
-    pub(crate) fn read_segment_size<'de, D: Deserializer<'de>>(
-        deserializer: D,
-    ) -> Result<(), D::Error> {
-        SegmentSize::deserialize(deserializer).map(drop)
-    }
-
-    /// Neither a boolean nor an object was written.
-    pub(crate) const fn refused(self) -> bool {
-        matches!(self.0, Form::Refused)
-    }
-
     fn object(&self) -> InProcessObject {
         match self.0 {
             Form::Object(object) => object,
@@ -842,7 +818,7 @@ impl<'de> Deserialize<'de> for InProcess {
                 Ok(InProcess(Form::Refused))
             }
             fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<InProcess, A::Error> {
-                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                while seq.next_element::<crate::Unread>()?.is_some() {}
                 Ok(InProcess(Form::Refused))
             }
         }
@@ -864,7 +840,7 @@ impl<'de> Deserialize<'de> for InProcess {
 /// # Ok::<(), semaffore_config::ConfigError>(())
 /// ```
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[serde(rename_all = "camelCase")]
 pub struct Collector {
     #[serde(default, deserialize_with = "size")]
     max_body_size: Option<ByteSize>,

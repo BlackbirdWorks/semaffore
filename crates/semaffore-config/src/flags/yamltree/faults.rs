@@ -943,11 +943,6 @@ impl ConfigError {
         tree.map_or_else(|_| Names::default(), |tree| tree.names())
     }
 
-    /// Read `T` from the bootstrap file through the same tree, with the loader's extra rules.
-    pub(crate) fn read_bootstrap<T: de::DeserializeOwned>(text: &str) -> Result<Option<T>, Self> {
-        Self::read_config(text, schema::BOOTSTRAP, false, true)
-    }
-
     /// Read `T` from a flag set file or document; `None` for a text without a document.
     pub(crate) fn read_yaml<T: de::DeserializeOwned>(text: &str) -> Result<Option<T>, Self> {
         Self::read_config(text, schema::FLAG_SET_DOCUMENT, false, false)

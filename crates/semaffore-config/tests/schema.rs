@@ -5,7 +5,6 @@ use rstest::rstest;
 use semaffore_testhelpers::set_file_from_yaml;
 use semaffore_testhelpers::sound_entries;
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::Write as _;
 
 use semaffore_config::schema;
 use semaffore_config::schema::{BOOTSTRAP, FLAG_FILE, Node, SEGMENTS_FILE, SET_FILE};
@@ -139,10 +138,8 @@ fn told_of(document: &str, root: &Node) -> String {
         let checked = Bootstrap::check_rules(document, &Overrides::default());
         let load = Bootstrap::from_yaml_with(document, &Overrides::default()).err();
         format!(
-            "{:?}\n{:?}\n{:?}\n{}",
-            checked.faults,
+            "{:?}\n{}",
             checked.rules,
-            checked.lost,
             load.map_or_else(String::new, |error| format!("{error} {error:?}"))
         )
     } else if std::ptr::eq(root, FLAG_FILE) {
@@ -395,25 +392,6 @@ fn the_table_has_the_fields_of_the_readers(#[case] is_bootstrap: bool) {
     for (place, (listed, table)) in read {
         assert_eq!(listed, table, "{place}");
     }
-}
-
-/// Aliases that double at each step are not all built again field by field: the reading stops and says so.
-#[rstest]
-// the file has to pass the reader's probe limit, thousands of readings, so no smaller one reaches the cut
-#[cfg_attr(miri, ignore = "slow under Miri; this crate forbids unsafe code")]
-fn a_reading_of_multiplying_aliases_ends() {
-    let mut text = "version: 2\nevaluation:\n  contextEnrichment:\n    a0: &a0 []\n".to_owned();
-    for at in 1_u32..31 {
-        let below = at.saturating_sub(1);
-        let _ = writeln!(text, "    a{at}: &a{at} [*a{below}, *a{below}]");
-    }
-    let checked = Bootstrap::check_rules(&text, &Overrides::default());
-    let cut = "parts of the file hold more values than are read and are not checked";
-    assert!(
-        checked.faults.iter().any(|fault| fault == cut),
-        "{:?}",
-        checked.faults
-    );
 }
 
 /// Which kind of value a node is.
