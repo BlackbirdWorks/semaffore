@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
-use axum::response::{IntoResponse, Response};
+use axum::response::Response;
 use semaffore_config::gojson;
 use semaffore_core::FlagSetState;
 use semaffore_stream::limiter::Reason;
@@ -167,7 +167,10 @@ struct StreamInfo {
 fn json_body(status: StatusCode, value: &impl Serialize) -> Response {
     let mut bytes = gojson::to_vec(value).unwrap_or_default();
     bytes.push(b'\n');
-    let mut response = (status, bytes).into_response();
+    let mut response = Response::new(Body::from(bytes));
+    *response.status_mut() = status;
+    let headers = HeaderMap::with_capacity(SINGLE_HEADERS);
+    *response.headers_mut() = headers;
     response
         .headers_mut()
         .insert(header::CONTENT_TYPE, HeaderValue::from_static(JSON));
@@ -195,6 +198,9 @@ struct TransportInfo {
     registered: u64,
     refused: RefusedInfo,
 }
+
+/// The headers a single JSON answer can hold once the main port finishes it.
+const SINGLE_HEADERS: usize = 10;
 
 /// The headers a bulk answer can hold by the time it is written: its own, those of every answer of the main port, a
 /// CORS grant, and the date and length of HTTP/2.

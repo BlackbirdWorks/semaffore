@@ -3845,6 +3845,7 @@ dependencies = [
  "parking_lot",
  "pem",
  "percent-encoding",
+ "pin-project-lite",
  "proptest",
  "rcgen",
  "reqwest",

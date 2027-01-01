@@ -8,6 +8,7 @@ use crate::{
 };
 use std::borrow::Cow;
 use std::collections::BTreeSet;
+use std::fmt::Write as _;
 use std::sync::Arc;
 
 use axum::Extension;
@@ -19,10 +20,9 @@ use axum::response::Response;
 use http_body_util::LengthLimitError;
 use percent_encoding::percent_decode_str;
 use semaffore_eval::{AnswerMetadata, Context, ErrorCode, NoKey, Outcome, Reason};
-use semaffore_rules::num::{float_to_int, is_integral};
 use serde::ser::SerializeMap;
 use serde::{Serialize, Serializer};
-use serde_json::{Map, Number, Value};
+use serde_json::Value;
 use utoipa::ToSchema;
 
 use semaffore_config::gojson;
@@ -44,9 +44,9 @@ const LEGACY_CACHEABLE: &str = "gofeatureflag_cacheable";
 const RULE_NAME: &str = "evaluatedRuleName";
 const DEFAULT_RULE: &str = "semaphore_defaultRule";
 const SEGMENT_STATUS: &str = "semaphore_segmentStatus";
-const MAX_CONVERT_DEPTH: u8 = 16;
 /// The room the buffer of a bulk answer starts with for each flag: a usual item with a little metadata.
 const BULK_ITEM_BYTES: usize = 192;
+const HEX: [u8; 16] = *b"0123456789abcdef";
 
 #[derive(Serialize, ToSchema)]
 #[schema(as = serverEvaluationSuccess)]
@@ -118,22 +118,41 @@ struct Metadata<'a> {
 
 impl Metadata<'_> {
     fn held(&self) -> impl Iterator<Item = (&str, &Value)> {
+        let all_scalar = self.held.all_scalar();
+        let drop_cacheable = self.drop_cacheable && self.held.has_cacheable();
         self.held
             .iter()
-            .filter(|(_, v)| matches!(v, Value::Bool(_) | Value::String(_) | Value::Number(_)))
-            .filter(|(name, _)| {
-                !(self.drop_cacheable && [CACHEABLE, LEGACY_CACHEABLE].contains(name))
+            .filter(move |(_, v)| {
+                all_scalar || matches!(v, Value::Bool(_) | Value::String(_) | Value::Number(_))
+            })
+            .filter(move |(name, _)| {
+                !(drop_cacheable && [CACHEABLE, LEGACY_CACHEABLE].contains(name))
             })
     }
 
     fn is_empty(&self) -> bool {
-        self.added.iter().all(Option::is_none) && self.held().next().is_none()
+        if self.added.iter().any(Option::is_some) {
+            return false;
+        }
+        if self.held.is_empty() {
+            return true;
+        }
+        if self.held.all_scalar() && !(self.drop_cacheable && self.held.has_cacheable()) {
+            return false;
+        }
+        self.held().next().is_none()
     }
 }
 
 impl Serialize for Metadata<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut map = serializer.serialize_map(None)?;
+        if self.added.iter().all(Option::is_none) {
+            for (name, value) in self.held() {
+                map.serialize_entry(name, value)?;
+            }
+            return map.end();
+        }
         let mut added = ADDED
             .into_iter()
             .zip(self.added)
@@ -237,11 +256,13 @@ impl ReadError {
     }
 }
 
-async fn read_context(
+async fn read_eval_context(
     headers: &HeaderMap,
     body: Body,
-    limit: u64,
-) -> Result<Option<Map<String, Value>>, ReadError> {
+    settings: &crate::Settings,
+    read_flag_list: bool,
+) -> Result<Option<(Context, BTreeSet<String>)>, ReadError> {
+    let limit = settings.max_body_bytes;
     let declared = declared_length(headers);
     if declared == Some(0) {
         return Ok(None);
@@ -257,7 +278,25 @@ async fn read_context(
         return Ok(None);
     }
     // a body `null` decodes to an empty request in Go: the context is missing, which is not a bad body
-    crate::request::decode_context(&bytes).map_err(|_| ReadError::Bad)
+    crate::request::decode_eval_context(
+        &bytes,
+        settings.allow_context_date_time,
+        read_flag_list,
+        &settings.context_enrichment,
+    )
+    .map_err(|_| ReadError::Bad)
+}
+
+fn invalid_context_response(key: &str, error_details: String) -> Response {
+    json_body(
+        StatusCode::BAD_REQUEST,
+        &EvaluateError {
+            error_code: "INVALID_CONTEXT",
+            error_details,
+            reason: "ERROR",
+            key,
+        },
+    )
 }
 
 fn declared_length(headers: &HeaderMap) -> Option<u64> {
@@ -281,82 +320,6 @@ async fn read_limited(body: Body, limit: u64) -> Result<Bytes, ReadError> {
         }
         ReadError::Bad
     })
-}
-
-/// Go reads every request number as a float64, at any depth, so an integer beyond 2^53 is rounded; a whole number
-/// becomes an integer down to [`MAX_CONVERT_DEPTH`] levels (`convertWholeNumbers`). The recursion is bounded by the
-/// JSON reader, which refuses a body of 128 or more levels.
-fn whole_numbers(value: &mut Value, depth: u8) {
-    match value {
-        Value::Number(n) => {
-            if let Some(float) = n.as_f64() {
-                let whole = float_to_int(float)
-                    .filter(|_| depth <= MAX_CONVERT_DEPTH && is_integral(float));
-                if let Some(read) = whole.map(Number::from).or_else(|| Number::from_f64(float)) {
-                    *n = read;
-                }
-            }
-        }
-        Value::Object(map) => {
-            for inner in map.values_mut() {
-                whole_numbers(inner, depth.saturating_add(1));
-            }
-        }
-        Value::Array(list) => {
-            for inner in list {
-                whole_numbers(inner, depth.saturating_add(1));
-            }
-        }
-        Value::Null | Value::Bool(_) | Value::String(_) => {}
-    }
-}
-
-fn strip_date(allow: bool, context: &mut Map<String, Value>) {
-    if allow {
-        return;
-    }
-    for name in ["semaphore", "gofeatureflag"] {
-        if let Some(Value::Object(reserved)) = context.get_mut(name) {
-            reserved.remove("currentDateTime");
-        }
-    }
-}
-
-fn eval_context(mut context: Map<String, Value>, enrichment: &Arc<Map<String, Value>>) -> Context {
-    let key = match context.remove("targetingKey") {
-        Some(Value::String(key)) => key,
-        _ => String::new(),
-    };
-    for value in context.values_mut() {
-        whole_numbers(value, 0);
-    }
-    let mut ctx = Context {
-        key,
-        anonymous: false,
-        attributes: context,
-        enrichment: Arc::clone(enrichment),
-    };
-    ctx.anonymous = ctx.attribute("anonymous") == Some(&Value::Bool(true));
-    ctx
-}
-
-fn flag_list(context: &Map<String, Value>) -> BTreeSet<String> {
-    let list = |name: &str| {
-        context
-            .get(name)
-            .and_then(|v| v.get("flagList"))
-            .and_then(Value::as_array)
-            .map(|items| {
-                items
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_owned)
-                    .collect::<BTreeSet<_>>()
-            })
-    };
-    list("semaphore")
-        .or_else(|| list("gofeatureflag"))
-        .unwrap_or_default()
 }
 
 const fn ofrep_reason(reason: Reason) -> &'static str {
@@ -485,13 +448,16 @@ fn flag_set_of(
 }
 
 /// The flag key of the path, its escapes decoded, one U+FFFD for each byte that is not UTF-8, as Go writes it.
-fn flag_key_of(path: &str) -> String {
+fn flag_key_of(path: &str) -> Cow<'_, str> {
     let raw = path
         .strip_prefix(EVALUATE_BULK)
         .and_then(|rest| rest.strip_prefix('/'))
         .unwrap_or_default();
+    if !raw.as_bytes().contains(&b'%') {
+        return Cow::Borrowed(raw);
+    }
     let bytes: Cow<'_, [u8]> = percent_decode_str(raw).into();
-    BodyError::utf8_lossy_per_byte(&bytes).into_owned()
+    Cow::Owned(BodyError::utf8_lossy_per_byte(&bytes).into_owned())
 }
 
 /// Evaluate one flag (OFREP).
@@ -532,34 +498,18 @@ pub async fn evaluate_one(
     };
     // after the authentication: the `Path` extractor would answer a bad key before it, in its own words
     let flag_key = flag_key_of(uri.path());
-    let context = match read_context(&headers, body, state.settings.max_body_bytes).await {
+    let context = match read_eval_context(&headers, body, &state.settings, false).await {
         Ok(context) => context,
         Err(err) => {
-            return err.closing(json_body(
-                StatusCode::BAD_REQUEST,
-                &EvaluateError {
-                    error_code: "INVALID_CONTEXT",
-                    error_details: err.details(),
-                    reason: "ERROR",
-                    key: &flag_key,
-                },
-            ));
+            return err.closing(invalid_context_response(&flag_key, err.details()));
         }
     };
-    let Some(mut context) = context else {
-        return json_body(
-            StatusCode::BAD_REQUEST,
-            &EvaluateError {
-                error_code: "INVALID_CONTEXT",
-                error_details: "Semaphore requires an evaluation context in the request."
-                    .to_owned(),
-                reason: "ERROR",
-                key: &flag_key,
-            },
+    let Some((ctx, _)) = context else {
+        return invalid_context_response(
+            &flag_key,
+            "Semaphore requires an evaluation context in the request.".to_owned(),
         );
     };
-    strip_date(state.settings.allow_context_date_time, &mut context);
-    let ctx = eval_context(context, &state.settings.context_enrichment);
     let details_text = || format!("Error while evaluating the flag: {flag_key}");
     let asked = Asked {
         set: set.as_deref(),
@@ -621,11 +571,62 @@ pub async fn evaluate_one(
     )
 }
 
-fn tag_of(body: &[u8]) -> String {
+struct StackHeader {
+    bytes: [u8; 64],
+    len: usize,
+}
+
+impl StackHeader {
+    const fn new() -> Self {
+        Self {
+            bytes: [0; 64],
+            len: 0,
+        }
+    }
+
+    fn push_byte(&mut self, byte: u8) {
+        if let Some(slot) = self.bytes.get_mut(self.len) {
+            *slot = byte;
+            self.len = self.len.saturating_add(1);
+        }
+    }
+
+    fn push_hex(&mut self, src: &[u8]) {
+        for &byte in src {
+            if let Some(&hi) = HEX.get(usize::from(byte >> 4)) {
+                self.push_byte(hi);
+            }
+            if let Some(&lo) = HEX.get(usize::from(byte & 0x0f)) {
+                self.push_byte(lo);
+            }
+        }
+    }
+
+    fn as_bytes(&self) -> &[u8] {
+        self.bytes.get(..self.len).unwrap_or_default()
+    }
+}
+
+impl std::fmt::Write for StackHeader {
+    fn write_str(&mut self, text: &str) -> std::fmt::Result {
+        let src = text.as_bytes();
+        let end = self.len.checked_add(src.len()).ok_or(std::fmt::Error)?;
+        let dst = self.bytes.get_mut(self.len..end).ok_or(std::fmt::Error)?;
+        dst.copy_from_slice(src);
+        self.len = end;
+        Ok(())
+    }
+}
+
+fn tag_of(body: &[u8]) -> HeaderValue {
     // the library of TLS: its assembly is faster than plain Rust on a processor without SHA instructions
     let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA1_FOR_LEGACY_USE_ONLY, body);
-    let hex = semaffore_core::hex(digest.as_ref());
-    format!("\"{}-{hex}\"", body.len())
+    let mut buf = StackHeader::new();
+    buf.push_byte(b'"');
+    let _ = write!(buf, "{}-", body.len());
+    buf.push_hex(digest.as_ref());
+    buf.push_byte(b'"');
+    HeaderValue::from_bytes(buf.as_bytes()).unwrap_or_else(|_| HeaderValue::from_static("\"\""))
 }
 
 /// Go `countUsage`: the answer holds the flags of the list that the set holds (all when the list is empty), each once,
@@ -773,26 +774,23 @@ pub async fn evaluate_bulk(
             Err(refusal) => return Refusal::response(refusal),
         };
     }
-    let context = match read_context(&headers, body, state.settings.max_body_bytes).await {
+    let context = match read_eval_context(&headers, body, &state.settings, true).await {
         Ok(context) => context,
         Err(err) => {
             let answer = json_body(StatusCode::BAD_REQUEST, &invalid_context(err.details()));
             return err.closing(answer);
         }
     };
-    let Some(mut context) = context else {
+    let Some((ctx, wanted)) = context else {
         return json_body(
             StatusCode::BAD_REQUEST,
             &invalid_context("Semaphore requires an evaluation context in the request.".to_owned()),
         );
     };
-    strip_date(state.settings.allow_context_date_time, &mut context);
     let set = match checked_set(&state, &headers, compared, (set, trace.as_ref())).await {
         Ok(set) => set,
         Err(response) => return response,
     };
-    let wanted = flag_list(&context);
-    let ctx = eval_context(context, &state.settings.context_enrichment);
     let legacy_only = state.settings.disable_semaphore_metadata;
     // Go `AllFlagsState`: the span of the bulk evaluation, a child of the server span
     let mut span = trace
@@ -905,7 +903,6 @@ fn answer(bytes: Vec<u8>, tag: Option<HeaderValue>) -> Response {
 /// Go `writeTagged`, for an answer that the date decides: the tag of its body, a 304 when the request holds it.
 fn tagged(headers: &HeaderMap, bytes: Vec<u8>) -> Response {
     let tag = tag_of(&bytes);
-    let tag = HeaderValue::from_str(&tag).unwrap_or_else(|_| HeaderValue::from_static("\"\""));
     not_modified(Some(&tag), headers).unwrap_or_else(|| answer(bytes, Some(tag)))
 }
 
