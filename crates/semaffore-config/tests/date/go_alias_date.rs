@@ -1,78 +1,84 @@
-//! Aliases and dates as the Go readers take them. Each expected result was taken from a run of semaphore's reader on
-//! the same text (`flagspec.UnmarshalFlags`, `flagsource.DecodeSetFile`, `bootstrap.Parse`).
+//! Aliases and dates as the Go readers take them. The expected results are recorded from semaphore's
+//! `flagsource.DecodeSetFile` and `bootstrap.Parse` (`tools/golden/aliases`).
 
-use rstest::rstest;
+use semaffore_config::ConfigError;
+use serde::Deserialize;
+use serde_json::Value;
 
-/// No list or an empty list reads as no keys. A null or empty entry refuses the file, as in semaphore.
-#[rstest]
-#[case::no_api_keys("name: x\n", Some(vec![]))]
-#[case::nothing_after_the_key("apiKeys:\n", Some(vec![]))]
-#[case::null("apiKeys: null\n", Some(vec![]))]
-#[case::a_tilde("apiKeys: ~\n", Some(vec![]))]
-#[case::an_empty_list("apiKeys: []\n", Some(vec![]))]
-#[case::one_key("apiKeys: [a]\n", Some(vec!["a"]))]
-#[case::a_tilde_entry("apiKeys: [~]\n", None)]
-#[case::a_null_entry("apiKeys: [null]\n", None)]
-#[case::a_null_entry_and_a_comma("apiKeys: [null,]\n", None)]
-#[case::an_empty_block_entry("apiKeys:\n  -\n", None)]
-#[case::a_tagged_null_entry("apiKeys: [!!null \"\"]\n", None)]
-#[case::an_empty_text_entry("apiKeys: [\"\"]\n", None)]
-#[case::a_null_before_a_key("apiKeys: [~, a]\n", None)]
-#[case::a_null_after_a_key("apiKeys: [a, ~]\n", None)]
-fn the_forms_of_api_keys_and_the_keys_they_give(
-    #[case] input: &str,
-    #[case] want: Option<Vec<&str>>,
-) {
-    let got = semaffore_config::SetFile::from_yaml(input).map(|file| {
-        file.api_keys
-            .iter()
-            .map(|key| key.expose().to_owned())
-            .collect::<Vec<_>>()
-    });
-    let want = want.map(|keys| keys.into_iter().map(str::to_owned).collect());
-    assert_eq!(got.ok(), want);
+const ROWS: &str = include_str!("../fixtures/golden/aliases.jsonl");
+
+#[derive(Deserialize)]
+struct Row {
+    name: String,
+    reader: Reader,
+    input: String,
+    /// The list of API keys of a read set file, else a string. A refused document starts with
+    /// `refused`; for a set file the message follows.
+    want: Value,
 }
 
-const BOOTSTRAP: &str = "version: 2\nconnections:\n  c: {type: file, path: /d}\nflagSets:\n  sources: [{connection: c, prefix: p/}]\n";
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Reader {
+    /// The API keys of a flag set file, as a list. No list or an empty list reads as no keys.
+    ApiKeys,
+    /// The keys of the enrichment and the text of each value.
+    Enrichment,
+    /// A bootstrap document whose keys are only picked out by the first look.
+    Bootstrap,
+}
 
-/// The keys of the enrichment and the text of each value, or `None` for a file that is refused.
-fn enrichment(block: &str) -> Option<String> {
-    let text = format!("{BOOTSTRAP}evaluation:\n  contextEnrichment: {block}\n");
-    let file = semaffore_testhelpers::bootstrap(&text).ok()?;
-    let entries: Vec<String> = file
-        .evaluation
-        .context_enrichment
+fn read(reader: &Reader, input: &str) -> Value {
+    match reader {
+        Reader::ApiKeys => match semaffore_config::SetFile::from_yaml(input) {
+            Ok(file) => file
+                .api_keys
+                .iter()
+                .map(semaffore_config::ApiKey::expose)
+                .collect(),
+            Err(error) => format!("refused: {error}").into(),
+        },
+        Reader::Enrichment => match semaffore_testhelpers::bootstrap(input) {
+            Ok(file) => {
+                let entries: Vec<String> = file
+                    .evaluation
+                    .context_enrichment
+                    .iter()
+                    .map(|(key, value)| format!("{key}={}", value.as_str().unwrap_or("?")))
+                    .collect();
+                entries.join(" ").into()
+            }
+            Err(error) => refused(&error).into(),
+        },
+        Reader::Bootstrap => semaffore_testhelpers::bootstrap(input)
+            .map_or_else(|error| refused(&error), |_| "read".to_owned())
+            .into(),
+    }
+}
+
+/// A bootstrap document is refused by the reader of the text.
+fn refused(error: &ConfigError) -> String {
+    match error {
+        ConfigError::Yaml(_) => "refused".to_owned(),
+        other => format!("refused by another error: {other}"),
+    }
+}
+
+#[test]
+fn documents_are_read_as_semaphore_reads_them() -> Result<(), serde_json::Error> {
+    let rows: Vec<Row> = ROWS
+        .lines()
+        .map(serde_json::from_str)
+        .collect::<Result<_, _>>()?;
+    let got: Vec<(&str, Value)> = rows
         .iter()
-        .map(|(key, value)| format!("{key}={}", value.as_str().unwrap_or("?")))
+        .map(|row| (row.name.as_str(), read(&row.reader, &row.input)))
         .collect();
-    Some(entries.join(" "))
-}
-
-#[rstest]
-#[case::a_number("{1: a}", Some("1=a"))]
-#[case::a_hex_number_keeps_its_text("{0x10: a}", Some("0x10=a"))]
-#[case::a_fraction("{1.5: a}", Some("1.5=a"))]
-#[case::a_bool("{true: a}", Some("true=a"))]
-#[case::a_date("{2024-01-01: a}", Some("2024-01-01=a"))]
-#[case::a_tag_of_the_file("{!own k: a}", Some("k=a"))]
-#[case::a_quoted_null_is_a_key("{\"~\": a}", Some("~=a"))]
-#[case::the_value_of_a_null_key_is_checked("{~: 2024-01-01}", None)]
-fn a_key_of_a_free_form_map_is_taken_as_in_semaphore(
-    #[case] input: &str,
-    #[case] want: Option<&str>,
-) {
-    assert_eq!(enrichment(input).as_deref(), want);
-}
-
-/// The first look at the file, which only picks out keys, takes what the typed reading takes.
-#[rstest]
-#[case::headers_of_an_exporter_with_no_adapter(
-    "exporters:\n  w: {kind: webhook, endpointUrl: {fromEnv: U}, headers: {1: {fromEnv: U}}}\n"
-)]
-#[case::meta_of_a_notifier(
-    "notifiers:\n  n: {kind: webhook, endpointUrl: {fromEnv: U}, meta: {1: a}}\n"
-)]
-fn a_key_that_is_not_text_does_not_stop_the_first_look(#[case] input: &str) {
-    let read = semaffore_testhelpers::bootstrap(&format!("{BOOTSTRAP}{input}"));
-    assert!(read.is_ok(), "{read:?}");
+    let want: Vec<(&str, Value)> = rows
+        .iter()
+        .map(|row| (row.name.as_str(), row.want.clone()))
+        .collect();
+    assert_eq!(rows.len(), 24);
+    assert_eq!(got, want);
+    Ok(())
 }
