@@ -12,7 +12,9 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use semaffore_config::ApiKey;
-use semaffore_core::{DefaultSet, Readiness, ReloadedPlaces, SetRecord, SetSource, SnapshotCache};
+use semaffore_core::{
+    DefaultSet, IncompleteSource, Readiness, ReloadedPlaces, SetRecord, SetSource, SnapshotCache,
+};
 use semaffore_testhelpers::{FixedClock, capture_logs, test_timeout};
 use tokio::sync::watch;
 
@@ -109,10 +111,15 @@ async fn a_log_that_panics_at_the_end_of_a_lane_does_not_leave_the_place_unread(
     rig.schedule.tick();
     rig.live(0).await;
     rig.waited(2).await;
+    // told before the lines: `/info` names the place while it has no reader
+    assert_eq!(rig.missing(), [no_reader("c0/sets/")]);
     double.put("f.yaml", TWO);
     rig.restart(&double);
-    rig.passes(2).await;
-    assert_eq!((rig.lane_counts(), rig.serves("x")), ((2, 1), Some(2)));
+    rig.passes(3).await;
+    assert_eq!(
+        (rig.lane_counts(), rig.serves("x"), rig.missing()),
+        ((2, 1), Some(2), Vec::new())
+    );
     rig.stopped().await;
 }
 
@@ -194,6 +201,38 @@ async fn a_reload_that_removes_a_place_without_a_lane_does_not_bring_it_back() {
     assert_eq!(
         (rig.lane_counts(), a.lists(), rig.flags_of_x()),
         ((2, 1), 2, None)
+    );
+    rig.stopped().await;
+}
+
+/// A lane that was started again holds what is served of its place until it reads it; a reload that removes the place
+/// meanwhile takes the held flag sets with it.
+#[rstest]
+#[tokio::test]
+async fn a_reload_that_removes_a_restarted_place_drops_what_it_holds() {
+    let (a, b) = (
+        Double::new(SET, ONE),
+        Double::new("name: y\npublic: true\nflags:\n  - key: f.yaml\n", ONE),
+    );
+    let rig = Rig::start_with(&[Arc::clone(&a), Arc::clone(&b)], &[0]);
+    rig.passes(1).await;
+    rig.end_the_lane(&a, 2).await;
+    // the new lane never gets an answer of its first listing
+    a.hang.store(true, Ordering::SeqCst);
+    let looks = a.lists().saturating_add(1);
+    a.ends.store(0, Ordering::SeqCst);
+    rig.ticks_until("the new lane lists", || a.lists() >= looks)
+        .await;
+    assert_eq!(rig.flags_of_x(), Some(1), "held");
+
+    rig.sources.send_replace(vec![source_of(1)]);
+    rig.ticks_until("the held flag set gives way to the new place", || {
+        rig.flags_of_x().is_none() && rig.serves("y").is_some()
+    })
+    .await;
+    assert_eq!(
+        (rig.serves("y"), rig.lane_counts().1, rig.missing()),
+        (Some(1), 1, Vec::new())
     );
     rig.stopped().await;
 }
@@ -658,7 +697,8 @@ async fn the_loader_totals_leave_out_the_lane_of_a_keyed_block_that_became_publi
 const SEGMENTED: &str =
     "name: x\npublic: true\nflags:\n  - key: f.yaml\nsegments:\n  - key: seg/a.yaml\n";
 
-/// The segments of what was served stand in for a listing that fails, for the new lane as for the one before.
+/// The segments of what was served stand in for a listing that fails, for the new lane as for the one before, and
+/// neither tells of a key that still reads as an entry that cannot be listed.
 #[rstest]
 #[case::the_lane_that_never_ended(false)]
 #[case::the_lane_that_was_started_again(true)]
@@ -681,6 +721,63 @@ async fn a_segments_listing_that_fails_keeps_only_the_segments(#[case] ended: bo
         rig.passes(2).await;
     }
     assert_eq!((rig.flags_of_x(), rig.segmented("x")), (Some(2), true));
+    let place = rig.status.report().place.clone();
+    assert_eq!(
+        (place.invalid, place.incomplete_entries),
+        (
+            Vec::new(),
+            vec![IncompleteSource {
+                source: "c0/seg/a.yaml".to_owned(),
+                code: "unavailable",
+                detail: "the store refuses the object (denied)".to_owned(),
+            }]
+        )
+    );
+    rig.stopped().await;
+}
+
+const SEGMENTED_TWICE: &str = "name: x\npublic: true\nflags:\n  - key: f.yaml\nsegments:\n  - key: seg/z.yaml\n  - key: seg/a.yaml\n";
+
+/// The segment provider of what was served, with its caches, stays while the segments files do: the new lane builds it
+/// again only when one of them changed, as the lane before would.
+#[rstest]
+#[case::the_lane_that_never_ended(false, false)]
+#[case::the_lane_that_was_started_again(true, false)]
+#[case::a_file_changed_under_the_lane_that_never_ended(false, true)]
+#[case::a_file_changed_before_the_lane_was_started_again(true, true)]
+#[tokio::test]
+async fn a_restarted_lane_keeps_the_provider_of_unchanged_segments(
+    #[case] ended: bool,
+    #[case] changed: bool,
+) {
+    let double = Double::new(SEGMENTED_TWICE, ONE);
+    // named in the other order than their keys sort in
+    double.put("seg/z.yaml", SEGMENTS);
+    double.put("seg/a.yaml", &SEGMENTS.replace("name: s", "name: t"));
+    let rig = Rig::start(&[Arc::clone(&double)]);
+    rig.passes(1).await;
+    let provider = || {
+        let served = rig.registry.load();
+        served.sets().find_map(|set| set.segments.clone())
+    };
+    let before = provider().map(|handle| handle.0);
+    if ended {
+        rig.end_the_lane(&double, 2).await;
+    }
+    if changed {
+        double.put("seg/a.yaml", &SEGMENTS.replace("name: s", "name: longer"));
+    }
+    double.put("f.yaml", TWO);
+    if ended {
+        rig.restart(&double);
+        rig.passes(3).await;
+    } else {
+        rig.schedule.tick();
+        rig.passes(2).await;
+    }
+    let after = provider().map(|handle| handle.0);
+    let kept = before.zip(after).map(|(was, is)| Arc::ptr_eq(&was, &is));
+    assert_eq!((rig.flags_of_x(), kept), (Some(2), Some(!changed)));
     rig.stopped().await;
 }
 

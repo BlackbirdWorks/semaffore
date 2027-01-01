@@ -12,6 +12,7 @@ use axum::Extension;
 use axum::body::{Body, to_bytes};
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
+use axum::response::Response;
 use jiff::Timestamp;
 use rstest::rstest;
 use semaffore_config::{ApiKey, Layout};
@@ -163,7 +164,8 @@ struct Answer {
 }
 
 impl Relay {
-    async fn send_traced(&self, ask: Ask<'_>, tag: Option<&str>, trace: Trace) -> Answer {
+    /// The response of the bulk handler, called without the router: no layer has added a header.
+    async fn respond(&self, ask: Ask<'_>, tag: Option<&str>, trace: Trace) -> Response {
         let mut headers = HeaderMap::new();
         headers.insert(
             header::CONTENT_TYPE,
@@ -181,13 +183,17 @@ impl Relay {
         }
         let mut request = Request::new(Body::from(ask.body.to_owned()));
         *request.headers_mut() = headers;
-        let response = evaluate_bulk(
+        evaluate_bulk(
             State(self.state.clone()),
             Uri::from_static("/ofrep/v1/evaluate/flags"),
             Some(Extension(trace)),
             request,
         )
-        .await;
+        .await
+    }
+
+    async fn send_traced(&self, ask: Ask<'_>, tag: Option<&str>, trace: Trace) -> Answer {
+        let response = self.respond(ask, tag, trace).await;
         let status = response.status();
         let tag = response
             .headers()
@@ -463,6 +469,56 @@ async fn post_ofrep_v1_evaluate_flags_etag_segment_binding(
     relay.state.registry.store(snapshot_of(vec![held]));
     let got = relay.send(ask(VIP), Some(&issued.tag)).await;
     assert_eq!((got.status, got.remembered), want);
+}
+
+/// A flag that no context without a targeting key can bucket.
+const BUCKETED: &str =
+    "p:\n  variations: {a: 1, b: 2}\n  defaultRule: {percentage: {a: 50, b: 50}}\n";
+
+/// A flag whose default rule serves nothing.
+const UNSERVABLE: &str = "c:\n  variations: {a: 1}\n  defaultRule: {}\n";
+
+/// A failure that the inputs decide is answered again by the same inputs: its answer keeps the input tag, and a
+/// client that holds it gets a 304 with no evaluation.
+#[rstest]
+#[case::no_targeting_key(BUCKETED, r#"{"context":{"tier":"vip"}}"#, "TARGETING_KEY_MISSING")]
+#[case::a_flag_that_cannot_be_served(UNSERVABLE, VIP, "FLAG_CONFIG")]
+#[tokio::test]
+async fn post_ofrep_v1_evaluate_flags_etag_failure(
+    #[case] yaml: &str,
+    #[case] body: &str,
+    #[case] code: &str,
+) {
+    let relay = relay_with(yaml);
+    let first = relay.send(ask(body), None).await;
+    let answered: serde_json::Value = serde_json::from_str(&first.body).unwrap();
+    assert_eq!(
+        (first.status, &answered["flags"][0]["errorCode"]),
+        (StatusCode::OK, &serde_json::Value::from(code))
+    );
+    let second = relay.send(ask(body), Some(&first.tag)).await;
+    assert_eq!((second.status, second.remembered), HIT);
+}
+
+/// The header map of a bulk answer is made with room for all that the layers of the relay add, so that it does not
+/// grow on the way out. The answer holds two headers or one here; a map that grew by itself would have room for six.
+#[rstest]
+#[case::in_full(false, StatusCode::OK)]
+#[case::not_modified(true, StatusCode::NOT_MODIFIED)]
+#[tokio::test]
+async fn post_ofrep_v1_evaluate_flags_header_room(
+    #[case] holds_the_tag: bool,
+    #[case] status: StatusCode,
+) {
+    let relay = relay();
+    let issued = relay.send(ask(VIP), None).await;
+    let held = holds_the_tag.then_some(issued.tag.as_str());
+    let got = relay.respond(ask(VIP), held, Trace::off()).await;
+    let want = (
+        status,
+        HeaderMap::<HeaderValue>::with_capacity(12).capacity(),
+    );
+    assert_eq!((got.status(), got.headers().capacity()), want);
 }
 
 /// A wrong or missing key is refused before the tag is looked at, and gets none.

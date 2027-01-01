@@ -230,6 +230,35 @@ fn shutdown(#[case] fails: bool) {
     assert_eq!(stopped.is_ok(), !fails);
 }
 
+/// A dropped pipeline exports what it holds once more, unless it was shut down: then the drop sends nothing.
+#[rstest]
+#[case::still_running(false, true)]
+#[case::already_shut_down(true, false)]
+fn drop_of_the_pipeline(#[case] stopped: bool, #[case] exported: bool) {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let exporter = InMemoryMetricExporter::default();
+    let metrics = RuntimeMetrics::with_exporter(
+        &common::settings(),
+        exporter.clone(),
+        None,
+        runtime.handle(),
+    )
+    .unwrap();
+    if stopped {
+        metrics
+            .shutdown(semaffore_testhelpers::test_timeout())
+            .unwrap();
+        exporter.reset();
+    }
+    drop(metrics);
+    assert_eq!(
+        !exporter.get_finished_metrics().unwrap().is_empty(),
+        exported
+    );
+}
+
 #[rstest]
 #[case::nothing_set(&[], false)]
 #[case::the_metrics_endpoint(&["OTEL_EXPORTER_OTLP_METRICS_ENDPOINT"], true)]

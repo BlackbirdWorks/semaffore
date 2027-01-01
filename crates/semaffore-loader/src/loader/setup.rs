@@ -74,7 +74,6 @@ impl Loader {
             recording: false,
             restored: HashMap::new(),
             restored_records: HashMap::new(),
-            gather: std::sync::Weak::new(),
             unclaimed: HashMap::new(),
             told: Told::default(),
             problem_events: 0,
@@ -141,11 +140,7 @@ impl Loader {
         });
         let lanes = configs
             .into_iter()
-            .map(|(place, key)| {
-                let mut lane = self.lane_of(key, place);
-                lane.gather = Arc::downgrade(&gather);
-                lane
-            })
+            .map(|(place, key)| self.lane_of(key, place))
             .collect();
         (gather, lanes)
     }

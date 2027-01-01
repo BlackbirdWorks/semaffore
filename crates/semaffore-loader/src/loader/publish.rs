@@ -2,8 +2,8 @@
 
 use super::Commit;
 use super::{
-    Built, Copied, FileCopy, Good, Loader, Made, PassReport, SetDef, Standing, build::BuildState,
-    build::segment_objects_of, build::serve_state,
+    Built, Copied, FileCopy, Good, Loader, Made, PassReport, Provider, SetDef, Standing,
+    build::BuildState, build::segment_objects_of, build::serve_state,
 };
 use crate::loader::Content;
 use crate::loader::ObjectId;
@@ -526,6 +526,7 @@ impl Loader {
         if let Some(entry) = entries.last_mut() {
             entry.objects.clone_from(&objects);
             entry.files = Self::copies(&made.content);
+            entry.provider_files = self.provider_files(entry, made.segments.as_ref());
             entry.unknown = made.content.unknown();
             entry.unkept = Some(Unkept {
                 token,
@@ -644,7 +645,18 @@ impl Loader {
                 entry.objects.clone_from(objects);
             }
             entry.files = self.copies_of(&entry.name);
+            entry.provider_files = self.provider_files(entry, None);
         }
+    }
+
+    /// The files of the provider that `entry` serves: the one its build `made`, else the one held for the flag set.
+    fn provider_files(&self, entry: &LaneEntry, made: Option<&Provider>) -> Option<String> {
+        let served = entry.state.as_ref()?.segments.as_ref()?;
+        let held = self.sets.held(&entry.name);
+        let held = held.and_then(|held| held.segments.as_ref());
+        let mut providers = made.into_iter().chain(held);
+        let provider = providers.find(|provider| Arc::ptr_eq(&provider.handle.0, &served.0))?;
+        provider.files.clone()
     }
 
     /// A lane hands what it serves to the gather of all lanes, after it told its problems.

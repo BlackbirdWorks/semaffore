@@ -51,7 +51,7 @@ fn server(body: &'static str, seen: mpsc::Sender<Vec<u8>>) -> String {
 
 #[rstest]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_first_pass_exports_a_listing_span_and_the_pass_attributes() {
+async fn the_start_exports_the_check_span_the_listing_span_and_the_pass_attributes() {
     let (exports, exported) = mpsc::channel();
     let collector = server("", exports);
     let (listings, _listed) = mpsc::channel();
@@ -82,6 +82,8 @@ async fn the_first_pass_exports_a_listing_span_and_the_pass_attributes() {
     let missing = tokio::task::spawn_blocking(move || {
         let mut names = vec![
             "S3.ListObjectsV2",
+            // the start-up check of the connection, in a trace of its own
+            "S3.HeadBucket",
             "semaphore.flagsource.connections",
             "semaphore.flagsource.prefixes",
             "semaphore.flagsource.result",
