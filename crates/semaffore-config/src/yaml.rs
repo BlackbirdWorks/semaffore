@@ -1,6 +1,10 @@
 //! The one YAML reader: every document kind is read with these options (`serde-saphyr`).
 
-use serde::de::DeserializeOwned;
+use std::collections::HashSet;
+use std::fmt;
+
+use serde::de::{DeserializeOwned, Error as _, MapAccess, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer};
 use serde_saphyr::budget::BudgetBreach;
 use serde_saphyr::{Error, Options};
 
@@ -87,28 +91,76 @@ pub(crate) fn line_of<T>(value: &serde_saphyr::Spanned<T>) -> Option<usize> {
     line.filter(|line| *line > 0)
 }
 
-/// [`from_str_noting`] for a text that is JSON as a whole, read with `serde_json` and under its nesting limit.
-pub(crate) fn from_json_noting<T: DeserializeOwned>(
-    text: &str,
-) -> Result<(T, UnknownKeys), ConfigError> {
+/// [`from_str_noting`] for a text that is JSON this reader takes whole, read with `serde_json` and under its nesting
+/// limit: no name is written twice in an object and every value has the type of its field. `None` leaves the text to
+/// the YAML reader, which refuses a repeated name and takes a number or boolean as the text of a text field.
+pub(crate) fn from_json_noting<T: DeserializeOwned>(text: &str) -> Option<(T, UnknownKeys)> {
+    serde_json::from_str::<UniqueNames>(text).ok()?;
     let mut unknown = UnknownKeys::default();
     let mut reader = serde_json::Deserializer::from_str(text);
     let read = serde_ignored::deserialize(&mut reader, |path| {
         unknown.note(|| unknown_path(&path));
     })
-    .map_err(|error| ConfigError::Yaml(json_refusal(&error)))?;
-    Ok((read, unknown))
+    .ok()?;
+    Some((read, unknown))
 }
 
-/// The messages of `serde_json` quote the value they refuse.
-fn json_refusal(error: &serde_json::Error) -> YamlError {
-    let message = error.to_string();
-    let message = message
-        .rsplit_once(" at line ")
-        .map_or(message.as_str(), |(message, _)| message);
-    let at = Some((error.line(), error.column()));
-    YamlError::new(&YamlError::without_value(message, Place::default()), at)
-        .of(YamlFault::WrongType)
+/// A value in which no object writes a name twice; nothing of it is kept. A map of `serde_json` would keep the last
+/// of two equal names without a word.
+struct UniqueNames;
+
+impl<'de> Deserialize<'de> for UniqueNames {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(Self)
+    }
+}
+
+impl<'de> Visitor<'de> for UniqueNames {
+    type Value = Self;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("a value with each name written once")
+    }
+
+    fn visit_unit<E>(self) -> Result<Self, E> {
+        Ok(self)
+    }
+
+    fn visit_bool<E>(self, _: bool) -> Result<Self, E> {
+        Ok(self)
+    }
+
+    fn visit_i64<E>(self, _: i64) -> Result<Self, E> {
+        Ok(self)
+    }
+
+    fn visit_u64<E>(self, _: u64) -> Result<Self, E> {
+        Ok(self)
+    }
+
+    fn visit_f64<E>(self, _: f64) -> Result<Self, E> {
+        Ok(self)
+    }
+
+    fn visit_str<E>(self, _: &str) -> Result<Self, E> {
+        Ok(self)
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut items: A) -> Result<Self, A::Error> {
+        while items.next_element::<Self>()?.is_some() {}
+        Ok(self)
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut entries: A) -> Result<Self, A::Error> {
+        let mut names = HashSet::new();
+        while let Some(name) = entries.next_key::<String>()? {
+            if !names.insert(name) {
+                return Err(A::Error::custom("a name is written twice"));
+            }
+            entries.next_value::<Self>()?;
+        }
+        Ok(self)
+    }
 }
 
 /// `segments[0].<name not shown>`: the key itself can be a credential written in the wrong place.

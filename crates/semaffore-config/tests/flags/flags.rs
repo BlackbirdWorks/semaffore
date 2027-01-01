@@ -19,6 +19,12 @@ use serde_json::{Value, json};
 #[case::a_second_document("f: {}\n---\ng: {}\n", None)]
 #[case::a_flag_written_twice("f: {}\nf: {}\n", None)]
 #[case::a_variation_written_twice("f: {variations: {a: 1, a: 2}}", None)]
+#[case::a_flag_written_twice_in_json("{\"f\": {\"disable\": true}, \"f\": {}}", None)]
+#[case::a_variation_written_twice_in_json("{\"f\": {\"variations\": {\"a\": 1, \"a\": 2}}}", None)]
+#[case::a_percentage_written_twice_in_json(
+    "{\"f\": {\"defaultRule\": {\"percentage\": {\"a\": 1, \"a\": 99}}}}",
+    None
+)]
 #[case::no_yaml("f: [", None)]
 fn from_yaml_noting(#[case] text: &str, #[case] want: Option<(usize, usize)>) {
     let got = Flags::from_yaml_noting(text).ok();
@@ -37,6 +43,25 @@ fn from_yaml_noting(#[case] text: &str, #[case] want: Option<(usize, usize)>) {
 fn from_yaml_noting_unknown_paths(#[case] text: &str, #[case] want: &[&str]) {
     let (_, unknown) = Flags::from_yaml_noting(text).unwrap();
     assert_eq!(unknown.paths(), want);
+}
+
+/// A number or boolean in a text field of a JSON file is its text, as in a YAML file.
+#[rstest]
+#[case::a_number("1", "1")]
+#[case::a_fraction("1.10", "1.10")]
+#[case::a_boolean("true", "true")]
+#[case::text("\"1\"", "1")]
+fn from_yaml_noting_text_fields_of_a_json_file(#[case] written: &str, #[case] want: &str) {
+    let text = format!(
+        "{{\"f\": {{\"variations\": {{\"a\": 1}}, \"defaultRule\": {{\"name\": {written}}}, \"version\": {written}}}}}"
+    );
+    let read = flags(&text).unwrap();
+    let flag = &read.0["f"];
+    let name = flag
+        .default_rule
+        .as_ref()
+        .and_then(|rule| rule.name.as_deref());
+    assert_eq!((name, flag.version.as_deref()), (Some(want), Some(want)));
 }
 
 /// The value of the variation `a` of the flag `f`.

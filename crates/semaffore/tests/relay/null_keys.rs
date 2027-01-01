@@ -156,6 +156,23 @@ async fn a_reload_to_refused_key_settings_takes_the_set_away(
     rig.stop().await;
 }
 
+/// A set file that is rewritten to a null document holds no key any more, so the set is taken away.
+#[rstest]
+#[case::a_tilde("~\n")]
+#[case::the_word("null\n")]
+#[tokio::test]
+async fn a_reload_to_a_null_document_takes_the_set_away(#[case] after: &str) {
+    let files = [(FILE, set_file(KEYS)), ("f.yaml", flag())];
+    let mut rig = Box::pin(Rig::start(&files, "")).await;
+    assert_eq!(statuses(&rig).await, KEYED);
+    std::fs::write(rig.dir.path().join(FILE), after).unwrap();
+    for pass in ["first", "second"] {
+        Box::pin(rig.loader.pass()).await;
+        assert_eq!(statuses(&rig).await, NOT_SERVED, "{pass}");
+    }
+    rig.stop().await;
+}
+
 /// `statuses` of the two routes of an in-process provider: the change hashes, then the flag configuration.
 async fn provider_statuses(rig: &Rig) -> [[u16; 3]; 2] {
     let key = word_of(KEY);

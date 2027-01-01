@@ -492,7 +492,8 @@ pub struct Flags(pub BTreeMap<String, Flag>);
 impl Flags {
     /// Read a YAML or JSON flag file, and tell the keys that no flag field knows ([`UnknownKeys`]: their number and
     /// the first paths, as `flag.targeting[0].<name not shown>`, never a value). Such a key is not an error: the file is
-    /// served without it. A text that is JSON as a whole is read as JSON.
+    /// served without it. A text that is JSON as a whole is read as JSON, unless a name
+    /// is written twice in it or a value has another type than its field: the YAML reader then judges it.
     ///
     /// # Errors
     /// [`ConfigError::Yaml`] when the text does not fit the model, with the line and column and never a value.
@@ -509,10 +510,9 @@ impl Flags {
     /// # Ok::<(), semaffore_config::ConfigError>(())
     /// ```
     pub fn from_yaml_noting(text: &str) -> Result<(Self, UnknownKeys), ConfigError> {
-        let (flags, unknown) = if serde_json::from_str::<IgnoredAny>(text).is_ok() {
-            yaml::from_json_noting::<Option<Self>>(text)?
-        } else {
-            yaml::from_str_noting::<Option<Self>>(text)?
+        let (flags, unknown) = match yaml::from_json_noting::<Option<Self>>(text) {
+            Some(read) => read,
+            None => yaml::from_str_noting::<Option<Self>>(text)?,
         };
         // the reader inserts one by one, which leaves the map nodes half empty; a collect fills them
         let flags = flags.map_or_else(BTreeMap::new, |flags| flags.0.into_iter().collect());

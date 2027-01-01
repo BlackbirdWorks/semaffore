@@ -213,8 +213,6 @@ impl Bootstrap {
 
     /// Every failure, in the order of the checks, as semaphore's `validate` collects them (`v.failf`): first what the
     /// relay cannot run without, then the broken rules. With `every`, the blocks that a load stops at the first fault
-    /// Every failure, in the order of the checks, as semaphore's `validate` collects them (`v.failf`): first what the
-    /// relay cannot run without, then the broken rules. With `every`, the blocks that a load stops at the first fault
     /// of are told whole.
     fn validate_all(&self, every: bool) -> (Vec<ConfigError>, Vec<ConfigError>) {
         let mut refused: Vec<ConfigError> = Vec::new();

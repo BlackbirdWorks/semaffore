@@ -1,5 +1,7 @@
 //! Flag set files: the S3 form (`flagsource.SetFile`, strict) and the document form (`flagspec.FlagSetFile`).
 
+use std::collections::BTreeMap;
+
 use serde::de::{Error, IgnoredAny};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
@@ -234,7 +236,7 @@ impl SetFile {
     /// # Errors
     /// [`ConfigError::Yaml`] (unknown key, wrong type, more than one document), [`ConfigError::SetFileKeys`] for
     /// `apiKeys` with a null, empty or non-string entry or a `public` that is no boolean, or [`ConfigError::Invalid`]
-    /// for a text without a document. Whether the keys and `public` fit together is for the reader of the flag set.
+    /// for a text without a document. A document that is a null (`~`) is a set file with nothing in it. Whether the keys and `public` fit together is for the reader of the flag set.
     ///
     /// # Examples
     ///
@@ -246,9 +248,12 @@ impl SetFile {
     /// # Ok::<(), semaffore_config::ConfigError>(())
     /// ```
     pub fn from_yaml(text: &str) -> Result<Self, ConfigError> {
-        let mut file = yaml::from_str::<Option<Self>>(text)
-            .map_err(|error| settings_fault(text, key_fault(error)))?
-            .ok_or_else(|| ConfigError::invalid("flag set file", "the file is empty"))?;
+        let read = yaml::from_str::<Option<Self>>(text)
+            .map_err(|error| settings_fault(text, key_fault(error)))?;
+        let mut file = match read {
+            Some(file) => file,
+            None => without_document(text)?,
+        };
         unname(&mut file.name);
         let entries = file.flags.iter_mut().chain(&mut file.segments);
         entries.for_each(|entry| unname(&mut entry.connection));
@@ -297,6 +302,15 @@ impl SetFile {
             .flatten()
             .unwrap_or_default();
         paths.map(|path| lines.of(path)).collect()
+    }
+}
+
+/// A text that reads as no value: a document that is a null sets nothing, so the keys it had are gone, as in
+/// semaphore; a text with no document at all is an empty file. The reader takes only the second as a map.
+fn without_document(text: &str) -> Result<SetFile, ConfigError> {
+    match yaml::from_str::<BTreeMap<String, String>>(text) {
+        Ok(_) => Err(ConfigError::invalid("flag set file", "the file is empty")),
+        Err(_) => Ok(SetFile::default()),
     }
 }
 

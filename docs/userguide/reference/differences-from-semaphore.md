@@ -95,15 +95,13 @@ Semaffore reads these into typed fields too; a file that is JSON as a whole is r
 - A date in a variation or metadata is text, as written: `day: 2024-01-01` stays `2024-01-01`.
 - An unquoted date in `apiKeys` is the key written: `apiKeys: [2030-01-01]` serves the set under that text. Semaphore refuses the file.
 - A number spelling that only `yaml.v3` takes (`08`, `1__0`, `1_0e2`) is text.
-- `.inf`, `.nan` and a number past the range of a float (`1e400`) are null: a variation with one is refused as a nil value.
+- `.inf`, `.nan` and a number past the range of a float (`1e400`) are null: a variation that is one is refused as a nil value, and one inside an object or list, or in metadata, is served as `null`.
 - A map key that is not text (`{1: a}`) is served as its text. An unsigned 64-bit integer is served.
 - Explicit tags (`!!int`, `!!set`, custom `!` tags) do not follow `yaml.v3`.
 - A null where a number or a list item is expected (`percentage: {a: ~}`, `scheduledRollout: [~]`) refuses the file.
 - A second document in a file refuses it.
 - A syntax error is told at the line the reader gives, which can be where the unfinished part starts: a tab that indents line 2 is told as line 1, a list never closed as the line of its `[`. Semaphore often tells a later line. Segments files are the same.
-- A JSON file follows the JSON reader: the last of two equal keys in a free-form object wins.
 - Mappings and lists nested more than 64 deep are refused in YAML, more than 128 in JSON.
-- A flag set file that is `~` alone is refused as an empty file.
 - `semaffore check` tells a file that does not read in one line, with the line and column, and reads nothing that a refused flag set file names. For a file that reads it tells every broken rule, with the line where the flag or entry starts.
 
 ## Reading segments files

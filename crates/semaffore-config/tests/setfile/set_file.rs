@@ -123,6 +123,16 @@ fn from_yaml(#[case] text: &str, #[case] want: Result<usize, &str>) {
     );
 }
 
+/// A document that is a null is a set file with nothing in it: no key, so the set it served is taken away.
+#[rstest]
+#[case::a_tilde("~\n")]
+#[case::the_word("null\n")]
+#[case::a_document_marker("---\n")]
+#[case::under_a_comment("# c\n~\n")]
+fn from_yaml_a_null_document_is_an_empty_set_file(#[case] input: &str) {
+    assert_eq!(SetFile::from_yaml(input).unwrap(), SetFile::default());
+}
+
 /// How a text without a set file in it is refused.
 enum Read {
     Refused,
@@ -140,7 +150,6 @@ enum Read {
 #[case::comments_ended_by_cr_lf("# c\r\n# d\r\n", Read::Refused)]
 #[case::a_next_line_character("\u{85}", Read::NotYaml)]
 #[case::a_line_separator("\u{2028}", Read::NotYaml)]
-#[case::a_null_document("~\n", Read::Refused)]
 #[case::a_tab("\t\n", Read::Refused)]
 fn from_yaml_a_set_file_without_a_document_is_read_as_the_go_relay_reads_it(
     #[case] input: &str,

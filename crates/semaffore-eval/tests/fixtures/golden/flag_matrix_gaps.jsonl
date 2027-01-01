@@ -69,10 +69,7 @@
 {"y": "{\"f\":{\"variations\":{\"a\":\"a\\ud83d\\ude00b\"},\"defaultRule\":{\"variation\":\"a\"}}}", "reason": "a JSON file is read as serde_json reads it"}
 {"y": "{\"f\":{\"variations\":{\"a\":9223372036854775808},\"defaultRule\":{\"variation\":\"a\"}}}", "reason": "a JSON file is read as serde_json reads it"}
 {"y": "{\"f\":{\"variations\":{\"a\":18446744073709551615},\"defaultRule\":{\"variation\":\"a\"}}}", "reason": "a JSON file is read as serde_json reads it"}
-{"y": "{\"f\":{\"variations\":{\"a\":{\"k\":1,\"k\":2}},\"defaultRule\":{\"variation\":\"a\"}}}", "reason": "a JSON file is read as serde_json reads it"}
-{"y": "{\"f\":{\"variations\":{\"a\":{\"k\":{\"a\":1,\"a\":2}}},\"defaultRule\":{\"variation\":\"a\"}}}", "reason": "a JSON file is read as serde_json reads it"}
 {"y": "\t\n\t{\"f\":{\"variations\":{\"a\":1},\"defaultRule\":{\"variation\":\"a\"}}}", "reason": "a JSON file is read as serde_json reads it"}
-{"y": "{\"f\":{\"variations\":{\"a\":1},\"defaultRule\":{\"variation\":\"a\"}},\"f\":{\"variations\":{\"a\":1},\"defaultRule\":{\"variation\":\"a\"}}}", "reason": "a JSON file is read as serde_json reads it"}
 {"y": "{\"f\u007f\":{\"variations\":{\"a\":1},\"defaultRule\":{\"variation\":\"a\"}}}", "reason": "a JSON file is read as serde_json reads it"}
 {"y": "{\"f\":{\"variations\":{\"a\":1},\"zz\":1e999,\"defaultRule\":{\"variation\":\"a\"}}}", "reason": "a JSON file is read as serde_json reads it"}
 {"y": "f:\n  zz: {s: &s abc, i: &i 5, m: &m {a: 1}, l: &l [1], n: &n ~}\n  variations: {a: 1, b: 2}\n  defaultRule: {variation: a}\n  spanAttributes: {requestHeaders: [~]}\n", "reason": "a null where a number or a list item is expected refuses the file"}
