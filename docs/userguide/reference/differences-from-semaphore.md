@@ -100,7 +100,7 @@ Semaffore reads these into typed fields too; a file that is JSON as a whole is r
 - A map key that is not text (`{1: a}`) is served as its text. An unsigned 64-bit integer is served.
 - Explicit tags (`!!int`, `!!set`, custom `!` tags) do not follow `yaml.v3`.
 - A null where a number or a list item is expected (`percentage: {a: ~}`, `scheduledRollout: [~]`) refuses the file.
-- A second document in a file refuses it, as does other text behind a `...` end marker, which Semaphore can leave unread.
+- A second document in a file refuses it, as does other text behind a `...` end marker or behind a top-level `{...}` mapping, which Semaphore can leave unread.
 - Odd merge forms are read: `<<` twice in one mapping, `<<: ~`, `<<: *name` of a list. `<<` written as a value is text. Semaphore refuses these.
 - A `%YAML 1.0`, `%YAML 1.2` or unknown `%` directive is accepted in a flag file. Semaphore refuses the file.
 - A `#` with no space before it, right after a quoted text, `]` or `,`, refuses the file. Semaphore reads a comment there.

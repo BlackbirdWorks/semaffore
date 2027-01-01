@@ -1,5 +1,5 @@
-# A flag set file with more text behind its first document (a second document, or text after `...`) is refused here;
-# the Go reader stops reading before the fault and takes the file.
+# A flag set file with more text behind its first document (a second document, text after `...`, or text behind a
+# top-level `{...}` mapping) is refused here; the Go reader stops reading before the fault and takes the file.
 set refused directive only
 set refused end, block entry, held key
 set refused end, block mapping

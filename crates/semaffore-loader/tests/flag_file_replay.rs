@@ -5,30 +5,34 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use rstest::rstest;
-use semaffore_config::{Flags, SetFile};
+use semaffore_config::{Flag, Flags, SetFile};
 use semaffore_eval::validate_flag_file;
 use serde_json::Value;
 
-/// The value of the default variation of each flag; `None` for a file that is not served.
-fn served(text: &str) -> Option<BTreeMap<String, Value>> {
+/// The flags of a file, by the steps the loader takes on it; `None` for a file that is refused.
+fn read(text: &str) -> Option<Flags> {
     // the loader refuses a zero-byte object before it reads the text
     if text.is_empty() {
         return None;
     }
     let text = semaffore_core::document(text.as_bytes())?;
     let (flags, _) = Flags::from_yaml_noting(&text).ok()?;
-    if !validate_flag_file(&flags).is_empty() {
-        return None;
-    }
-    flags
-        .0
-        .into_iter()
-        .map(|(key, flag)| {
-            let name = flag.default_rule.as_ref()?.variation.as_ref()?;
-            let value = serde_json::to_value(flag.variations()?.get(name)?).ok()?;
-            Some((key, value))
-        })
-        .collect()
+    validate_flag_file(&flags).is_empty().then_some(flags)
+}
+
+/// The value of the default variation of each flag; `None` for a file that is not served. A default rule with no
+/// variation (a percentage) has no one value: null, which no recorded row holds, so such a row differs.
+fn served(text: &str) -> Option<BTreeMap<String, Value>> {
+    let value = |flag: &Flag| {
+        let name = flag.default_rule.as_ref()?.variation.as_ref()?;
+        serde_json::to_value(flag.variations()?.get(name)?).ok()
+    };
+    let flags = read(text)?.0.into_iter();
+    Some(
+        flags
+            .map(|(key, flag)| (key, value(&flag).unwrap_or_default()))
+            .collect(),
+    )
 }
 
 fn same(left: &Value, right: &Value) -> bool {
@@ -66,6 +70,7 @@ const GAPS: &str = include_str!("fixtures/flag_file_reader_differences.txt");
 #[case::flag_file_rows(include_str!("../../semaffore-config/tests/fixtures/flag_file_rows.jsonl"))]
 fn a_flag_file_is_served_as_the_go_relay_serves_it(#[case] rows: &str) {
     let mut differing = BTreeSet::new();
+    let mut run = BTreeSet::new();
     let mut told = Vec::new();
     for (number, line) in (1_usize..).zip(rows.lines()) {
         let row: Value = serde_json::from_str(line).expect("a row of the fixture");
@@ -73,6 +78,7 @@ fn a_flag_file_is_served_as_the_go_relay_serves_it(#[case] rows: &str) {
         if cfg!(miri) && (number % 10 != 1 || line.len() > 1_000) {
             continue;
         }
+        run.insert(number.to_string());
         if !agrees(
             &row["want"],
             served(row["yaml"].as_str().unwrap_or_default()),
@@ -85,7 +91,7 @@ fn a_flag_file_is_served_as_the_go_relay_serves_it(#[case] rows: &str) {
     // the names are the rows of the other table
     known.retain(|word| word.parse::<usize>().is_ok());
     if cfg!(miri) {
-        known.retain(|number| differing.contains(*number));
+        known.retain(|number| run.contains(*number));
     }
     let differing: BTreeSet<&str> = differing.iter().map(String::as_str).collect();
     assert_eq!(differing, known, "differing rows:\n{}", told.join("\n"));
@@ -95,19 +101,22 @@ fn a_flag_file_is_served_as_the_go_relay_serves_it(#[case] rows: &str) {
 #[case::flag_file_faults(include_str!("../../semaffore-config/tests/fixtures/flag_file_faults.jsonl"))]
 fn a_flag_file_the_go_relay_refuses_is_refused(#[case] rows: &str) {
     let mut taken = BTreeSet::new();
+    let mut run = BTreeSet::new();
     for (number, line) in (1_usize..).zip(rows.lines()) {
         let row: Value = serde_json::from_str(line).expect("a row of the fixture");
         if cfg!(miri) && number % 8 != 1 {
             continue;
         }
-        if served(row["input"].as_str().unwrap_or_default()).is_some() {
-            taken.insert(row["name"].as_str().unwrap_or_default().to_owned());
+        let name = row["name"].as_str().unwrap_or_default().to_owned();
+        if read(row["input"].as_str().unwrap_or_default()).is_some() {
+            taken.insert(name.clone());
         }
+        run.insert(name);
     }
     let mut known = listed(GAPS);
     known.retain(|word| word.parse::<usize>().is_err());
     if cfg!(miri) {
-        known.retain(|name| taken.contains(*name));
+        known.retain(|name| run.contains(*name));
     }
     let taken: BTreeSet<&str> = taken.iter().map(String::as_str).collect();
     assert_eq!(taken, known, "refused by Go, served here");
