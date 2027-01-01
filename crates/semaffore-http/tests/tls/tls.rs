@@ -603,9 +603,13 @@ mod rows {
         let held = hold_clock();
         let slow = READ_HEADER_TIMEOUT.saturating_sub(Duration::from_secs(1));
         let tcp = TcpStream::connect(running.address).await.expect("connect");
-        while connections.open() == 0 {
-            tokio::task::yield_now().await;
-        }
+        within_test_timeout("the connection is counted", async {
+            while connections.open() == 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
         tokio::time::advance(slow).await;
         let name = ServerName::try_from("localhost").expect("name");
         let mut tls = connector(&authority.pem)
