@@ -172,7 +172,7 @@ async fn a_failed_slot_group_leaves_only_its_own_lookups_unknown(
     assert_eq!(
         segment_stats(&segments).round_trips,
         u64::from(calls),
-        ": calls"
+        "the round trips are not the failed calls"
     );
 }
 
@@ -542,6 +542,34 @@ async fn a_node_hung_at_the_first_connect_holds_only_itself() {
         state(&bounded, &hung, "alice").await,
         (SegmentState::Unknown, true)
     );
+    // one batch of hung and healthy keys: the hung node fails its own key only. The node groups of this store end at its
+    // `lookupTimeout`, well inside the bound of the call
+    let grouped = connect_timed(
+        &nodes,
+        "2s",
+        &format!(", timeouts: {{io: {FAR}, connect: 1s}}"),
+        &GlideOptions {
+            cluster: true,
+            ..GlideOptions::default()
+        },
+    )
+    .await;
+    assert!(
+        semaffore_testhelpers::wait_up(test_timeout(), async || grouped.ping().await).await,
+        "the hung node held the connect"
+    );
+    let mixed = Arc::new(segments_bounded(grouped, &defs, far_call()));
+    let mut wanted = only_healthy.clone();
+    wanted.push((hung.as_str(), "alice"));
+    let got = mixed.prefetch_traced(&wanted, &Trace::off()).await;
+    let subject = Value::String("alice".to_owned());
+    let states: Vec<SegmentState> = wanted
+        .iter()
+        .map(|(segment, _)| got.state(segment, Some(&subject)))
+        .collect();
+    let mut want = vec![SegmentState::Member; only_healthy.len()];
+    want.push(SegmentState::Unknown);
+    assert_eq!(states, want);
     servers.get(1).unwrap().signal("unpause");
 }
 
