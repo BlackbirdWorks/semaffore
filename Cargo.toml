@@ -40,6 +40,8 @@ reqwest = { version = "0.13", default-features = false }
 rustls = { version = "0.23", default-features = false }
 axum = { version = "0.8", default-features = false }
 arc-swap = "1"
+# the model checker of semaffore-breaker, built under `--cfg loom` alone
+loom = "0.7"
 # every digest of the relay, with the library that already serves TLS
 aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
 # future and stream combinators without the `futures` facade; each crate names its features
@@ -104,6 +106,9 @@ missing_docs = "deny"
 unreachable_pub = "deny"
 unused_crate_dependencies = "deny"
 unused_qualifications = "deny"
+# `--cfg loom` is the model build of semaffore-breaker (docs/dev/model-checking.md); a crate that takes the workspace
+# lints cannot add to them, so the name is declared here
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(loom)"] }
 
 [workspace.lints.clippy]
 all = { level = "deny", priority = -1 }

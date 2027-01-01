@@ -12,15 +12,16 @@
 //! A count ages out: a node that is never looked up again (its slots moved away, or a replica is no longer chosen)
 //! would otherwise have every served lookup take the lock until the process ends.
 
-use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use futures_util::future::{Either, select};
 use futures_util::stream::{FuturesUnordered, Stream, StreamExt as _};
+
+use crate::sync::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Mutex};
 
 /// The lookups in a row that fail for a store that does not answer before a reconnect starts (semaphore
 /// `reviveAfterFailures`). A cluster needs one: the answers of the other nodes start a count again, and a breaker
@@ -487,6 +488,10 @@ impl<P: Clone> Recovery<P> {
 
     /// Forgets the counted nodes that the store no longer has. To be called by whoever finds that a node is gone: a
     /// count that stayed would have every served lookup take the lock from then on.
+    ///
+    /// A node still to be asked about is kept: its probe goes to whichever node holds the slot now, and the reconnect
+    /// that hears the answer takes it out. Dropped here, during a failover, that reconnect would end with nothing
+    /// counted and the open breakers would wait their cool-down.
     ///
     /// ```
     /// let recovery = semaffore_breaker::Recovery::<()>::default();
