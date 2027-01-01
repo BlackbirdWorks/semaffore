@@ -194,7 +194,7 @@ impl Serialize for Items<'_> {
         let mut items = serializer.serialize_seq(Some(self.outcomes.len()))?;
         for (key, outcome) in self.outcomes {
             match held_item(key, outcome, self.legacy_only) {
-                Some(text) => items.serialize_element(text)?,
+                Some(text) => items.serialize_element(&*text)?,
                 None => items.serialize_element(&item(key, outcome, self.legacy_only))?,
             }
         }
@@ -204,7 +204,11 @@ impl Serialize for Items<'_> {
 
 /// The item of `outcome` from the slot of the rule that gave it, where that holds this very answer: a flag's key,
 /// value, variant and metadata are then written once for the flag and not for each request.
-fn held_item<'a>(key: &str, outcome: &'a Outcome<'_>, legacy_only: bool) -> Option<&'a RawValue> {
+fn held_item<'a>(
+    key: &str,
+    outcome: &'a Outcome<'_>,
+    legacy_only: bool,
+) -> Option<Cow<'a, RawValue>> {
     let shape = shape_of(key, outcome, legacy_only, AnswerForm::Item);
     outcome
         .written?
@@ -596,7 +600,7 @@ pub async fn evaluate_one(
     });
     held.map_or_else(
         || json_body(StatusCode::OK, &single(&flag_key, &outcome, legacy_only)),
-        |text| json_body(StatusCode::OK, &text),
+        |text| json_body(StatusCode::OK, &text.as_ref()),
     )
 }
 

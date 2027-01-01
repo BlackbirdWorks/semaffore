@@ -1,5 +1,6 @@
 //! The place where whoever writes answers keeps the written form of one that a flag gives again and again.
 
+use std::borrow::Cow;
 use std::sync::OnceLock;
 
 use semaffore_rules::SegmentStatus;
@@ -67,6 +68,9 @@ impl Held {
 /// The first evaluation that asks for it makes it and it is dropped with the flag (a reload prepares new flags). It
 /// holds the first shape written of each; any other shape is written afresh each time.
 ///
+/// No worker waits for another to write: each that finds the slot empty writes its own text, the first to finish keeps
+/// it and the others use theirs for their one answer. After that a read is an atomic load.
+///
 /// # Examples
 ///
 /// ```
@@ -84,7 +88,7 @@ impl Held {
 ///     form: AnswerForm::Item,
 /// };
 /// let text = slot.get_or_write(shape, || RawValue::from_string("1".to_owned()).ok());
-/// assert_eq!(text.map(RawValue::get), Some("1"));
+/// assert_eq!(text.as_deref().map(RawValue::get), Some("1"));
 /// let other = AnswerShape { key: "g", ..shape };
 /// assert!(slot.get_or_write(other, || None).is_none());
 /// ```
@@ -95,34 +99,39 @@ pub struct AnswerSlot {
 }
 
 impl AnswerSlot {
-    /// The text held for `shape`; an empty slot takes what `write` makes. `None` when the slot holds another shape or
-    /// `write` made nothing.
+    /// The text for `shape`: the one held, or what `write` makes for an empty slot, which the slot then keeps unless
+    /// another was kept meanwhile. `None` when the slot holds another shape or `write` made nothing.
     pub fn get_or_write(
         &self,
         shape: AnswerShape<'_>,
         write: impl FnOnce() -> Option<Box<RawValue>>,
-    ) -> Option<&RawValue> {
+    ) -> Option<Cow<'_, RawValue>> {
         let slot = match shape.form {
             AnswerForm::Single { .. } => &self.single,
             AnswerForm::Item => &self.bulk,
         };
-        let held = slot.get_or_init(|| {
-            write().map(|text| {
-                Box::new(Held {
-                    key: shape.key.into(),
-                    variant: shape.variant.into(),
-                    reason: shape.reason,
-                    segment_status: shape.segment_status,
-                    dynamic_segment: shape.dynamic_segment,
-                    legacy_only: shape.legacy_only,
-                    form: shape.form,
-                    text,
-                })
+        if let Some(held) = slot.get() {
+            return held
+                .as_deref()
+                .filter(|held| held.fits(shape))
+                .map(|held| Cow::Borrowed(&*held.text));
+        }
+        let text = write();
+        let held = text.as_ref().map(|text| {
+            Box::new(Held {
+                key: shape.key.into(),
+                variant: shape.variant.into(),
+                reason: shape.reason,
+                segment_status: shape.segment_status,
+                dynamic_segment: shape.dynamic_segment,
+                legacy_only: shape.legacy_only,
+                form: shape.form,
+                text: text.clone(),
             })
         });
-        held.as_deref()
-            .filter(|held| held.fits(shape))
-            .map(|held| &*held.text)
+        // refused when another worker was first: this answer has its own text either way
+        drop(slot.set(held));
+        text.map(Cow::Owned)
     }
 }
 

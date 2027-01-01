@@ -86,3 +86,17 @@ fn an_answer_has_a_slot(#[case] targeting: &str, #[case] key: &str, #[case] want
     let outcome = evaluate(&flag, "f", &ctx, EvalInputs::new(&clock, &NoSegments));
     assert_eq!(outcome.written.is_some(), want);
 }
+
+/// A slot kept while this text was being written: the writer does not wait, and answers with its own.
+#[test]
+fn a_text_written_while_another_is_written() {
+    let slot = AnswerSlot::default();
+    let mine = slot
+        .get_or_write(HELD, || {
+            assert_eq!(text_in(&slot, HELD, "2").as_deref(), Some("2"));
+            RawValue::from_string("1".to_owned()).ok()
+        })
+        .map(|text| text.get().to_owned());
+    assert_eq!(mine.as_deref(), Some("1"));
+    assert_eq!(text_in(&slot, HELD, "3").as_deref(), Some("2"));
+}
