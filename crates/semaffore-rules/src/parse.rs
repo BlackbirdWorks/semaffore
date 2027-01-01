@@ -29,7 +29,11 @@ impl Elements {
         let Self { ints, floats, strs } = self;
         match (ints.is_empty(), floats.is_empty(), strs.is_empty()) {
             (false, true, true) => Some(Literal::Ints(ints.into())),
-            (true, false, true) => Some(Literal::Floats(floats)),
+            (true, false, true) => {
+                let mut floats = floats;
+                floats.shrink_to_fit();
+                Some(Literal::Floats(floats))
+            }
             (true, true, false) => Some(Literal::Strs(strs.into())),
             _ => None,
         }
@@ -188,7 +192,9 @@ pub(crate) fn read_rule(text: &str) -> Result<ReadRule, ParseError> {
     if parser.pos != normal.len() {
         return Err(parser.syntax("unexpected input"));
     }
-    let (terms, spans) = (parser.terms, parser.spans);
+    let (mut terms, spans) = (parser.terms, parser.spans);
+    // a parsed query is kept as long as its flags: no vector in it keeps the room of its growth
+    terms.shrink_to_fit();
     Ok(ReadRule {
         query: Query { root, terms },
         spans,
@@ -338,6 +344,7 @@ impl Parser<'_> {
         if rest.is_empty() {
             return Ok(first);
         }
+        rest.shrink_to_fit();
         Ok(Node::Logical {
             first: Box::new(first),
             rest,
@@ -407,6 +414,7 @@ impl Parser<'_> {
             if self.eat('.') {
                 self.token()?;
             } else {
+                path.shrink_to_fit();
                 return Ok(path);
             }
         }
