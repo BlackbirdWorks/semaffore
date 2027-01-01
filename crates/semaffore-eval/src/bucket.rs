@@ -59,7 +59,8 @@ pub fn percentage_variation<'a>(
     flag_key: &str,
     bucketing_key: &str,
 ) -> Option<&'a str> {
-    let plan = PercentagePlan::new(percentages, None);
+    let shares = percentages.iter().map(|(name, pct)| (name.as_str(), *pct));
+    let plan = PercentagePlan::new(shares, None);
     let place = plan.serving_place(flag_key, bucketing_key)?;
     percentages.keys().rev().nth(place).map(String::as_str)
 }
@@ -84,24 +85,25 @@ pub(crate) struct PercentagePlan {
 }
 
 impl PercentagePlan {
-    pub(crate) fn new(
-        percentages: &BTreeMap<String, f64>,
+    pub(crate) fn new<'a>(
+        percentages: impl DoubleEndedIterator<Item = (&'a str, f64)> + ExactSizeIterator + Clone,
         variations: Option<&Variations>,
     ) -> Self {
         let mut sum = 0.0_f64;
-        for pct in percentages.values().rev() {
+        for (_, pct) in percentages.clone().rev() {
             sum += pct;
         }
         let mut start = 0.0_f64;
         let mut last = None;
         let entries = percentages
-            .iter()
             .rev()
             .enumerate()
             .map(|(place, (name, pct))| {
-                let end = start + pct * MULTIPLIER;
+                // two rounded steps, as semaphore: a fused `mul_add` can move a bucket edge
+                let width = pct * MULTIPLIER;
+                let end = start + width;
                 let range = (trunc_u32(start), trunc_u32(end));
-                if *pct > 0.0 {
+                if pct > 0.0 {
                     last = Some(place);
                 }
                 start = end;
@@ -109,7 +111,7 @@ impl PercentagePlan {
                 PercentageEntry {
                     start: range.0,
                     end: range.1,
-                    name: name.as_str().into(),
+                    name: name.into(),
                     index,
                 }
             })

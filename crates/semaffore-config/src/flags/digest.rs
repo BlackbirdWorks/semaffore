@@ -48,7 +48,7 @@ impl Flag {
             targeting: targeting.as_deref(),
             bucketing_key: bucketing_key.as_deref(),
             default_rule: default_rule.as_ref(),
-            experimentation: experimentation.as_ref(),
+            experimentation: experimentation.as_deref(),
             scheduled_rollout: scheduled_rollout.as_deref(),
             track_events: *track_events,
             disable: *disable,
@@ -128,10 +128,10 @@ fn rule(out: &mut Framed, rule: &Rule) {
     out.option(query.as_deref(), Framed::text);
     out.option(variation.as_deref(), Framed::text);
     out.option(percentage.as_ref(), |out, shares| {
-        out.count(shares.len());
-        for (name, share) in shares {
+        out.count(shares.iter().len());
+        for (name, share) in shares.iter() {
             out.text(name);
-            out.float(*share);
+            out.float(share);
         }
     });
     out.option(progressive_rollout.as_deref(), progressive);
@@ -199,7 +199,7 @@ fn step(out: &mut Framed, step: &ScheduledStep) {
         targeting: targeting.as_deref(),
         bucketing_key: bucketing_key.as_deref(),
         default_rule: default_rule.as_ref(),
-        experimentation: experimentation.as_ref(),
+        experimentation: experimentation.as_deref(),
         scheduled_rollout: scheduled_rollout.as_deref(),
         track_events: *track_events,
         disable: *disable,
