@@ -45,17 +45,18 @@ const fn go_fragment(kind: &FindingKind) -> &'static str {
 }
 
 /// What semaffore must say of a row: the golden rows are the judgement of the flag model alone; the loader also
-/// checks the scheduled steps, as `flagspec.ValidateFlags` does.
+/// checks the scheduled steps, as `flagspec.ValidateFlags` does. The reader takes NaN and infinity inside a value as
+/// null, so the rows that have them differ from the Go relay.
 #[cfg(test)]
 fn wanted<'a>(row: &'a Value, name: &str) -> &'a str {
-    if name == "step with unknown variation is not checked" {
-        "validating the flag: invalid variation:"
-    } else {
-        row["want"].as_str().unwrap()
+    match name {
+        "step with unknown variation is not checked" => "validating the flag: invalid variation:",
+        "nan variation" => "flag f: variations: nil value for variation a",
+        "inf in object variation" | "nan in metadata" => "valid",
+        _ => row["want"].as_str().unwrap(),
     }
 }
 
-/// Rows with NaN or infinity in a variation differ: the reader takes them as null.
 #[rstest]
 #[case::validation_rows(include_str!("fixtures/golden/validation_rows.json"))]
 fn validation_agrees_with_flagcheck(#[case] text: &str) {
@@ -92,7 +93,7 @@ fn validation_agrees_with_flagcheck(#[case] text: &str) {
                 )
             },
         );
-        if got != want && !(name.starts_with("nan ") || name.starts_with("inf ")) {
+        if got != want {
             failures.push(format!("{name}: want {want:?}, got {got:?}"));
         }
     }
