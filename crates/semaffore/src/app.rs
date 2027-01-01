@@ -6,6 +6,7 @@ use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
+use tokio_util::sync::CancellationToken;
 
 use crate::{
     logs,
@@ -397,10 +398,12 @@ async fn run_logged(
         telemetry,
     )
     .await?;
-    let (stop, stopped) = watch::channel(false);
+    let stop = CancellationToken::new();
+    // a run that is dropped stops its tasks too
+    let _stop_on_drop = stop.clone().drop_guard();
     let traced = (telemetry.tracer.as_ref(), &parts.pass_trace);
-    let streams = crate::streaming::start(hub, members, &registry, traced.0, &stopped);
-    let (watchers, holder) = spawn_segment_work((connections, &registry), &stopped, traced);
+    let streams = crate::streaming::start(hub, members, &registry, traced.0, &stop);
+    let (watchers, holder) = spawn_segment_work((connections, &registry), &stop, traced);
     // `startup: wait`: the passes run while the wait lasts and `/readyz` needs both; a store that does not answer fails
     // the start
     let (failed_tx, failed_rx) = tokio::sync::oneshot::channel::<StartFailed>();
@@ -413,7 +416,7 @@ async fn run_logged(
     let mut settings = parts.settings;
     telemetry.attach(&mut settings);
     let check = (&places, clock, parts.config_sync_interval);
-    let checks_end = own_config_checks(&mut settings, check, &telemetry, stop.subscribe());
+    let checks_end = own_config_checks(&mut settings, check, &telemetry, stop.clone());
     let poller = spawn_poller(
         Pass {
             gate: start_gate,
@@ -421,7 +424,7 @@ async fn run_logged(
             poll: parts.poll,
             places,
         },
-        stopped,
+        stop.clone(),
         failed_tx,
     );
     let mut checkers = spawn_checkers(parts.checks, &parts.exporter_connections, &stop, &tally);
@@ -430,7 +433,6 @@ async fn run_logged(
     let flushers = start_flushers(parts.flushers, &stop);
     let (state, builds) = app_state(registry, &status, settings);
     let signals = spawn_signal(&state, parts.drain_delay);
-    let mut hard_rx = signals.hard.clone();
     let to = (sources, &stop, &signals, &state);
     let reload_task = spawn_reload(hangup, (config, overrides, bootstrap, var), to);
     let watchdog = start_watchdog(
@@ -444,9 +446,9 @@ async fn run_logged(
     let outcome = tokio::select! {
         result = serve_listeners(listeners, state, signals.drained, &telemetry) => result,
         ended = first_start_end(gate, watchdog) => ended,
-        _ = hard_rx.wait_for(|hard| *hard) => Err(RunError::HardStop),
+        () = signals.hard.cancelled() => Err(RunError::HardStop),
     };
-    let _ = stop.send(true);
+    stop.cancel();
     reload_task.abort();
     let ended = Ended {
         poller,
@@ -468,7 +470,7 @@ async fn run_logged(
             second_signal: &mut program.second_signal,
             stopping: program.stopping.take(),
         },
-        hard_rx,
+        signals.hard.clone(),
         signals.task,
     )
     .await
@@ -564,14 +566,13 @@ fn own_config_checks(
     settings: &mut Settings,
     check: (&Arc<Places>, Arc<dyn Elapsed>, Duration),
     telemetry: &Telemetry,
-    mut stopped: watch::Receiver<bool>,
+    stopped: CancellationToken,
 ) -> JoinHandle<()> {
     let checks = config_check(check, telemetry);
     telemetry.report_config_checks(&checks);
     settings.config_check = Some(Arc::<BoundedCheck>::clone(&checks));
     tokio::spawn(async move {
-        // an error is the sender gone, which is a stop too
-        let _ = stopped.wait_for(|stop| *stop).await;
+        stopped.cancelled().await;
         checks.stop().await;
     })
 }
@@ -621,10 +622,10 @@ pub async fn first_start_end(
 /// [`RunError::StartTimeout`] when a store did not answer and no signal arrived before.
 pub async fn start_failure(
     failed: tokio::sync::oneshot::Receiver<StartFailed>,
-    signal: watch::Receiver<bool>,
+    signal: CancellationToken,
 ) -> Result<(), RunError> {
     if let Ok(failure) = failed.await
-        && !*signal.borrow()
+        && !signal.is_cancelled()
     {
         tracing::error!(connection = %failure.name, error = failure.class.word(), "connection did not connect: the start fails");
         return Err(RunError::ConnectionFailed(failure.text()));

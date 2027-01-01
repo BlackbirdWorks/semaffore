@@ -5,7 +5,8 @@ use axum::body::Body;
 use axum::extract::{Request, State};
 use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::response::Response;
-use std::sync::{Arc, Mutex, PoisonError};
+use parking_lot::Mutex;
+use std::sync::Arc;
 
 use tokio::net::TcpListener;
 use tokio::sync::watch;
@@ -92,7 +93,7 @@ impl StoreProxy {
     /// The requests since the last call, each as its method, a space and its path and query.
     #[must_use]
     pub fn take_requests(&self) -> Vec<String> {
-        std::mem::take(&mut self.seen.lock().unwrap_or_else(PoisonError::into_inner))
+        std::mem::take(&mut self.seen.lock())
     }
 
     /// The fault of the requests from now on; the held ones are looked at again.
@@ -120,11 +121,7 @@ async fn pass(State(inner): State<Inner>, request: Request) -> Response {
         .path_and_query()
         .map_or("/", |path| path.as_str())
         .to_owned();
-    inner
-        .seen
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .push(format!("{} {path}", head.method));
+    inner.seen.lock().push(format!("{} {path}", head.method));
     let mut fault = inner.fault.subscribe();
     let hangs = |fault: &Fault| matches!(fault, Fault::Hang(marker) if path.contains(marker));
     if fault.wait_for(|now| !hangs(now)).await.is_err() {

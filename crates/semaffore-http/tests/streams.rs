@@ -7,9 +7,10 @@ pub mod common;
 #[cfg(test)]
 mod rows {
     use crate::common::app_state;
+    use parking_lot::Mutex;
     use semaffore_testhelpers::snapshot_of;
     use std::net::SocketAddr;
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
 
     use crate::common::sample_value;
     use axum::Router;
@@ -448,7 +449,7 @@ mod rows {
 
     impl Told {
         fn add(&self, text: &str) {
-            let mut told = self.0.lock().expect("no panic");
+            let mut told = self.0.lock();
             told.push_str(text);
             told.push('\n');
         }
@@ -518,7 +519,7 @@ mod rows {
             held.push(response);
         }
         drop(held);
-        let (log, told) = (log.text(), told.0.lock().expect("no panic").clone());
+        let (log, told) = (log.text(), told.0.lock().clone());
         assert!(log.contains("change streams refused"), "{log}");
         assert!(told.contains(EVENTS), "{told}");
         for secret in [sample_value(KEY), sample_value(WRONG), MARKER.to_owned()] {

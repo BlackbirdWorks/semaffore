@@ -2,7 +2,6 @@
 
 use super::super::HeldSet;
 use super::super::Segments;
-use super::super::lock;
 use super::{ConnState, Keys, Said, segment_span};
 use crate::store::Members;
 use crate::store::SdkMeta;
@@ -20,7 +19,7 @@ pub(super) fn settle_held(
     (epoch, read_at): (u64, Duration),
     read: Result<Option<Members>, StoreError>,
 ) -> Result<(), StoreError> {
-    let mut due = lock(&seg.hold_due);
+    let mut due = seg.hold_due.lock();
     if seg.epoch.load(Ordering::Acquire) != epoch {
         // the members are of an older set; a call that failed still counts, and ends the round
         drop(due);
@@ -91,7 +90,7 @@ impl Segments {
                 } else {
                     Said::Token(seen.get(name).and_then(SdkMeta::token))
                 };
-                *lock(&cell.0) = Some(said);
+                *cell.0.lock() = Some(said);
             }
         }
     }
@@ -100,7 +99,7 @@ impl Segments {
     /// once the format is read again its held set is due at once. A snapshot keeps its last good set.
     pub(in crate::segments) fn set_unsupported(&self, name: &str, unsupported: bool) {
         if let Some(snap) = self.snapshots.get(name) {
-            let publish = lock(&snap.seen_version);
+            let publish = snap.seen_version.lock();
             if snap.unsupported.swap(unsupported, Ordering::AcqRel) != unsupported {
                 snap.format_changes.fetch_add(1, Ordering::AcqRel);
                 // stale at once, not at the next pass of the watcher: only a pull that works ends it
@@ -113,7 +112,7 @@ impl Segments {
         let Some(seg) = self.lookups.get(name) else {
             return;
         };
-        let mut due = lock(&seg.hold_due);
+        let mut due = seg.hold_due.lock();
         if seg.unsupported.swap(unsupported, Ordering::AcqRel) == unsupported {
             return;
         }
@@ -152,7 +151,7 @@ impl Segments {
             .map(|(_, seg)| seg)
             .filter(|seg| seg.holds() && !seg.unsupported.load(Ordering::Acquire))
             .filter_map(|seg| {
-                let due = lock(&seg.hold_due).unwrap_or_default();
+                let due = seg.hold_due.lock().unwrap_or_default();
                 (due <= now).then_some((seg.spec.connection.as_str(), due))
             })
             .collect()
@@ -171,7 +170,7 @@ impl Segments {
             .filter(|(_, seg)| seg.holds() && seg.spec.connection == connection)
             .filter(|(_, seg)| !seg.unsupported.load(Ordering::Acquire))
             .filter_map(|(name, seg)| {
-                let due = lock(&seg.hold_due).unwrap_or_default();
+                let due = seg.hold_due.lock().unwrap_or_default();
                 (due <= now).then_some((due, name.as_str(), seg))
             })
             .collect();
@@ -204,10 +203,10 @@ impl Segments {
         span.finish(failed > 0);
         // whether the failure is news (semaphore `holdErr.repeats`): told once until a round reads all it asks
         let news = if failed > 0 {
-            lock(&self.hold_failing).insert(connection.to_owned())
+            self.hold_failing.lock().insert(connection.to_owned())
         } else {
             if reads > 0 {
-                lock(&self.hold_failing).remove(connection);
+                self.hold_failing.lock().remove(connection);
             }
             false
         };

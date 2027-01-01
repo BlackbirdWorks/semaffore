@@ -6,6 +6,7 @@
 use std::collections::{HashMap, HashSet};
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
+use tokio_util::sync::CancellationToken;
 
 use aws_lc_rs::digest;
 use futures_util::FutureExt as _;
@@ -44,14 +45,16 @@ pub struct Restored {
 /// ```
 /// use semaffore_core::Watched;
 ///
-/// let (stop, stopped) = tokio::sync::watch::channel(false);
-/// let watched = Watched { stop: stopped, reload: None };
-/// stop.send_replace(true);
-/// assert!(*watched.stop.borrow());
+/// use tokio_util::sync::CancellationToken;
+///
+/// let stop = CancellationToken::new();
+/// let watched = Watched { stop: stop.clone(), reload: None };
+/// stop.cancel();
+/// assert!(watched.stop.is_cancelled());
 /// ```
 pub struct Watched {
-    /// The writer ends when this turns true.
-    pub stop: watch::Receiver<bool>,
+    /// The writer ends when this is cancelled.
+    pub stop: CancellationToken,
     /// The places of each reload of the configuration, when it can be reloaded.
     pub reload: Option<watch::Receiver<ReloadedPlaces>>,
 }
@@ -299,18 +302,13 @@ async fn run_writer(
         mut saved,
         mut refused,
     } = restored;
-    let Watched {
-        mut stop,
-        mut reload,
-    } = watched;
+    let Watched { stop, mut reload } = watched;
     status.cache_in_use();
     let mut published = registry.subscribe();
     let mut passes = status.subscribe();
-    // a dropped sender is a stop too: without this the wait below returns at once on every turn
-    let mut abandoned = false;
     let mut backoff = Backoff::default();
     loop {
-        let stopping = abandoned || *stop.borrow();
+        let stopping = stop.is_cancelled();
         // a panic outside the save ends this round alone: what was saved is only taken as saved once it is, so the
         // next change writes it, and the task, which the lanes are joined with, goes on
         let round = async {
@@ -334,7 +332,7 @@ async fn run_writer(
             changed = published.changed() => if changed.is_err() { return },
             changed = passes.changed() => if changed.is_err() { return } else { backoff.passed() },
             () = reloaded(&mut reload) => {}
-            stopped = stop.wait_for(|stopped| *stopped) => abandoned = stopped.is_err(),
+            () = stop.cancelled() => {}
         }
     }
 }

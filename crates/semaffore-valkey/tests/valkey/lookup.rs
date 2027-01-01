@@ -162,7 +162,10 @@ async fn a_dead_first_seed_does_not_hide_a_live_second_one() {
 
 /// The calls told to the relay's timer; its clock moves 5 ms each time it is read, so each call takes 5 ms.
 #[derive(Debug, Default)]
-struct Told(std::sync::Mutex<Vec<String>>, std::sync::atomic::AtomicU32);
+struct Told(
+    parking_lot::Mutex<Vec<String>>,
+    std::sync::atomic::AtomicU32,
+);
 
 impl semaffore_core::CallTimer for Told {
     fn now(&self) -> Duration {
@@ -172,7 +175,7 @@ impl semaffore_core::CallTimer for Told {
 
     fn ran(&self, call: &semaffore_core::TimedCall<'_>, took: Duration) {
         assert_eq!(took, Duration::from_millis(5), "{call:?}");
-        self.0.lock().unwrap().push(format!("{call:?}"));
+        self.0.lock().push(format!("{call:?}"));
     }
 }
 
@@ -186,9 +189,9 @@ async fn each_call_of_a_lookup_is_timed() {
     options.pass_trace.calls().set(Arc::<Told>::clone(&told));
     let store = connect(&[server.address()], "", &options).await;
     let segments = segments(store, DEFS);
-    told.0.lock().unwrap().clear();
+    told.0.lock().clear();
     state(&segments, "s", "alice").await;
-    assert_eq!(*told.0.lock().unwrap(), ["Command { failed: false }"]);
+    assert_eq!(*told.0.lock(), ["Command { failed: false }"]);
 
     // an error reply of one command of a pipeline fails the call, as it does the span
     server.cli(&[
@@ -196,7 +199,7 @@ async fn each_call_of_a_lookup_is_timed() {
         &default_key("", "s", semaffore_config::Layout::Set),
         "x",
     ]);
-    told.0.lock().unwrap().clear();
+    told.0.lock().clear();
     state(&segments, "s", "bob").await;
-    assert_eq!(*told.0.lock().unwrap(), ["Command { failed: true }"]);
+    assert_eq!(*told.0.lock(), ["Command { failed: true }"]);
 }

@@ -15,6 +15,7 @@ use semaffore_valkey::Retention;
 use semaffore_valkey::ValkeyStore;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio_util::sync::CancellationToken;
 
 /// The safe order: the new password is added on the server, the file is written, the old one is removed, and the
 /// connections are dropped. The relay reads the file again for the client it makes and goes on, with no restart.
@@ -95,7 +96,7 @@ async fn a_password_changed_before_its_file_recovers_when_the_file_follows() {
         (SegmentState::Unknown, true)
     );
     assert_eq!(store.probe().await, Check::Failed(Class::Auth, ""));
-    let (_stopper, stop) = tokio::sync::watch::channel(false);
+    let stop = CancellationToken::new();
     let checked = Checked {
         name: "v",
         store: store.as_ref(),

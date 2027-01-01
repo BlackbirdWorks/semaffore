@@ -1,10 +1,12 @@
 //! The flusher on a recording sink and injected ticks: no timer, no sleep.
 
+use parking_lot::Mutex;
 use rstest::rstest;
 use semaffore_testhelpers::count;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
+use tokio_util::sync::CancellationToken;
 
 use semaffore_core::{
     AttemptId, Attr, BoxFuture, Component, Parent, ServerStart, Settlement, Span, SpanEnd,
@@ -14,7 +16,6 @@ use semaffore_testhelpers::{FixedClock, ManualWaiter, MemoryUsageSink, capture_l
 use semaffore_usage::{
     FLAGS_PER_CHUNK, FlushSettings, Flusher, OnExhausted, RetrySettings, UsageLedger,
 };
-use tokio::sync::watch;
 
 fn flusher(
     ledger: &Arc<UsageLedger>,
@@ -43,7 +44,8 @@ async fn a_tick_flushes_and_the_stop_flushes_once_more() {
     let sink = Arc::new(MemoryUsageSink::new());
     let waiter = Arc::new(ManualWaiter::new());
     let flusher = Arc::new(flusher(&ledger, &sink, FlushSettings::default()));
-    let (stop, stopped) = watch::channel(false);
+    let stop = CancellationToken::new();
+    let stopped = stop.clone();
     let task = {
         let (flusher, waiter) = (Arc::clone(&flusher), Arc::clone(&waiter));
         tokio::spawn(async move { flusher.run(&*waiter, stopped).await })
@@ -57,7 +59,7 @@ async fn a_tick_flushes_and_the_stop_flushes_once_more() {
     }
     assert_eq!(total(&sink, "tenant", "a"), 2, "flush on tick");
     count(&ledger, "tenant", "b", 102);
-    stop.send(true).unwrap();
+    stop.cancel();
     task.await.unwrap();
     assert_eq!(total(&sink, "tenant", "b"), 1, "the shutdown flush");
     assert_eq!(flusher.stats().flushes(), 2);
@@ -628,8 +630,9 @@ async fn a_final_flush_cut_by_the_drain_window_leaves_its_counts_owed(
     let flusher = Flusher::new("usage", Arc::clone(&ledger), input, settings);
     count(&ledger, "one", "a", 5);
     count(&ledger, "two", "b", 6);
-    let (stop, stopped) = watch::channel(false);
-    stop.send(true).unwrap();
+    let stop = CancellationToken::new();
+    let stopped = stop.clone();
+    stop.cancel();
     flusher.run(&ManualWaiter::new(), stopped).await;
     assert_eq!(flusher.owed_count(), want);
 }
@@ -735,8 +738,9 @@ async fn a_final_flush_whose_window_a_settlement_takes_still_owes_what_the_ledge
     sink.hangs.store(true, Ordering::SeqCst);
     count(&ledger, "s", "a", 101);
     count(&ledger, "s", "a", 102);
-    let (stop, stopped) = watch::channel(false);
-    stop.send(true).unwrap();
+    let stop = CancellationToken::new();
+    let stopped = stop.clone();
+    stop.cancel();
     flusher.run(&waiter, stopped).await;
     assert_eq!(flusher.owed_count(), want);
 }
@@ -881,7 +885,7 @@ impl Span for WatchSpan {
             && key == "semaphore.exporter.events"
             && value != Attr::Int(0)
         {
-            self.queued.lock().unwrap().push(flusher.state().queued);
+            self.queued.lock().push(flusher.state().queued);
         }
     }
 
@@ -910,7 +914,7 @@ async fn set_tracer(#[case] set: usize, #[case] want: [Vec<u64>; 2]) {
     }
     count(&ledger, "tenant", "a", 10);
     flusher.flush(&ManualWaiter::new()).await;
-    let told = watches.map(|watch| watch.queued.lock().unwrap().clone());
+    let told = watches.map(|watch| watch.queued.lock().clone());
     assert_eq!(told, want);
 }
 
@@ -930,7 +934,7 @@ async fn queued_holds_every_record_of_a_flush_that_starts() {
         count(&ledger, "tenant", flag, 10);
     }
     flusher.flush(&ManualWaiter::new()).await;
-    assert_eq!(*watch.queued.lock().unwrap(), [3]);
+    assert_eq!(*watch.queued.lock(), [3]);
     assert_eq!(flusher.state().queued, 0);
 }
 
@@ -1015,7 +1019,8 @@ async fn a_flush_that_panics_every_time_keeps_no_more_than_the_bound() {
     flusher.flush(&ManualWaiter::new()).await;
     sink.0.store(true, Ordering::SeqCst);
     // a stop already asked: the run is one last flush
-    let (_stop, stopped) = watch::channel(true);
+    let stopped = CancellationToken::new();
+    stopped.cancel();
     for (at, flag) in (2..).zip(["a", "b", "c", "d"]) {
         count(&ledger, "tenant", flag, at);
         let (running, stopped) = (Arc::clone(&flusher), stopped.clone());

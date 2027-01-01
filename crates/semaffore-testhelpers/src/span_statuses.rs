@@ -1,6 +1,7 @@
 //! A tracer double that keeps whether each background span of one operation failed.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use parking_lot::Mutex;
+use std::sync::Arc;
 
 use semaffore_core::{Attr, Component, ServerStart, Span, SpanEnd, Trace, Tracer};
 
@@ -34,10 +35,7 @@ impl SpanStatuses {
     /// The statuses so far.
     #[must_use]
     pub fn ended(&self) -> Vec<bool> {
-        self.ended
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        self.ended.lock().clone()
     }
 }
 
@@ -89,9 +87,7 @@ impl Span for Recorded {
 impl Drop for Recorded {
     fn drop(&mut self) {
         if let Some(into) = &self.into {
-            into.lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push(self.failed);
+            into.lock().push(self.failed);
         }
     }
 }

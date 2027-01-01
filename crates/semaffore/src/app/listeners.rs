@@ -12,7 +12,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpListener;
-use tokio::sync::watch;
+use tokio_util::sync::CancellationToken;
 
 use super::RunError;
 use super::Telemetry;
@@ -174,16 +174,11 @@ pub(super) struct Listeners {
 pub(super) async fn serve_listeners(
     listeners: Listeners,
     state: AppState,
-    drain: watch::Receiver<bool>,
+    drain: CancellationToken,
     telemetry: &Telemetry,
 ) -> Result<(), RunError> {
-    let (halt, halted) = watch::channel(false);
-    let stop_on = |mut drain: watch::Receiver<bool>, mut halted: watch::Receiver<bool>| async move {
-        tokio::select! {
-            _ = drain.wait_for(|done| *done) => {}
-            _ = halted.wait_for(|stop| *stop) => {}
-        }
-    };
+    // cancelled by the drain, or alone by a listener that ends
+    let halt = drain.child_token();
     let (main_listener, main_address, main_tls, main_limits) = listeners.main;
     let connections = state.settings.connections.clone();
     if let Some(warning) = lone_cap_warning(listeners.ops.is_some(), connections.api.max()) {
@@ -221,7 +216,7 @@ pub(super) async fn serve_listeners(
                         .streams(state.settings.sse.is_some(), state.settings.ws.is_some()),
                     main_tls,
                     main_limits,
-                    stop_on(drain.clone(), halted.clone()),
+                    halt.clone().cancelled_owned(),
                 )
                 .await
             }
@@ -231,7 +226,7 @@ pub(super) async fn serve_listeners(
                     router(state.clone()),
                     main_tls,
                     main_limits,
-                    stop_on(drain.clone(), halted.clone()),
+                    halt.clone().cancelled_owned(),
                 )
                 .await
             }
@@ -251,7 +246,7 @@ pub(super) async fn serve_listeners(
             ops_router(state.clone()),
             ops_tls,
             ops_limits,
-            stop_on(drain.clone(), halted.clone()),
+            halt.clone().cancelled_owned(),
         )
         .await
         .map_err(|source| RunError::Listen {
@@ -278,17 +273,17 @@ fn tls_listener(identity: Identity) -> TlsListener {
 pub async fn join_listeners(
     server: impl Future<Output = Result<(), RunError>>,
     ops: impl Future<Output = Result<(), RunError>>,
-    halt: &watch::Sender<bool>,
+    halt: &CancellationToken,
 ) -> Result<(), RunError> {
     let mut server = std::pin::pin!(server);
     let mut ops = std::pin::pin!(ops);
     let (first, other) = tokio::select! {
         done = &mut server => {
-            let _ = halt.send(true);
+            halt.cancel();
             (done, ops.await)
         }
         done = &mut ops => {
-            let _ = halt.send(true);
+            halt.cancel();
             (done, server.await)
         }
     };

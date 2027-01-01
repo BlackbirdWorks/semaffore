@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
+use tokio_util::sync::CancellationToken;
 
 use semaffore_core::{
     Awaited, BoxFuture, CHECK_BOUND, CHECK_RETRY_EVERY, Check, CheckTally, Checked, Class, Spread,
@@ -95,7 +96,7 @@ async fn check_one(
     store: &dyn Awaited,
     bound: Duration,
     waiter: &dyn Waiter,
-    stop: watch::Receiver<bool>,
+    stop: CancellationToken,
 ) {
     let checked = Checked {
         name,
@@ -210,9 +211,10 @@ struct Skipped {
 #[tokio::test]
 async fn run_check(#[case] answers: Vec<Check>, #[case] stopping: bool, #[case] want: Skipped) {
     let log = capture_logs();
-    let (stop, stopped) = watch::channel(false);
+    let stop = CancellationToken::new();
+    let stopped = stop.clone();
     if stopping {
-        stop.send(true).unwrap();
+        stop.cancel();
     }
     let store = Scripted::new(answers);
     let timer = Virtual::default();
@@ -262,7 +264,7 @@ async fn run_check_line(
     #[case] class: Option<&str>,
 ) {
     let log = capture_logs();
-    let (_stop, stopped) = watch::channel(false);
+    let stopped = CancellationToken::new();
     let store = Scripted::new(answers);
     check_one("c", &store, CHECK_BOUND, &Virtual::default(), stopped).await;
     assert_eq!(log.lines_with(want), 1, "{want}: {}", log.text());
@@ -404,7 +406,8 @@ async fn run_check_late_use(
     };
     let tally = CheckTally::new(2);
     tally.record(semaffore_core::CheckOutcome::Passed);
-    let (stopper, stop) = watch::channel(false);
+    let stopper = CancellationToken::new();
+    let stop = stopper.clone();
     let checked = Checked {
         name: "v",
         store: &store,
@@ -423,7 +426,7 @@ async fn run_check_late_use(
             store.used.send_replace(true);
             store.segments.send_replace(true);
         } else {
-            stopper.send_replace(true);
+            stopper.cancel();
         }
     };
     let ran = async {
@@ -466,7 +469,7 @@ async fn a_check_has_its_whole_bound_from_the_first_use() {
     let store = Late(Scripted::new(vec![Check::Passed]));
     let timer = ManualWaiter::new();
     let log = capture_logs();
-    let (_stopper, stop) = watch::channel(false);
+    let stop = CancellationToken::new();
     check_one("v", &store, CHECK_BOUND, &timer, stop).await;
     assert_eq!(
         (
@@ -507,7 +510,8 @@ async fn run_after_connections_refreshable(
         .collect();
     let status = Arc::new(Status::new());
     status.waiting_for_connections(true);
-    let (stop, stopped) = watch::channel(false);
+    let stop = CancellationToken::new();
+    let stopped = stop.clone();
     let gate = StartGate {
         waits: stores
             .iter()
@@ -547,7 +551,7 @@ async fn run_after_connections_refreshable(
         assert!(asked, "every connection is checked");
         let released = wait_until(Duration::from_millis(1), async || !status.is_waiting()).await;
         assert!(released, "the probes are no longer held");
-        stop.send(true).unwrap();
+        stop.cancel();
     }
     let ended = tokio::time::timeout(test_timeout(), task)
         .await

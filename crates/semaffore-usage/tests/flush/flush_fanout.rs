@@ -1,14 +1,16 @@
 //! Several exporters of one ledger: each has a queue of its own, so what one store does is nothing to the others.
 
+use parking_lot::Mutex;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tokio_util::sync::CancellationToken;
 
 use rstest::rstest;
 use semaffore_core::{BoxFuture, UsageError, UsageRecord, UsageSink};
 use semaffore_testhelpers::{ManualWaiter, NoWait, wait_until};
 use semaffore_usage::{FlushSettings, Flusher, OnExhausted, RetrySettings, UsageLedger};
-use tokio::sync::{Notify, Semaphore, watch};
+use tokio::sync::{Notify, Semaphore};
 
 /// A store that takes a batch, fails, or holds the call until it is let go; `entered` tells that a call is held.
 struct Store {
@@ -33,7 +35,7 @@ impl Default for Store {
 
 impl Store {
     fn applied(&self) -> Vec<(String, i64)> {
-        let mut got = self.applied.lock().unwrap().clone();
+        let mut got = self.applied.lock().clone();
         got.sort_unstable();
         got
     }
@@ -54,7 +56,7 @@ impl UsageSink for Store {
                 return Err(UsageError::Unavailable);
             }
             let taken = records.iter().map(|r| (r.flag.clone(), r.count));
-            self.applied.lock().unwrap().extend(taken);
+            self.applied.lock().extend(taken);
             Ok(())
         })
     }
@@ -277,7 +279,8 @@ async fn an_exporter_with_a_long_interval_sends_early_at_max_event_in_memory() {
     ));
     // never ticked: every write of the slow one is an early one
     let waiter = Arc::new(ManualWaiter::new());
-    let (stop, stopped) = watch::channel(false);
+    let stop = CancellationToken::new();
+    let stopped = stop.clone();
     let running = tokio::spawn({
         let (slow, waiter) = (Arc::clone(&slow), Arc::clone(&waiter));
         async move { slow.run(&*waiter, stopped).await }
@@ -303,7 +306,7 @@ async fn an_exporter_with_a_long_interval_sends_early_at_max_event_in_memory() {
         slow.state().usage_dropped,
         waiter.waits(),
     );
-    stop.send(true).unwrap();
+    stop.cancel();
     running.await.unwrap();
     assert_eq!(early, (100, 100, 0, 1));
 }
@@ -338,7 +341,8 @@ async fn a_stop_is_taken_before_an_early_flush() {
                 ..settings(None)
             },
         ));
-        let (stop, stopped) = watch::channel(false);
+        let stop = CancellationToken::new();
+        let stopped = stop.clone();
         let running = tokio::spawn({
             let slow = Arc::clone(&slow);
             async move { slow.run(&ManualWaiter::new(), stopped).await }
@@ -347,7 +351,7 @@ async fn a_stop_is_taken_before_an_early_flush() {
         counters.count("x", 1);
         // both are ready before the flusher runs again: nothing here yields to it
         fast.flush(&NoWait).await;
-        stop.send(true).unwrap();
+        stop.cancel();
         running.await.unwrap();
         flushes.push(slow.stats().flushes());
     }
@@ -376,7 +380,7 @@ async fn a_failed_early_flush_pauses_the_next_one() {
             ..settings(None)
         },
     ));
-    let (_stop, stopped) = watch::channel(false);
+    let stopped = CancellationToken::new();
     let running = tokio::spawn({
         let slow = Arc::clone(&slow);
         async move { slow.run(&ManualWaiter::new(), stopped).await }
@@ -418,7 +422,7 @@ async fn a_tick_that_succeeds_does_not_lift_the_pause_of_the_early_flush() {
         },
     ));
     let waiter = Arc::new(ManualWaiter::new());
-    let (_stop, stopped) = watch::channel(false);
+    let stopped = CancellationToken::new();
     let running = tokio::spawn({
         let (slow, waiter) = (Arc::clone(&slow), Arc::clone(&waiter));
         async move { slow.run(&*waiter, stopped).await }
@@ -468,7 +472,7 @@ async fn an_early_flush_that_fails_late_pauses_from_its_failure() {
             ..settings(None)
         },
     ));
-    let (_stop, stopped) = watch::channel(false);
+    let stopped = CancellationToken::new();
     let running = tokio::spawn({
         let slow = Arc::clone(&slow);
         async move { slow.run(&ManualWaiter::new(), stopped).await }

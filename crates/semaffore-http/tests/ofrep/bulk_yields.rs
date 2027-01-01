@@ -1,10 +1,11 @@
 //! A bulk evaluation gives its worker back between flags, and its answer does not change by it.
 
+use parking_lot::Mutex;
 use rstest::rstest;
 use semaffore_testhelpers::snapshot_of;
 use std::fmt::Write as _;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 use std::task::Poll;
 
 use crate::common::sample_value;
@@ -30,10 +31,7 @@ const ELEMENTS: usize = 2_000;
 type Events = Arc<Mutex<Vec<&'static str>>>;
 
 fn note(events: &Events, event: &'static str) {
-    events
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .push(event);
+    events.lock().push(event);
 }
 
 /// Tells when a flag that depends on the date is evaluated; only the first flag of the bulk does.
@@ -131,7 +129,7 @@ async fn another_request_is_answered_while_a_heavy_bulk_is_in_progress() {
     });
     bulk.await.unwrap();
     single.await.unwrap();
-    let events = events.lock().unwrap_or_else(PoisonError::into_inner);
+    let events = events.lock();
     assert_eq!(
         *events,
         ["bulk evaluates", "single answered", "bulk answered"]
@@ -177,10 +175,7 @@ async fn a_bulk_that_is_given_up_in_progress_counts_no_usage(
     if give_up {
         // the first poll ends at the first yield
         assert!(poll_once(bulk.as_mut()).await.is_pending());
-        let seen = events
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
+        let seen = events.lock().clone();
         assert!(seen.contains(&"bulk evaluates"), "{seen:?}");
         drop(bulk);
     } else {

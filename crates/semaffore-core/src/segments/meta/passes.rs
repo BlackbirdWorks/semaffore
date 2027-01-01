@@ -5,7 +5,6 @@ use super::super::PassLines;
 use super::super::Segments;
 use super::super::SnapshotVersion;
 use super::super::StoreCheck;
-use super::super::lock;
 use super::{
     Due, FIRST_POLL_SPREAD, Keys, Known, OVERDUE_AFTER, PassShare, Plan, Taken, Tick,
     UNLOADED_RETRY, Wants,
@@ -73,7 +72,7 @@ impl Segments {
         now: Duration,
         jitter: &mut dyn FnMut(Duration) -> Duration,
     ) -> Due {
-        let mut watches = lock(&self.watch);
+        let mut watches = self.watch.lock();
         let none = Due {
             snapshots: false,
             lookups: false,
@@ -130,7 +129,8 @@ impl Segments {
     #[must_use]
     pub fn watch_probe(&self, connection: &str, now: Duration) -> Vec<StoreCheck> {
         let first_poll_due = || {
-            lock(&self.watch)
+            self.watch
+                .lock()
                 .get(connection)
                 .is_some_and(|watch| now >= watch.first)
         };
@@ -139,7 +139,7 @@ impl Segments {
         }
         let mut checks = self.checks_of(connection);
         checks.retain(|check| {
-            let mut probe = lock(&check.probe);
+            let mut probe = check.probe.lock();
             let asked = !probe.passed && now >= probe.next;
             if asked {
                 probe.next = now.saturating_add(UNLOADED_RETRY);
@@ -153,7 +153,7 @@ impl Segments {
     /// whatever keeps them from being refreshed (semaphore `checkOverdue`, `overdueAfter`). Allocates only the first
     /// time a set is seen.
     pub fn watch_overdue(&self, connection: &str) {
-        let mut watches = lock(&self.watch);
+        let mut watches = self.watch.lock();
         let Some(watch) = watches.get_mut(connection) else {
             return;
         };
@@ -186,7 +186,7 @@ impl Segments {
         snap: &super::super::SnapshotSegment,
         worked: bool,
     ) {
-        let mut watches = lock(&self.watch);
+        let mut watches = self.watch.lock();
         let Some(watch) = watches.get_mut(connection) else {
             return;
         };
@@ -382,7 +382,7 @@ impl Segments {
             }
             due.lookups |= lookups;
             due.snapshots |= snapshots;
-            let mut watches = lock(&self.watch);
+            let mut watches = self.watch.lock();
             if let Some(watch) = watches.get_mut(connection) {
                 let now = watch.now;
                 watch.first = watch.first.min(now);
@@ -461,9 +461,9 @@ impl Segments {
         let follows =
             matches!(snap.spec.version, SnapshotVersion::Always) && snap.spec.meta_key.is_some();
         // in its own statement: the guard is gone before `meta` is taken (the lock order at `Segments`)
-        let versioned = lock(&snap.seen_version).is_some();
+        let versioned = snap.seen_version.lock().is_some();
         let own =
-            follows && (class.is_some() || (versioned && !lock(&self.meta).failed.contains(name)));
+            follows && (class.is_some() || (versioned && !self.meta.lock().failed.contains(name)));
         (!own).then_some(Taken(class))
     }
 
@@ -481,7 +481,7 @@ impl Segments {
 
     /// `lastClass` of a snapshot segment that is not told of.
     pub(super) fn note_class(&self, connection: &str, name: &str, class: Option<ReadClass>) {
-        let mut watches = lock(&self.watch);
+        let mut watches = self.watch.lock();
         let classes = &mut watches.entry(connection.to_owned()).or_default().classes;
         match class {
             Some(class) => classes.insert(name.to_owned(), class),
@@ -492,7 +492,7 @@ impl Segments {
 
     /// [`Self::note_class`] for a set that was read outside a pass: a connection with no watch yet was told nothing.
     pub(in crate::segments) fn forget_class(&self, connection: &str, name: &str) {
-        if let Some(watch) = lock(&self.watch).get_mut(connection) {
+        if let Some(watch) = self.watch.lock().get_mut(connection) {
             watch.classes.remove(name);
         }
     }

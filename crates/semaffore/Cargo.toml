@@ -8,6 +8,8 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+tokio-util.workspace = true
+parking_lot.workspace = true
 jiff.workspace = true
 getrandom = "0.4"
 # the command line: the flags of the relay and the arguments of `semaffore check`

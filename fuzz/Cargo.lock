@@ -2971,6 +2971,7 @@ version = "0.1.0"
 dependencies = [
  "arc-swap",
  "futures-util",
+ "parking_lot",
 ]
 
 [[package]]
@@ -3006,6 +3007,7 @@ dependencies = [
  "hashbrown 0.17.2",
  "jiff",
  "moka",
+ "parking_lot",
  "radix_fmt",
  "semaffore-breaker",
  "semaffore-config",
@@ -3113,6 +3115,7 @@ dependencies = [
  "dashmap",
  "futures-util",
  "jiff",
+ "parking_lot",
  "semaffore-config",
  "semaffore-core",
  "semaffore-eval",
@@ -3120,6 +3123,7 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-util",
  "tracing",
 ]
 
@@ -3137,6 +3141,7 @@ dependencies = [
  "opentelemetry-resource-detectors",
  "opentelemetry-semantic-conventions",
  "opentelemetry_sdk 0.33.1",
+ "parking_lot",
  "percent-encoding",
  "procfs",
  "reqwest",
@@ -3185,6 +3190,7 @@ dependencies = [
  "axum",
  "base64 0.23.1",
  "jiff",
+ "parking_lot",
  "reqwest",
  "rustix 1.1.7",
  "semaffore-config",
@@ -3207,11 +3213,13 @@ name = "semaffore-usage"
 version = "0.1.0"
 dependencies = [
  "jiff",
+ "parking_lot",
  "semaffore-config",
  "semaffore-core",
  "semaffore-eval",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-util",
  "tracing",
 ]
 
@@ -3222,6 +3230,7 @@ dependencies = [
  "arc-swap",
  "futures-util",
  "jiff",
+ "parking_lot",
  "pem",
  "rustls",
  "rustls-native-certs",

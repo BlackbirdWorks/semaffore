@@ -3,6 +3,7 @@
 
 use semaffore_testhelpers::word_of;
 use semaffore_testhelpers::write_file;
+use tokio_util::sync::CancellationToken;
 
 use crate::schema::assert_matches;
 use std::collections::BTreeMap;
@@ -33,7 +34,7 @@ use semaffore_testhelpers::read_json;
 use semaffore_testhelpers::test_timeout;
 use serde_json::Value;
 use tokio::net::TcpListener;
-use tokio::sync::{oneshot, watch};
+use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
 const FLAG_A: &str = "on:\n  variations: {a: true, b: false}\n  defaultRule: {variation: a}\n";
@@ -96,7 +97,7 @@ struct Relay {
     api: String,
     registry: Arc<Registry>,
     lanes: u64,
-    stop: watch::Sender<bool>,
+    stop: CancellationToken,
     task: JoinHandle<()>,
     _served: oneshot::Sender<()>,
     _answered: oneshot::Sender<()>,
@@ -220,7 +221,8 @@ impl Relay {
             .with_refused_span_headers(&["x-team".to_owned()])
             .with_segments(no_stores());
         let schedule = Arc::new(ManualWaiter::new());
-        let (stop, stopped) = watch::channel(false);
+        let stop = CancellationToken::new();
+        let stopped = stop.clone();
         let waits: (Arc<dyn Waiter>, Arc<dyn Waiter>) = (
             Arc::<ManualWaiter>::clone(&schedule),
             Arc::new(ManualWaiter::new()),
@@ -305,7 +307,7 @@ impl Relay {
     }
 
     async fn stop(self) {
-        self.stop.send(true).unwrap();
+        self.stop.cancel();
         tokio::time::timeout(test_timeout(), self.task)
             .await
             .unwrap()
@@ -925,7 +927,7 @@ async fn config_after(
     let lanes = u64::try_from(config.set_sources.len()).unwrap();
     let loader = Loader::new(config, sources, Arc::clone(&registry), Arc::clone(&status))
         .with_segments(setup);
-    let (_stop, stopped) = watch::channel(false);
+    let stopped = CancellationToken::new();
     // each place has a loader of its own under the lanes, so each parses its own document of one file
     let waits: (Arc<dyn Waiter>, Arc<dyn Waiter>) =
         (Arc::new(ManualWaiter::new()), Arc::new(ManualWaiter::new()));

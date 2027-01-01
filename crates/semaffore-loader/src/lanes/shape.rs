@@ -23,14 +23,13 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::HashSet;
 use std::sync::Arc;
-use std::sync::PoisonError;
 use std::time::Duration;
 
 impl Gather {
     /// Take the places of a changed source list (semaphore `laneSet.follow`): a place that stays keeps its answer, what
     /// a removed place served goes at once unless a new place covers its flag set file.
     pub fn reshape(&self, order: Vec<(LaneKey, usize)>) {
-        let mut slots = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut slots = self.inner.lock();
         let mut before: Vec<_> = std::mem::take(&mut slots.order)
             .into_iter()
             .zip(std::mem::take(&mut slots.outs))
@@ -122,7 +121,7 @@ impl Gather {
 
     /// No place is looked at: serve nothing and tell the readiness that the first pull is complete.
     pub fn settle_empty(&self) {
-        let mut slots = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut slots = self.inner.lock();
         self.store(&mut slots, None);
         drop(slots);
     }
@@ -261,7 +260,7 @@ impl Gather {
 
     /// The flag set files that lost a claim, over the places and inside one, as `/info` lists them.
     pub(crate) fn lost_files(&self) -> Vec<InvalidFile> {
-        let slots = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let slots = self.inner.lock();
         let (_, _, ((_, mut losers), _, _), _) = Self::merge(&slots, &self.registry.load(), false);
         losers.extend(
             slots

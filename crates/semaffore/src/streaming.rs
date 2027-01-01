@@ -2,6 +2,7 @@
 //! streams open. With every stream off nothing of it exists.
 
 use std::sync::Arc;
+use tokio_util::sync::CancellationToken;
 
 use jiff::Timestamp;
 use semaffore_config::Bootstrap;
@@ -16,7 +17,6 @@ use semaffore_http::{Broadcaster, WsSettings};
 use semaffore_otel::{RuntimeMetrics, StreamCounts, TransportCounts, WebSocketCounts};
 use semaffore_stream::hub::{HEARTBEAT, Hub, publish_changes};
 use semaffore_stream::limiter::{Caps, Limiter, random_jitter};
-use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 use crate::app::WallClock;
@@ -127,7 +127,7 @@ pub fn start(
     members: Members,
     registry: &Arc<Registry>,
     tracer: Option<&SharedTracer>,
-    stopped: &watch::Receiver<bool>,
+    stopped: &CancellationToken,
 ) -> Vec<JoinHandle<()>> {
     // the change feed is told of before the members are followed, so the first publication that captures them is
     // compared
@@ -174,19 +174,19 @@ pub fn start(
 async fn publish(
     feed: Arc<ChangeFeed>,
     publishing: impl Future<Output = ()> + Send,
-    mut stopped: watch::Receiver<bool>,
+    stopped: CancellationToken,
 ) {
     tokio::select! {
-        _ = stopped.wait_for(|stop| *stop) => {}
+        () = stopped.cancelled() => {}
         _ = guarded("change publisher", publishing) => {}
     }
     drop(feed);
 }
 
-async fn beat(hub: Arc<Hub>, mut stopped: watch::Receiver<bool>) {
+async fn beat(hub: Arc<Hub>, stopped: CancellationToken) {
     loop {
         tokio::select! {
-            _ = stopped.wait_for(|stop| *stop) => return,
+            () = stopped.cancelled() => return,
             () = TimerWaiter.wait(HEARTBEAT) => {}
         }
         hub.beat();
@@ -194,14 +194,10 @@ async fn beat(hub: Arc<Hub>, mut stopped: watch::Receiver<bool>) {
 }
 
 /// semaphore `SnapshotChanged`: the streams are told of new snapshot members once a load has put them in place.
-async fn retell(
-    registry: Arc<Registry>,
-    connections: ConnStates,
-    mut stopped: watch::Receiver<bool>,
-) {
+async fn retell(registry: Arc<Registry>, connections: ConnStates, stopped: CancellationToken) {
     loop {
         tokio::select! {
-            _ = stopped.wait_for(|stop| *stop) => return,
+            () = stopped.cancelled() => return,
             () = connections.members_installed() => {}
         }
         // a publication hashes the members: off the runtime workers
@@ -216,14 +212,14 @@ async fn retell(
 }
 
 /// semaphore `runSchedule`: the first tick runs at once, and only a tick that found a change has a span.
-async fn tick(served: Served, mut stopped: watch::Receiver<bool>) {
+async fn tick(served: Served, stopped: CancellationToken) {
     let mut schedule = ScheduleTicks::default();
     loop {
         let now = served.clock.now();
         let tracer = served.tracer.as_ref();
         tick_once(&mut schedule, &served.registry, now, tracer);
         tokio::select! {
-            _ = stopped.wait_for(|stop| *stop) => return,
+            () = stopped.cancelled() => return,
             () = TimerWaiter.wait(SCHEDULE_TICK) => {}
         }
     }

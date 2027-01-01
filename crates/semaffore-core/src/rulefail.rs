@@ -7,9 +7,10 @@
 //! every flag set and every load, so nothing is held for each flag. The request path reads nothing here when no rule
 //! failed.
 
+use parking_lot::Mutex;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use semaffore_eval::{RuleCost, RuleFailure};
@@ -157,7 +158,7 @@ impl RuleFailureLog {
 
     /// Whether a failure now may be told, and how many the second before left out (semaphore `failureBudget.admit`).
     fn admit(&self, flag_set: &str, flag: &str) -> Option<u64> {
-        let mut window = self.window.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut window = self.window.lock();
         window.count(flag_set, flag);
         let now = self.clock.elapsed();
         let new_second = window
@@ -182,7 +183,7 @@ impl RuleFailureLog {
 
     /// Once all [`MAX_FLAG_SERIES`] series are taken, give back those of the flags that `served` no longer has.
     pub(crate) fn forget_unserved(&self, served: impl Fn(&str, &str) -> bool) {
-        let mut window = self.window.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut window = self.window.lock();
         if window.series < MAX_FLAG_SERIES {
             return;
         }
@@ -202,7 +203,7 @@ impl RuleFailureLog {
     /// ```
     #[must_use]
     pub fn by_flag(&self) -> FlagFailures {
-        let window = self.window.lock().unwrap_or_else(PoisonError::into_inner);
+        let window = self.window.lock();
         FlagFailures {
             flags: window
                 .flags

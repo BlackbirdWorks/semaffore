@@ -591,7 +591,7 @@ fn take_shared<'f>(
         *own = Arc::clone(shared);
     }
     if let Some(own) = statics.get_mut(name) {
-        let mut shared = super::lock(&unit.shared_statics);
+        let mut shared = unit.shared_statics.lock();
         if let Some(set) = shared.get(name).and_then(Weak::upgrade) {
             *own = set;
         } else {

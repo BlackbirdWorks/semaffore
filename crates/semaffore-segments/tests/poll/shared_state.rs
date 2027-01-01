@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::time::Duration;
+use tokio_util::sync::CancellationToken;
 
 use rstest::rstest;
 use semaffore_core::{
@@ -18,7 +19,6 @@ use semaffore_eval::Queries;
 use semaffore_rules::{SegmentLookup, SegmentState, SegmentStatus};
 use semaffore_segments::{MetaWatch, run_meta_watch};
 use semaffore_testhelpers::{ManualTicker, ManualWaiter, MemoryStore, Passes, refresh_held};
-use tokio::sync::watch;
 
 const FILE: &str = "segments:\n  - {name: held, connection: v, mode: lookup}\n  - {name: snap, connection: v, mode: snapshot}\n";
 const SMALL: &str = "segments:\n  - {name: held, connection: v, mode: lookup, lru: {maxEntries: 1}}\n  - {name: snap, connection: v, mode: snapshot}\n";
@@ -160,7 +160,8 @@ async fn the_watcher_refreshes_a_shared_snapshot_once_at_each_due_time() {
     registry.store(snapshot_of(flag_sets));
     let waiter = Arc::new(ManualWaiter::default());
     let passes = Arc::new(Passes::default());
-    let (stop, stopped) = watch::channel(false);
+    let stop = CancellationToken::new();
+    let stopped = stop.clone();
     let watched = MetaWatch {
         connection: "v".to_owned(),
         registry,
@@ -185,7 +186,7 @@ async fn the_watcher_refreshes_a_shared_snapshot_once_at_each_due_time() {
         passes.idle().await;
     }
     let pulls = rig.store.set_reads().saturating_sub(loaded);
-    stop.send(true).unwrap();
+    stop.cancel();
     task.await.unwrap();
     assert_eq!(pulls, 3);
 }
@@ -298,7 +299,8 @@ async fn served(sets: &[Arc<Segments>]) {
     registry.store(snapshot_of(flag_sets));
     let waiter = Arc::new(ManualWaiter::default());
     let passes = Arc::new(Passes::default());
-    let (stop, stopped) = watch::channel(false);
+    let stop = CancellationToken::new();
+    let stopped = stop.clone();
     let watched = MetaWatch {
         connection: "v".to_owned(),
         registry,
@@ -320,7 +322,7 @@ async fn served(sets: &[Arc<Segments>]) {
         }
         passes.idle().await;
     }
-    stop.send(true).unwrap();
+    stop.cancel();
     task.await.unwrap();
 }
 
@@ -677,7 +679,8 @@ async fn a_segment_that_is_taken_again_is_told_of_the_same_failure_again() {
     let registry = Arc::new(Registry::default());
     let waiter = Arc::new(ManualWaiter::default());
     let passes = Arc::new(Passes::default());
-    let (stop, stopped) = watch::channel(false);
+    let stop = CancellationToken::new();
+    let stopped = stop.clone();
     let watched = MetaWatch {
         connection: "v".to_owned(),
         registry: Arc::clone(&registry),
@@ -712,7 +715,7 @@ async fn a_segment_that_is_taken_again_is_told_of_the_same_failure_again() {
         );
         drop(holder);
     }
-    stop.send(true).unwrap();
+    stop.cancel();
     task.await.unwrap();
 }
 
@@ -727,7 +730,8 @@ async fn a_snapshot_released_while_it_is_read_is_released_again() {
     registry.store(serving(&[&kept, &holder]));
     let waiter = Arc::new(ManualWaiter::default());
     let passes = Arc::new(Passes::default());
-    let (stop, stopped) = watch::channel(false);
+    let stop = CancellationToken::new();
+    let stopped = stop.clone();
     let watched = MetaWatch {
         connection: "v".to_owned(),
         registry: Arc::clone(&registry),
@@ -759,7 +763,7 @@ async fn a_snapshot_released_while_it_is_read_is_released_again() {
     rig.store.let_go();
     passes.idle().await;
     tick().await;
-    stop.send(true).unwrap();
+    stop.cancel();
     task.await.unwrap();
     assert_eq!(work(&rig, &[kept]).members_held, 0);
 }
@@ -821,7 +825,8 @@ async fn a_snapshot_taken_while_the_versions_are_read_is_not_marked_failed() {
     registry.store(serving(&[&first]));
     let waiter = Arc::new(ManualWaiter::default());
     let passes = Arc::new(Passes::default());
-    let (stop, stopped) = watch::channel(false);
+    let stop = CancellationToken::new();
+    let stopped = stop.clone();
     let watched = MetaWatch {
         connection: "v".to_owned(),
         registry,
@@ -856,7 +861,7 @@ async fn a_snapshot_taken_while_the_versions_are_read_is_not_marked_failed() {
         (answer.state, answer.status),
         (SegmentState::Member, SegmentStatus::Healthy)
     );
-    stop.send(true).unwrap();
+    stop.cancel();
     task.await.unwrap();
 }
 
@@ -930,7 +935,8 @@ async fn a_segment_that_is_taken_again_is_told_of_what_its_metadata_says_again(
     let registry = Arc::new(Registry::default());
     let waiter = Arc::new(ManualWaiter::default());
     let passes = Arc::new(Passes::default());
-    let (stop, stopped) = watch::channel(false);
+    let stop = CancellationToken::new();
+    let stopped = stop.clone();
     let watched = MetaWatch {
         connection: "v".to_owned(),
         registry: Arc::clone(&registry),
@@ -962,7 +968,7 @@ async fn a_segment_that_is_taken_again_is_told_of_what_its_metadata_says_again(
         assert_eq!(logs.lines_with(line), told, "{holding}: {}", logs.text());
         drop(holder);
     }
-    stop.send(true).unwrap();
+    stop.cancel();
     task.await.unwrap();
 }
 

@@ -1,10 +1,11 @@
 //! What the flag sets share of a connection: `ConnStates` (`of`, `calls_ended`, `end_calls`, `members_installed`,
 //! `time_lookups`) and `ConnState::is_off`. `LookupTimer` is a port that the caller implements.
 
+use parking_lot::Mutex;
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::{Pin, pin};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 use std::time::Duration;
 
 use rstest::rstest;
@@ -152,10 +153,7 @@ struct Timed(Mutex<Vec<(String, LookupOutcome)>>);
 
 impl LookupTimer for Timed {
     fn ran(&self, connection: &Arc<str>, _: Duration, outcome: LookupOutcome) {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push((connection.to_string(), outcome));
+        self.0.lock().push((connection.to_string(), outcome));
     }
 }
 
@@ -172,10 +170,7 @@ async fn time_lookups(#[case] down: bool, #[case] outcome: LookupOutcome) {
     segments(&states, store)
         .prefetch_traced(&[("l", "u")], &Trace::off())
         .await;
-    assert_eq!(
-        *timer.0.lock().unwrap_or_else(PoisonError::into_inner),
-        [("v".to_owned(), outcome)]
-    );
+    assert_eq!(*timer.0.lock(), [("v".to_owned(), outcome)]);
 }
 
 /// A keyed flag set whose one flag asks the static segment `sa` of `segments`.

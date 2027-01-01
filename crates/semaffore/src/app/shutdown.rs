@@ -8,8 +8,8 @@ use semaffore_stream::limiter::Limiter;
 use semaffore_usage::Flusher;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
-use tokio::sync::watch;
 use tokio::task::{JoinError, JoinHandle, JoinSet};
+use tokio_util::sync::CancellationToken;
 
 use super::{RunError, tasks::Flushing, telemetry::Telemetry};
 use crate::wire::Parts;
@@ -149,7 +149,7 @@ pub async fn last_lines_written(
 pub(super) async fn finish(
     outcome: Result<(), RunError>,
     shutdown: Shutdown<'_>,
-    hard: watch::Receiver<bool>,
+    hard: CancellationToken,
     signal_task: JoinHandle<()>,
 ) -> Result<(), RunError> {
     let Shutdown {
@@ -184,7 +184,7 @@ pub(super) async fn finish(
         signal_task,
     )
     .await;
-    *second_signal = *watching.borrow();
+    *second_signal = watching.is_cancelled();
     result
 }
 
@@ -194,10 +194,10 @@ async fn streams_closed(
     streams: &Limiter,
     sockets: Option<&Broadcaster>,
     left: Duration,
-    mut hard: watch::Receiver<bool>,
+    hard: CancellationToken,
 ) {
     let second_signal = async {
-        let _ = hard.wait_for(|hard| *hard).await;
+        hard.cancelled().await;
     };
     let ended = async {
         streams.all_closed().await;
@@ -225,17 +225,17 @@ async fn streams_closed(
 /// use std::time::Duration;
 ///
 /// use semaffore::app::end_run;
-/// use tokio::sync::watch;
+/// use tokio_util::sync::CancellationToken;
 ///
 /// # let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
 /// # runtime.block_on(async {
-/// let (_hard, hard_rx) = watch::channel(false);
+/// let hard = CancellationToken::new();
 /// let signal_task = tokio::spawn(async {});
 /// let ended = end_run(
 ///     Ok(()),
 ///     async { true },
 ///     |_bound: Duration| async {},
-///     hard_rx,
+///     hard,
 ///     signal_task,
 /// )
 /// .await;
@@ -250,22 +250,22 @@ pub async fn end_run<T: Future<Output = ()>>(
     outcome: Result<(), RunError>,
     tasks: impl Future<Output = bool>,
     telemetry: impl FnOnce(Duration) -> T,
-    mut hard: watch::Receiver<bool>,
+    hard: CancellationToken,
     signal_task: JoinHandle<()>,
 ) -> Result<(), RunError> {
     if outcome.is_ok() {
         tracing::info!("shutdown: API server stopped");
     }
-    let Some(joined) = cut_by_hard_stop(tasks, &mut hard).await else {
+    let Some(joined) = cut_by_hard_stop(tasks, &hard).await else {
         signal_task.abort();
         return Err(stopped_hard());
     };
     // the tasks are gone, aborted ones included: the last spans go out on a fresh bound, off the runtime
     tracing::info!("shutdown: OpenTelemetry is stopping, last");
-    let _ = cut_by_hard_stop(telemetry(TELEMETRY_BOUND), &mut hard).await;
+    let _ = cut_by_hard_stop(telemetry(TELEMETRY_BOUND), &hard).await;
     signal_task.abort();
     // with an idle relay every stage can end by itself after the signal: the exit code must not depend on which did
-    if *hard.borrow() {
+    if hard.is_cancelled() {
         return Err(stopped_hard());
     }
     if !joined && outcome.is_ok() {
@@ -285,23 +285,23 @@ fn stopped_hard() -> RunError {
 ///
 /// ```
 /// use semaffore::app::cut_by_hard_stop;
-/// use tokio::sync::watch;
+/// use tokio_util::sync::CancellationToken;
 ///
 /// # let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
 /// # runtime.block_on(async {
-/// let (hard, mut hard_rx) = watch::channel(false);
-/// assert_eq!(cut_by_hard_stop(async { 7 }, &mut hard_rx).await, Some(7));
-/// hard.send(true).unwrap();
-/// assert_eq!(cut_by_hard_stop(async { 7 }, &mut hard_rx).await, None);
+/// let hard = CancellationToken::new();
+/// assert_eq!(cut_by_hard_stop(async { 7 }, &hard).await, Some(7));
+/// hard.cancel();
+/// assert_eq!(cut_by_hard_stop(async { 7 }, &hard).await, None);
 /// # });
 /// ```
 pub async fn cut_by_hard_stop<T>(
     stage: impl Future<Output = T>,
-    hard: &mut watch::Receiver<bool>,
+    hard: &CancellationToken,
 ) -> Option<T> {
     tokio::select! {
         biased;
-        _ = hard.wait_for(|hard| *hard) => None,
+        () = hard.cancelled() => None,
         done = stage => Some(done),
     }
 }
@@ -658,13 +658,13 @@ fn end_at_bound(status: &Status, deadline: Duration) -> Result<(), RunError> {
 /// use semaffore_core::TimerWaiter;
 /// use semaffore_core::Status;
 ///
-/// let (_stop, signal) = tokio::sync::watch::channel(false);
+/// let signal = tokio_util::sync::CancellationToken::new();
 /// let watchdog = start_watchdog(Arc::new(Status::new()), signal, Duration::from_secs(30), &TimerWaiter);
 /// drop(watchdog);
 /// ```
 pub async fn start_watchdog(
     status: Arc<Status>,
-    mut signal_rx: watch::Receiver<bool>,
+    signal_rx: CancellationToken,
     deadline: Duration,
     waiter: &dyn Waiter,
 ) -> Result<(), RunError> {
@@ -694,7 +694,7 @@ pub async fn start_watchdog(
         // a stop wins over the deadline (semaphore: a run that ends is a stop, not a start timeout); the deadline wins
         // over the read: with both ready, the check below decides, and its row runs it every time
         biased;
-        _ = signal_rx.changed() => {}
+        () = signal_rx.cancelled() => {}
         () = &mut expired => {
             // a source read just as the deadline fell made the start
             if !status.flag_sources_read() {

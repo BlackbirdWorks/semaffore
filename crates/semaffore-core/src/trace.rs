@@ -4,10 +4,11 @@
 //! attributes) and the server span of the `huma-middleware` tracing package. The adapter crate `semaffore-otel`
 //! implements [`Tracer`]; with no tracer configured nobody holds a [`Tracer`] and nothing here is called.
 
+use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
 
 /// The part of the relay that does background work (`semaphore.component`, Go `tracing.Component*`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -483,7 +484,6 @@ impl PassTrace {
     fn of(&self, component: Component) -> Trace {
         self.open
             .lock()
-            .unwrap_or_else(PoisonError::into_inner)
             .get(&pass_task())
             .and_then(|open| open.iter().find(|(_, of, _)| *of == component))
             .map_or_else(Trace::off, |(_, _, trace)| trace.clone())
@@ -514,7 +514,6 @@ impl Following {
                 self.pass
                     .open
                     .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
                     .entry(task)
                     .or_default()
                     .push((id, component, span.trace()));
@@ -568,11 +567,7 @@ struct PassSpan {
 
 impl PassSpan {
     fn clear(&self) {
-        let mut open = self
-            .pass
-            .open
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut open = self.pass.open.lock();
         if let Some(passes) = open.get_mut(&self.task) {
             passes.retain(|(id, _, _)| *id != self.id);
             if passes.is_empty() {

@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::time::Duration;
-use tokio::sync::watch;
+use tokio_util::sync::CancellationToken;
 
 fn set_up(store: &Arc<MemoryStore>) -> SegmentSetup {
     let shared: Arc<dyn Store> = Arc::<MemoryStore>::clone(store);
@@ -249,7 +249,8 @@ async fn a_reload_keeps_the_failure_told_of_a_set_it_takes(
     let ended = statuses.clone();
     let waiter = Arc::new(ManualWaiter::new());
     let passes = Arc::new(Passes::default());
-    let (stop, stopped) = watch::channel(false);
+    let stop = CancellationToken::new();
+    let stopped = stop.clone();
     let watched = MetaWatch {
         connection: "a".to_owned(),
         registry: Arc::clone(&registry),
@@ -282,7 +283,7 @@ async fn a_reload_keeps_the_failure_told_of_a_set_it_takes(
             }
         }
     }
-    stop.send(true).unwrap();
+    stop.cancel();
     task.await.unwrap();
     assert_eq!(ended.ended(), want);
 }

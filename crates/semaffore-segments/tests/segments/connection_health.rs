@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::time::Duration;
+use tokio_util::sync::CancellationToken;
 
 use rstest::rstest;
 use semaffore_core::{
@@ -17,7 +18,6 @@ use semaffore_segments::{MetaWatch, run_meta_watch};
 use semaffore_testhelpers::{
     ManualTicker, ManualWaiter, Passes, ScriptedStore, StoreCall, capture_logs, within_test_timeout,
 };
-use tokio::sync::watch;
 
 const TWO_SETS: &str = "  - {name: sa, connection: a, mode: snapshot}\n  - {name: sb, connection: a, mode: snapshot}\n";
 const WITH_A_LOOKUP: &str = "  - {name: sa, connection: a, mode: snapshot}\n  - {name: look, connection: a, mode: lookup, lru: {enabled: false, hold: false}}\n";
@@ -100,7 +100,8 @@ async fn the_state_of_a_connection_over_shared_files(
     registry.store(snapshot_of(sets));
     let waiter = Arc::new(ManualWaiter::new());
     let passes = Arc::new(Passes::default());
-    let (stop, stopped) = watch::channel(false);
+    let stop = CancellationToken::new();
+    let stopped = stop.clone();
     let task = {
         let (waiter, on_pass) = (Arc::clone(&waiter), passes.hook());
         tokio::spawn(async move {
@@ -135,6 +136,6 @@ async fn the_state_of_a_connection_over_shared_files(
     }
 
     assert_eq!(log.lines_with("a segment store fails"), told);
-    let _ = stop.send(true);
+    stop.cancel();
     task.await.unwrap();
 }

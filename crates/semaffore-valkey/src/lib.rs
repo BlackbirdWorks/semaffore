@@ -18,9 +18,9 @@ mod dial;
 mod reply;
 mod usage;
 
+use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::task::Poll;
 use std::time::Duration;
@@ -123,29 +123,19 @@ struct Owned(Mutex<Option<tokio::task::JoinHandle<()>>>);
 
 impl Owned {
     fn abort(&self) {
-        let task = self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
+        let task = self.0.lock().take();
         if let Some(task) = task {
             task.abort();
         }
     }
 
     fn keep(&self, task: tokio::task::JoinHandle<()>) {
-        *self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(task);
+        *self.0.lock() = Some(task);
     }
 
     /// Cancels the task and keeps it, for [`Self::end`] to wait for.
     fn cancel(&self) {
-        let task = self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let task = self.0.lock();
         if let Some(task) = task.as_ref() {
             task.abort();
         }
@@ -157,10 +147,7 @@ impl Owned {
     }
 
     fn poll_finished(&self, context: &mut std::task::Context<'_>) -> Poll<()> {
-        let mut slot = self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut slot = self.0.lock();
         let ended = match slot.as_mut() {
             Some(task) => std::pin::Pin::new(task).poll(context),
             None => return Poll::Ready(()),
@@ -177,11 +164,7 @@ impl Owned {
     }
 
     async fn end(&self) {
-        let task = self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
+        let task = self.0.lock().take();
         if let Some(task) = task {
             task.abort();
             discard(task.await);
@@ -200,11 +183,7 @@ fn discard(ended: Result<(), tokio::task::JoinError>) -> bool {
 
 impl Drop for Owned {
     fn drop(&mut self) {
-        let task = self
-            .0
-            .get_mut()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
+        let task = self.0.get_mut().take();
         if let Some(task) = task {
             task.abort();
         }

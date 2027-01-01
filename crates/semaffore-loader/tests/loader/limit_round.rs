@@ -1,12 +1,13 @@
 //! A request limit cuts a pass: the next one goes on with what the round has, so R requests take ceil(R / limit)
 //! passes (semaphore `polling`: `partialList`, `carry`). The clock is the test's.
 
+use parking_lot::Mutex;
 use rstest::rstest;
 use semaffore_testhelpers::limited;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use semaffore_config::{ApiKey, Entry};
@@ -63,18 +64,13 @@ struct Files {
 #[cfg(test)]
 impl Files {
     fn put(&self, key: &str, body: &str) {
-        let mut objects = self.objects.lock().unwrap();
+        let mut objects = self.objects.lock();
         let version = objects.get(key).map_or(1, |(v, _)| v.saturating_add(1));
         objects.insert(key.to_owned(), (version, body.to_owned()));
     }
 
     fn refuses(&self, what: &str) -> Result<(), SourceError> {
-        if self
-            .denied
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .contains(what)
-        {
+        if self.denied.lock().contains(what) {
             return Err(SourceError::Denied);
         }
         Ok(())
@@ -98,7 +94,7 @@ impl Source for Shared {
         prefix: &'a str,
         max_keys: usize,
     ) -> BoxFuture<'a, (Result<Vec<ObjectInfo>, SourceError>, bool)> {
-        self.0.bounds.lock().unwrap().push(max_keys);
+        self.0.bounds.lock().push(max_keys);
         self.list_paged(prefix)
     }
 
@@ -108,15 +104,15 @@ impl Source for Shared {
         key: &'a str,
     ) -> BoxFuture<'a, (Result<Vec<ObjectInfo>, SourceError>, bool)> {
         Box::pin(async move {
-            self.0.heads.lock().unwrap().push(key.to_owned());
-            if self.0.bare.lock().unwrap().contains(key) {
+            self.0.heads.lock().push(key.to_owned());
+            if self.0.bare.lock().contains(key) {
                 return (Err(SourceError::Unseen { down: true }), false);
             }
-            let held = self.0.held_heads.lock().unwrap().get(key).cloned();
+            let held = self.0.held_heads.lock().get(key).cloned();
             if let Some(barrier) = held {
                 barrier.wait().await;
             }
-            if self.0.unlisted.lock().unwrap().contains(key) {
+            if self.0.unlisted.lock().contains(key) {
                 return (Err(SourceError::Unseen { down: false }), false);
             }
             let found = self.list(key).await.map(|mut found| {
@@ -131,7 +127,7 @@ impl Source for Shared {
         Box::pin(async move {
             self.0.request()?;
             self.0.refuses(prefix)?;
-            if self.0.unlisted.lock().unwrap().contains(prefix) {
+            if self.0.unlisted.lock().contains(prefix) {
                 return Err(SourceError::Denied);
             }
             if prefix == "flagsets/" {
@@ -141,7 +137,6 @@ impl Source for Shared {
                 .0
                 .objects
                 .lock()
-                .unwrap()
                 .iter()
                 .filter(|(key, _)| key.starts_with(prefix))
                 .map(|(key, (version, body))| ObjectInfo {
@@ -158,25 +153,25 @@ impl Source for Shared {
         Box::pin(async move {
             self.0.request()?;
             self.0.refuses(key)?;
-            if self.0.throttled.lock().unwrap().contains(key) {
+            if self.0.throttled.lock().contains(key) {
                 return Err(SourceError::Throttled);
             }
-            let hangs = self.0.hung.lock().unwrap().contains(key);
+            let hangs = self.0.hung.lock().contains(key);
             if hangs {
                 self.0.waiting_reads.fetch_add(1, Ordering::SeqCst);
                 std::future::pending::<()>().await;
             }
-            let late = self.0.late_failing.lock().unwrap().get(key).cloned();
+            let late = self.0.late_failing.lock().get(key).cloned();
             if let Some(gate) = late {
                 self.0.late_reads.fetch_add(1, Ordering::SeqCst);
                 self.0.waiting_reads.fetch_add(1, Ordering::SeqCst);
                 gate.acquire().await.unwrap().forget();
                 return Err(SourceError::failed("service"));
             }
-            if self.0.failing.lock().unwrap().contains(key) {
+            if self.0.failing.lock().contains(key) {
                 return Err(SourceError::failed("service"));
             }
-            let found = self.0.objects.lock().unwrap().get(key).cloned();
+            let found = self.0.objects.lock().get(key).cloned();
             let (version, body) = found.ok_or(SourceError::NotFound)?;
             Ok(Object {
                 key: key.to_owned(),
@@ -357,7 +352,7 @@ async fn a_set_of_several_files_is_served_only_whole() {
     let mut rig = rig(1);
     for i in 1..SETS {
         let key = format!("flagsets/s{i:02}.yaml");
-        rig.files.objects.lock().unwrap().remove(&key);
+        rig.files.objects.lock().remove(&key);
     }
     rig.files.put("g.yaml", FLAGS);
     rig.files.put(
@@ -398,7 +393,7 @@ async fn a_file_with_no_content_is_asked_once_in_a_round(#[case] case: AFileWith
     rig.pass().await;
     rig.pass().await;
     if case.before.is_none() {
-        let mut objects = rig.files.objects.lock().unwrap();
+        let mut objects = rig.files.objects.lock();
         objects.remove("d/a.yaml");
         objects.remove("d/b.yaml");
     }
@@ -751,7 +746,7 @@ async fn an_over_budget_place_is_told_with_the_limit_it_passed(
         .with_max_objects(Some(10)),
     );
     loader.pass().await;
-    assert_eq!(*files.bounds.lock().unwrap(), [20]);
+    assert_eq!(*files.bounds.lock(), [20]);
     // the listing's line and the line of the failed pass
     assert_eq!(log.lines_with(case.want), 2, "{}", log.text());
 }
@@ -923,7 +918,7 @@ async fn a_round_with_more_refused_requests_than_the_limit_ends(
             &format!("name: a{i}\napiKeys: [bad-{i}]\nflags:\n  - {entry}\n"),
         );
         rig.files.put(&format!("d{i}.yaml"), FLAGS);
-        rig.files.denied.lock().unwrap().insert(denied);
+        rig.files.denied.lock().insert(denied);
     }
     for i in 0..2 {
         rig.files.put(&format!("g{i}.yaml"), FLAGS);
@@ -996,7 +991,7 @@ async fn a_prefix_that_cannot_be_listed_is_told_in_the_log(
     if case.held {
         rig.pass().await;
     }
-    rig.files.denied.lock().unwrap().insert("p/".to_owned());
+    rig.files.denied.lock().insert("p/".to_owned());
     for want in case.lines {
         rig.pass().await;
         let text = log.text();
@@ -1062,11 +1057,7 @@ async fn a_round_with_more_unlisted_keys_than_the_limit_ends() {
         loaded |= rig.pass().await.0 == 1;
     }
     assert!(loaded, "loaded while the keys can be listed");
-    rig.files
-        .unlisted
-        .lock()
-        .unwrap()
-        .extend(keys.map(str::to_owned));
+    rig.files.unlisted.lock().extend(keys.map(str::to_owned));
     rig.pass().await;
     rig.files.put(
         "flagsets/s01.yaml",
@@ -1095,11 +1086,7 @@ fn rig_by_unlisted_key() -> Rig {
         Arc::clone(&rig.registry),
         Arc::clone(&rig.status),
     ));
-    rig.files
-        .unlisted
-        .lock()
-        .unwrap()
-        .insert("k.yaml".to_owned());
+    rig.files.unlisted.lock().insert("k.yaml".to_owned());
     rig
 }
 
@@ -1134,7 +1121,7 @@ async fn a_named_key_of_the_flags_block_is_read_and_judged_without_a_listing() {
     // never read and unreadable
     let mut rig = rig_by_unlisted_key();
     rig.files.put("k.yaml", &flag("a"));
-    rig.files.denied.lock().unwrap().insert("k.yaml".to_owned());
+    rig.files.denied.lock().insert("k.yaml".to_owned());
     for _ in 0..3 {
         rig.pass().await;
     }
@@ -1145,7 +1132,7 @@ async fn a_named_key_of_the_flags_block_is_read_and_judged_without_a_listing() {
     assert_eq!(rig.status.report().place.incomplete, []);
 
     // readable: served, and unchanged it stays so
-    rig.files.denied.lock().unwrap().clear();
+    rig.files.denied.lock().clear();
     for _ in 0..3 {
         rig.pass().await;
         assert_eq!((names(&rig), invalid(&rig)), (vec!["a".to_owned()], 0));
@@ -1159,7 +1146,7 @@ async fn a_named_key_of_the_flags_block_is_read_and_judged_without_a_listing() {
         if state == "broken" {
             rig.files.put("k.yaml", "f: {disable: [1]}\n");
         } else {
-            rig.files.denied.lock().unwrap().insert("k.yaml".to_owned());
+            rig.files.denied.lock().insert("k.yaml".to_owned());
         }
         for _ in 0..4 {
             rig.pass().await;
@@ -1207,20 +1194,14 @@ fn break_places(files: &Files, broken: Broken) {
         Broken::Object => (&files.denied, "k.yaml"),
         Broken::EntryAndRead => (&files.denied, "extra/"),
     };
-    held.lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .insert(key.to_owned());
+    held.lock().insert(key.to_owned());
     if matches!(broken, Broken::EntryAndRead) {
         // a new version, so that it is read again, and the read fails
         files.put(
             "f.yaml",
             "j:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n",
         );
-        files
-            .failing
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert("f.yaml".to_owned());
+        files.failing.lock().insert("f.yaml".to_owned());
     }
 }
 
@@ -1296,8 +1277,8 @@ async fn a_failed_pass_and_its_recovery_are_told_once(#[case] case: AFailedPassA
         assert!(line.contains(case.error), "{text}");
         assert!(line.contains("component=\"flagsource\""), "{text}");
     }
-    files.denied.lock().unwrap().clear();
-    files.failing.lock().unwrap().clear();
+    files.denied.lock().clear();
+    files.failing.lock().clear();
     for _ in 0..3 {
         rig.pass().await;
     }
@@ -1319,11 +1300,7 @@ async fn a_key_that_turns_unreadable_inside_a_round_is_noticed_in_the_next_one()
         let name = format!("s{i:02}");
         rig.files.put(&format!("flagsets/{name}.yaml"), &set(&name));
     }
-    rig.files
-        .unlisted
-        .lock()
-        .unwrap()
-        .insert("k.yaml".to_owned());
+    rig.files.unlisted.lock().insert("k.yaml".to_owned());
     let config = LoaderConfig {
         unusable: BTreeMap::default(),
         set_sources: vec![SetSource {
@@ -1366,7 +1343,7 @@ async fn a_key_that_turns_unreadable_inside_a_round_is_noticed_in_the_next_one()
         );
     }
     rig.pass().await;
-    rig.files.denied.lock().unwrap().insert("k.yaml".to_owned());
+    rig.files.denied.lock().insert("k.yaml".to_owned());
     // still the same round: nobody is judged by a pass that the limit cut
     assert_eq!((rig.pass().await.0, told(&rig)), (served, false));
     for _ in 0..30 {
@@ -1402,10 +1379,10 @@ async fn a_prefix_that_fails_again_is_told_again() {
     };
     // whether q/ is refused at the pass, and the lines after it
     let passes = [(false, 1), (true, 2), (false, 2), (true, 3)];
-    rig.files.denied.lock().unwrap().insert("p/".to_owned());
+    rig.files.denied.lock().insert("p/".to_owned());
     for (refused, want) in passes {
         {
-            let mut denied = rig.files.denied.lock().unwrap();
+            let mut denied = rig.files.denied.lock();
             if refused {
                 denied.insert("q/".to_owned());
             } else {
@@ -1460,9 +1437,7 @@ async fn a_source_whose_flag_set_files_cannot_be_read_tells_why_at_the_start(
         (&rig.files.denied, case.denied),
         (&rig.files.failing, case.failing),
     ] {
-        held.lock()
-            .unwrap()
-            .extend(keys.iter().map(|key| (*key).to_owned()));
+        held.lock().extend(keys.iter().map(|key| (*key).to_owned()));
     }
     assert_eq!(rig.pass().await.0, 0);
     let places = rig.status.start_places().unwrap();
@@ -1484,8 +1459,8 @@ async fn each_never_read_place_is_told_with_its_own_cause() {
     files.put("f.yaml", FLAGS);
     files.put("p/a.yaml", "name: a\nflags:\n  - key: f.yaml\n");
     files.put("q/b.yaml", "name: b\nflags:\n  - key: f.yaml\n");
-    files.denied.lock().unwrap().insert("p/a.yaml".to_owned());
-    files.failing.lock().unwrap().insert("q/b.yaml".to_owned());
+    files.denied.lock().insert("p/a.yaml".to_owned());
+    files.failing.lock().insert("q/b.yaml".to_owned());
     let source: Arc<dyn Source> = Arc::new(Shared(Arc::clone(&files)));
     let config = LoaderConfig {
         unusable: BTreeMap::default(),
@@ -1535,14 +1510,14 @@ struct Stepped(Arc<Mutex<Duration>>);
 #[cfg(test)]
 impl Elapsed for Stepped {
     fn elapsed(&self) -> Duration {
-        *self.0.lock().unwrap()
+        *self.0.lock()
     }
 }
 
 #[cfg(test)]
 impl Waiter for Stepped {
     fn wait(&self, delay: Duration) -> BoxFuture<'_, ()> {
-        let mut passed = self.0.lock().unwrap();
+        let mut passed = self.0.lock();
         *passed = passed.saturating_add(delay);
         drop(passed);
         Box::pin(std::future::ready(()))
@@ -1559,7 +1534,7 @@ async fn a_check_waits_for_the_limit_and_tells_why_a_file_cannot_be_read() {
     for key in keys {
         files.put(key, FLAGS);
     }
-    files.denied.lock().unwrap().insert("d.yaml".to_owned());
+    files.denied.lock().insert("d.yaml".to_owned());
     let mut set_file = "public: true\nname: Bad\nflags:\n".to_owned();
     for key in keys.iter().chain(&["gone.yaml"]) {
         writeln!(set_file, "  - key: {key}").unwrap();
@@ -1615,14 +1590,14 @@ async fn a_pass_the_request_limit_cuts_is_no_recovery() {
     put_places(&rig, Broken::Read, true);
     rig.pass().await;
     let files = Arc::clone(&rig.files);
-    files.failing.lock().unwrap().insert("k.yaml".to_owned());
+    files.failing.lock().insert("k.yaml".to_owned());
     rig.pass().await;
-    files.failing.lock().unwrap().clear();
-    files.throttled.lock().unwrap().insert("k.yaml".to_owned());
+    files.failing.lock().clear();
+    files.throttled.lock().insert("k.yaml".to_owned());
     rig.pass().await;
     let recovered = || log.lines_with("flag source recovered");
     assert_eq!(recovered(), 0, "{}", log.text());
-    files.throttled.lock().unwrap().clear();
+    files.throttled.lock().clear();
     rig.pass().await;
     assert_eq!(recovered(), 1, "{}", log.text());
 }
@@ -1640,7 +1615,6 @@ async fn an_answer_for_a_missing_object_is_an_answer_of_its_connection() {
     files
         .unlisted
         .lock()
-        .unwrap()
         .extend(["h.yaml".to_owned(), "gone.yaml".to_owned()]);
     let mut block = block_of("h.yaml");
     let mut gone = block_of("gone.yaml");
@@ -1661,8 +1635,8 @@ async fn an_answer_for_a_missing_object_is_an_answer_of_its_connection() {
     .with_read_bound(Arc::new(TimerWaiter), Duration::from_secs(5));
     let mut loader = semaffore_testhelpers::Steps::new(loader);
     loader.pass().await;
-    files.objects.lock().unwrap().remove("gone.yaml");
-    files.hung.lock().unwrap().insert("h.yaml".to_owned());
+    files.objects.lock().remove("gone.yaml");
+    files.hung.lock().insert("h.yaml".to_owned());
     loader.pass().await;
     loader.pass().await;
     assert_eq!(log.lines_with("no read answered"), 0, "{}", log.text());
@@ -1720,7 +1694,6 @@ async fn a_file_that_hangs_and_then_fails_holds_its_set_once() {
     rig.files
         .late_failing
         .lock()
-        .unwrap()
         .insert("g.yaml".to_owned(), late);
     // the start is over before the flag set comes
     rig.pass().await;
@@ -1780,7 +1753,7 @@ async fn the_start_probes_the_named_keys_at_once() {
         );
         let held = Arc::clone(&barrier);
         if i > 0 {
-            rig.files.held_heads.lock().unwrap().insert(key, held);
+            rig.files.held_heads.lock().insert(key, held);
         }
     }
     rig.files.put(
@@ -1812,7 +1785,6 @@ async fn a_held_probe_does_not_keep_an_answered_one_in_its_place() {
     rig.files
         .held_heads
         .lock()
-        .unwrap()
         .insert("h1.yaml".to_owned(), never);
     rig.files.put(
         "flagsets/x.yaml",
@@ -1820,7 +1792,7 @@ async fn a_held_probe_does_not_keep_an_answered_one_in_its_place() {
     );
     let files = Arc::clone(&rig.files);
     let last_asked = wait_until(Duration::from_millis(1), async || {
-        files.heads.lock().unwrap().iter().any(|k| k == "h9.yaml")
+        files.heads.lock().iter().any(|k| k == "h9.yaml")
     });
     tokio::select! {
         _ = rig.pass() => panic!("the held probe ended"),
@@ -1842,9 +1814,9 @@ async fn a_refused_first_key_does_not_send_the_rest_together(#[case] undescribed
     } else {
         &files.denied
     };
-    refused.lock().unwrap().insert("h0.yaml".to_owned());
+    refused.lock().insert("h0.yaml".to_owned());
     for key in ["h1.yaml", "h2.yaml"] {
-        files.bare.lock().unwrap().insert(key.to_owned());
+        files.bare.lock().insert(key.to_owned());
     }
     files.put(
         "flagsets/x.yaml",
@@ -1870,7 +1842,7 @@ async fn a_refused_first_key_does_not_send_the_rest_together(#[case] undescribed
         Arc::new(Status::new()),
     ));
     loader.pass().await;
-    let heads = files.heads.lock().unwrap().clone();
+    let heads = files.heads.lock().clone();
     assert!(heads.iter().any(|k| k == "h1.yaml"), "{heads:?}");
     assert!(!heads.iter().any(|k| k == "h2.yaml"), "{heads:?}");
 }
@@ -1893,7 +1865,7 @@ async fn a_set_whose_file_gets_no_reader_at_the_start_is_not_served_without_it()
     for i in 0..8 {
         let key = format!("a/h{i}.yaml");
         rig.files.put(&key, &flag(&format!("h{i}")));
-        rig.files.hung.lock().unwrap().insert(key);
+        rig.files.hung.lock().insert(key);
     }
     rig.files.put("g.yaml", &flag("f2"));
     rig.files.put(

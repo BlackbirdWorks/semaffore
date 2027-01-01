@@ -49,7 +49,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
-use tokio::sync::watch;
+use tokio_util::sync::CancellationToken;
 
 const BOOTSTRAP: &str = "version: 2\nconnections:\n  control: {type: file, path: .}\nflagSets:\n  sources:\n    - {connection: control, prefix: flagsets/}\n";
 const PUBLIC: &str = "public: true\n";
@@ -141,7 +141,8 @@ async fn relay_accepts(bootstrap: &str, set_files: usize) -> (bool, Vec<String>,
     .with_segments(parts.segment_setup)
     .with_max_objects(parts.max_objects)
     .with_refused_span_headers(&parts.refused_span_headers);
-    let (stop, stopped) = watch::channel(false);
+    let stop = CancellationToken::new();
+    let stopped = stop.clone();
     let waiter: Arc<dyn Waiter> = Arc::new(TimerWaiter);
     let schedule = Schedule {
         settings: parts.poll,
@@ -156,7 +157,7 @@ async fn relay_accepts(bootstrap: &str, set_files: usize) -> (bool, Vec<String>,
         .unwrap();
     let invalid = status.report().place.invalid.clone();
     let accepts = invalid.is_empty() && registry.load().sets().count() == set_files;
-    stop.send_replace(true);
+    stop.cancel();
     running.await.unwrap();
     // each as `/info` lists it
     let lines = invalid

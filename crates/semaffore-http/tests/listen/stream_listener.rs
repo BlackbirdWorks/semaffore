@@ -3,10 +3,11 @@
 
 #[cfg(test)]
 mod rows {
+    use parking_lot::Mutex;
     use std::convert::Infallible;
     use std::net::SocketAddr;
     use std::num::NonZeroUsize;
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
     use std::time::Duration;
 
     use axum::Router;
@@ -59,7 +60,7 @@ mod rows {
         fn watched() -> (Self, Gone) {
             let (dropped, gone) = oneshot::channel();
             let ends = Self::default();
-            *ends.dropped.lock().unwrap() = Some(dropped);
+            *ends.dropped.lock() = Some(dropped);
             (ends, gone)
         }
 
@@ -67,13 +68,13 @@ mod rows {
         fn fed() -> (Self, mpsc::Sender<Bytes>, Gone) {
             let (events, received) = mpsc::channel(1);
             let (ends, gone) = Self::watched();
-            *ends.events.lock().unwrap() = Some(received);
+            *ends.events.lock() = Some(received);
             (ends, events, gone)
         }
 
         fn event_body(&self) -> Body {
-            let events = self.events.lock().unwrap().take().expect("one request");
-            let guard = Dropped(self.dropped.lock().unwrap().take());
+            let events = self.events.lock().take().expect("one request");
+            let guard = Dropped(self.dropped.lock().take());
             Body::from_stream(futures_util::stream::unfold(
                 (events, guard),
                 |(mut events, guard)| async move {
@@ -85,7 +86,7 @@ mod rows {
 
         /// A body that always has another chunk.
         fn flood_body(&self) -> Body {
-            let guard = Dropped(self.dropped.lock().unwrap().take());
+            let guard = Dropped(self.dropped.lock().take());
             let chunk = Bytes::from(vec![b'x'; 1 << 16]);
             Body::from_stream(futures_util::stream::repeat_with(move || {
                 let _held = &guard;
@@ -149,7 +150,7 @@ mod rows {
             .route(
                 "/echo",
                 get(move |mut request: Request| async move {
-                    let failed = upgraded.upgraded.lock().unwrap().take();
+                    let failed = upgraded.upgraded.lock().take();
                     tokio::spawn(echo(hyper::upgrade::on(&mut request), failed));
                     switching()
                 }),
@@ -415,7 +416,7 @@ mod rows {
     async fn a_stream_outlives_the_write_and_idle_limits_over_http1() {
         let (events, received) = mpsc::channel(1);
         let ends = Ends::default();
-        *ends.events.lock().unwrap() = Some(received);
+        *ends.events.lock() = Some(received);
         let server = start(
             &ends,
             ListenLimits::api(false, DEFAULT_DRAIN).with_streams(),

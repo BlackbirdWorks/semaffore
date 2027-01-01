@@ -1,17 +1,21 @@
 //! Restored segment providers and the segments of a restored flag set.
 
 use semaffore_testhelpers::within_test_timeout;
+use tokio_util::sync::CancellationToken;
 
 use super::{
     Arc, Break, Bucket, Cache, ManualWaiter, PollSettings, Registry, Schedule, SegmentConflict,
     SegmentState, SegmentsHandle, SourceError, Spread, Status, Trace, Waiter, capture_logs, loader,
-    lock, look, put, run, run_lanes, seen, source, watch,
+    look, put, run, run_lanes, seen, source,
 };
 use rstest::rstest;
 use semaffore_rules::SegmentLookup as _;
 
 fn denied_segments(files: &Bucket) {
-    lock(&files.fails).insert("seg/s.yaml", || SourceError::Denied);
+    files
+        .fails
+        .lock()
+        .insert("seg/s.yaml", || SourceError::Denied);
 }
 
 fn broken_segments(files: &Bucket) {
@@ -19,11 +23,11 @@ fn broken_segments(files: &Bucket) {
 }
 
 fn removed_segments(files: &Bucket) {
-    lock(&files.files).remove("seg/s.yaml");
+    files.files.lock().remove("seg/s.yaml");
 }
 
 fn unlisted_segments(files: &Bucket) {
-    lock(&files.down).push("seg/");
+    files.down.lock().push("seg/");
 }
 
 /// The provider of the flag set `a`.
@@ -44,7 +48,8 @@ async fn restart_providers(
     files.held.send_replace(true);
     let mut listed = files.listed.subscribe();
     listed.mark_unchanged();
-    let (stop, stopped) = watch::channel(false);
+    let stop = CancellationToken::new();
+    let stopped = stop.clone();
     let waiter = Arc::new(ManualWaiter::new());
     let waits: (Arc<dyn Waiter>, Arc<dyn Waiter>) = (Arc::<ManualWaiter>::clone(&waiter), waiter);
     let task = tokio::spawn(run_lanes(
@@ -76,7 +81,7 @@ async fn restart_providers(
     .is_ok();
     assert!(looked, "not every place was looked at");
     let serving = provider(&registry);
-    stop.send_replace(true);
+    stop.cancel();
     let joined = within_test_timeout("the loop ends", task).await.unwrap();
     assert!(joined.is_ok(), "the loop is joined");
     (restored, serving)
@@ -116,7 +121,7 @@ async fn a_restored_segment_provider_is_kept_while_its_file_cannot_be_used(
 async fn a_restore_keeps_the_first_definition_of_a_name() {
     let (files, cache) = source(false);
     for (key, member) in [("seg/t.yaml", "u1"), ("seg/s.yaml", "u2")] {
-        lock(&files.files).insert(
+        files.files.lock().insert(
             key.to_owned(),
             format!(
                 "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {{name: s, members: [{member}]}}\n"
@@ -124,7 +129,7 @@ async fn a_restore_keeps_the_first_definition_of_a_name() {
         );
     }
     // the list order is not the key order
-    lock(&files.files).insert(
+    files.files.lock().insert(
         "one/a.yaml".to_owned(),
         "apiKeys: [set-a]\nflags:\n  - key: f.yaml\nsegments:\n  - key: seg/t.yaml\n  - key: seg/s.yaml\n"
             .to_owned(),
@@ -140,7 +145,7 @@ async fn a_restore_keeps_the_first_definition_of_a_name() {
         logs.text()
     );
     // with nothing listed, the restore alone tells of the conflict
-    lock(&files.down).extend(["one/", "seg/"]);
+    files.down.lock().extend(["one/", "seg/"]);
     let logs = capture_logs();
     let (restored, _) = restart_providers(&files, &cache).await;
     assert_eq!(

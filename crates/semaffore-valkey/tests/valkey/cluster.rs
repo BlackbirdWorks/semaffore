@@ -942,7 +942,7 @@ async fn a_scan_whose_slot_changes_server_holds_every_member(
     let (moved, hand) = (key.clone(), Arc::clone(&parties));
     // the page of the scan that meets the change
     let at = 3;
-    *wire.hand_over.lock().unwrap() = Some((at, Box::new(move || hand.hand_over(&moved, change))));
+    *wire.hand_over.lock() = Some((at, Box::new(move || hand.hand_over(&moved, change))));
 
     let read = if unnamed {
         let met = store.members(&key).await;
@@ -974,10 +974,7 @@ async fn a_scan_whose_slot_changes_server_holds_every_member(
         assert!(complete, "{tag}: the set was never read");
         read
     };
-    assert!(
-        wire.hand_over.lock().unwrap().is_none(),
-        "{tag}: no hand-over"
-    );
+    assert!(wire.hand_over.lock().is_none(), "{tag}: no hand-over");
     let read = read.unwrap();
     let missing = all.iter().filter(|id| !read.contains(id)).count();
     assert_eq!(missing, 0, "{tag}");
@@ -1477,13 +1474,13 @@ async fn a_scan_on_the_target_of_a_migration_that_is_undone_publishes_no_part_of
 
     let (moved, hand) = (key.clone(), Arc::clone(&parties));
     let done = wire.scans.load(std::sync::atomic::Ordering::SeqCst);
-    *wire.hand_over.lock().unwrap() = Some((
+    *wire.hand_over.lock() = Some((
         done.saturating_add(at),
         Box::new(move || hand.hand_back(&moved)),
     ));
     let read = store.members(&key).await;
     assert!(
-        wire.hand_over.lock().unwrap().is_none(),
+        wire.hand_over.lock().is_none(),
         "{tag}: the key did not go back"
     );
     // the scan is thrown away and started again on the source, which holds the key: the whole set

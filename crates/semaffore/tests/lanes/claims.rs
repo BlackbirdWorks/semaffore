@@ -1,6 +1,6 @@
 use rstest::rstest;
 use semaffore_testhelpers::word_of;
-use std::sync::{Arc, PoisonError};
+use std::sync::Arc;
 
 use semaffore_core::{Readiness, SetSource, SourceError};
 
@@ -238,19 +238,12 @@ async fn an_entry_that_cannot_be_listed_is_degraded(#[case] case: UnlistedEntry)
         Readiness::Ready("serving"),
         "before"
     );
-    *double.denied.lock().unwrap_or_else(PoisonError::into_inner) = Some(case.denied);
+    *double.denied.lock() = Some(case.denied);
     if two {
-        double
-            .unlisted
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push("seg/a.yaml");
+        double.unlisted.lock().push("seg/a.yaml");
     }
     if case.unread {
-        *double
-            .read_fails
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(|| SourceError::Denied);
+        *double.read_fails.lock() = Some(|| SourceError::Denied);
     }
     if case.late {
         double.put("sets/x.yaml", case.set);
@@ -355,10 +348,7 @@ async fn every_entry_that_cannot_be_listed_is_judged(
         Key => "p/f.yaml",
         Prefix => "p/",
     };
-    *double
-        .unlisted
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = vec![denied, "n/f.yaml"];
+    *double.unlisted.lock() = vec![denied, "n/f.yaml"];
     if !holds {
         double.put("sets/x.yaml", &x);
     }
@@ -439,7 +429,7 @@ async fn a_segments_key_that_the_set_holds_nothing_of_is_told(#[case] case: Segm
     double.put("sets/w.yaml", &set_of_name("w", SHARED));
     let rig = Rig::start(&[Arc::clone(&double)]);
     rig.passes(1).await;
-    *double.denied.lock().unwrap_or_else(PoisonError::into_inner) = Some("p/f.yaml");
+    *double.denied.lock() = Some("p/f.yaml");
     double.put(case.then.0, &case.then.1);
     // a problem of a flag set that never loaded is told at its second pass
     for pass in 2..=3 {

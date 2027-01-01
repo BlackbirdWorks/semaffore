@@ -239,8 +239,8 @@ async fn request_limit(#[case] limit: Option<u32>) {
 /// The calls told to the relay's timer, without their durations; its clock moves 5 ms each time it is read.
 #[derive(Debug, Default)]
 struct Told(
-    std::sync::Mutex<Vec<String>>,
-    std::sync::Mutex<Vec<Duration>>,
+    parking_lot::Mutex<Vec<String>>,
+    parking_lot::Mutex<Vec<Duration>>,
     std::sync::atomic::AtomicU32,
 );
 
@@ -251,8 +251,8 @@ impl CallTimer for Told {
     }
 
     fn ran(&self, call: &TimedCall<'_>, took: Duration) {
-        self.0.lock().unwrap().push(format!("{call:?}"));
-        self.1.lock().unwrap().push(took);
+        self.0.lock().push(format!("{call:?}"));
+        self.1.lock().push(took);
     }
 }
 
@@ -287,7 +287,7 @@ async fn an_exchange_that_is_never_answered_is_timed() {
         source.read("f.json").await.err(),
         Some(SourceError::failed("timeout"))
     );
-    assert_eq!(*told.0.lock().unwrap(), [exchange(None, port)]);
+    assert_eq!(*told.0.lock(), [exchange(None, port)]);
 }
 
 /// Go `otelhttp` on the transport of the S3 client: each HTTP exchange is timed, a retried one too.
@@ -301,9 +301,9 @@ async fn each_http_exchange_is_timed() {
     source.read("f.json").await.unwrap();
     let port = endpoint.rsplit(':').next().unwrap().trim_end_matches('/');
     let want = [500, 200].map(|status| exchange(Some(status), port));
-    assert_eq!(*told.0.lock().unwrap(), want);
+    assert_eq!(*told.0.lock(), want);
     // the timer's clock measures, not the clock of the machine
-    assert_eq!(*told.1.lock().unwrap(), [Duration::from_millis(5); 2]);
+    assert_eq!(*told.1.lock(), [Duration::from_millis(5); 2]);
 }
 
 /// The labels are those of the request as sent (Go `otelhttp`), not those the settings suggest: with virtual-host
@@ -321,7 +321,7 @@ async fn the_host_of_a_timed_exchange_is_the_one_of_its_request() {
     let source = source_of(&settings).await.with_pass_trace(pass);
     // whether the name of the bucket resolves is of this machine; the exchange is timed either way
     drop(source.read("f.json").await);
-    let told = told.0.lock().unwrap().clone();
+    let told = told.0.lock().clone();
     assert!(
         !told.is_empty()
             && told
@@ -359,5 +359,5 @@ async fn an_exchange_that_is_given_up_is_timed() {
         answered = source.read("f.json") => panic!("the server answered nothing: {answered:?}"),
         _stream = asked => {}
     }
-    assert_eq!(*told.0.lock().unwrap(), [exchange(None, port)]);
+    assert_eq!(*told.0.lock(), [exchange(None, port)]);
 }

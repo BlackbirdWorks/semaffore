@@ -3,12 +3,13 @@
 //! ends. One relay reads its flag sets from the emulator and its segments from Valkey: the first row that runs starts
 //! it, and the last one that holds it ends it, so it writes its coverage.
 
+use parking_lot::Mutex;
 use semaffore_testhelpers::word_of;
 use std::collections::BTreeMap;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
+use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
 use aws_sdk_s3::config::timeout::TimeoutConfig;
@@ -298,7 +299,7 @@ impl Services {
 
 /// The stack of the rows that run now: the services, and a relay started when there is none.
 pub(crate) fn stack() -> Arc<Stack> {
-    let mut held = STACK.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut held = STACK.lock();
     if let Some(stack) = held.upgrade() {
         return stack;
     }

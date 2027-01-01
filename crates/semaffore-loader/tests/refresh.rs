@@ -8,6 +8,7 @@ use semaffore_testhelpers::end_place;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
+use tokio_util::sync::CancellationToken;
 
 use semaffore_core::{Elapsed, Waiter};
 use semaffore_loader::{RefreshError, Refresher};
@@ -409,14 +410,14 @@ async fn a_flag_set_that_no_place_holds_asks_every_place() {
 
 /// A waiter that notes the delay of each wait and resolves it when the test ticks.
 struct Recording {
-    delays: std::sync::Mutex<Vec<Duration>>,
+    delays: parking_lot::Mutex<Vec<Duration>>,
     permits: tokio::sync::Semaphore,
 }
 
 impl Default for Recording {
     fn default() -> Self {
         Self {
-            delays: std::sync::Mutex::default(),
+            delays: parking_lot::Mutex::default(),
             permits: tokio::sync::Semaphore::new(0),
         }
     }
@@ -428,10 +429,7 @@ impl Recording {
     }
 
     fn delays(&self) -> Vec<Duration> {
-        self.delays
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
+        self.delays.lock().clone()
     }
 
     async fn armed(&self, count: usize) {
@@ -441,10 +439,7 @@ impl Recording {
 
 impl Waiter for Recording {
     fn wait(&self, delay: Duration) -> semaffore_core::BoxFuture<'_, ()> {
-        self.delays
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(delay);
+        self.delays.lock().push(delay);
         Box::pin(async move {
             if let Ok(permit) = self.permits.acquire().await {
                 permit.forget();
@@ -731,7 +726,7 @@ impl Elapsed for PausedClock {
 }
 
 struct CountingSource {
-    files: std::sync::Mutex<std::collections::BTreeMap<String, String>>,
+    files: parking_lot::Mutex<std::collections::BTreeMap<String, String>>,
     lists: tokio::sync::watch::Sender<u64>,
 }
 
@@ -742,16 +737,13 @@ impl CountingSource {
             .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
             .collect();
         Arc::new(Self {
-            files: std::sync::Mutex::new(files),
+            files: parking_lot::Mutex::new(files),
             lists: tokio::sync::watch::channel(0).0,
         })
     }
 
     fn remove(&self, key: &str) {
-        self.files
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(key);
+        self.files.lock().remove(key);
     }
 
     fn lists(&self) -> u64 {
@@ -791,10 +783,7 @@ impl semaffore_core::Source for CountingSource {
             if prefix == "sets/" {
                 self.lists.send_modify(|n| *n = n.saturating_add(1));
             }
-            let files = self
-                .files
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let files = self.files.lock();
             Ok(files
                 .iter()
                 .filter(|(key, _)| key.starts_with(prefix))
@@ -812,7 +801,6 @@ impl semaffore_core::Source for CountingSource {
             let text = self
                 .files
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .get(key)
                 .cloned()
                 .ok_or(semaffore_core::SourceError::NotFound)?;
@@ -841,7 +829,7 @@ struct LoopRig {
     clock: Arc<ManualTicker>,
     interval_waiter: Arc<ManualWaiter>,
     schedule_waiter: Arc<ManualWaiter>,
-    stop: tokio::sync::watch::Sender<bool>,
+    stop: CancellationToken,
     task: JoinHandle<()>,
 }
 
@@ -887,7 +875,8 @@ fn start_loop(
         status,
     )
     .with_place_map(places.map());
-    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let stop = CancellationToken::new();
+    let stopped = stop.clone();
     let places_for_loop = Arc::clone(&places);
     let settings = semaffore_loader::PollSettings {
         interval: poll_interval,
@@ -941,7 +930,7 @@ fn start_paused_loop(
     schedule_port: Arc<dyn Waiter>,
 ) -> (
     Arc<semaffore_loader::Places>,
-    tokio::sync::watch::Sender<bool>,
+    CancellationToken,
     JoinHandle<()>,
 ) {
     let registry = Arc::new(semaffore_core::Registry::default());
@@ -973,7 +962,8 @@ fn start_paused_loop(
     ));
     let loader = semaffore_loader::Loader::new(loader_cfg, source_map, registry, status)
         .with_place_map(places.map());
-    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let stop = CancellationToken::new();
+    let stopped = stop.clone();
     let places_for_loop = Arc::clone(&places);
     let settings = semaffore_loader::PollSettings {
         interval: SECOND,
@@ -1111,12 +1101,12 @@ async fn interval_wait_ends_on_stop_in_run_refreshable(#[case] case: IntervalWai
             rig.clock.advance(Duration::from_millis(100));
             let parked = ask(&rig.places, &["a"]);
             until(async || rig.interval_waiter.waits() >= 1).await;
-            let _ = rig.stop.send(true);
+            rig.stop.cancel();
             let res = await_join(parked, "interval wait caller").await;
             assert_eq!(res, Some(Err(RefreshError::Stopped)));
         }
         WaitMode::ParkedOnSchedule => {
-            let _ = rig.stop.send(true);
+            rig.stop.cancel();
         }
     }
     await_join(rig.task, "run_refreshable").await;
@@ -1213,7 +1203,7 @@ async fn place_map_ownership_across_multiple_places(
             assert_eq!(rig.sources[1].lists(), b0.saturating_add(1));
         }
     }
-    let _ = rig.stop.send(true);
+    rig.stop.cancel();
     await_join(rig.task, "run_refreshable").await;
 }
 
@@ -1278,7 +1268,7 @@ async fn steady_asks_for_place_a_every_100ms_do_not_starve_place_b(
         "place b was polled about once a second: {}",
         src_b.lists()
     );
-    let _ = stop.send(true);
+    stop.cancel();
     await_join(task, "run_refreshable").await;
 }
 
@@ -1319,7 +1309,7 @@ async fn asked_passes_do_not_push_the_scheduled_deadline_later(
             "wait {wait_idx} did not shrink: {delays:?}"
         );
     }
-    let _ = stop.send(true);
+    stop.cancel();
     await_join(task, "run_refreshable").await;
 }
 
@@ -1466,7 +1456,7 @@ type End = fn(&Refresher);
 #[derive(Default)]
 struct Ending {
     reads: AtomicUsize,
-    end: std::sync::Mutex<Option<(Refresher, End)>>,
+    end: parking_lot::Mutex<Option<(Refresher, End)>>,
 }
 
 impl Elapsed for Ending {
@@ -1474,7 +1464,6 @@ impl Elapsed for Ending {
         let due = self
             .end
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take_if(|_| self.reads.fetch_add(1, Ordering::SeqCst) == 1);
         if let Some((gate, end)) = due {
             end(&gate);
@@ -1497,10 +1486,7 @@ async fn ended_before_the_wait(#[case] end: End, #[case] want: Result<(), Refres
     );
     // the first call asks and leaves the interval running
     assert!(futures_util::poll!(std::pin::pin!(gate.refresh_for(None))).is_pending());
-    *clock
-        .end
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((gate.clone(), end));
+    *clock.end.lock() = Some((gate.clone(), end));
     let got = tokio::time::timeout(
         semaffore_testhelpers::test_timeout(),
         gate.refresh_for(None),
@@ -1646,21 +1632,15 @@ async fn bounded_check_stop(#[case] names: &[&str]) -> Result<(), Box<dyn std::e
 
 /// A tracer that notes the start and the end of each background span.
 #[derive(Clone, Default)]
-struct Noted(Arc<std::sync::Mutex<Vec<String>>>);
+struct Noted(Arc<parking_lot::Mutex<Vec<String>>>);
 
 impl Noted {
     fn push(&self, line: String) {
-        self.0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(line);
+        self.0.lock().push(line);
     }
 
     fn lines(&self) -> Vec<String> {
-        self.0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
+        self.0.lock().clone()
     }
 }
 

@@ -17,6 +17,7 @@ use std::time::Duration;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
 
 use super::telemetry::seed;
 use crate::{
@@ -47,12 +48,12 @@ pub(super) fn spawn_reload(
     (config, overrides, running, var): (&Path, &Overrides, Bootstrap, Arc<Lookup>),
     (sources, stop, signals, state): (
         watch::Sender<ReloadedPlaces>,
-        &watch::Sender<bool>,
+        &CancellationToken,
         &Signals,
         &AppState,
     ),
 ) -> JoinHandle<()> {
-    let (mut stop, mut signalled) = (stop.subscribe(), signals.signalled.clone());
+    let (stop, signalled) = (stop.clone(), signals.signalled.clone());
     let mut reloader = Reloader::new(
         ReloadFile {
             config: Arc::from(config),
@@ -75,14 +76,14 @@ pub(super) fn spawn_reload(
         loop {
             tokio::select! {
                 got = hangup.recv() => if got.is_none() { return },
-                _ = stop.wait_for(|stopped| *stopped) => return,
-                _ = signalled.wait_for(|signalled| *signalled) => return,
+                () = stop.cancelled() => return,
+                () = signalled.cancelled() => return,
             }
             // a stop drops the reload, which aborts its read
             tokio::select! {
                 () = reloader.reload() => {}
-                _ = stop.wait_for(|stopped| *stopped) => return,
-                _ = signalled.wait_for(|signalled| *signalled) => return,
+                () = stop.cancelled() => return,
+                () = signalled.cancelled() => return,
             }
         }
     })
@@ -97,16 +98,12 @@ pub(super) struct Flushing {
 /// One task for each exporter, so that one that waits for its store holds back no other.
 pub(super) fn start_flushers(
     flushers: Vec<Arc<Flusher>>,
-    stop: &watch::Sender<bool>,
+    stop: &CancellationToken,
 ) -> Vec<Flushing> {
     flushers
         .into_iter()
         .map(|flusher| {
-            let task = spawn_flusher(
-                Arc::clone(&flusher),
-                Arc::new(TimerWaiter),
-                stop.subscribe(),
-            );
+            let task = spawn_flusher(Arc::clone(&flusher), Arc::new(TimerWaiter), stop.clone());
             Flushing { task, flusher }
         })
         .collect()
@@ -115,7 +112,7 @@ pub(super) fn start_flushers(
 /// The background work of the segments, traced under `pass_trace` so that the stores tell of their calls.
 pub(super) fn spawn_segment_work(
     (connections, registry): (Vec<String>, &Arc<Registry>),
-    stopped: &watch::Receiver<bool>,
+    stopped: &CancellationToken,
     (tracer, pass_trace): (Option<&SharedTracer>, &PassTrace),
 ) -> (Vec<JoinHandle<()>>, JoinHandle<()>) {
     let tracer = tracer.map(|tracer| pass_trace.follow(Arc::clone(tracer)));
@@ -128,7 +125,7 @@ pub(super) fn spawn_segment_work(
 fn spawn_meta_watchers(
     connections: Vec<String>,
     registry: &Arc<Registry>,
-    stopped: &watch::Receiver<bool>,
+    stopped: &CancellationToken,
     tracer: Option<&SharedTracer>,
 ) -> Vec<JoinHandle<()>> {
     connections
@@ -162,13 +159,13 @@ fn spawn_meta_watchers(
 pub(super) fn spawn_checkers(
     checks: Vec<(String, Arc<dyn Awaited>)>,
     exporters: &BTreeSet<String>,
-    stop: &watch::Sender<bool>,
+    stop: &CancellationToken,
     tally: &Arc<CheckTally>,
 ) -> Vec<JoinHandle<()>> {
     checks
         .into_iter()
         .map(|(name, store)| {
-            let stopped = stop.subscribe();
+            let stopped = stop.clone();
             let tally = Arc::clone(tally);
             let used_elsewhere = exporters.contains(&name);
             // the bound of a check that does not wait: the dial bound of the connection and the default bound
@@ -190,7 +187,7 @@ pub(super) fn spawn_checkers(
 /// The task that keeps the published snapshot fresh.
 fn spawn_holder(
     registry: &Arc<Registry>,
-    stopped: &watch::Receiver<bool>,
+    stopped: &CancellationToken,
     tracer: Option<SharedTracer>,
 ) -> JoinHandle<()> {
     let registry = Arc::clone(registry);
@@ -211,7 +208,7 @@ pub(super) struct Pass {
 /// The poll loop with the start wait; a connection that fails the start is told on `failed`.
 pub(super) fn spawn_poller(
     pass: Pass,
-    stopped: watch::Receiver<bool>,
+    stopped: CancellationToken,
     failed: tokio::sync::oneshot::Sender<StartFailed>,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
@@ -237,7 +234,7 @@ pub(super) fn spawn_poller(
 pub fn spawn_flusher(
     flusher: Arc<Flusher>,
     waiter: Arc<dyn Waiter>,
-    mut stop: watch::Receiver<bool>,
+    stop: CancellationToken,
 ) -> JoinHandle<()> {
     // made before the task, so that an abort before its first poll marks the flusher stopped too
     let task = FlusherTask(flusher);
@@ -246,7 +243,7 @@ pub fn spawn_flusher(
         let flusher = &task.0;
         loop {
             // a run that starts after the stop is the last flush alone: one that panics is not tried again
-            let last = *stop.borrow();
+            let last = stop.is_cancelled();
             if guarded("usage flusher", flusher.run(&*waiter, stop.clone()))
                 .await
                 .is_some()
@@ -261,7 +258,7 @@ pub fn spawn_flusher(
             // a stop ends the pause at once, and the next run drains
             tokio::select! {
                 biased;
-                _ = stop.wait_for(|stopped| *stopped) => {}
+                () = stop.cancelled() => {}
                 () = pause("usage flusher", waiter.as_ref(), interval) => {}
             }
         }

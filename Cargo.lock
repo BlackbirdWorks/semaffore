@@ -3661,6 +3661,7 @@ dependencies = [
  "opentelemetry 0.33.1",
  "opentelemetry-proto 0.33.1",
  "opentelemetry_sdk 0.33.1",
+ "parking_lot",
  "proptest",
  "prost",
  "pulldown-cmark",
@@ -3692,6 +3693,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tokio-tungstenite",
+ "tokio-util",
  "tower",
  "tracing",
  "tracing-appender",
@@ -3722,6 +3724,7 @@ version = "0.1.0"
 dependencies = [
  "arc-swap",
  "futures-util",
+ "parking_lot",
  "rstest",
  "tokio",
 ]
@@ -3763,6 +3766,7 @@ dependencies = [
  "hashbrown 0.17.2",
  "jiff",
  "moka",
+ "parking_lot",
  "proptest",
  "radix_fmt",
  "rstest",
@@ -3838,6 +3842,7 @@ dependencies = [
  "hyper-util",
  "jiff",
  "jsonschema",
+ "parking_lot",
  "pem",
  "percent-encoding",
  "proptest",
@@ -3883,6 +3888,7 @@ dependencies = [
  "dashmap",
  "futures-util",
  "jiff",
+ "parking_lot",
  "rstest",
  "semaffore-config",
  "semaffore-core",
@@ -3892,6 +3898,7 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-util",
  "tracing",
  "tracing-subscriber",
 ]
@@ -3911,6 +3918,7 @@ dependencies = [
  "opentelemetry-resource-detectors",
  "opentelemetry-semantic-conventions",
  "opentelemetry_sdk 0.33.1",
+ "parking_lot",
  "percent-encoding",
  "procfs",
  "proptest",
@@ -3963,6 +3971,7 @@ dependencies = [
  "jiff",
  "opentelemetry 0.33.1",
  "opentelemetry_sdk 0.33.1",
+ "parking_lot",
  "rstest",
  "semaffore-config",
  "semaffore-core",
@@ -3976,6 +3985,7 @@ name = "semaffore-segments"
 version = "0.1.0"
 dependencies = [
  "futures-util",
+ "parking_lot",
  "rstest",
  "semaffore-config",
  "semaffore-core",
@@ -3984,6 +3994,7 @@ dependencies = [
  "semaffore-testhelpers",
  "serde_json",
  "tokio",
+ "tokio-util",
  "tracing",
 ]
 
@@ -3994,6 +4005,7 @@ dependencies = [
  "dashmap",
  "futures-util",
  "jiff",
+ "parking_lot",
  "rstest",
  "semaffore-config",
  "semaffore-core",
@@ -4014,6 +4026,7 @@ dependencies = [
  "axum",
  "base64 0.23.1",
  "jiff",
+ "parking_lot",
  "reqwest",
  "rstest",
  "rustix 1.1.6",
@@ -4038,6 +4051,7 @@ name = "semaffore-usage"
 version = "0.1.0"
 dependencies = [
  "jiff",
+ "parking_lot",
  "rstest",
  "semaffore-config",
  "semaffore-core",
@@ -4045,6 +4059,7 @@ dependencies = [
  "semaffore-testhelpers",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-util",
  "tracing",
 ]
 
@@ -4055,6 +4070,7 @@ dependencies = [
  "arc-swap",
  "futures-util",
  "jiff",
+ "parking_lot",
  "pem",
  "rcgen",
  "rstest",
@@ -4073,6 +4089,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tokio-rustls",
+ "tokio-util",
  "tracing",
  "valkey-glide",
 ]

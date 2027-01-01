@@ -3,10 +3,10 @@
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
+use tokio_util::sync::CancellationToken;
 
 use futures_util::StreamExt;
 use futures_util::stream::FuturesUnordered;
-use tokio::sync::watch;
 
 use crate::served::{Resting, bindings, connection_down};
 use semaffore_core::{BoxFuture, Registry, Segments, Snapshot, Waiter};
@@ -97,16 +97,16 @@ async fn hold_round(
     }
 }
 
-/// Read again the held sets of lookup segments until `stop` turns true.
+/// Read again the held sets of lookup segments until `stop` is cancelled.
 ///
 /// Each set is read when it is due, and each connection has its own round (semaphore polls each binding apart), so a
-/// store that does not answer delays no other connection; its round ends at that call. Turning `stop` true drops the
+/// store that does not answer delays no other connection; its round ends at that call. Cancelling `stop` drops the
 /// rounds that run. A step that fails is retried at the next due time; the failure is logged once until a round reads all it
 /// asks, with no names or ids. A `segments hold refresh` root span is started per connection with due held sets when `tracer` is set.
 pub async fn run_holder_traced(
     registry: Arc<Registry>,
     waiter: &dyn Waiter,
-    mut stop: watch::Receiver<bool>,
+    stop: CancellationToken,
     tracer: Option<semaffore_core::SharedTracer>,
 ) {
     let mut resting = Resting::default();
@@ -133,7 +133,7 @@ pub async fn run_holder_traced(
                 tick = waiter.wait(HOLD_STEP);
                 due = true;
             }
-            _ = stop.changed() => {}
+            () = stop.cancelled() => {}
             Some(pass) = rounds.next(), if !rounds.is_empty() => {
                 busy.remove(&pass.connection);
                 for set in &pass.panicked {
@@ -141,7 +141,7 @@ pub async fn run_holder_traced(
                 }
             }
         }
-        if *stop.borrow() {
+        if stop.is_cancelled() {
             return;
         }
     }

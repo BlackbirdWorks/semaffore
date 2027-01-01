@@ -1,9 +1,11 @@
 //! `run_holder_traced` and `run_meta_watch`: the loops that read the segments of the served flag sets.
 
+use parking_lot::Mutex;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tokio_util::sync::CancellationToken;
 
 use rstest::rstest;
 use semaffore_core::{
@@ -16,7 +18,6 @@ use semaffore_testhelpers::{
     ManualWaiter, MemoryStore, Passes, segment_setup, segments_document, segments_file,
     snapshot_of, test_timeout, wait_until,
 };
-use tokio::sync::watch;
 
 /// Every background span that was started, as its component and operation.
 #[derive(Default)]
@@ -38,10 +39,7 @@ impl Tracer for Started {
     }
 
     fn background(&self, component: Component, operation: &str) -> Box<dyn Span> {
-        self.0
-            .lock()
-            .unwrap()
-            .push((component, operation.to_owned()));
+        self.0.lock().push((component, operation.to_owned()));
         Box::new(Silent)
     }
 }
@@ -102,7 +100,8 @@ async fn run_holder_traced(#[case] connections: &[&str], #[case] want: usize) {
     let tracer = Started::default();
     let started = Arc::clone(&tracer.0);
     let waiter = Arc::new(ManualWaiter::new());
-    let (stop, stopped) = watch::channel(false);
+    let stop = CancellationToken::new();
+    let stopped = stop.clone();
     let task = tokio::spawn({
         let waiter = Arc::clone(&waiter);
         async move {
@@ -115,23 +114,22 @@ async fn run_holder_traced(#[case] connections: &[&str], #[case] want: usize) {
             .await;
         }
     });
-    let spans = async || started.lock().unwrap().len() >= want;
+    let spans = async || started.lock().len() >= want;
     assert!(
         wait_until(Duration::from_millis(1), spans).await,
         "no round"
     );
-    stop.send_replace(true);
+    stop.cancel();
     tokio::time::timeout(test_timeout(), task)
         .await
         .expect("the stop ends the holder")
         .unwrap();
     let operations: BTreeSet<String> = started
         .lock()
-        .unwrap()
         .iter()
         .map(|(component, operation)| format!("{component:?} {operation}"))
         .collect();
-    assert_eq!(started.lock().unwrap().len(), want);
+    assert_eq!(started.lock().len(), want);
     assert_eq!(
         operations,
         BTreeSet::from(["Segments hold refresh".to_owned()])
@@ -147,7 +145,8 @@ async fn run_meta_watch(#[case] watched: &str, #[case] passed: bool) {
     let registry = serving(&["a"]);
     let waiter = Arc::new(ManualWaiter::new());
     let passes = Arc::new(Passes::default());
-    let (stop, stopped) = watch::channel(false);
+    let stop = CancellationToken::new();
+    let stopped = stop.clone();
     let watch = MetaWatch {
         connection: watched.to_owned(),
         registry,
@@ -171,7 +170,7 @@ async fn run_meta_watch(#[case] watched: &str, #[case] passed: bool) {
     }
     let taken = wait_until(Duration::from_millis(1), async || waiter.waits() > 20).await;
     assert!(taken, "the last tick is taken");
-    stop.send_replace(true);
+    stop.cancel();
     tokio::time::timeout(test_timeout(), task)
         .await
         .expect("the stop ends the watcher")

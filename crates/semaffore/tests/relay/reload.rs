@@ -10,10 +10,11 @@ mod start;
 mod steps;
 mod tells;
 
+use parking_lot::Mutex;
 use semaffore_testhelpers::evaluate_one_in;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use semaffore_core::{
@@ -54,14 +55,11 @@ impl Mem {
 
     fn put_bytes(&self, key: &str, body: Vec<u8>) {
         let stamp = self.stamp.fetch_add(1, Ordering::SeqCst);
-        self.files
-            .lock()
-            .unwrap()
-            .insert(key.to_owned(), (stamp, body));
+        self.files.lock().insert(key.to_owned(), (stamp, body));
     }
 
     fn put_all(&self, files: &[(String, String)]) {
-        let mut map = self.files.lock().unwrap();
+        let mut map = self.files.lock();
         for (key, body) in files {
             let stamp = self.stamp.fetch_add(1, Ordering::SeqCst);
             map.insert(key.clone(), (stamp, body.as_bytes().to_vec()));
@@ -69,13 +67,13 @@ impl Mem {
     }
 
     fn delete(&self, key: &str) {
-        self.files.lock().unwrap().remove(key);
+        self.files.lock().remove(key);
     }
 }
 
 impl Source for Mem {
     fn forget_listing(&self, place: &str) {
-        self.forgotten.lock().unwrap().push(place.to_owned());
+        self.forgotten.lock().push(place.to_owned());
     }
 
     fn list<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
@@ -83,13 +81,12 @@ impl Source for Mem {
             if self.refuse_list.load(Ordering::SeqCst) {
                 return Err(SourceError::Throttled);
             }
-            if self.fail_prefix.lock().unwrap().as_deref() == Some(prefix) {
+            if self.fail_prefix.lock().as_deref() == Some(prefix) {
                 return Err(SourceError::failed("service"));
             }
             Ok(self
                 .files
                 .lock()
-                .unwrap()
                 .iter()
                 .filter(|(key, _)| key.starts_with(prefix))
                 .map(|(key, (stamp, body))| ObjectInfo {
@@ -105,17 +102,17 @@ impl Source for Mem {
     fn read<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Object, SourceError>> {
         Box::pin(async move {
             self.gets.fetch_add(1, Ordering::SeqCst);
-            if self.throttled.lock().unwrap().as_deref() == Some(key) {
+            if self.throttled.lock().as_deref() == Some(key) {
                 return Err(SourceError::Throttled);
             }
-            if *self.denied.lock().unwrap() == Some(key) {
+            if *self.denied.lock() == Some(key) {
                 return Err(SourceError::Denied);
             }
-            let down = self.down.lock().unwrap().contains(key);
+            let down = self.down.lock().contains(key);
             if down {
                 return Err(SourceError::failed("service"));
             }
-            if let Some((gone, empty)) = *self.vanished.lock().unwrap()
+            if let Some((gone, empty)) = *self.vanished.lock()
                 && gone == key
             {
                 return Err(if empty {
@@ -124,7 +121,7 @@ impl Source for Mem {
                     SourceError::NotFound
                 });
             }
-            let found = self.files.lock().unwrap().get(key).cloned();
+            let found = self.files.lock().get(key).cloned();
             let (stamp, body) = found.ok_or(SourceError::NotFound)?;
             Ok(Object {
                 key: key.to_owned(),

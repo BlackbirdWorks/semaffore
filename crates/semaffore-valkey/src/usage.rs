@@ -10,10 +10,11 @@
 //! semaphore:usage:v1:retention                  JSON note of the retentions (no hash tag)
 //! ```
 
+use parking_lot::Mutex;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use jiff::Timestamp;
@@ -511,7 +512,7 @@ impl ValkeyUsageSink {
 
     /// Go `markerDue`: markers are written unless the store refused one; then once in ten minutes to see if it still does.
     fn marker_due(&self, now: i64) -> bool {
-        let mut state = self.markers.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = self.markers.lock();
         if !(state.set_refused || state.get_refused) {
             return true;
         }
@@ -524,7 +525,7 @@ impl ValkeyUsageSink {
 
     /// Go `noteMarker`: the state of the marker commands; told once when it changes.
     fn note_marker(&self, get: bool, refused: bool, now: i64) {
-        let mut state = self.markers.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = self.markers.lock();
         let was = state.set_refused || state.get_refused;
         if !refused && !was {
             return;
@@ -560,17 +561,14 @@ impl ValkeyUsageSink {
             .sequence
             .fetch_add(1, Ordering::Relaxed)
             .saturating_add(1);
-        self.attempts
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(
-                seq,
-                Attempt {
-                    key: marker.key,
-                    id: marker.id,
-                    at: now,
-                },
-            );
+        self.attempts.lock().insert(
+            seq,
+            Attempt {
+                key: marker.key,
+                id: marker.id,
+                at: now,
+            },
+        );
         AttemptId(seq)
     }
 }
@@ -581,10 +579,7 @@ impl UsageSink for ValkeyUsageSink {
     }
 
     fn open_attempts(&self) -> usize {
-        self.attempts
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .len()
+        self.attempts.lock().len()
     }
 
     /// One chunk as one transaction. A refusal is read by its reply code (Go `judge`): `ERR`, `NOPERM` and `WRONGTYPE`
@@ -619,12 +614,7 @@ impl UsageSink for ValkeyUsageSink {
     /// Go `resolve`: `GET` of the marker key of the attempt; the id it holds means the transaction was applied.
     fn settle(&self, attempt: AttemptId) -> BoxFuture<'_, Settlement> {
         Box::pin(async move {
-            let open = self
-                .attempts
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .get(&attempt.0)
-                .cloned();
+            let open = self.attempts.lock().get(&attempt.0).cloned();
             let Some(open) = open else {
                 return Settlement::NotApplied;
             };
@@ -722,9 +712,6 @@ impl ValkeyUsageSink {
     }
 
     fn close(&self, attempt: AttemptId) {
-        self.attempts
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&attempt.0);
+        self.attempts.lock().remove(&attempt.0);
     }
 }

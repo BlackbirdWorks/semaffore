@@ -1,7 +1,8 @@
 //! A collector of the metric exports of a relay process, and the values it was sent.
 
+use parking_lot::Mutex;
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use axum::body::Bytes;
 use axum::extract::State;
@@ -20,7 +21,7 @@ pub type Exports = Arc<Mutex<Vec<Bytes>>>;
 /// When a thread panicked with the exports locked.
 pub async fn collect(State(exports): State<Exports>, uri: Uri, body: Bytes) {
     if uri.path() == "/v1/metrics" {
-        exports.lock().unwrap().push(body);
+        exports.lock().push(body);
     }
 }
 

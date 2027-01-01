@@ -1,6 +1,6 @@
 use rstest::rstest;
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
 use semaffore_core::{Readiness, SetSource};
@@ -373,7 +373,7 @@ async fn shutdown_returns_when_a_lane_is_stuck_on_a_blocked_thread() {
     let rig = Rig::start(&[Arc::clone(&a), Arc::clone(&b)]);
     a.parked().await;
     b.listed(1).await;
-    rig.stop.send_replace(true);
+    rig.stop.cancel();
     // ticks are not lost: the waits of the stop (the bound, then the second bound) take them whenever they ask
     let returned = tokio::time::timeout(test_timeout(), async {
         while !rig.task.is_finished() {
@@ -425,7 +425,7 @@ async fn shutdown_joins_a_lane_whose_thread_is_freed_after_the_stop() {
     let rig = Rig::start(&[Arc::clone(&a), Arc::clone(&b)]);
     a.parked().await;
     b.listed(1).await;
-    rig.stop.send_replace(true);
+    rig.stop.cancel();
     a.let_go();
     let joined = tokio::time::timeout(test_timeout(), rig.task).await;
     assert!(matches!(joined, Ok(Ok(()))), "run_lanes returns");
@@ -534,7 +534,7 @@ async fn a_changed_source_list_replaces_the_lanes_of_the_places_that_changed() {
             case.name
         );
     }
-    let _ = rig.stop.send(true);
+    rig.stop.cancel();
     assert!(rig.task.await.is_ok());
 }
 
@@ -597,7 +597,7 @@ async fn a_held_flag_set_goes_once_the_new_place_does_not_find_its_file(
     let rig = Rig::start(&[Arc::clone(&double)]);
     rig.passes(1).await;
     assert_eq!(rig.serves("x"), Some(1), "before");
-    *double.denied.lock().unwrap_or_else(PoisonError::into_inner) = Some(case.denied);
+    *double.denied.lock() = Some(case.denied);
     if case.delete {
         double.files().remove("sets/x.yaml");
     }
@@ -651,7 +651,7 @@ async fn a_source_denied_after_it_listed_nothing_is_degraded_not_empty(
     let rig = Rig::start(&[Arc::clone(&double)]);
     rig.passes(1).await;
     assert_eq!(rig.status.readiness(), case.before, "before");
-    *double.denied.lock().unwrap_or_else(PoisonError::into_inner) = Some(case.denied);
+    *double.denied.lock() = Some(case.denied);
     rig.schedule.tick();
     rig.passes(2).await;
     assert_eq!(rig.status.readiness(), case.want, "/readyz");

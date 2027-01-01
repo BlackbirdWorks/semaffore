@@ -1,6 +1,7 @@
 //! `Traced`: which requests start a server span, and which route the span names.
 
-use std::sync::{Arc, Mutex};
+use parking_lot::Mutex;
+use std::sync::Arc;
 
 use axum::Router;
 use axum::body::Body;
@@ -25,7 +26,7 @@ impl Tracer for Told {
         path == "/skipped"
     }
     fn server(&self, start: &ServerStart<'_>) -> Box<dyn Span> {
-        self.0.lock().expect("no panic").push(start.route);
+        self.0.lock().push(start.route);
         Box::new(NoSpan)
     }
     fn background(&self, _: Component, _: &str) -> Box<dyn Span> {
@@ -49,7 +50,7 @@ async fn spans(
         .body(Body::empty())
         .expect("request");
     app.oneshot(request).await.expect("answer");
-    told.0.lock().expect("no panic").clone()
+    told.0.lock().clone()
 }
 
 #[rstest]

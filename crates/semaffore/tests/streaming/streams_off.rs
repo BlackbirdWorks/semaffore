@@ -7,6 +7,7 @@ use semaffore_testhelpers::word_of;
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::sync::Arc;
+use tokio_util::sync::CancellationToken;
 
 use axum::extract::Request;
 use axum::response::Response;
@@ -23,7 +24,7 @@ use semaffore_http::{AppState, Settings, ops_router, router};
 use semaffore_http::{DEFAULT_DRAIN, ListenLimits, SSE_PATH, WS_PATH, serve_any};
 use semaffore_testhelpers::{MemoryStore, segments_document, segments_file, watch_pass};
 use tokio::net::TcpListener;
-use tokio::sync::{oneshot, watch};
+use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tower::Service;
 
@@ -31,7 +32,8 @@ use tower::Service;
 const KEY_ONE: &str = "caller one";
 
 mod start {
-    use super::{Arc, JoinHandle, Members, Registry, Settings, prepare, rstest, start, watch};
+    use super::{Arc, JoinHandle, Members, Registry, Settings, prepare, rstest, start};
+    use tokio_util::sync::CancellationToken;
 
     /// `tasks` run, and each transport has its settings only when it is on.
     #[rstest]
@@ -62,7 +64,7 @@ mod start {
         assert_eq!(settings.streams.is_some(), tasks > 0);
         assert_eq!(settings.sse.is_some(), sse);
         assert_eq!(settings.ws.is_some(), websocket);
-        let (_stop, stopped) = watch::channel(false);
+        let stopped = CancellationToken::new();
         let registry = Arc::new(Registry::default());
         let started = start(clients, Members::default(), &registry, None, &stopped);
         assert_eq!(started.len(), tasks);
@@ -212,7 +214,8 @@ async fn seen(server: &str) -> Seen {
     let (bootstrap, mut settings) = Box::pin(wired(server)).await;
     let clients = prepare(&bootstrap, &mut settings);
     let registry = Arc::new(Registry::default());
-    let (stop, stopped) = watch::channel(false);
+    let stop = CancellationToken::new();
+    let stopped = stop.clone();
     let members = Members {
         in_process: settings.in_process.clone(),
         connections: ConnStates::default(),
@@ -236,7 +239,7 @@ async fn seen(server: &str) -> Seen {
         values: values_seen(&registry, &client).await,
         of_both: of_both_seen(&registry, &client, &ops, !tasks.is_empty()).await,
     };
-    let _ = stop.send(true);
+    stop.cancel();
     for task in tasks {
         task.await.expect("the task ends");
     }
@@ -324,7 +327,8 @@ async fn with_both_off_new_snapshot_members_still_move_the_tag() {
     let segments = Arc::new(setup.build(&segments_document(&file).expect("segments").segments));
 
     let registry = Arc::new(Registry::default());
-    let (stop, stopped) = watch::channel(false);
+    let stop = CancellationToken::new();
+    let stopped = stop.clone();
     let follows = Members {
         in_process: Some(Arc::new(InProcess::default())),
         connections,
@@ -379,7 +383,7 @@ async fn with_both_off_new_snapshot_members_still_move_the_tag() {
     }
     assert_ne!(tags[1], tags[0], "the first members");
     assert_ne!(tags[2], tags[1], "other members");
-    stop.send(true).expect("the task listens");
+    stop.cancel();
     for task in tasks {
         task.await.expect("the task ends");
     }

@@ -2,10 +2,11 @@
 
 #![cfg(test)]
 
+use parking_lot::Mutex;
 use std::collections::VecDeque;
 use std::ops::Range;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
 use std::task::Poll;
 use std::time::Duration;
 
@@ -129,10 +130,7 @@ struct Script {
 
 impl Script {
     fn note(&self, what: &'static str) {
-        self.asked
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(what);
+        self.asked.lock().push(what);
     }
 }
 
@@ -143,12 +141,7 @@ impl Lifeline<Key> for Script {
 
     fn probe(&self, _: Key) -> Pending<'_, Probed> {
         self.note("probe");
-        let next = self
-            .probed
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .pop_front()
-            .flatten();
+        let next = self.probed.lock().pop_front().flatten();
         Box::pin(async move {
             match next {
                 Some(probed) => probed,
@@ -164,11 +157,7 @@ impl Lifeline<Key> for Script {
     fn wait(&self, delay: Duration) -> Pending<'_, ()> {
         assert_eq!(delay, REVIVE_GAP);
         self.note("wait");
-        let reloaded = self
-            .asked
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .contains(&"reload");
+        let reloaded = self.asked.lock().contains(&"reload");
         if let Some(recovery) = &self.during_gap
             && reloaded
             && !self.failed_late.swap(true, Ordering::SeqCst)
@@ -229,11 +218,7 @@ async fn run(
         gone: false,
     };
     claim.run(&script).await;
-    let did = script
-        .asked
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .join(" ");
+    let did = script.asked.lock().join(" ");
     assert_eq!((did.as_str(), recovery.succeeded()), (asked, counted));
 }
 
@@ -331,7 +316,7 @@ impl Traffic {
     }
 
     fn tick(&self) -> bool {
-        let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut seen = self.seen.lock();
         if seen.ticks == PERIOD {
             return false;
         }
@@ -434,10 +419,10 @@ fn a_store_that_stays_down_is_tried_at_the_breakers_pace(
     if store == Store::OtherNodeDown {
         traffic.recovery.heard(["a"], second_node, Some);
         let claim = traffic.recovery.claim(LOST, cluster, true);
-        traffic.seen.lock().unwrap().claim = claim;
+        traffic.seen.lock().claim = claim;
     }
     loop {
-        let claim = traffic.seen.lock().unwrap().claim.take();
+        let claim = traffic.seen.lock().claim.take();
         // the reconnect runs until it ends or the clock does; with none, the clock runs on the lookups
         match claim {
             Some(claim) => {
@@ -446,11 +431,11 @@ fn a_store_that_stays_down_is_tried_at_the_breakers_pace(
             None if traffic.tick() => {}
             None => break,
         }
-        if traffic.seen.lock().unwrap().ticks == PERIOD {
+        if traffic.seen.lock().ticks == PERIOD {
             break;
         }
     }
-    let got = traffic.seen.lock().unwrap().sent;
+    let got = traffic.seen.lock().sent;
     assert_eq!((got, traffic.recovery.succeeded()), (sent, counted));
 }
 
@@ -489,7 +474,7 @@ fn each_node_is_counted_when_it_answers(
             Box::pin(std::future::pending())
         }
         fn wait(&self, _: Duration) -> Pending<'_, ()> {
-            self.counted.lock().unwrap().push(self.recovery.succeeded());
+            self.counted.lock().push(self.recovery.succeeded());
             let more =
                 self.round.fetch_add(1, Ordering::SeqCst).saturating_add(1) < self.tries.len();
             Box::pin(async move {
@@ -518,7 +503,7 @@ fn each_node_is_counted_when_it_answers(
         counted: Mutex::default(),
     };
     let _ = claim.run(&nodes).now_or_never();
-    assert_eq!(*nodes.counted.lock().unwrap(), counted_after);
+    assert_eq!(*nodes.counted.lock(), counted_after);
 }
 
 /// A node that was counted and not served since is counted again only after a wait that doubles; a served lookup of it
@@ -544,7 +529,7 @@ async fn a_count_that_did_not_help_is_followed_by_a_longer_wait(
             ..Script::default()
         };
         claims(&recovery, LOST, true).unwrap().run(&script).await;
-        let asked = script.asked.lock().unwrap_or_else(PoisonError::into_inner);
+        let asked = script.asked.lock();
         did.push(asked.join(" "));
     }
     assert_eq!(
@@ -642,7 +627,7 @@ fn heard(#[case] failed: Vec<usize>, #[case] asks: bool, #[case] probes: usize) 
         .unwrap()
         .run(&script)
         .now_or_never();
-    let asked = std::mem::take(&mut *script.asked.lock().unwrap_or_else(PoisonError::into_inner));
+    let asked = std::mem::take(&mut *script.asked.lock());
     let sent = asked.iter().filter(|what| **what == "probe").count();
     assert_eq!(sent, probes);
 }
@@ -818,8 +803,8 @@ impl Lifeline<Key> for SlowCount {
         true
     }
     fn probe(&self, asked: Key) -> Pending<'_, Probed> {
-        self.asked.lock().unwrap().push(asked);
-        let late = (asked == "b").then(|| self.reply.lock().unwrap().take());
+        self.asked.lock().push(asked);
+        let late = (asked == "b").then(|| self.reply.lock().take());
         Box::pin(async move {
             if let Some(Some(reply)) = late {
                 reply.await.unwrap();
@@ -837,10 +822,7 @@ impl Lifeline<Key> for SlowCount {
         Box::pin(std::future::pending())
     }
     fn answered(&self) -> Pending<'_, ()> {
-        let (end, reply) = (
-            self.end_time.lock().unwrap().take(),
-            self.send_reply.lock().unwrap().take(),
-        );
+        let (end, reply) = (self.end_time.lock().take(), self.send_reply.lock().take());
         Box::pin(async move {
             if let (Some(end), Some(reply)) = (end, reply) {
                 end.send(()).unwrap();
@@ -874,7 +856,7 @@ async fn a_count_holds_back_no_try() {
         .unwrap()
         .run(&node)
         .await;
-    assert_eq!(*node.asked.lock().unwrap(), ["a", "b", "b"]);
+    assert_eq!(*node.asked.lock(), ["a", "b", "b"]);
 }
 
 /// A reconnect sends what `ask` made of a failed lookup, never the lookup itself.
@@ -886,7 +868,7 @@ fn looked_up_probe() {
             true
         }
         fn probe(&self, asked: Key) -> Pending<'_, Probed> {
-            self.0.lock().unwrap().push(asked);
+            self.0.lock().push(asked);
             Box::pin(async { Probed::Answered })
         }
         fn probe_over(&self) -> Pending<'_, ()> {
@@ -916,7 +898,7 @@ fn looked_up_probe() {
         .unwrap();
     let sent = Sent(Mutex::default());
     let _ = claim.run(&sent).now_or_never();
-    assert_eq!(*sent.0.lock().unwrap(), ["probe"]);
+    assert_eq!(*sent.0.lock(), ["probe"]);
 }
 
 /// Node `b` replies while the answer of node `a` is being counted, and a lookup of `b` is told after that reply.
@@ -933,8 +915,8 @@ impl Lifeline<Key> for ToldAfterReply {
         true
     }
     fn probe(&self, asked: Key) -> Pending<'_, Probed> {
-        self.asked.lock().unwrap().push(asked);
-        let late = (asked == "b").then(|| self.reply.lock().unwrap().take());
+        self.asked.lock().push(asked);
+        let late = (asked == "b").then(|| self.reply.lock().take());
         Box::pin(async move {
             if let Some(Some(reply)) = late {
                 reply.await.unwrap();
@@ -952,7 +934,7 @@ impl Lifeline<Key> for ToldAfterReply {
         Box::pin(std::future::pending())
     }
     fn answered(&self) -> Pending<'_, ()> {
-        let reply = self.send_reply.lock().unwrap().take();
+        let reply = self.send_reply.lock().take();
         Box::pin(async move {
             let Some(reply) = reply else {
                 return;
@@ -1007,7 +989,7 @@ async fn a_lookup_told_after_a_reply_holds(
         claims(&recovery, LOST, true).unwrap().run(&node).await;
     }
     assert_eq!(
-        (node.asked.lock().unwrap().as_slice(), recovery.succeeded()),
+        (node.asked.lock().as_slice(), recovery.succeeded()),
         (asked, counted)
     );
 }

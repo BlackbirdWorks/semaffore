@@ -16,7 +16,7 @@ use semaffore_core::UnreadFiles;
 use semaffore_core::{IncompleteSource, MAX_OBJECT_BYTES, ObjectInfo, SourceError, Version};
 use std::collections::BTreeSet;
 use std::collections::HashMap;
-use std::sync::{Arc, PoisonError};
+use std::sync::Arc;
 
 /// The answer of one listing request: what was found, whether a page was answered, and whether the bound of the probe
 /// ended it and not the store.
@@ -777,7 +777,7 @@ impl Loader {
     /// will not be listed again.
     pub(super) fn forget_places(&mut self, named: BTreeSet<(String, String)>) {
         // held while the source is told, so that no lane names the place in between; no request takes it
-        let mut namers = self.namers.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut namers = self.namers.lock();
         for place in named.difference(&self.named_places) {
             let count = namers.entry(place.clone()).or_default();
             *count = count.saturating_add(1);

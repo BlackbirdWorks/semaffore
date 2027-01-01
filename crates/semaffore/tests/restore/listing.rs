@@ -3,10 +3,10 @@
 use super::{
     Arc, Break, Bucket, Cache, FLAG, Failure, ManualWaiter, Ordering, PANICS, PollSettings,
     Readiness, Registry, Schedule, SourceError, Spread, Status, Waiter, answers, as_it_is, down,
-    loader, lock, look, put, run, run_lanes, seen, source, strings, test_timeout, unparsable,
-    watch,
+    loader, look, put, run, run_lanes, seen, source, strings, test_timeout, unparsable,
 };
 use rstest::rstest;
+use tokio_util::sync::CancellationToken;
 
 fn two_claim(files: &Bucket) {
     for set in ["one/a.yaml", "two/b.yaml"] {
@@ -15,7 +15,7 @@ fn two_claim(files: &Bucket) {
 }
 
 fn one_down(files: &Bucket) {
-    lock(&files.down).push("one/");
+    files.down.lock().push("one/");
     put(
         files,
         "f.yaml",
@@ -38,18 +38,18 @@ fn missing_segments(files: &Bucket) {
 #[tokio::test]
 async fn a_saved_flag_set_is_restored_once_however_many_places_share_its_connection() {
     let (files, cache) = source(false);
-    lock(&files.files).insert(
+    files.files.lock().insert(
         "seg/s.yaml".to_owned(),
         include_str!("fixtures/snapshot_segment.yaml").to_owned(),
     );
-    lock(&files.files).insert(
+    files.files.lock().insert(
         "one/a.yaml".to_owned(),
         "apiKeys: [set-a]\nflags:\n  - key: f.yaml\nsegments:\n  - key: seg/s.yaml\n".to_owned(),
     );
     run(&files, &cache, "").await;
     let before = files.store.set_reads();
     // no pass of any place ends, so only the restore reads the store
-    lock(&files.down).push(PANICS);
+    files.down.lock().push(PANICS);
     let looked = look(&files, &cache, "").await;
     assert_eq!(looked.served, ["a:1"]);
     assert_eq!(files.store.set_reads().saturating_sub(before), 1);
@@ -59,8 +59,11 @@ async fn a_saved_flag_set_is_restored_once_however_many_places_share_its_connect
 #[tokio::test]
 async fn info_lists_no_file_of_a_flag_set_that_lost_its_key() {
     let (files, cache) = source(true);
-    lock(&files.files).insert("g.yaml".to_owned(), FLAG.replace("f:", "g:"));
-    lock(&files.files).insert(
+    files
+        .files
+        .lock()
+        .insert("g.yaml".to_owned(), FLAG.replace("f:", "g:"));
+    files.files.lock().insert(
         "two/b.yaml".to_owned(),
         "apiKeys: [set-a]\nflags:\n  - key: g.yaml\n".to_owned(),
     );
@@ -71,7 +74,9 @@ async fn info_lists_no_file_of_a_flag_set_that_lost_its_key() {
 
 /// The files of every saved flag set, one line each.
 fn saved_files(cache: &Cache) -> Vec<String> {
-    lock(&cache.0)
+    cache
+        .0
+        .lock()
         .iter()
         .flat_map(|set| {
             set.objects
@@ -87,9 +92,15 @@ async fn a_failed_segments_listing_does_not_grow_the_copy() {
     let (files, cache) = source(false);
     let segments =
         "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: s, members: [u]}\n";
-    lock(&files.files).insert("seg/s.yaml".to_owned(), segments.to_owned());
-    lock(&files.files).insert("more/t.yaml".to_owned(), segments.replace("s,", "t,"));
-    lock(&files.files).insert(
+    files
+        .files
+        .lock()
+        .insert("seg/s.yaml".to_owned(), segments.to_owned());
+    files
+        .files
+        .lock()
+        .insert("more/t.yaml".to_owned(), segments.replace("s,", "t,"));
+    files.files.lock().insert(
         "one/a.yaml".to_owned(),
         "apiKeys: [set-a]\nflags:\n  - key: f.yaml\nsegments:\n  - key: seg/s.yaml\n  - key: more/t.yaml\n"
             .to_owned(),
@@ -98,7 +109,7 @@ async fn a_failed_segments_listing_does_not_grow_the_copy() {
     let want = ["a:f.yaml", "a:seg/s.yaml", "a:more/t.yaml"];
     assert_eq!(saved_files(&cache), want);
     let saves = cache.2.load(Ordering::Relaxed);
-    lock(&files.down).push("more/");
+    files.down.lock().push("more/");
     for restart in ["first", "second", "third"] {
         run(&files, &cache, "").await;
         assert_eq!(saved_files(&cache), want, "{restart}");
@@ -145,19 +156,19 @@ async fn a_flag_set_never_serves_what_was_saved_for_its_name_in_another_place(
     #[case] stays: bool,
 ) {
     let (files, cache) = source(false);
-    lock(&files.files).remove("one/a.yaml");
+    files.files.lock().remove("one/a.yaml");
     put(&files, "g.yaml", &FLAG.replace("f:", "g:"));
     put(&files, saved, "apiKeys: [set-b]\nflags:\n  - key: g.yaml\n");
     run(&files, &cache, "").await;
     if !stays {
-        lock(&files.files).remove(saved);
+        files.files.lock().remove(saved);
     }
     put(
         &files,
         "one/a.yaml",
         "apiKeys: [set-a]\nflags:\n  - key: f.yaml\n",
     );
-    lock(&files.fails).insert("f.yaml", || SourceError::Denied);
+    files.fails.lock().insert("f.yaml", || SourceError::Denied);
     for restart in ["first", "second"] {
         let looked = look(&files, &cache, "").await;
         let got = (answers(&looked, "set-a"), answers(&looked, "set-b"));
@@ -179,7 +190,7 @@ async fn a_segments_file_the_store_refuses_leaves_the_relay_serving(#[case] fail
         "one/a.yaml",
         "apiKeys: [set-a]\nflags:\n  - key: f.yaml\nsegments:\n  - key: seg/s.yaml\n",
     );
-    lock(&files.fails).insert("seg/s.yaml", failure);
+    files.fails.lock().insert("seg/s.yaml", failure);
     let looked = look(&files, &cache, "").await;
     let got = (looked.served, looked.readiness);
     assert_eq!(got, (strings(&["b:1"]), Readiness::Ready("degraded")));
@@ -192,7 +203,10 @@ async fn info_lists_the_first_twenty_unusable_flag_set_files() {
     let (files, cache) = source(false);
     for number in 10..25 {
         for place in ["one", "two"] {
-            lock(&files.files).insert(format!("{place}/b{number}.yaml"), "flags: [".to_owned());
+            files
+                .files
+                .lock()
+                .insert(format!("{place}/b{number}.yaml"), "flags: [".to_owned());
         }
     }
     let looked = look(&files, &cache, "").await;
@@ -214,7 +228,8 @@ async fn info_lists_the_files_of_what_is_served(#[case] start: Break, #[case] ch
     start(&files);
     let (registry, status) = (Arc::new(Registry::default()), Arc::new(Status::new()));
     let (loader, _) = loader(&files, &cache, "", &registry, &status);
-    let (stop, stopped) = watch::channel(false);
+    let stop = CancellationToken::new();
+    let stopped = stop.clone();
     let waiter = Arc::new(ManualWaiter::new());
     let waits: (Arc<dyn Waiter>, Arc<dyn Waiter>) = (
         Arc::<ManualWaiter>::clone(&waiter),
@@ -254,7 +269,7 @@ async fn info_lists_the_files_of_what_is_served(#[case] start: Break, #[case] ch
     }
     assert_eq!(listed.first(), listed.get(1));
     assert_eq!(listed.first().map(Vec::len), Some(2));
-    stop.send_replace(true);
+    stop.cancel();
     let joined = tokio::time::timeout(test_timeout(), task).await;
     assert!(matches!(joined, Ok(Ok(()))), "the loop is joined");
 }
@@ -266,18 +281,21 @@ async fn info_lists_the_files_of_what_is_served(#[case] start: Break, #[case] ch
 async fn a_readable_file_takes_the_name_of_a_stand_in_beside_it() {
     let files = Arc::new(Bucket::default());
     let cache = Cache::default();
-    lock(&files.files).insert("f.yaml".to_owned(), FLAG.to_owned());
-    lock(&files.files).insert(
+    files
+        .files
+        .lock()
+        .insert("f.yaml".to_owned(), FLAG.to_owned());
+    files.files.lock().insert(
         "one/a.yaml".to_owned(),
         "name: x\npublic: true\nflags:\n  - key: f.yaml\n".to_owned(),
     );
     run(&files, &cache, "").await;
     unparsable(&files);
-    lock(&files.files).insert(
+    files.files.lock().insert(
         "g.yaml".to_owned(),
         FLAG.to_owned() + &FLAG.replace("f:", "g:"),
     );
-    lock(&files.files).insert(
+    files.files.lock().insert(
         "one/z.yaml".to_owned(),
         "name: x\npublic: true\nflags:\n  - key: g.yaml\n".to_owned(),
     );
@@ -303,11 +321,12 @@ async fn a_restore_does_not_wait_for_a_silent_segment_store(#[case] stop_first: 
     );
     run(&files, &cache, "").await;
     files.store.hang();
-    lock(&files.down).push("one/");
+    files.down.lock().push("one/");
     let reads = files.store.set_reads();
     let (registry, status) = (Arc::new(Registry::default()), Arc::new(Status::new()));
     let (loader, _) = loader(&files, &cache, "", &registry, &status);
-    let (stop, stopped) = watch::channel(false);
+    let stop = CancellationToken::new();
+    let stopped = stop.clone();
     let bound = Arc::new(ManualWaiter::new());
     let waits: (Arc<dyn Waiter>, Arc<dyn Waiter>) = (
         Arc::new(ManualWaiter::new()),
@@ -341,10 +360,10 @@ async fn a_restore_does_not_wait_for_a_silent_segment_store(#[case] stop_first: 
         .await;
         assert!(served.is_ok(), "the restored set is served");
     }
-    stop.send_replace(true);
+    stop.cancel();
     let joined = tokio::time::timeout(test_timeout(), task).await;
     assert!(matches!(joined, Ok(Ok(()))), "the run ends");
-    let saved: Vec<String> = lock(&cache.0).iter().map(|set| set.name.clone()).collect();
+    let saved: Vec<String> = cache.0.lock().iter().map(|set| set.name.clone()).collect();
     assert_eq!(saved, ["a"], "the copy is kept");
 }
 
@@ -376,6 +395,6 @@ async fn a_repeated_flag_file_is_restored_at_its_first_place(
     };
     let want = format!("Some(Variations([({want:?}, String({want:?}))]))");
     assert_eq!(served().await, Some(want.clone()), "built");
-    lock(&files.down).push("one/");
+    files.down.lock().push("one/");
     assert_eq!(served().await, Some(want), "restored");
 }

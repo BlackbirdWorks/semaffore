@@ -3,11 +3,12 @@
 //! `collector_answer_bytes_test.go`. The golden rows are the bodies and answers that semaphore recorded for its reader.
 
 use crate::common::app_state;
+use parking_lot::{Condvar, Mutex};
 use semaffore_testhelpers::snapshot_of;
 use semaffore_testhelpers::wait_until;
 use std::future::Future as _;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
 use std::task::Poll;
 use std::time::Duration;
 
@@ -76,7 +77,7 @@ impl Recorder {
     /// One that holds every event it is handed until [`Recorder::open`].
     fn gated() -> Arc<Self> {
         let gated = Self::new(u64::MAX, None);
-        *gated.closed.lock().unwrap() = true;
+        *gated.closed.lock() = true;
         gated
     }
 
@@ -85,14 +86,13 @@ impl Recorder {
     }
 
     fn open(&self) {
-        *self.closed.lock().unwrap() = false;
+        *self.closed.lock() = false;
         self.opened.notify_all();
     }
 
     fn keys(&self) -> Vec<String> {
         self.got
             .lock()
-            .unwrap()
             .iter()
             .map(|event| match event {
                 ClientEvent::Feature(event) => event.key.clone(),
@@ -109,15 +109,16 @@ impl EventSink for Recorder {
 
     fn accept(&self, event: ClientEvent) -> bool {
         self.entered.fetch_add(1, Ordering::SeqCst);
-        let closed = self.closed.lock().unwrap();
-        drop(self.opened.wait_while(closed, |closed| *closed).unwrap());
+        let mut closed = self.closed.lock();
+        self.opened.wait_while(&mut closed, |closed| *closed);
+        drop(closed);
         let room = self
             .room
             .try_update(Ordering::SeqCst, Ordering::SeqCst, |room| {
                 room.checked_sub(1)
             });
         if room.is_ok() {
-            self.got.lock().unwrap().push(event);
+            self.got.lock().push(event);
         }
         room.is_ok()
     }
@@ -724,8 +725,9 @@ impl EventSink for Stopper {
     fn accept(&self, _: ClientEvent) -> bool {
         if self.seen.fetch_add(1, Ordering::SeqCst).saturating_add(1) == self.at {
             self.reached.notify_one();
-            let released = self.released.lock().unwrap();
-            drop(self.release.wait_while(released, |released| !*released));
+            let mut released = self.released.lock();
+            self.release
+                .wait_while(&mut released, |released| !*released);
         }
         true
     }
@@ -743,7 +745,7 @@ impl Stopper {
     }
 
     fn release(&self) {
-        *self.released.lock().unwrap() = true;
+        *self.released.lock() = true;
         self.release.notify_all();
     }
 }
@@ -860,7 +862,7 @@ async fn post_v1_data_collector_told(
     let told = logs.text();
     assert!(told.contains(line), "{told}");
     assert!(!told.contains(MARK), "{told}");
-    let debug = format!("{:?} {:?}", sink.got.lock().unwrap(), relay.events);
+    let debug = format!("{:?} {:?}", sink.got.lock(), relay.events);
     assert!(!debug.contains(MARK), "{debug}");
 }
 
@@ -1694,7 +1696,7 @@ impl EventSink for Leaver {
 
     fn accept(&self, _: ClientEvent) -> bool {
         if self.seen.fetch_add(1, Ordering::SeqCst).saturating_add(1) == self.at {
-            drop(self.client.lock().unwrap().take());
+            drop(self.client.lock().take());
         }
         true
     }
@@ -1731,7 +1733,7 @@ async fn a_client_that_leaves_stops_the_hand_over_of_a_small_body() {
         body.len()
     );
     client.write_all(request.as_bytes()).unwrap();
-    *sink.client.lock().unwrap() = Some(client);
+    *sink.client.lock() = Some(client);
     let every = Duration::from_millis(5);
     let closed = wait_until(every, async || {
         sink.seen.load(Ordering::SeqCst) >= 20 && connections.open() == 0

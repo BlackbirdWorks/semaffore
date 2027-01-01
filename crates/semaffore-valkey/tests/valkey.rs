@@ -695,7 +695,7 @@ struct Wire {
     /// The `SSCAN`s that went to any node behind proxies sharing this.
     scans: std::sync::atomic::AtomicUsize,
     /// Run once, before the `SSCAN` with this number is passed on.
-    hand_over: std::sync::Mutex<Option<HandOver>>,
+    hand_over: parking_lot::Mutex<Option<HandOver>>,
     /// Every chunk is held this long, in milliseconds: a slow server, not a silent one.
     delay_ms: std::sync::atomic::AtomicU64,
     /// Every integer reply is changed: an endpoint that gives another connection id each time.
@@ -778,11 +778,7 @@ async fn pass_on(bytes: &mut [u8], born: usize, wire: &Wire) -> bool {
     }
     if bytes.windows(5).any(|word| word == b"SSCAN") {
         let page = wire.scans.fetch_add(1, SeqCst).saturating_add(1);
-        let due = wire
-            .hand_over
-            .lock()
-            .unwrap()
-            .take_if(|(at, _)| *at == page);
+        let due = wire.hand_over.lock().take_if(|(at, _)| *at == page);
         if let Some((_, run)) = due {
             tokio::task::spawn_blocking(run).await.unwrap();
         }

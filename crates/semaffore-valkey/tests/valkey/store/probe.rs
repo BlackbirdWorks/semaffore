@@ -596,24 +596,24 @@ async fn the_start_check_of_the_metadata(
 
 /// The dial spans of a store, each as `name error.type` when it ends.
 #[derive(Debug, Default)]
-struct DialSpans(Arc<std::sync::Mutex<Vec<String>>>);
+struct DialSpans(Arc<parking_lot::Mutex<Vec<String>>>);
 
 impl DialSpans {
     fn ended(&self) -> Vec<String> {
-        self.0.lock().unwrap().clone()
+        self.0.lock().clone()
     }
 }
 
 struct DialSpan {
     name: &'static str,
     class: String,
-    into: Arc<std::sync::Mutex<Vec<String>>>,
+    into: Arc<parking_lot::Mutex<Vec<String>>>,
 }
 
 impl Drop for DialSpan {
     fn drop(&mut self) {
         let ended = format!("{} {}", self.name, self.class);
-        self.into.lock().unwrap().push(ended);
+        self.into.lock().push(ended);
     }
 }
 

@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::time::Duration;
+use tokio_util::sync::CancellationToken;
 
 use rstest::rstest;
 use semaffore_config::SegmentsDocument;
@@ -17,7 +18,6 @@ use semaffore_core::{
 use semaffore_eval::Queries;
 use semaffore_segments::{MetaWatch, run_holder_traced, run_meta_watch};
 use semaffore_testhelpers::{ManualWaiter, MemoryStore, Passes, capture_logs, wait_until};
-use tokio::sync::watch;
 
 const LOOKUP: &str = "segments:\n  - {name: beta, connection: a, mode: lookup}\n";
 const SNAPSHOT: &str = "segments:\n  - {name: beta, connection: a, mode: snapshot}\n";
@@ -221,7 +221,8 @@ async fn the_line_of_held_sets_is_detail_while_the_connection_is_down(
         .with_segments(BTreeMap::new(), Some(SegmentsHandle(segments))),
     ]));
     let waiter = Arc::new(ManualWaiter::new());
-    let (stop, stopped) = watch::channel(false);
+    let stop = CancellationToken::new();
+    let stopped = stop.clone();
     let task = tokio::spawn({
         let waiter = Arc::clone(&waiter);
         async move { run_holder_traced(registry, waiter.as_ref(), stopped, None).await }
@@ -232,7 +233,7 @@ async fn the_line_of_held_sets_is_detail_while_the_connection_is_down(
             .any(|line| line.contains("held segment sets"))
     };
     assert!(wait_until(Duration::from_millis(1), told).await);
-    stop.send_replace(true);
+    stop.cancel();
     task.await.unwrap();
     let text = log.text();
     let held: Vec<&str> = text
@@ -297,7 +298,8 @@ async fn the_watcher_checks_each_flag_set_at_its_ticks_until_it_passes() {
     registry.store(snapshot_of(sets));
     let waiter = Arc::new(ManualWaiter::new());
     let passes = Arc::new(Passes::default());
-    let (stop, stopped) = watch::channel(false);
+    let stop = CancellationToken::new();
+    let stopped = stop.clone();
     let task = tokio::spawn({
         let (waiter, passes) = (Arc::clone(&waiter), Arc::clone(&passes));
         async move {
@@ -324,14 +326,14 @@ async fn the_watcher_checks_each_flag_set_at_its_ticks_until_it_passes() {
     assert!(done, "{}", log.text());
     assert_eq!(store.init_plans().len(), 4);
     assert_eq!(log.lines_with(LINE), 1, "{}", log.text());
-    stop.send_replace(true);
+    stop.cancel();
     task.await.unwrap();
 }
 
 struct Watched {
     waiter: Arc<ManualWaiter>,
     passes: Arc<Passes>,
-    stop: watch::Sender<bool>,
+    stop: CancellationToken,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -356,7 +358,8 @@ impl Watched {
         registry.store(snapshot_of(states));
         let waiter = Arc::new(ManualWaiter::new());
         let passes = Arc::new(Passes::default());
-        let (stop, stopped) = watch::channel(false);
+        let stop = CancellationToken::new();
+        let stopped = stop.clone();
         let task = tokio::spawn({
             let (waiter, passes) = (Arc::clone(&waiter), Arc::clone(&passes));
             async move {
@@ -401,7 +404,7 @@ impl Watched {
     }
 
     async fn end(self) {
-        self.stop.send_replace(true);
+        self.stop.cancel();
         self.task.await.unwrap();
     }
 }

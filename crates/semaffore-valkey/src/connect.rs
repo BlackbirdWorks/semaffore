@@ -5,10 +5,11 @@ use glide::{
     BackoffStrategy, GlideClient, GlideClientConfiguration, GlideClusterClient,
     GlideClusterClientConfiguration, GlideError, ReadFrom, ServerCredentials, TlsConfig,
 };
+use parking_lot::Mutex;
 use semaffore_config::{Secret, ValkeyConnection};
 use semaffore_core::{Lookup, PassTrace, SharedTracer, TimerWaiter, Waiter};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use thiserror::Error;
 use tokio::sync::{OnceCell, watch};
@@ -143,7 +144,7 @@ impl GlideOptions {
 /// # Examples
 ///
 /// ```
-/// use std::sync::{Arc, PoisonError};
+/// use std::sync::Arc;
 /// use semaffore_core::TimerWaiter;
 /// use semaffore_valkey::{GlideOptions, RetryWaiter};
 ///

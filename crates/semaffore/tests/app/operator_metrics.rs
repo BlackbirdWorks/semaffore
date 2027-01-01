@@ -114,7 +114,7 @@ async fn the_relay_exports_the_counts_of_what_it_serves() {
         .unwrap();
     assert!(status.success(), "{}", output());
 
-    let found = series(&exports.lock().unwrap());
+    let found = series(&exports.lock());
     let value = |name: &str| {
         *found
             .get(name)
