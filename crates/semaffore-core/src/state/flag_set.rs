@@ -124,12 +124,15 @@ pub struct FlagSetState {
 
 /// The distinct `segment()` terms of the flags that each [`Segments`] serves.
 type Grouped = Box<[(SegmentsHandle, Box<[SegmentTerm]>)]>;
+type DistinctTerms<'a> = (Vec<&'a SegmentTerm>, HashSet<&'a SegmentTerm>);
 
 #[derive(Debug)]
 struct Gathered {
     grouped: Grouped,
     /// The flags with a rule that uses a segment whose members live in a store.
     dynamic: HashSet<String, foldhash::fast::RandomState>,
+    /// True when every flag with non-empty segment terms uses a dynamic segment.
+    all_term_flags_dynamic: bool,
 }
 
 /// Made from `terms` and `segments`, so a copy of a flag set, which may change them, has none.
@@ -254,30 +257,53 @@ impl FlagSetState {
     /// Whether a rule of the flag, scheduled steps included, uses a segment whose members live in a store (semaphore
     /// `usesDynamicSegment`).
     pub(crate) fn uses_dynamic_segment(&self, flag: &str) -> bool {
-        self.gathered().dynamic.contains(flag)
+        let gathered = self.gathered();
+        !gathered.dynamic.is_empty() && gathered.dynamic.contains(flag)
+    }
+
+    /// Faster variant of [`Self::uses_dynamic_segment`] for a flag already known to have non-empty segment terms.
+    pub(crate) fn uses_dynamic_segment_for_term_flag(&self, flag: &str) -> bool {
+        let gathered = self.gathered();
+        if gathered.dynamic.is_empty() {
+            return false;
+        }
+        gathered.all_term_flags_dynamic || gathered.dynamic.contains(flag)
+    }
+
+    fn gather_terms<'a>(
+        &'a self,
+        groups: &mut Groups<DistinctTerms<'a>>,
+        dynamic: &mut HashSet<String, foldhash::fast::RandomState>,
+    ) -> usize {
+        let mut term_flags = 0_usize;
+        for (flag, terms) in self.terms.iter() {
+            if terms.is_empty() {
+                continue;
+            }
+            term_flags = term_flags.saturating_add(1);
+            let Some(segments) = self.segments_of(flag) else {
+                continue;
+            };
+            if terms.iter().any(|term| segments.is_dynamic(&term.name)) {
+                dynamic.insert(flag.clone());
+            }
+            // a flag that no date enables again asks no store
+            if self.flags.get(flag).is_some_and(FlagEntry::never_asks) {
+                continue;
+            }
+            if let Some((list, seen)) = groups.entry(segments) {
+                list.extend(terms.iter().filter(|term| seen.insert(*term)));
+            }
+        }
+        term_flags
     }
 
     fn gathered(&self) -> &Gathered {
         self.whole_terms.0.get_or_init(|| {
-            type Distinct<'a> = (Vec<&'a SegmentTerm>, HashSet<&'a SegmentTerm>);
-            let mut groups: Groups<Distinct<'_>> = Groups::default();
+            let mut groups = Groups::default();
             // flag keys of the files, looked up by the keys of the set itself: the faster hasher
             let mut dynamic = HashSet::default();
-            for (flag, terms) in self.terms.iter() {
-                let Some(segments) = self.segments_of(flag) else {
-                    continue;
-                };
-                if terms.iter().any(|term| segments.is_dynamic(&term.name)) {
-                    dynamic.insert(flag.clone());
-                }
-                // a flag that no date enables again asks no store
-                if self.flags.get(flag).is_some_and(FlagEntry::never_asks) {
-                    continue;
-                }
-                if let Some((list, seen)) = groups.entry(segments) {
-                    list.extend(terms.iter().filter(|term| seen.insert(*term)));
-                }
-            }
+            let term_flags = self.gather_terms(&mut groups, &mut dynamic);
             let grouped = groups
                 .into_list()
                 .into_iter()
@@ -288,7 +314,12 @@ impl FlagSetState {
                     )
                 })
                 .collect();
-            Gathered { grouped, dynamic }
+            let all_term_flags_dynamic = term_flags > 0 && dynamic.len() == term_flags;
+            Gathered {
+                grouped,
+                dynamic,
+                all_term_flags_dynamic,
+            }
         })
     }
 

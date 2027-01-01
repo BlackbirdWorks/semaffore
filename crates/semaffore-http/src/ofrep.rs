@@ -3,8 +3,8 @@
 
 use crate::tag;
 use crate::{
-    Admitted, CloseUnread, JSON, READ_TIMEOUT, ReadError, bulk_response, json_body, matches_tag,
-    request::BodyError,
+    Admitted, CloseUnread, JSON, READ_TIMEOUT, ReadError, bulk_response, json_body,
+    json_bytes_response, matches_tag, request::BodyError,
 };
 use std::borrow::Cow;
 use std::collections::BTreeSet;
@@ -44,8 +44,8 @@ const LEGACY_CACHEABLE: &str = "gofeatureflag_cacheable";
 const RULE_NAME: &str = "evaluatedRuleName";
 const DEFAULT_RULE: &str = "semaphore_defaultRule";
 const SEGMENT_STATUS: &str = "semaphore_segmentStatus";
-/// The room the buffer of a bulk answer starts with for each flag: a usual item with a little metadata.
-const BULK_ITEM_BYTES: usize = 192;
+/// Initial per-flag buffer reservation for a streamed bulk JSON body.
+const BULK_ITEM_BYTES: usize = 144;
 const HEX: [u8; 16] = *b"0123456789abcdef";
 
 #[derive(Serialize, ToSchema)]
@@ -306,20 +306,151 @@ fn declared_length(headers: &HeaderMap) -> Option<u64> {
         .and_then(|v| v.parse::<u64>().ok())
 }
 
+fn write_meta_prefix(out: &mut Vec<u8>, first: &mut bool) {
+    if *first {
+        out.extend_from_slice(b",\"metadata\":{");
+        *first = false;
+    } else {
+        out.push(b',');
+    }
+}
+
+fn write_metadata_entry(out: &mut Vec<u8>, first: &mut bool, name: &str, value: &Value) {
+    write_meta_prefix(out, first);
+    gojson::write_str(out, name);
+    out.push(b':');
+    gojson::write_value(out, value);
+}
+
+fn write_added_entry(out: &mut Vec<u8>, first: &mut bool, name: &str, entry: Added<'_>) {
+    write_meta_prefix(out, first);
+    gojson::write_str(out, name);
+    out.push(b':');
+    match entry {
+        Added::Set => out.extend_from_slice(b"true"),
+        Added::Text(text) => gojson::write_str(out, text),
+    }
+}
+
+/// Write `,"metadata":{...}` in Go-JSON format in one pass; writes nothing when empty.
+fn write_metadata_field(out: &mut Vec<u8>, metadata: &Metadata<'_>) {
+    let mut first = true;
+    if metadata.added.iter().all(Option::is_none) {
+        if metadata.held.is_empty() {
+            return;
+        }
+        for (name, value) in metadata.held() {
+            write_metadata_entry(out, &mut first, name, value);
+        }
+        if !first {
+            out.push(b'}');
+        }
+        return;
+    }
+    let mut added = ADDED
+        .into_iter()
+        .zip(metadata.added)
+        .filter_map(|(name, value)| Some((name, value?)))
+        .peekable();
+    for (name, value) in metadata.held() {
+        while let Some((before, entry)) = added.next_if(|(other, _)| *other < name) {
+            write_added_entry(out, &mut first, before, entry);
+        }
+        if added.peek().is_none_or(|(other, _)| *other != name) {
+            write_metadata_entry(out, &mut first, name, value);
+        }
+    }
+    for (name, entry) in added {
+        write_added_entry(out, &mut first, name, entry);
+    }
+    if !first {
+        out.push(b'}');
+    }
+}
+
+/// Write an OFREP single evaluation response directly in Go-JSON format.
+fn write_single_json(out: &mut Vec<u8>, key: &str, outcome: &Outcome<'_>, metadata: &Metadata<'_>) {
+    out.extend_from_slice(b"{\"key\":");
+    gojson::write_str(out, key);
+    if outcome.reason != Reason::Disabled
+        && let Some(value) = outcome.value.as_deref()
+    {
+        out.extend_from_slice(b",\"value\":");
+        gojson::write_value(out, value);
+    }
+    out.extend_from_slice(b",\"reason\":\"");
+    out.extend_from_slice(ofrep_reason(outcome.reason).as_bytes());
+    out.extend_from_slice(b"\",\"variant\":");
+    gojson::write_str(out, &outcome.variation);
+    write_metadata_field(out, metadata);
+    out.extend_from_slice(b"}\n");
+}
+
+/// Write one OFREP bulk item directly in Go-JSON format matching [`Item`] field order.
+fn write_bulk_item_json(out: &mut Vec<u8>, key: &str, outcome: &Outcome<'_>, legacy_only: bool) {
+    let failed = outcome.reason == Reason::Error;
+    let metadata = Metadata {
+        held: outcome.metadata,
+        added: added(outcome, legacy_only, false),
+        drop_cacheable: outcome.dynamic_segment,
+    };
+    out.extend_from_slice(b"{\"key\":");
+    gojson::write_str(out, key);
+    if !matches!(outcome.reason, Reason::Disabled | Reason::Error)
+        && let Some(value) = outcome.value.as_deref()
+    {
+        out.extend_from_slice(b",\"value\":");
+        gojson::write_value(out, value);
+    }
+    out.extend_from_slice(b",\"reason\":\"");
+    let reason = if failed {
+        "ERROR"
+    } else {
+        ofrep_reason(outcome.reason)
+    };
+    out.extend_from_slice(reason.as_bytes());
+    out.extend_from_slice(b"\",\"variant\":");
+    let variant = if failed { "" } else { &outcome.variation };
+    gojson::write_str(out, variant);
+    write_metadata_field(out, &metadata);
+    if failed {
+        out.extend_from_slice(b",\"errorCode\":\"");
+        out.extend_from_slice(error_code(outcome).as_bytes());
+        out.extend_from_slice(b"\",\"errorDetails\":");
+        gojson::write_str(out, &details(outcome, key));
+    }
+    out.push(b'}');
+}
+
+fn map_body_error(err: &axum::Error, limit: u64) -> ReadError {
+    let mut source: Option<&(dyn std::error::Error + 'static)> = std::error::Error::source(err);
+    while let Some(inner) = source {
+        if inner.is::<LengthLimitError>() {
+            return ReadError::TooLarge(limit);
+        }
+        source = inner.source();
+    }
+    ReadError::Bad
+}
+
 async fn read_limited(body: Body, limit: u64) -> Result<Bytes, ReadError> {
     let max = usize::try_from(limit).unwrap_or(usize::MAX);
-    let read = tokio::time::timeout(READ_TIMEOUT, to_bytes(body, max));
-    read.await.map_err(|_| ReadError::Late)?.map_err(|err| {
-        let mut source: Option<&(dyn std::error::Error + 'static)> =
-            std::error::Error::source(&err);
-        while let Some(inner) = source {
-            if inner.is::<LengthLimitError>() {
-                return ReadError::TooLarge(limit);
-            }
-            source = inner.source();
-        }
-        ReadError::Bad
+    let mut collect = std::pin::pin!(to_bytes(body, max));
+    // Skip timer registration and clock reads when the body is already buffered or empty.
+    if let Some(ready) = std::future::poll_fn(|cx| {
+        std::task::Poll::Ready(match collect.as_mut().poll(cx) {
+            std::task::Poll::Ready(result) => Some(result),
+            std::task::Poll::Pending => None,
+        })
     })
+    .await
+    {
+        return ready.map_err(|err| map_body_error(&err, limit));
+    }
+    tokio::time::timeout(READ_TIMEOUT, collect)
+        .await
+        .map_err(|_| ReadError::Late)?
+        .map_err(|err| map_body_error(&err, limit))
 }
 
 const fn ofrep_reason(reason: Reason) -> &'static str {
@@ -554,21 +685,9 @@ pub async fn evaluate_one(
         ),
         drop_cacheable: outcome.dynamic_segment,
     };
-    let value = if outcome.reason == Reason::Disabled {
-        None
-    } else {
-        outcome.value.as_deref()
-    };
-    json_body(
-        StatusCode::OK,
-        &Single {
-            key: &flag_key,
-            value,
-            reason: ofrep_reason(outcome.reason),
-            variant: &outcome.variation,
-            metadata,
-        },
-    )
+    let mut bytes = Vec::with_capacity(256);
+    write_single_json(&mut bytes, &flag_key, &outcome, &metadata);
+    json_bytes_response(StatusCode::OK, bytes)
 }
 
 struct StackHeader {
@@ -837,48 +956,62 @@ pub async fn evaluate_bulk(
         return counted(&state, set.as_deref(), &wanted, response);
     }
     let tag = known.or(looked_up);
-    let outcomes = match bulk {
-        Some(bulk) => bulk.evaluate(&*state.clock).await,
-        None => Vec::new(),
-    };
-    note_count(&mut span, outcomes.len());
+    let (count, bytes, all_repeatable) =
+        evaluate_bulk_body(bulk, &*state.clock, legacy_only, stream.as_deref()).await;
+    note_count(&mut span, count);
     drop(span);
     count_usage(&state, set.as_deref(), &wanted);
-    written(&headers, &outcomes, legacy_only, streams, tag)
-}
-
-/// The answer of an evaluation: under its input tag, or under the tag of its body where the date decides it.
-fn written(
-    headers: &HeaderMap,
-    outcomes: &[(&str, Outcome<'_>)],
-    legacy_only: bool,
-    event_streams: Option<[sse::EventStream<'_>; 1]>,
-    tag: Option<HeaderValue>,
-) -> Response {
-    let room = outcomes.len().saturating_mul(BULK_ITEM_BYTES);
-    let bulk = Bulk {
-        flags: Items {
-            outcomes,
-            legacy_only,
-        },
-        event_streams,
-    };
-    let mut bytes = gojson::to_vec_sized(&bulk, room).unwrap_or_default();
-    bytes.push(b'\n');
     match tag {
         // a failure that the inputs do not decide must not be confirmed by them: no tag, so the next poll evaluates
-        Some(tag) => answer(bytes, repeatable(outcomes).then_some(tag)),
-        None => tagged(headers, bytes),
+        Some(tag) => answer(bytes, all_repeatable.then_some(tag)),
+        None => tagged(&headers, bytes),
     }
 }
 
-/// Whether every failure of the answer is one that the same inputs give again.
-fn repeatable(outcomes: &[(&str, Outcome<'_>)]) -> bool {
-    outcomes.iter().all(|(_, outcome)| {
-        outcome
-            .error_code
-            .is_none_or(ErrorCode::follows_from_inputs)
-    })
+async fn evaluate_bulk_body(
+    bulk: Option<BulkEvaluation<'_, '_>>,
+    clock: &(dyn semaffore_eval::Clock + Send + Sync),
+    legacy_only: bool,
+    stream: Option<&[u8]>,
+) -> (usize, Vec<u8>, bool) {
+    let Some(bulk) = bulk else {
+        let mut bytes = Vec::with_capacity(32);
+        bytes.extend_from_slice(b"{\"flags\":[]");
+        finish_bulk_bytes(&mut bytes, stream);
+        return (0, bytes, true);
+    };
+    let room = bulk
+        .flag_count()
+        .saturating_mul(BULK_ITEM_BYTES)
+        .saturating_add(32);
+    let mut bytes = Vec::with_capacity(room);
+    bytes.extend_from_slice(b"{\"flags\":[");
+    let mut first = true;
+    let mut all_repeatable = true;
+    let count = bulk
+        .evaluate_each(clock, |key, outcome| {
+            if first {
+                first = false;
+            } else {
+                bytes.push(b',');
+            }
+            all_repeatable &= outcome
+                .error_code
+                .is_none_or(ErrorCode::follows_from_inputs);
+            write_bulk_item_json(&mut bytes, key, &outcome, legacy_only);
+        })
+        .await;
+    finish_bulk_bytes(&mut bytes, stream);
+    (count, bytes, all_repeatable)
+}
+
+fn finish_bulk_bytes(bytes: &mut Vec<u8>, stream: Option<&[u8]>) {
+    bytes.push(b']');
+    if let Some(stream_bytes) = stream {
+        bytes.extend_from_slice(b",\"eventStreams\":");
+        bytes.extend_from_slice(stream_bytes);
+    }
+    bytes.extend_from_slice(b"}\n");
 }
 
 /// The 304 for a request that holds `tag`.

@@ -317,15 +317,26 @@ impl Batches {
         let eval_ctx = ctx.eval_context();
         let trace = span.trace();
         let listed = entries.map(|entries| terms_of(set, entries).into_list());
-        let groups = if let Some(listed) = listed {
-            fetch(listed, &eval_ctx, trace).await
-        } else {
-            let whole = set
-                .whole_terms()
-                .iter()
-                .map(|(SegmentsHandle(segments), terms)| (Arc::clone(segments), terms))
-                .collect();
-            fetch(whole, &eval_ctx, trace).await
+        let groups = match listed {
+            Some(listed) => fetch(listed, &eval_ctx, trace).await,
+            None => match set.whole_terms() {
+                [] => Groups::default(),
+                [(SegmentsHandle(segments), terms)] => {
+                    let got = segments
+                        .prefetch_terms_traced(terms.iter(), &eval_ctx, &trace)
+                        .await;
+                    let mut out = Groups::default();
+                    out.push(Arc::clone(segments), got);
+                    out
+                }
+                many => {
+                    let whole = many
+                        .iter()
+                        .map(|(SegmentsHandle(segments), terms)| (Arc::clone(segments), terms))
+                        .collect();
+                    fetch(whole, &eval_ctx, trace).await
+                }
+            },
         };
         if span.is_on() {
             let mut total = SegmentTally::default();
@@ -353,7 +364,7 @@ fn hold_nothing_dynamic(
     (key, entry): (&str, &FlagEntry),
     outcome: &mut Outcome<'_>,
 ) {
-    if !entry.segment_terms().is_empty() && set.uses_dynamic_segment(key) {
+    if !entry.segment_terms().is_empty() && set.uses_dynamic_segment_for_term_flag(key) {
         outcome.cacheable = false;
         outcome.dynamic_segment = true;
     }
@@ -405,13 +416,21 @@ pub async fn evaluate_entry_in<'a>(
         (false, Some(segments)) => {
             let eval_ctx = ctx.eval_context();
             let trace = span.trace();
-            let prefetched = segments
-                .prefetch_terms_traced(entry.segment_terms(), &eval_ctx, &trace)
-                .await;
-            if span.is_on() {
-                describe_store(span, prefetched.tally());
+            if let [term] = entry.segment_terms() {
+                let one = segments.prefetch_one_traced(term, &eval_ctx, &trace).await;
+                if span.is_on() {
+                    describe_store(span, one.tally());
+                }
+                evaluate(entry, key, ctx, EvalInputs::new(clock, &one))
+            } else {
+                let prefetched = segments
+                    .prefetch_terms_traced(entry.segment_terms(), &eval_ctx, &trace)
+                    .await;
+                if span.is_on() {
+                    describe_store(span, prefetched.tally());
+                }
+                evaluate(entry, key, ctx, EvalInputs::new(clock, &prefetched))
             }
-            evaluate(entry, key, ctx, EvalInputs::new(clock, &prefetched))
         }
     };
     hold_nothing_dynamic(set, (key, entry), &mut outcome);
@@ -529,23 +548,44 @@ impl<'a, 'c> BulkEvaluation<'a, 'c> {
         })
     }
 
+    fn resolve_one_tag_answer(
+        &self,
+        segments: Option<&SegmentsHandle>,
+        term: &SegmentTerm,
+        eval_ctx: &EvalContext<'_>,
+    ) -> [char; 2] {
+        let fetched = segments.and_then(|handle| self.batches.groups.get(&handle.0));
+        fetched
+            .and_then(|fetched| fetched.answer_to(term, eval_ctx))
+            .map_or(['-', '-'], letters)
+    }
+
     fn whole_tag_answers(
         &self,
         whole: &crate::pretag::WholeLookedUp,
         eval_ctx: &EvalContext<'_>,
     ) -> String {
+        let mut answers = String::with_capacity(whole.order.len().saturating_mul(2));
+        if whole.unique.len() <= 8 {
+            let mut resolved = [['-', '-']; 8];
+            for ((segments, term), slot) in whole.unique.iter().zip(&mut resolved) {
+                *slot = self.resolve_one_tag_answer(segments.as_ref(), term, eval_ctx);
+            }
+            for &idx in &whole.order {
+                let pair = usize::try_from(idx)
+                    .ok()
+                    .and_then(|at| resolved.get(at))
+                    .copied()
+                    .unwrap_or(['-', '-']);
+                answers.extend(pair);
+            }
+            return answers;
+        }
         let resolved: Vec<[char; 2]> = whole
             .unique
             .iter()
-            .map(|(segments, term)| {
-                let fetched = segments
-                    .as_ref()
-                    .and_then(|handle| self.batches.groups.get(&handle.0));
-                let answer = fetched.and_then(|fetched| fetched.answer_to(term, eval_ctx));
-                answer.map_or(['-', '-'], letters)
-            })
+            .map(|(segments, term)| self.resolve_one_tag_answer(segments.as_ref(), term, eval_ctx))
             .collect();
-        let mut answers = String::with_capacity(whole.order.len().saturating_mul(2));
         for &idx in &whole.order {
             let pair = usize::try_from(idx)
                 .ok()
@@ -573,11 +613,21 @@ impl<'a, 'c> BulkEvaluation<'a, 'c> {
         answers
     }
 
-    /// Evaluates the flags. Between two flags it yields to the runtime once enough steps are spent, so other requests and
-    /// the probes are answered meanwhile; the steps limit nothing.
-    pub async fn evaluate(self, clock: &(dyn Clock + Send + Sync)) -> Vec<(&'a str, Outcome<'a>)> {
+    /// Evaluates the flags, handing each `(key, outcome)` to `on_outcome` in key order without allocating a result
+    /// list. Returns the number of flags evaluated. Between two flags it yields to the runtime once enough steps are
+    /// spent, so other requests and the probes are answered meanwhile; the steps limit nothing.
+    pub async fn evaluate_each(
+        self,
+        clock: &(dyn Clock + Send + Sync),
+        mut on_outcome: impl FnMut(&'a str, Outcome<'a>),
+    ) -> usize {
         let set = self.set;
-        let mut out = Vec::with_capacity(self.flag_count());
+        let only_lookup = match self.batches.groups.list() {
+            [] => Some(None),
+            [(_, only)] if set.segments.is_some() => Some(Some(only)),
+            _ => None,
+        };
+        let mut count = 0_usize;
         let mut spent = 0_usize;
         // one for the request: the flags that compare one attribute fold it once
         let mut folds = Folds::default();
@@ -587,14 +637,30 @@ impl<'a, 'c> BulkEvaluation<'a, 'c> {
                 tokio::task::yield_now().await;
             }
             let steps = Cell::new(FLAG_STEPS);
-            let inputs = EvalInputs::new(clock, self.batches.lookup(set, entry)).counting(&steps);
+            let lookup: &dyn SegmentLookup = match only_lookup {
+                Some(None) => &Unprovided,
+                Some(Some(only)) => only,
+                None => self.batches.lookup(set, entry),
+            };
+            let inputs = EvalInputs::new(clock, lookup).counting(&steps);
             let mut outcome = evaluate_folding(entry, key, self.ctx, inputs, &mut folds);
             hold_nothing_dynamic(set, (key, entry), &mut outcome);
             spent = spent.saturating_add(steps.get());
             set.failures.note(&set.name, key, &outcome.rule_failures);
             set.failures.note_cost(&set.name, key, outcome.costly_rule);
-            out.push((key.as_str(), outcome));
+            on_outcome(key.as_str(), outcome);
+            count = count.saturating_add(1);
         }
+        count
+    }
+
+    /// Evaluates the flags. Between two flags it yields to the runtime once enough steps are spent, so other requests and
+    /// the probes are answered meanwhile; the steps limit nothing.
+    pub async fn evaluate(self, clock: &(dyn Clock + Send + Sync)) -> Vec<(&'a str, Outcome<'a>)> {
+        let mut out = Vec::with_capacity(self.flag_count());
+        let _ = self
+            .evaluate_each(clock, |key, outcome| out.push((key, outcome)))
+            .await;
         out
     }
 }

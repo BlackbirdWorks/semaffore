@@ -953,10 +953,10 @@ impl Segments {
     /// Is the segment defined (static, snapshot or lookup)?
     #[must_use]
     pub fn defines(&self, name: &str) -> bool {
-        self.statics.contains_key(name)
-            || self.rejected.contains_key(name)
-            || self.lookups.contains_key(name)
-            || self.snapshots.contains_key(name)
+        (!self.statics.is_empty() && self.statics.contains_key(name))
+            || (!self.rejected.is_empty() && self.rejected.contains_key(name))
+            || (!self.lookups.is_empty() && self.lookups.contains_key(name))
+            || (!self.snapshots.is_empty() && self.snapshots.contains_key(name))
     }
 
     /// Which lookup segments `terms` ask: the same number for one segment that several segments objects share.

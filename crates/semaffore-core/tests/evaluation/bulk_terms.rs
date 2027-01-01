@@ -144,3 +144,55 @@ async fn a_disabled_flag_asks_no_segment(#[case] wanted: &[&str], #[case] member
         (u64::from(members_commands > 0), members_commands)
     );
 }
+
+#[tokio::test]
+async fn bulk_evaluate_each_matches_evaluate_and_shared_term_tag() {
+    let yaml = "
+a:
+  variations: {on: true, off: false}
+  targeting:
+    - name: r
+      query: 'targetingKey in segment(\"live\")'
+      variation: on
+  defaultRule: {variation: off}
+b:
+  variations: {on: true, off: false}
+  targeting:
+    - name: r
+      query: 'targetingKey in segment(\"live\")'
+      variation: on
+  defaultRule: {variation: off}
+";
+    let store = Arc::new(MemoryStore::new());
+    let key = default_key("", "live", Layout::Set);
+    store.put_set(&key, &["alice"]);
+    let mut segments = Segments::new(Arc::new(ManualTicker::default()), 0);
+    segments.add_store("v", store);
+    segments.add_lookup("live", lookup_spec(key));
+    let segments = Arc::new(segments);
+    let set = set_of(yaml, &segments).public().unwrap();
+    let context = Context {
+        key: "alice".to_owned(),
+        ..Context::default()
+    };
+    let wanted = BTreeSet::new();
+    let first =
+        semaffore_core::BulkEvaluation::prepare(&set, &wanted, &context, &mut Child::default())
+            .await;
+    let tag_one = first.tag_inputs().unwrap();
+    let via_vec = first.evaluate(&Fixed).await;
+
+    let second =
+        semaffore_core::BulkEvaluation::prepare(&set, &wanted, &context, &mut Child::default())
+            .await;
+    let tag_two = second.tag_inputs().unwrap();
+    let mut via_each = Vec::new();
+    let count = second
+        .evaluate_each(&Fixed, |k, o| via_each.push((k, o)))
+        .await;
+
+    assert_eq!(tag_one, tag_two);
+    assert_eq!(tag_one.answers, "mhmh");
+    assert_eq!(count, via_vec.len());
+    assert_eq!(via_each, via_vec);
+}

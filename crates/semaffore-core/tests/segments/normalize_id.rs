@@ -20,6 +20,9 @@ fn normalize_id(#[case] id: &str, #[case] max: usize, #[case] want: Result<&str,
 
 #[rstest]
 #[case::at_the_limit("ABCD", Ok("abcd"))]
+#[case::already_lower_ascii("abcd", Ok("abcd"))]
+#[case::already_lower_trimmed("  abc  ", Ok("abc"))]
+#[case::already_lower_over_limit("abcde", Err(TooLong))]
 #[case::one_over_the_limit("ABCDE", Err(TooLong))]
 #[case::the_padding_is_trimmed_before_the_limit("  \u{2003}ABCD\t\n ", Ok("abcd"))]
 // two Kelvin signs, 6 bytes

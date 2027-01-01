@@ -164,17 +164,19 @@ struct StreamInfo {
     websocket: TransportInfo,
 }
 
+pub(crate) fn json_bytes_response(status: StatusCode, bytes: Vec<u8>) -> Response {
+    let mut response = Response::new(Body::from(bytes));
+    *response.status_mut() = status;
+    let mut headers = HeaderMap::with_capacity(SINGLE_HEADERS);
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(JSON));
+    *response.headers_mut() = headers;
+    response
+}
+
 fn json_body(status: StatusCode, value: &impl Serialize) -> Response {
     let mut bytes = gojson::to_vec(value).unwrap_or_default();
     bytes.push(b'\n');
-    let mut response = Response::new(Body::from(bytes));
-    *response.status_mut() = status;
-    let headers = HeaderMap::with_capacity(SINGLE_HEADERS);
-    *response.headers_mut() = headers;
-    response
-        .headers_mut()
-        .insert(header::CONTENT_TYPE, HeaderValue::from_static(JSON));
-    response
+    json_bytes_response(status, bytes)
 }
 
 fn matches_tag(headers: &HeaderMap, tag: &[u8]) -> bool {

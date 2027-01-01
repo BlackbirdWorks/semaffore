@@ -41,6 +41,63 @@ pub fn to_vec_sized(value: &impl Serialize, capacity: usize) -> Result<Vec<u8>, 
     Ok(out)
 }
 
+/// Write a JSON string in Go's `encoding/json` form directly into `out`.
+///
+/// Strings without control characters, quotes, backslashes, HTML-significant bytes (`<`, `>`, `&`), or UTF-8
+/// lead byte `0xE2` (U+2028/U+2029) are copied straight in without going through `serde_json::Serializer`.
+pub fn write_str(out: &mut Vec<u8>, text: &str) {
+    if text
+        .bytes()
+        .all(|b| b >= 0x20 && !matches!(b, b'"' | b'\\' | b'<' | b'>' | b'&' | 0xE2))
+    {
+        out.reserve(text.len().saturating_add(2));
+        out.push(b'"');
+        out.extend_from_slice(text.as_bytes());
+        out.push(b'"');
+        return;
+    }
+    let mut serializer = Serializer::with_formatter(out, GoFormatter);
+    let _ = text.serialize(&mut serializer);
+}
+
+/// Write a [`serde_json::Value`] in Go's `encoding/json` form directly into `out`.
+///
+/// Scalars bypass `serde_json::Serializer`; arrays and objects delegate to the Go-compatible formatter.
+pub fn write_value(out: &mut Vec<u8>, value: &serde_json::Value) {
+    match value {
+        serde_json::Value::Null => out.extend_from_slice(b"null"),
+        serde_json::Value::Bool(true) => out.extend_from_slice(b"true"),
+        serde_json::Value::Bool(false) => out.extend_from_slice(b"false"),
+        serde_json::Value::String(text) => write_str(out, text),
+        serde_json::Value::Number(number) => write_number(out, number),
+        serde_json::Value::Array(_) | serde_json::Value::Object(_) => {
+            let mut serializer = Serializer::with_formatter(out, GoFormatter);
+            let _ = value.serialize(&mut serializer);
+        }
+    }
+}
+
+fn write_number(out: &mut Vec<u8>, number: &serde_json::Number) {
+    if let Some(i) = number.as_i64() {
+        let mut buf = StackBuf::new();
+        if write!(buf, "{i}").is_ok() {
+            out.extend_from_slice(buf.as_bytes());
+            return;
+        }
+    } else if let Some(u) = number.as_u64() {
+        let mut buf = StackBuf::new();
+        if write!(buf, "{u}").is_ok() {
+            out.extend_from_slice(buf.as_bytes());
+            return;
+        }
+    } else if let Some(f) = number.as_f64() {
+        let _ = write_go_float(out, f);
+        return;
+    }
+    let mut serializer = Serializer::with_formatter(out, GoFormatter);
+    let _ = number.serialize(&mut serializer);
+}
+
 struct GoFormatter;
 
 /// Fixed-capacity stack buffer implementing `std::fmt::Write` for formatting floats without allocating.

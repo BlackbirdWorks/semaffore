@@ -65,3 +65,39 @@ fn lower_char(#[case] given: char, #[case] want: char) {
 fn lower(#[case] given: &str, #[case] want: &str) {
     assert_eq!(semaffore_rules::fold::lower(given), want);
 }
+
+#[rstest]
+#[case::ascii_eq_mixed("Pro", r#"plan eq "pro""#, semaffore_rules::Match::Yes)]
+#[case::ascii_ne_mixed("PRO", r#"plan ne "pro""#, semaffore_rules::Match::No)]
+#[case::ascii_sw_mixed("AcmeCorp", r#"plan sw "acme""#, semaffore_rules::Match::Yes)]
+#[case::ascii_sw_short("ac", r#"plan sw "acme""#, semaffore_rules::Match::No)]
+#[case::ascii_ew_mixed(
+    "USER@CORP.EXAMPLE",
+    r#"plan ew "@corp.example""#,
+    semaffore_rules::Match::Yes
+)]
+#[case::ascii_ew_short("corp", r#"plan ew "@corp.example""#, semaffore_rules::Match::No)]
+#[case::ascii_co_mixed("HelloWorld", r#"plan co "lowor""#, semaffore_rules::Match::Yes)]
+#[case::ascii_lt_mixed("Beta", r#"plan lt "gamma""#, semaffore_rules::Match::Yes)]
+#[case::unicode_dotted_i("\u{130}stanbul", r#"plan eq "istanbul""#, semaffore_rules::Match::Yes)]
+#[case::unicode_sigma(
+    "\u{391}\u{3a3}",
+    "plan eq \"\u{3b1}\u{3c3}\"",
+    semaffore_rules::Match::Yes
+)]
+fn compare_ascii_and_unicode_text(
+    #[case] have: &str,
+    #[case] rule: &str,
+    #[case] want: semaffore_rules::Match,
+) {
+    let mut attributes = Map::new();
+    attributes.insert("plan".to_owned(), json!(have));
+    let ctx = EvalContext::new(&attributes, "u", false);
+    let mut folds = semaffore_rules::Folds::default();
+    let got = semaffore_rules::Query::parse(rule).unwrap().evaluate_in(
+        &ctx,
+        &semaffore_rules::NoSegments,
+        &mut folds,
+    );
+    assert_eq!(got.result, Ok(want));
+}
