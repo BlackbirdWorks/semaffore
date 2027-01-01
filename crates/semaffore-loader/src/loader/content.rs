@@ -172,24 +172,12 @@ pub(crate) struct Parsed {
 pub(crate) struct Parses {
     files: Mutex<HashMap<ContentDigest, Weak<Parse>>>,
     /// One parsed query for each distinct text, over every flag set and every reload.
-    queries: QueryShare,
+    queries: SharedQueries,
 }
 
-/// Locked only while the queries of a file that is loaded are looked up and parsed.
-pub(crate) type QueryShare = Mutex<SharedQueries>;
-
 impl Parses {
-    pub(crate) const fn queries(&self) -> &QueryShare {
+    pub(crate) const fn queries(&self) -> &SharedQueries {
         &self.queries
-    }
-
-    /// Forget the query texts that nothing holds any more.
-    pub(crate) fn sweep_queries(&self) {
-        self.queries.lock().sweep();
-    }
-
-    pub(crate) fn query_texts(&self) -> usize {
-        self.queries.lock().len()
     }
 
     /// The parse of this content, when an object refers to one.

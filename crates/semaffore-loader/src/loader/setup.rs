@@ -541,7 +541,7 @@ impl Loader {
     /// ```
     #[must_use]
     pub fn held_queries(&self) -> usize {
-        self.parses.query_texts()
+        self.parses.queries().len()
     }
 
     /// The counters of the loader.

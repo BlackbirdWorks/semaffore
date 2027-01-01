@@ -678,7 +678,7 @@ impl Loader {
     pub(super) async fn pass_once(&mut self) -> PassReport {
         let report = Box::pin(self.pass_body()).await;
         self.reads.pass_ended();
-        self.parses.sweep_queries();
+        self.parses.queries().sweep();
         self.status.record_held_query_texts(self.held_queries());
         report
     }

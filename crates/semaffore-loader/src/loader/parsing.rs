@@ -10,7 +10,6 @@ use super::problems::named_flags;
 use super::problems::redact;
 use super::stem;
 use crate::loader::Parsed;
-use crate::loader::content::QueryShare;
 use semaffore_config::ApiKey;
 use semaffore_config::ConfigError;
 use semaffore_config::Flags;
@@ -26,6 +25,7 @@ use semaffore_core::Object;
 use semaffore_eval::FlagFinding;
 use semaffore_eval::PreparedFlag;
 use semaffore_eval::Queries;
+use semaffore_eval::SharedQueries;
 use semaffore_eval::validate_flag_file;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -85,7 +85,7 @@ pub(super) fn prepare_flags(
     body: &[u8],
     refused: &[String],
     since: (&FlagMap, i128),
-    shared: &QueryShare,
+    shared: &SharedQueries,
 ) -> Result<Parsed, Refusal> {
     let (flags, unknown, queries, rejected) = read_flags(body, refused, shared)?;
     Ok(Parsed {
@@ -101,7 +101,7 @@ pub(super) fn parse_flags(
     key: &str,
     refused: &[String],
     since: (&FlagMap, i128),
-    shared: &QueryShare,
+    shared: &SharedQueries,
 ) -> (Object, Result<Parsed, Refusal>) {
     let parsed = require_yaml(key)
         .map_err(|_| Refusal::NotYaml)
@@ -113,7 +113,7 @@ pub(super) fn parse_flags(
 pub(super) fn read_flags(
     body: &[u8],
     refused: &[String],
-    shared: &QueryShare,
+    shared: &SharedQueries,
 ) -> Result<FlagsParsed, Refusal> {
     semaffore_core::document(body)
         .ok_or(Refusal::NotUtf8)
@@ -130,7 +130,7 @@ pub(super) fn read_flags(
                         .all(|name| check_span_header(name, refused).is_ok())
                 })
             });
-            let queries = Queries::for_flags_sharing(flags.0.values(), &mut shared.lock());
+            let queries = Queries::for_flags_sharing(flags.0.values(), shared);
             let rejected = written.saturating_sub(flags.0.len());
             Ok((flags, unknown, queries, rejected))
         })
