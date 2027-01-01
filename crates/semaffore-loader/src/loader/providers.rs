@@ -6,7 +6,7 @@ use super::{
     parsing::parse_segments, problems::ProblemKind, problems::invalid, publish::Pending,
     segments_key,
 };
-use crate::{loader::CachedFlags, loader::Copied, loader::ObjectId};
+use crate::{loader::CachedFlags, loader::ObjectId};
 use semaffore_core::{ContentDigest, FileId, ObjectRecord, SegmentSetup, Segments};
 
 use super::files::refuses_object;
@@ -326,17 +326,7 @@ impl Loader {
         self.held_of(def)?;
         let mine = self.sets.of(&def.name, def.file.as_ref())?;
         mine.segment_ids.as_ref()?.get(id)?;
-        // a lane started again has read no file yet: the copy it took over says which version there is
-        let taken = || {
-            let copies = mine.taken.as_ref()?.iter();
-            let mut segments = copies.filter_map(|copy| match &copy.content {
-                Copied::Segments(segments) if &copy.id == id => Some(&segments.version),
-                _ => None,
-            });
-            segments.next()
-        };
-        let read = self.objects.segments(id).map(|(version, ..)| version);
-        let version = read.or_else(taken)?;
+        let (version, ..) = self.objects.segments(id)?;
         Some(ObjectInfo {
             key: id.1.clone(),
             version: version.clone(),
