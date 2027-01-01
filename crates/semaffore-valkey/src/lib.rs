@@ -76,7 +76,6 @@ const DEFAULT_IO_TIMEOUT: Duration = Duration::from_secs(1);
 const TX_RECHECK_FIRST: Duration = Duration::from_mins(1);
 /// Longest wait between tries of a refused transaction.
 const TX_RECHECK_MAX: Duration = Duration::from_mins(15);
-/// The key the one-command transaction of a try reads; it need not exist.
 /// How the client waits between reconnects after the store was lost.
 ///
 /// Go (valkey-go) opens a lost connection when the

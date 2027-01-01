@@ -135,10 +135,13 @@ async fn a_lookup_during_a_retry_keeps_the_class_of_the_last_failed_dial() {
     assert!(retrying, "no retry reached the store");
     let during = store.round_trip(&commands).await;
     server.abort();
-    for got in [first, during] {
+    for (when, got) in [
+        ("after the first dial", first),
+        ("during the retry", during),
+    ] {
         assert!(
             matches!(got, Err(StoreError::Unreached(Class::Auth))),
-            "{got:?}"
+            "{when}: {got:?}"
         );
     }
 }
