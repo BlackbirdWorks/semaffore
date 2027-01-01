@@ -123,6 +123,12 @@ fn apply(store: &MemoryStore, step: &Do) {
     (vec![Do::FailMetaRead], true),
     (vec![Do::FailMetaRead], false),
 ])]
+// semaphore joins one error for each segment, so a change in which ones fail is a new text
+#[case::metadata_that_fails_for_another_segment([FOLLOWS, FOLLOWING_LOOKUP].concat(), vec![
+    (vec![Do::Meta(META, Some(MetaRead::Failed))], true),
+    (vec![Do::Meta(META, None), Do::Meta(LOOKUP_META, Some(MetaRead::Failed))], true),
+    (vec![], false),
+])]
 #[case::newly_malformed_metadata([FIXED, FOLLOWING_LOOKUP].concat(), vec![
     (vec![Do::Meta(LOOKUP_META, Some(MetaRead::Bad(MetaFault::NotAHash)))], true),
     (vec![], false),
@@ -284,5 +290,30 @@ async fn a_reload_keeps_the_failure_told_of_a_set_it_takes(
     }
     stop.send(true).unwrap();
     task.await.unwrap();
+    assert_eq!(ended.ended(), want);
+}
+
+const DECLARED_LOOKUP: &str =
+    "  - {name: l, connection: a, mode: lookup, version: {key: ver, interval: 1s}}\n";
+
+/// semaphore `refreshMeta` and `RefreshVersions`: a lookup segment that follows the metadata has the failed read as its
+/// version, so every tick fails; one with a version of its own reads that, and its tick does not.
+#[rstest]
+#[case::a_following_lookup(FOLLOWING_LOOKUP, vec![true, true, false])]
+#[case::a_lookup_with_a_version_of_its_own(DECLARED_LOOKUP, vec![false, false, false])]
+#[tokio::test]
+async fn the_version_check_span(#[case] segments: &str, #[case] want: Vec<bool>) {
+    let store = Arc::new(MemoryStore::new());
+    store.put_version("ver", "1");
+    let built = content(&set_up(&store), segments).await;
+    let statuses = SpanStatuses::of("version check");
+    let ended = statuses.clone();
+    let tracer: SharedTracer = Arc::new(statuses);
+    for fails in [true, true, false] {
+        if fails {
+            apply(&store, &Do::FailMetaRead);
+        }
+        tick(&built, &tracer).await;
+    }
     assert_eq!(ended.ended(), want);
 }

@@ -128,11 +128,11 @@ impl Segments {
             Ok(Some(got)) => Some(std::mem::take(&mut got.meta)),
             Ok(None) | Err(_) => None,
         };
-        let (unread, any_failed, newly_bad) = self.apply_metas(apply);
+        let (unread, failed, newly_bad) = self.apply_metas(apply);
         let outcome = if let Err(err) = &*watched {
-            MetaOutcome::Failed(err.to_string())
-        } else if any_failed {
-            MetaOutcome::Failed(StoreError::Unavailable.to_string())
+            failed_outcome(&failed, err)
+        } else if !failed.is_empty() {
+            failed_outcome(&failed, &StoreError::Unavailable)
         } else {
             MetaOutcome::Ok
         };
@@ -464,9 +464,9 @@ impl Segments {
         new
     }
 
-    /// Apply the metadata that one call read. Returns how many lookup segments could not be read, whether a key
-    /// failed, and whether a segment's metadata is newly malformed.
-    pub(super) fn apply_metas(&self, apply: MetaApply<'_>) -> (usize, bool, bool) {
+    /// Apply the metadata that one call read. Returns how many lookup segments could not be read, the segments whose
+    /// key failed in name order, and whether a segment's metadata is newly malformed.
+    pub(super) fn apply_metas(&self, apply: MetaApply<'_>) -> (usize, Vec<String>, bool) {
         let MetaApply {
             wanted,
             reads,
@@ -499,7 +499,8 @@ impl Segments {
                 }
             }
         }
-        let any_failed = !pass.failed.is_empty();
+        let mut failed: Vec<String> = pass.failed.iter().cloned().collect();
+        failed.sort_unstable();
         let verdict = state.observe(connection, pass.denied, pass.answered, now);
         let newly_bad = self.apply_meta(connection, wanted, pass, verdict);
         let unread = if settle {
@@ -507,7 +508,7 @@ impl Segments {
         } else {
             0
         };
-        (unread, any_failed, newly_bad)
+        (unread, failed, newly_bad)
     }
 
     /// Put what one connection's read found into the table. A failed read of a segment keeps what was read before for
@@ -569,4 +570,11 @@ impl Segments {
             self.set_unsupported(name, false);
         }
     }
+}
+
+/// The failure of a metadata read, naming the segments it left unread: semaphore's text holds one error for each, so
+/// that a change in which ones fail is told again.
+fn failed_outcome(failed: &[String], error: &StoreError) -> MetaOutcome {
+    let names: Vec<String> = failed.iter().map(|name| format!("{name:?}")).collect();
+    MetaOutcome::Failed(format!("segments {}: {error}", names.join(", ")))
 }
