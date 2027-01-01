@@ -315,8 +315,9 @@ impl<P> Default for Recovery<P> {
 impl<P> Recovery<P> {
     /// The recovery of a connection whose breakers stay open for `cooldown`.
     ///
-    /// A count is kept for twice the longer of `cooldown` and the longest wait before a count (16 s): a node that
-    /// still fails is noted again within either, so only a node that no lookup reaches any more loses its count.
+    /// A count is kept for twice the longer of `cooldown` and the longest wait before a count (16 s). A node not
+    /// looked up within that bound loses its count while other nodes serve, and its next failure is then counted at
+    /// once, not after the doubled wait.
     ///
     /// ```
     /// use std::time::Duration;
