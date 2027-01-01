@@ -122,3 +122,18 @@ fn lines_of(#[case] text: &str, #[case] want: &[(&str, Option<usize>)]) {
     let want: Vec<Option<usize>> = want.iter().map(|(_, line)| *line).collect();
     assert_eq!(got, want);
 }
+
+/// A large normal file is within the bounds of the reader, also when every flag merges one shared block.
+#[rstest]
+#[case::written_out("", "  variations: {on: true, off: false}\n")]
+#[case::one_shared_block(
+    "shared: &v\n  variations: {on: true, off: false}\n  defaultRule: {variation: on}\n",
+    "  <<: *v\n"
+)]
+fn from_yaml_noting_reads_a_file_of_100_000_flags(#[case] first: &str, #[case] body: &str) {
+    let flags: String = (0..100_000)
+        .map(|n| format!("f{n}:\n{body}  defaultRule: {{variation: on}}\n"))
+        .collect();
+    let (read, _) = Flags::from_yaml_noting(&format!("{first}{flags}")).expect("the file reads");
+    assert_eq!(read.0.len(), 100_000 + usize::from(!first.is_empty()));
+}
