@@ -371,18 +371,8 @@ impl Shards {
         let previous = self.table.load_full();
         if let Some(ranges) = Self::read(previous.as_deref(), cluster, bound).await {
             let shards = self.shards(link, previous.as_deref(), &ranges, bound).await;
-            let gone: Vec<_> = previous
-                .iter()
-                .flat_map(|table| &table.shards)
-                .filter(|(address, _)| !shards.contains_key(*address))
-                .map(|(_, shard)| Arc::clone(shard))
-                .collect();
-            self.table.store(Some(Arc::new(Table { ranges, shards })));
+            self.replace(Table { ranges, shards }).await;
             self.stale.store(false, Ordering::Relaxed);
-            for shard in gone {
-                shard.node.gone.store(true, Ordering::Release);
-                shard.node.remake.end().await;
-            }
         }
         *self.loaded.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
     }
@@ -410,11 +400,34 @@ impl Shards {
         while let Some(answer) = asked.next().await {
             if let Some(ranges) = answer {
                 let shards = self.shards(link, None, &ranges, bound).await;
-                self.table.store(Some(Arc::new(Table { ranges, shards })));
+                self.replace(Table { ranges, shards }).await;
                 return true;
             }
         }
         false
+    }
+
+    /// Puts `table` in place and ends what the shards that are not kept in it run: no later [`Self::close`] sees
+    /// them.
+    async fn replace(&self, table: Table) {
+        let table = Arc::new(table);
+        let Some(previous) = self.table.swap(Some(Arc::clone(&table))) else {
+            return;
+        };
+        let gone: Vec<_> = previous
+            .shards
+            .values()
+            .filter(|old| !table.shards.values().any(|new| Arc::ptr_eq(old, new)))
+            .collect();
+        // all cancelled before the first wait: a caller that is dropped there leaves none running
+        for shard in &gone {
+            shard.node.gone.store(true, Ordering::Release);
+            shard.node.remake.cancel();
+        }
+        for shard in gone {
+            shard.node.remake.end().await;
+            shard.close().await;
+        }
     }
 
     async fn read(
