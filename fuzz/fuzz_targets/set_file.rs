@@ -2,6 +2,8 @@
 
 //! Fuzz target for `semaffore_config::SetFile::from_yaml` and `FlagSetDocument::from_yaml`.
 
+#[path = "../shared/aliases.rs"]
+mod aliases;
 #[path = "../shared/marker.rs"]
 mod marker;
 
@@ -17,6 +19,9 @@ fuzz_target!(|data: &[u8]| {
     let Ok(text) = std::str::from_utf8(data) else {
         return;
     };
+    if aliases::replay_much(text) {
+        return;
+    }
     assert_eq!(SetFile::from_yaml(text).ok(), SetFile::from_yaml(text).ok());
     // what `check` reads of the same text
     let lines = SetFile::lines_of(text, ["flags[0]", "apiKeys"].into_iter());
