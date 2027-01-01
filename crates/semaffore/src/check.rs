@@ -372,8 +372,10 @@ async fn refused_findings(
     }
     refused_folders(&file, checked.part.as_ref(), arguments, &mut found).await;
     let twice = repeats_a_name(&arguments.connection_folders);
-    if twice {
-        found.push(finding(Severity::Problem, &file, TWICE.to_owned()));
+    // the folders of a refused file that reads have told it already
+    let told = finding(Severity::Problem, &file, TWICE.to_owned());
+    if twice && !found.contains(&told) {
+        found.push(told);
     }
     Answer {
         findings: found,
