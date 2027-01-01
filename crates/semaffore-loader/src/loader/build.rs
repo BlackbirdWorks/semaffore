@@ -419,14 +419,14 @@ impl Loader {
                     }
                     good.flags
                         .entry(id.clone())
-                        .or_insert_with(|| cached.clone());
+                        .or_insert_with(|| Box::new(cached.clone()));
                     // the unchanged object is not read again
                     self.objects.offer_flags(&id, cached);
                 }
                 Copied::Segments(copy) => {
                     good.segments
                         .entry(id.clone())
-                        .or_insert_with(|| copy.clone());
+                        .or_insert_with(|| Box::new(copy.clone()));
                     if let Some(unknown) = copy.unknown {
                         self.objects.offer_unknown(&id, unknown);
                     }
@@ -616,7 +616,7 @@ impl Loader {
                 modified: cached.modified(),
             });
         }
-        build.made.content.flags.insert(id, cached);
+        build.made.content.flags.insert(id, Box::new(cached));
     }
 
     /// The bytes to keep for the cache directory, empty without one.
@@ -638,7 +638,7 @@ impl Loader {
                 modified: *modified,
             });
         }
-        build.made.content.segments.insert(id, copy);
+        build.made.content.segments.insert(id, Box::new(copy));
     }
 
     /// The flags and queries of the files of a flag set in the order of the files, a later file wins on a flag key. One

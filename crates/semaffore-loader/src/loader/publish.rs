@@ -626,11 +626,11 @@ impl Loader {
     pub(super) fn copies(good: &Good) -> Vec<FileCopy> {
         let flags = good.flags.iter().map(|(id, cached)| FileCopy {
             id: id.clone(),
-            content: Copied::Flags(cached.clone()),
+            content: Copied::Flags(cached.as_ref().clone()),
         });
         let segments = good.segments.iter().map(|(id, copy)| FileCopy {
             id: id.clone(),
-            content: Copied::Segments(copy.clone()),
+            content: Copied::Segments(copy.as_ref().clone()),
         });
         flags.chain(segments).collect()
     }

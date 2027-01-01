@@ -99,7 +99,8 @@ struct Named {
     /// The file whose entry stands for the name: the one that was served last (semaphore `choose`: what is served of a
     /// name is what the file that has it served; the others keep their own).
     holder: FileKey,
-    files: BTreeMap<FileKey, Served>,
+    // boxed: a node of a B-tree has room for eleven values whatever it holds, and one file uses most names
+    files: BTreeMap<FileKey, Box<Served>>,
 }
 
 /// The entries of all flag sets, by name and file.
@@ -110,7 +111,8 @@ impl Sets {
     /// The entry that stands for the name, with its file.
     pub(super) fn get(&self, name: &str) -> Option<(&FileKey, &Served)> {
         let named = self.0.get(name)?;
-        named.files.get_key_value(&named.holder)
+        let (file, entry) = named.files.get_key_value(&named.holder)?;
+        Some((file, entry))
     }
 
     pub(super) fn held(&self, name: &str) -> Option<&Served> {
@@ -119,7 +121,7 @@ impl Sets {
 
     pub(super) fn held_mut(&mut self, name: &str) -> Option<&mut Served> {
         let named = self.0.get_mut(name)?;
-        named.files.get_mut(&named.holder)
+        named.files.get_mut(&named.holder).map(Box::as_mut)
     }
 
     /// The served state of the name.
@@ -137,11 +139,13 @@ impl Sets {
 
     /// The entry of the file of a definition: no definition reads what another file read.
     pub(super) fn of(&self, name: &str, file: Option<&ObjectId>) -> Option<&Served> {
-        self.0.get(name)?.files.get(&FileKey::of(file))
+        let entry = self.0.get(name)?.files.get(&FileKey::of(file));
+        entry.map(Box::as_ref)
     }
 
     pub(super) fn of_mut(&mut self, name: &str, file: Option<&ObjectId>) -> Option<&mut Served> {
-        self.0.get_mut(name)?.files.get_mut(&FileKey::of(file))
+        let entry = self.0.get_mut(name)?.files.get_mut(&FileKey::of(file));
+        entry.map(Box::as_mut)
     }
 
     /// The entry of `file`, to keep something in that is not served.
@@ -192,7 +196,7 @@ impl Sets {
                 }
             }
         }
-        let taken: Vec<(&str, FileKey, Served)> = moves
+        let taken: Vec<(&str, FileKey, Box<Served>)> = moves
             .into_iter()
             .filter_map(|(old, key, now)| {
                 let named = self.0.get_mut(&old)?;
@@ -233,7 +237,8 @@ impl Sets {
 
     /// Every file of the name.
     pub(super) fn named(&self, name: &str) -> impl Iterator<Item = &Served> {
-        self.0.get(name).into_iter().flat_map(|n| n.files.values())
+        let files = self.0.get(name).into_iter().flat_map(|n| n.files.values());
+        files.map(Box::as_ref)
     }
 
     /// The entries of files that are not kept are forgotten (semaphore: a file that is gone takes its last good
@@ -257,7 +262,7 @@ impl Sets {
                     gone.extend(flags.cloned());
                 }
                 if forgotten && file == holder {
-                    *entry = Served {
+                    **entry = Served {
                         modified: entry.modified,
                         ..Served::default()
                     };
@@ -276,20 +281,21 @@ impl Sets {
 
     /// Every entry of every file.
     pub(super) fn all(&self) -> impl Iterator<Item = &Served> {
-        self.0.values().flat_map(|named| named.files.values())
+        let files = self.0.values().flat_map(|named| named.files.values());
+        files.map(Box::as_ref)
     }
 
     pub(super) fn all_mut(&mut self) -> impl Iterator<Item = &mut Served> {
         self.0
             .values_mut()
-            .flat_map(|named| named.files.values_mut())
+            .flat_map(|named| named.files.values_mut().map(Box::as_mut))
     }
 
     /// Every entry of every file, with its name and file.
     pub(super) fn each_mut(&mut self) -> impl Iterator<Item = (&str, &FileKey, &mut Served)> {
         self.0.iter_mut().flat_map(|(name, named)| {
             let files = named.files.iter_mut();
-            files.map(move |(file, entry)| (name.as_str(), file, entry))
+            files.map(move |(file, entry)| (name.as_str(), file, entry.as_mut()))
         })
     }
 
@@ -297,7 +303,7 @@ impl Sets {
     pub(super) fn holders(&self) -> impl Iterator<Item = (&str, &FileKey, &Served)> {
         self.0.iter().filter_map(|(name, named)| {
             let entry = named.files.get(&named.holder)?;
-            Some((name.as_str(), &named.holder, entry))
+            Some((name.as_str(), &named.holder, entry.as_ref()))
         })
     }
 
