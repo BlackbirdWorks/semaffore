@@ -785,8 +785,10 @@ impl FileId {
 /// ```
 /// use semaffore_core::PassLines;
 ///
-/// // nothing was read, so nothing is written
-/// PassLines::default().write("audiences", false);
+/// // nothing was read, so there is nothing to write
+/// let lines = PassLines::default();
+/// assert!(lines.is_empty());
+/// lines.write("audiences", false);
 /// ```
 #[derive(Debug, Default)]
 pub struct PassLines(Vec<PassLine>);

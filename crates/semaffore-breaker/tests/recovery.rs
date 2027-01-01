@@ -993,3 +993,20 @@ async fn a_lookup_told_after_a_reply_holds(
         (asked, counted)
     );
 }
+
+#[rstest]
+#[case::still_a_node(true, true)]
+#[case::gone(false, false)]
+#[tokio::test]
+async fn forget_gone(#[case] serves: bool, #[case] noted: bool) {
+    let recovery = Arc::new(Recovery::default());
+    recovery.heard(["a"], one_node, Some);
+    let script = Script {
+        cluster: true,
+        probed: Mutex::new([Some(Probed::Answered)].into()),
+        ..Script::default()
+    };
+    claims(&recovery, LOST, true).unwrap().run(&script).await;
+    recovery.forget_gone(|_| serves);
+    assert_eq!(recovery.noted(), noted);
+}

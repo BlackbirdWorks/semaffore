@@ -399,7 +399,7 @@ impl<P: Clone> Recovery<P> {
     /// assert!(recovery.idle());
     /// ```
     pub fn served<C>(&self, served: impl IntoIterator<Item = C>, node: impl Fn(C) -> usize) {
-        if !self.noted.load(Ordering::Acquire) {
+        if !self.noted() {
             return;
         }
         let mut nodes = self.nodes.lock();
@@ -415,8 +415,31 @@ impl<P: Clone> Recovery<P> {
         drop(nodes);
     }
 
-    /// Forgets the counted nodes that the store no longer has.
-    fn forget_gone(&self, serves: impl Fn(usize) -> bool) {
+    /// Is there anything noted? When not, a served lookup reads one flag and takes no lock.
+    ///
+    /// ```
+    /// let recovery = semaffore_breaker::Recovery::<()>::default();
+    /// assert!(!recovery.noted());
+    /// recovery.heard(["a"], |_| 0, |_| Some(()));
+    /// assert!(recovery.noted());
+    /// ```
+    #[must_use]
+    pub fn noted(&self) -> bool {
+        self.noted.load(Ordering::Acquire)
+    }
+
+    /// Forgets the counted nodes that the store no longer has. To be called by whoever finds that a node is gone: a
+    /// count that stayed would have every served lookup take the lock from then on.
+    ///
+    /// ```
+    /// let recovery = semaffore_breaker::Recovery::<()>::default();
+    /// recovery.forget_gone(|_| false);
+    /// assert!(!recovery.noted());
+    /// ```
+    pub fn forget_gone(&self, serves: impl Fn(usize) -> bool) {
+        if !self.noted() {
+            return;
+        }
         let mut nodes = self.nodes.lock();
         nodes.keep(serves);
         self.noted.store(nodes.noted(), Ordering::Release);

@@ -708,6 +708,14 @@ struct Taken(Option<ReadClass>);
 
 /// Which groups of segments are due at one tick: as semaphore `segBinding` keeps one due time for its snapshot segments
 /// and one for its lookup segments.
+///
+/// # Examples
+///
+/// ```
+/// use semaffore_core::Due;
+///
+/// assert!(Due::ALL.snapshots && Due::ALL.lookups);
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Due {
     /// The snapshot segments are refreshed.
@@ -728,6 +736,15 @@ impl Due {
 ///
 /// The shortest interval of the snapshot segments and of the lookup segments that follow a version (semaphore
 /// `segBinding.snapInterval`, `lookupInterval`, `minInterval`). `None`: the group follows nothing.
+///
+/// # Examples
+///
+/// ```
+/// use semaffore_core::Plan;
+///
+/// // the default follows nothing
+/// assert_eq!((Plan::default().snapshots, Plan::default().lookups), (None, None));
+/// ```
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Plan {
     /// The interval of the snapshot segments.

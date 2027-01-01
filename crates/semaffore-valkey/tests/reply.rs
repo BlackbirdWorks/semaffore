@@ -2623,7 +2623,7 @@ impl Span for ClientSpan {
         let told = match value {
             Attr::Str(text) => text,
             Attr::Int(number) => number.to_string(),
-            _ => return,
+            Attr::Bool(_) | Attr::Strs(_) | Attr::Float(_) => return,
         };
         self.ended.1.insert(key, told);
     }
