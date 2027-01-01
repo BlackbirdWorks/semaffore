@@ -10,15 +10,18 @@
 //! 3, `retry.maxBackoff` 20 s) and the SDK's standard retry mode.
 //!
 //! Tracing: each operation of a flag source pass is one client span, `S3.ListObjectsV2` or `S3.GetObject`, as the Go SDK
-//! names it, however many attempts it takes. It carries no bucket, key or error text.
+//! names it, however many attempts it takes. The start-up check is `S3.HeadBucket`, the root of a trace of its own. No
+//! span carries a bucket, key or error text.
 
 mod connection;
 
 use aws_config::SdkConfig;
 use aws_credential_types::provider::error::CredentialsError;
 use aws_credential_types::provider::{ProvideCredentials, future};
+use connection::Answered;
 use parking_lot::Mutex;
 use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU16, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -378,13 +381,15 @@ const ANSWER_LIMIT: usize = 300;
 fn shown(word: &str) -> &str {
     let key_id = word
         .split(|c: char| !c.is_ascii_alphanumeric())
-        .any(|part| {
-            part.len() >= 16
-                && part
-                    .bytes()
-                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
-        });
+        .any(looks_like_key_id);
+    // `host=name`, `'address',` and `name:9000/bucket` are looked at part by part
+    let address = word
+        .split([
+            '/', '=', '"', '\'', '`', '(', ')', '[', ']', '{', '}', '@', ',', ';', '<', '>',
+        ])
+        .any(looks_like_address);
     if key_id
+        || address
         || ["://", "arn:", "X-Amz-"]
             .iter()
             .any(|mark| word.contains(mark))
@@ -393,6 +398,50 @@ fn shown(word: &str) -> &str {
     } else {
         word
     }
+}
+
+/// Sixteen or more letters of one case and digits. In lower case it takes a digit too, else it is a long word.
+fn looks_like_key_id(part: &str) -> bool {
+    let only = |letter: fn(&u8) -> bool| part.bytes().all(|b| letter(&b) || b.is_ascii_digit());
+    part.len() >= 16
+        && (only(u8::is_ascii_uppercase)
+            || only(u8::is_ascii_lowercase) && part.bytes().any(|b| b.is_ascii_digit()))
+}
+
+/// An IP address, `host:port`, or a dotted host name. The name of a flag set or segments file is none.
+fn looks_like_address(part: &str) -> bool {
+    let part = part.trim_end_matches('.');
+    // a colon that ends a clause; `::` is a part of an address
+    let part = part
+        .strip_suffix(':')
+        .filter(|rest| !rest.ends_with(':'))
+        .unwrap_or(part);
+    if part.parse::<IpAddr>().is_ok() || part.parse::<SocketAddr>().is_ok() {
+        return true;
+    }
+    match part.rsplit_once(':') {
+        Some((host, number)) => number.parse::<u16>().is_ok() && is_name(host),
+        None => is_dotted_name(part),
+    }
+}
+
+/// Letters, digits, `-`, `_` and `.`, with at least one letter.
+fn is_name(host: &str) -> bool {
+    host.bytes().any(|b| b.is_ascii_alphabetic())
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+/// A name of two or more labels whose last is a word of two or more letters.
+fn is_dotted_name(name: &str) -> bool {
+    name.rsplit_once('.').is_some_and(|(rest, last)| {
+        is_name(rest)
+            && rest.split('.').all(|label| !label.is_empty())
+            && last.len() >= 2
+            && last.bytes().all(|b| b.is_ascii_alphabetic())
+            && !["yaml", "yml", "json", "toml"].contains(&last)
+    })
 }
 
 /// The code and message of a refusal on one line; the status where the answer has no body.
@@ -600,7 +649,7 @@ impl Awaited for S3Source {
             if let Some(asked) = self.waiting() {
                 return Check::Failed(Class::Waiting(asked.until), "");
             }
-            let span = self.span("S3.HeadBucket", "HeadBucket");
+            let span = self.root_span("S3.HeadBucket", "HeadBucket");
             let sent = self.client.head_bucket().bucket(&self.bucket).send().await;
             end(span, sent.is_ok());
             let Err(err) = sent else {
@@ -637,7 +686,10 @@ impl Source for S3Source {
     }
 
     fn list<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
-        Box::pin(async move { self.pages(prefix, usize::MAX, &mut false).await })
+        Box::pin(async move {
+            self.pages(prefix, usize::MAX, &mut Answered::default())
+                .await
+        })
     }
 
     fn head<'a>(
@@ -659,9 +711,9 @@ impl Source for S3Source {
         prefix: &'a str,
     ) -> BoxFuture<'a, (Result<Vec<ObjectInfo>, SourceError>, bool)> {
         Box::pin(async move {
-            let mut paged = false;
-            let found = self.pages(prefix, usize::MAX, &mut paged).await;
-            (found, paged)
+            let mut answered = Answered::default();
+            let found = self.pages(prefix, usize::MAX, &mut answered).await;
+            (found, answered.paged)
         })
     }
 
@@ -671,9 +723,9 @@ impl Source for S3Source {
         max_keys: usize,
     ) -> BoxFuture<'a, (Result<Vec<ObjectInfo>, SourceError>, bool)> {
         Box::pin(async move {
-            let mut paged = false;
-            let found = self.pages(prefix, max_keys, &mut paged).await;
-            (found, paged)
+            let mut answered = Answered::default();
+            let found = self.pages(prefix, max_keys, &mut answered).await;
+            (found, answered.paged)
         })
     }
 

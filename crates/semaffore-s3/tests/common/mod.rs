@@ -33,7 +33,10 @@ pub async fn server(steps: Vec<Vec<u8>>) -> (String, Receiver<String>) {
 }
 
 /// The head of one request and the whole of its body.
-async fn request_of(stream: &mut TcpStream) -> String {
+///
+/// # Panics
+/// When the request ends early.
+pub async fn request_of(stream: &mut TcpStream) -> String {
     let mut request = Vec::new();
     let mut chunk = [0; 1024];
     loop {

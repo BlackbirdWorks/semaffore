@@ -681,7 +681,8 @@ fn body_and_string_cases() -> Vec<Case> {
             .json(&format!(
                 "{{\"context\":{{\"targetingKey\":\"{}\"}}}}",
                 "x".repeat(70_000)
-            )),
+            ))
+            .expect_continue(),
         ev("float/list", "float-list-flag", r#"{"targetingKey":"u1"}"#),
         ev(
             "float/in-object",
@@ -1163,7 +1164,8 @@ fn wire_cases(k: &str, one: &str, bulk: &str) -> Vec<Case> {
             .json(&format!(
                 "{{\"context\":{{\"targetingKey\":\"{}\"}}}}",
                 "x".repeat(70_000)
-            )),
+            ))
+            .expect_continue(),
         case(
             "wire/key-with-escapes",
             "POST",
@@ -3689,52 +3691,95 @@ impl Behind {
     /// Waits until `/info` says `counted` and the relay shows it: `/readyz` is 200 exactly if `ready`, and the flag of
     /// the block is answered with `value`, or not at all. Both relays tell `/info` of a restored copy, a pass or a slow
     /// read before their engine has built what that brings, so what `/info` says alone is too early to look.
+    ///
+    /// What it gives is what was seen while that held: a relay moves on by its own clock (the start bound, the next
+    /// poll), so a second look could be of a later moment.
     async fn settled(
         &self,
         side: &Side,
         what: &str,
         counted: impl Fn(&Value) -> bool + Send + Sync,
         expected: impl Fn(&Value) -> Shows + Send + Sync,
-    ) {
-        let url = format!("http://127.0.0.1:{}/readyz", side.api);
+    ) -> Moment {
+        let mut moment = None;
         wait_for(what, String::new, async || {
             let sources = self.sources(side).await;
             if !counted(&sources) {
                 return false;
             }
-            let ready = self.http.get(&url).send().await;
-            let (status, answer) = self.flag(side).await;
-            let value = answer["value"].as_u64().filter(|_| status == 200);
-            let shown = Shows {
-                ready: ready.is_ok_and(|r| r.status().is_success()),
-                value,
-            };
-            shown == expected(&sources)
+            let seen = self.look(side).await;
+            let held = seen.shows() == expected(&sources) && same_moment(&sources, &seen.sources);
+            moment = held.then_some(seen);
+            held
         })
         .await;
+        moment.unwrap_or_else(|| panic!("{what}: nothing seen"))
     }
 
-    /// `/readyz`, the answer for the flag of the block, and the named `/info` fields.
-    async fn seen(&self, side: &Side, fields: &[&str]) -> Value {
-        let base = format!("http://127.0.0.1:{}", side.api);
-        let ready = self
-            .http
-            .get(format!("{base}/readyz"))
-            .send()
-            .await
-            .unwrap();
-        let status = ready.status().as_u16();
+    /// `/readyz`, the answer for the flag of the block, then `/info`.
+    async fn look(&self, side: &Side) -> Moment {
+        let url = format!("http://127.0.0.1:{}/readyz", side.api);
+        let ready = self.http.get(url).send().await.unwrap();
+        let readyz = ready.status().as_u16();
         let body = ready.text().await.unwrap();
-        let (answered, value) = self.flag(side).await;
-        let sources = self.sources(side).await;
+        let (eval, answer) = self.flag(side).await;
+        Moment {
+            readyz,
+            body,
+            eval,
+            value: answer["value"].clone(),
+            sources: self.sources(side).await,
+        }
+    }
+
+    /// [`Self::look`] at a relay that no wait is needed for, with the named `/info` fields.
+    async fn seen(&self, side: &Side, fields: &[&str]) -> Value {
+        self.look(side).await.with(fields)
+    }
+}
+
+/// What a relay showed at one look.
+struct Moment {
+    readyz: u16,
+    body: String,
+    eval: u16,
+    value: Value,
+    sources: Value,
+}
+
+impl Moment {
+    fn shows(&self) -> Shows {
+        Shows {
+            ready: self.readyz == 200,
+            value: self.value.as_u64().filter(|_| self.eval == 200),
+        }
+    }
+
+    /// The answers, with the named `/info` fields.
+    fn with(&self, fields: &[&str]) -> Value {
         let info: serde_json::Map<String, Value> = fields
             .iter()
-            .map(|&field| (field.to_owned(), sources[field].clone()))
+            .map(|&field| (field.to_owned(), self.sources[field].clone()))
             .collect();
         serde_json::json!({
-            "readyz": status, "body": body, "eval": answered, "value": value["value"], "info": info,
+            "readyz": self.readyz, "body": self.body, "eval": self.eval, "value": self.value, "info": info,
         })
     }
+}
+
+/// Whether nothing that a pass or a slow read moves differs between two reads of `/info`.
+fn same_moment(before: &Value, after: &Value) -> bool {
+    [
+        "passes",
+        "passesSeen",
+        "failures",
+        "generation",
+        "invalidCount",
+        "slowReads",
+        "restoredUnconfirmed",
+    ]
+    .iter()
+    .all(|&field| before[field] == after[field])
 }
 
 /// The level and message of each line the relay of `side` wrote of a failed pass or of its end.
@@ -3815,7 +3860,7 @@ async fn under_fault(behind: &mut Behind, side: &Side, case: &StoreCase) -> Vec<
     let seen = if matches!(case.fault, Fault::Hang(_)) {
         hung_start(behind, side, case).await
     } else {
-        behind
+        let first = behind
             .settled(
                 side,
                 "the first pass",
@@ -3823,7 +3868,7 @@ async fn under_fault(behind: &mut Behind, side: &Side, case: &StoreCase) -> Vec<
                 passed,
             )
             .await;
-        vec![behind.seen(side, SETTLED).await]
+        vec![first.with(SETTLED)]
     };
     behind.halt(side);
     seen
@@ -3853,7 +3898,7 @@ async fn hung_start(behind: &Behind, side: &Side, case: &StoreCase) -> Vec<Value
         "restoredUnconfirmed",
     ];
     let restored = u64::from(case.cached);
-    behind
+    let hung = behind
         .settled(
             side,
             "the hung start",
@@ -3865,15 +3910,8 @@ async fn hung_start(behind: &Behind, side: &Side, case: &StoreCase) -> Vec<Value
             },
         )
         .await;
-    let mut seen = vec![
-        behind
-            .seen(
-                side,
-                &["restoredUnconfirmed", "invalidCount", "flagSets", "flags"],
-            )
-            .await,
-    ];
-    behind
+    let mut seen = vec![hung.with(&["restoredUnconfirmed", "invalidCount", "flagSets", "flags"])];
+    let cut = behind
         .settled(side, "the cut pass", |s| s["passesSeen"] == 1, passed)
         .await;
     // a restored flag set source moves it at its first pass here (README)
@@ -3881,12 +3919,12 @@ async fn hung_start(behind: &Behind, side: &Side, case: &StoreCase) -> Vec<Value
     if case.places == THE_BLOCK_POLLED {
         fields.push("generation");
     }
-    seen.push(behind.seen(side, &fields).await);
+    seen.push(cut.with(&fields));
     behind.proxy.set(Fault::None);
-    behind
+    let next = behind
         .settled(side, "the next pass", |s| s["passesSeen"] == 2, passed)
         .await;
-    seen.push(behind.seen(side, &fields).await);
+    seen.push(next.with(&fields));
     seen
 }
 
