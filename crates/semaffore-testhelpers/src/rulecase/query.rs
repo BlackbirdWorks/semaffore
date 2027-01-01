@@ -284,6 +284,7 @@ fn bound(node: &Node, text: usize) -> usize {
             Literal::Bool(_)
             | Literal::Null
             | Literal::Str(_)
+            | Literal::Contains(_)
             | Literal::Int(_)
             | Literal::Float(_)
             | Literal::Version(_) => 0,

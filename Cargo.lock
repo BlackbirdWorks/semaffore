@@ -3947,6 +3947,7 @@ version = "0.1.0"
 dependencies = [
  "icu_properties",
  "include_dir",
+ "memchr",
  "num-traits",
  "proptest",
  "regex-lite",

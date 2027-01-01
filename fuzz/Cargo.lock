@@ -3162,6 +3162,7 @@ name = "semaffore-rules"
 version = "0.1.0"
 dependencies = [
  "icu_properties",
+ "memchr",
  "num-traits",
  "regex-lite",
  "semver",

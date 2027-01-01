@@ -8,7 +8,7 @@ use std::ops::Range;
 
 use thiserror::Error;
 
-use crate::ast::{CompareOp, Link, Literal, Node, Path, Query, SegmentTerm};
+use crate::ast::{CompareOp, Link, Literal, Needle, Node, Path, Query, SegmentTerm};
 use crate::limits::{
     Limit, LimitError, MAX_LIST_ELEMENTS, MAX_NESTING_DEPTH, MAX_PATH_DEPTH, MAX_QUERY_BYTES,
     MAX_SEGMENT_NAME_LEN, MAX_SEGMENT_TERMS, MAX_TOKENS,
@@ -458,7 +458,12 @@ impl Parser<'_> {
             self.spans.push(from..self.pos);
             return Ok(term);
         }
-        let value = self.value()?;
+        let mut value = self.value()?;
+        if op == CompareOp::Co
+            && let Literal::Str(text) = &value
+        {
+            value = Literal::Contains(Needle::from(text.as_ref()));
+        }
         Ok(Node::Compare { path, op, value })
     }
 
@@ -616,6 +621,7 @@ impl Parser<'_> {
             | Literal::Bool(_)
             | Literal::Null
             | Literal::Str(_)
+            | Literal::Contains(_)
             | Literal::Version(_)
             | Literal::Ints(_)
             | Literal::Floats(_)
