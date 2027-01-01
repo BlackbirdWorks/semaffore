@@ -525,7 +525,7 @@ pub async fn from_bootstrap(
 ) -> Result<Parts, WireError> {
     offline_rules(bootstrap).await?;
     let dial_tracer = tracer.map(|tracer| DialTracer(Arc::clone(tracer)));
-    let (pass_trace, store_options) = segment_options(dial_tracer.clone());
+    let (pass_trace, store_options) = segment_options(bootstrap, dial_tracer.clone());
     // the exporter's client is timed with the others, under no pass of its own
     let timed = PassTrace::timed_by(pass_trace.calls().clone());
     let usage = usage_exporters(bootstrap, (dial_tracer.clone(), timed), var).await?;
@@ -755,12 +755,23 @@ impl Gates {
 }
 
 /// The options of the connections of the segments: where their dials and their background calls are told.
-fn segment_options(dial_tracer: Option<DialTracer>) -> (PassTrace, GlideOptions) {
+fn segment_options(
+    bootstrap: &Bootstrap,
+    dial_tracer: Option<DialTracer>,
+) -> (PassTrace, GlideOptions) {
     let pass_trace = PassTrace::default();
+    let breaker_cooldown = bootstrap
+        .segments
+        .and_then(|s| s.resolver)
+        .and_then(|r| r.default)
+        .and_then(|d| d.breaker)
+        .and_then(|b| b.cooldown)
+        .map(semaffore_config::Duration::get);
     let options = GlideOptions {
         dial_tracer,
         pass_trace: pass_trace.clone(),
         dial_when_used: true,
+        breaker_cooldown,
         ..GlideOptions::default()
     };
     (pass_trace, options)

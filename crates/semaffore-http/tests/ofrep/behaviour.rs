@@ -1,5 +1,6 @@
 //! The marker of the behaviour of an answer, which every tag of a bulk answer holds: it covers the sources that decide
-//! an answer, so a release that changes one of them confirms no tag of the release before it.
+//! an answer, the dependencies, the toolchain and the release version, so a release confirms no tag of the release
+//! before it.
 
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
@@ -85,18 +86,27 @@ fn files(path: &Path, name: String, found: &mut Vec<(String, PathBuf)>) -> std::
     Ok(())
 }
 
+fn add(hash: &mut Context, name: &str, text: &str) {
+    for part in [name.as_bytes(), text.as_bytes()] {
+        hash.update(&u64::try_from(part.len()).unwrap_or(u64::MAX).to_be_bytes());
+        hash.update(part);
+    }
+}
+
 #[rstest]
 fn the_marker_covers_every_source_that_decides_an_answer() -> std::io::Result<()> {
     let mut found = deciding()?;
     found.sort_unstable();
+    let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for file in ["../../Cargo.lock", "../../rust-toolchain.toml"] {
+        found.push((file.to_owned(), here.join(file)));
+    }
     let mut hash = Context::new(&SHA256);
     for (name, path) in found {
         let text = std::fs::read_to_string(path)?.replace("\r\n", "\n");
-        for part in [name.as_bytes(), text.as_bytes()] {
-            hash.update(&u64::try_from(part.len()).unwrap_or(u64::MAX).to_be_bytes());
-            hash.update(part);
-        }
+        add(&mut hash, &name, &text);
     }
+    add(&mut hash, "version", semaffore_http::VERSION);
     let mut want = String::new();
     for byte in hash.finish().as_ref() {
         write!(want, "{byte:02x}").map_err(std::io::Error::other)?;

@@ -108,6 +108,11 @@ fn answers(#[case] probed: Probed, #[case] want: bool) {
     assert_eq!(probed.answers(), want);
 }
 
+/// A clock that has not moved.
+fn at_start() -> Duration {
+    Duration::ZERO
+}
+
 fn one_node(_: Key) -> usize {
     0
 }
@@ -239,10 +244,14 @@ async fn served(#[case] gone: bool, #[case] looked: usize) {
     };
     claims(&recovery, LOST, true).unwrap().run(&script).await;
     let asked = AtomicUsize::new(0);
-    recovery.served(["b"], |_| {
-        asked.fetch_add(1, Ordering::SeqCst);
-        1
-    });
+    recovery.served(
+        ["b"],
+        |_| {
+            asked.fetch_add(1, Ordering::SeqCst);
+            1
+        },
+        at_start,
+    );
     assert_eq!(asked.load(Ordering::SeqCst), looked);
 }
 
@@ -520,7 +529,7 @@ async fn a_count_that_did_not_help_is_followed_by_a_longer_wait(
     let mut did = Vec::new();
     for _ in claims_did {
         if served {
-            recovery.served(["a"], one_node);
+            recovery.served(["a"], one_node, at_start);
         }
         recovery.heard(["a"], one_node, Some);
         let script = Script {
@@ -565,6 +574,7 @@ fn looked_up(
         up,
         node: one_node,
         ask: Some,
+        now: at_start,
     };
     let claim = recovery.looked_up(&wire, lookups.iter().copied());
     assert_eq!((claim.is_some(), recovery.idle()), claimed_idle);
@@ -582,6 +592,7 @@ fn slot_lost(#[case] lost: bool, #[case] claimed_idle: (bool, bool)) {
         up: true,
         node: one_node,
         ask: Some,
+        now: at_start,
     };
     if lost {
         recovery.slot_lost();
@@ -640,7 +651,7 @@ fn heard(#[case] failed: Vec<usize>, #[case] asks: bool, #[case] probes: usize) 
 fn idle(#[case] failed: &[Key], #[case] served: &[Key], #[case] want: bool) {
     let recovery = Recovery::<Key>::default();
     recovery.heard(failed.iter().copied(), one_node, Some);
-    recovery.served(served.iter().copied(), one_node);
+    recovery.served(served.iter().copied(), one_node, at_start);
     assert_eq!(recovery.idle(), want);
 }
 
@@ -892,6 +903,7 @@ fn looked_up_probe() {
         up: true,
         node: one_node,
         ask: |_: Key| Some("probe"),
+        now: at_start,
     };
     let claim = recovery
         .looked_up(&wire, std::iter::once(("lookup", Looked::Unanswered)))
@@ -948,6 +960,7 @@ impl Lifeline<Key> for ToldAfterReply {
                 up: true,
                 node: second_node,
                 ask: Some,
+                now: at_start,
             };
             let claim = self
                 .recovery
@@ -1009,4 +1022,54 @@ async fn forget_gone(#[case] serves: bool, #[case] noted: bool) {
     claims(&recovery, LOST, true).unwrap().run(&script).await;
     recovery.forget_gone(|_| serves);
     assert_eq!(recovery.noted(), noted);
+}
+
+/// Takes node `a` through one lost lookup and the reconnect that counts it, and says what that reconnect did.
+async fn fails_once(recovery: &Arc<Recovery<Key>>) -> String {
+    recovery.heard(["a"], one_node, Some);
+    let script = Script {
+        cluster: true,
+        probed: Mutex::new([Some(Probed::Answered), Some(Probed::Answered)].into()),
+        ..Script::default()
+    };
+    claims(recovery, LOST, true).unwrap().run(&script).await;
+    let asked = script.asked.lock();
+    asked.join(" ")
+}
+
+/// What is left of the count of a node that failed and is not looked up again, by the lookups another node serves: at
+/// once, then at `fails_again` after it failed once more, then at `last`. What the next reconnect for it does shows
+/// whether the count was kept.
+struct Ageing {
+    cooldown: u64,
+    fails_again: Option<u64>,
+    last: u64,
+}
+
+const AT_ONCE: &str = "probe reload wait";
+const AFTER_ONE_COUNT: &str = "probe wait wait wait probe reload wait";
+const AFTER_TWO_COUNTS: &str = "probe wait wait wait wait wait probe reload wait";
+
+#[rstest]
+#[case::before_the_bound(Ageing { cooldown: 10_000, fails_again: None, last: 31_999 }, (true, AFTER_ONE_COUNT))]
+#[case::at_the_bound(Ageing { cooldown: 10_000, fails_again: None, last: 32_000 }, (false, AT_ONCE))]
+#[case::a_long_cooldown_not_yet(Ageing { cooldown: 60_000, fails_again: None, last: 119_999 }, (true, AFTER_ONE_COUNT))]
+#[case::a_long_cooldown_over(Ageing { cooldown: 60_000, fails_again: None, last: 120_000 }, (false, AT_ONCE))]
+#[case::it_still_fails(Ageing { cooldown: 10_000, fails_again: Some(20_000), last: 40_000 }, (true, AFTER_TWO_COUNTS))]
+#[tokio::test]
+async fn a_count_ages_out(#[case] row: Ageing, #[case] want: (bool, &str)) {
+    let recovery = Arc::new(Recovery::new(Duration::from_millis(row.cooldown)));
+    let other_node_served = |at: u64| {
+        recovery.served(["b"], |_| 1, || Duration::from_millis(at));
+    };
+    fails_once(&recovery).await;
+    other_node_served(0);
+    if let Some(at) = row.fails_again {
+        fails_once(&recovery).await;
+        other_node_served(at);
+    }
+    other_node_served(row.last);
+    let noted = recovery.noted();
+    let then = fails_once(&recovery).await;
+    assert_eq!((noted, then.as_str()), want);
 }

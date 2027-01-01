@@ -663,8 +663,8 @@ impl Query {
         if notes.status.is_some() {
             for (index, term) in self.terms.iter().enumerate() {
                 if notes.asked & bit(index) == 0 {
-                    let subject = subject_of(ctx, &term.path);
-                    notes.ask(segments, (index, &term.name), subject.as_ref());
+                    let subject = resolve(ctx, &term.path).ok().and_then(Resolved::json);
+                    notes.ask(segments, (index, &term.name), subject.as_deref());
                 }
             }
         }
