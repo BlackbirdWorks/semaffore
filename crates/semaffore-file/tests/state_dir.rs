@@ -35,7 +35,7 @@ fn sealed(document: &[u8]) -> Vec<u8> {
         "digest": digest,
         "objects": [],
         "snapshot": STANDARD.encode(document),
-        "version": 2,
+        "version": 3,
     })
     .to_string()
     .into_bytes()
@@ -44,12 +44,13 @@ fn sealed(document: &[u8]) -> Vec<u8> {
 /// Bytes of a `snapshot.json`: anything, or a sealed envelope around anything or around a document with a header.
 fn saved_file() -> impl Strategy<Value = Vec<u8>> {
     let bytes = || prop::collection::vec(any::<u8>(), 0..512);
-    let header = "apiVersion: semaphore/v1\nchannel: computed\nkind: Manifest\ngeneration: ";
+    let header =
+        r#"{"apiVersion":"semaphore/v1","channel":"computed","kind":"Manifest","generation":"#;
     prop_oneof![
         bytes(),
         bytes().prop_map(|document| sealed(&document)),
         (Just(header), any::<u64>(), "\\PC{0,200}").prop_map(|(header, generation, rest)| {
-            sealed(format!("{header}{generation}\n{rest}").as_bytes())
+            sealed(format!("{header}{generation},{rest}").as_bytes())
         }),
     ]
 }

@@ -87,6 +87,7 @@ The bootstrap file is read as segments files are (see below). On unusual input:
 - An empty list entry in free-form settings is a null: `ids: [a, ~]`. Semaphore refuses it.
 - A key that is not text, or a null key, refuses the file: `{1: a}`.
 - A file with several unknown keys, connection names or refused values is told by the mapping and an ordinal, as `flagSets: unknown key 1 of 2`, without line numbers.
+- An unknown key inside a connection or an exporter is told as `yaml: unknown field`, without its place.
 
 ## Reading flag files and flag set files
 

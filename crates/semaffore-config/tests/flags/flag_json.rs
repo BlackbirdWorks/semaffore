@@ -47,11 +47,6 @@ fn every_field_of_a_flag_is_written_as_semaphore_writes_it(
             (key.clone(), text)
         })
         .collect();
-    for (k, v) in &got {
-        if want.get(k) != Some(v) {
-            println!("DIFF {k}\n got {v}\nwant {:?}", want.get(k));
-        }
-    }
     assert_eq!(got, want);
 }
 
