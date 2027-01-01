@@ -24,6 +24,8 @@ use tower::ServiceExt;
 
 const FLAG_COUNT: usize = 200;
 const LETTER: &str = "k";
+/// Repeated, a key that no flag set holds.
+const UNKNOWN: &str = "q";
 const CONTEXT: &str = r#"{"context":{"targetingKey":"user-7","plan":"pro","country":"se","email":"seven@example.com","age":31,"beta":true,"company":{"name":"acme","seats":40}}}"#;
 
 /// Flag `n` is of kind `n % 5`: plain, targeting, JSON Logic, percentage rollout, segment.
@@ -276,7 +278,7 @@ fn lookups(c: &mut Criterion) -> Result<(), Box<dyn Error>> {
     let refused = || {
         let request = Request::post("/ofrep/v1/evaluate/flags/flag-000")
             .header(header::CONTENT_TYPE, "application/json")
-            .header("x-api-key", "q".repeat(24))
+            .header("x-api-key", UNKNOWN.repeat(24))
             .body(Body::from(CONTEXT));
         let app = app.clone();
         async move {
