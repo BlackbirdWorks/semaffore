@@ -11,10 +11,11 @@
 //! set that asks (`holding`). [`Places`] is that: a [`Refresher`] (slot, interval clock and result history) for each
 //! place, and the map from a flag set to its place that the loader keeps up to date.
 
+use parking_lot::Mutex;
 use std::collections::BTreeMap;
 use std::panic::AssertUnwindSafe;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use arc_swap::ArcSwap;
@@ -168,8 +169,8 @@ impl Refresher {
         }))
     }
 
-    fn state(&self) -> std::sync::MutexGuard<'_, State> {
-        self.0.state.lock().unwrap_or_else(PoisonError::into_inner)
+    fn state(&self) -> parking_lot::MutexGuard<'_, State> {
+        self.0.state.lock()
     }
 
     /// Ask for a pass and wait for its end: a pass that starts after this call. It is asked on behalf of the span
@@ -618,11 +619,7 @@ impl Job {
 
     async fn check(&self, names: &[String]) -> bool {
         let span = self.tracer.as_ref().map(|tracer| {
-            let causes = self
-                .round
-                .causes
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
+            let causes = self.round.causes.lock();
             BackgroundSpan::start_linked(
                 Some(tracer),
                 Component::ConfigSync,
@@ -808,7 +805,7 @@ impl BoundedCheck {
         // no lock for a request with no span; `claimed` is read under the lock, so that the check that takes the
         // links after its claim has every link that was kept
         if let Some(cause) = cause {
-            let mut causes = round.causes.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut causes = round.causes.lock();
             if !round.claimed.load(Ordering::SeqCst) {
                 keep_cause(&mut causes, Some(cause));
             }

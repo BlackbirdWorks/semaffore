@@ -4,10 +4,11 @@ use super::{
     ApiKey, Arc, AtomicBool, AtomicUsize, BoxFuture, Bucket, Cache, DefaultSet, Duration, Entry,
     FLAG, KEY_AAA, KEY_BBB, Loader, ManualWaiter, Ordering, PollSettings, Registry, ReloadedPlaces,
     SAVE_FAILS, SAVE_PANICS, Schedule, SetRecord, SetSource, SnapshotCache, Spread, Status, Waiter,
-    capture_logs, down, loader, lock, put, run, run_lanes, saved_keys, source, test_timeout, watch,
+    capture_logs, down, loader, put, run, run_lanes, saved_keys, source, test_timeout, watch,
 };
 use rstest::rstest;
 use semaffore_testhelpers::word_of;
+use tokio_util::sync::CancellationToken;
 
 /// The passes over which saves are counted.
 const PASSES: u64 = 20;
@@ -15,7 +16,7 @@ const OPEN: &str = "public: true\nflags:\n  - key: f.yaml\n";
 
 /// The keys of the saved copy of the flag set `default`, none when there is no such copy.
 fn default_copy_keys(cache: &Cache) -> Option<Vec<String>> {
-    let saved = lock(&cache.0).clone();
+    let saved = cache.0.lock().clone();
     saved.iter().find(|set| set.name == "default").map(|set| {
         let keys = set.api_keys.iter().map(|key| key.expose().to_owned());
         keys.collect()
@@ -50,7 +51,7 @@ struct Running {
     status: Arc<Status>,
     waiter: Arc<ManualWaiter>,
     reload: watch::Sender<ReloadedPlaces>,
-    stop: watch::Sender<bool>,
+    stop: CancellationToken,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -69,7 +70,8 @@ impl Running {
         let (loader, _) = loader(files, cache, default_key, &registry, &status);
         let loader = change(loader);
         let (reload, changed) = watch::channel(ReloadedPlaces::default());
-        let (stop, stopped) = watch::channel(false);
+        let stop = CancellationToken::new();
+        let stopped = stop.clone();
         let waiter = Arc::new(ManualWaiter::new());
         let waits: (Arc<dyn Waiter>, Arc<dyn Waiter>) = (
             Arc::<ManualWaiter>::clone(&waiter),
@@ -106,7 +108,7 @@ impl Running {
     }
 
     async fn stopped(self) {
-        self.stop.send_replace(true);
+        self.stop.cancel();
         let joined = tokio::time::timeout(test_timeout(), self.task).await;
         assert!(matches!(joined, Ok(Ok(()))), "the loop is joined");
     }
@@ -149,9 +151,9 @@ async fn a_key_removed_by_a_reload_leaves_the_refused_copy(#[case] after: Option
     let after = after.map(word_of);
     let (files, cache) = source(false);
     put(&files, "d/g.yaml", FLAG);
-    *lock(&files.default_keys) = vec![word_of(KEY_AAA), word_of(KEY_BBB)];
+    *files.default_keys.lock() = vec![word_of(KEY_AAA), word_of(KEY_BBB)];
     run(&files, &cache, "d/g.yaml").await;
-    lock(&files.fails).insert("d/typo.yaml", down);
+    files.fails.lock().insert("d/typo.yaml", down);
 
     let running = Running::start(&files, &cache, "d/typo.yaml");
     let ready = running.passes_until(|passes| passes >= 3).await;
@@ -202,9 +204,9 @@ async fn a_reload_during_a_save_is_followed_after_its_sender_is_gone(
     let second = word_of(KEY_BBB);
     let (files, cache) = source(false);
     put(&files, "d/g.yaml", FLAG);
-    *lock(&files.default_keys) = vec![word_of(KEY_AAA), second.clone()];
+    *files.default_keys.lock() = vec![word_of(KEY_AAA), second.clone()];
     run(&files, &cache, "d/g.yaml").await;
-    lock(&files.fails).insert("d/typo.yaml", down);
+    files.fails.lock().insert("d/typo.yaml", down);
     // new content, so that the writer saves
     put(
         &files,
@@ -236,7 +238,7 @@ async fn a_reload_during_a_save_is_followed_after_its_sender_is_gone(
     reload.send_replace(reloaded(Some(&second)));
     drop(reload);
     if stopped_during_save {
-        stop.send_replace(true);
+        stop.cancel();
     }
     open.send_replace(true);
     let want = Some(vec![second]);
@@ -249,7 +251,7 @@ async fn a_reload_during_a_save_is_followed_after_its_sender_is_gone(
         })
         .await;
         assert!(followed, "the removed key stays in the copy");
-        stop.send_replace(true);
+        stop.cancel();
     }
     let joined = tokio::time::timeout(test_timeout(), task).await;
     assert!(matches!(joined, Ok(Ok(()))), "the writer ends");
@@ -295,7 +297,8 @@ async fn a_save_that_keeps_failing_is_tried_less_often_than_the_passes(
         saves: Arc::clone(&saves),
         over_limit,
     }));
-    let (stop, stopped) = watch::channel(false);
+    let stop = CancellationToken::new();
+    let stopped = stop.clone();
     let waiter = Arc::new(ManualWaiter::new());
     let waits: (Arc<dyn Waiter>, Arc<dyn Waiter>) = (
         Arc::<ManualWaiter>::clone(&waiter),
@@ -321,7 +324,7 @@ async fn a_save_that_keeps_failing_is_tried_less_often_than_the_passes(
     assert!(passed, "{} passes", *seen.borrow());
     let tried = saves.load(Ordering::SeqCst);
     assert!((1..=most).contains(&tried), "{tried} saves");
-    stop.send_replace(true);
+    stop.cancel();
     let joined = tokio::time::timeout(test_timeout(), task).await;
     assert!(matches!(joined, Ok(Ok(()))), "joined");
     assert!(
@@ -336,7 +339,10 @@ async fn a_save_that_keeps_failing_is_tried_less_often_than_the_passes(
 #[tokio::test]
 async fn a_restored_default_flag_set_is_not_told_as_refused_for_the_other_copies() {
     let (files, cache) = source(false);
-    lock(&files.files).insert("d/g.yaml".to_owned(), FLAG.to_owned());
+    files
+        .files
+        .lock()
+        .insert("d/g.yaml".to_owned(), FLAG.to_owned());
     run(&files, &cache, "d/g.yaml").await;
     let logs = capture_logs();
     run(&files, &cache, "d/g.yaml").await;
@@ -389,7 +395,8 @@ async fn a_copy_that_holds_a_removed_key_is_saved_at_every_pass(
         saves: Arc::clone(&saves),
         failing: Arc::clone(&failing),
     }));
-    let (stop, stopped) = watch::channel(false);
+    let stop = CancellationToken::new();
+    let stopped = stop.clone();
     let waiter = Arc::new(ManualWaiter::new());
     let waits: (Arc<dyn Waiter>, Arc<dyn Waiter>) = (
         Arc::<ManualWaiter>::clone(&waiter),
@@ -417,7 +424,7 @@ async fn a_copy_that_holds_a_removed_key_is_saved_at_every_pass(
             put(&files, "one/a.yaml", &text);
         }
         None => {
-            lock(&files.files).remove("one/a.yaml");
+            files.files.lock().remove("one/a.yaml");
         }
     }
     let before = saves.load(Ordering::SeqCst);
@@ -429,7 +436,7 @@ async fn a_copy_that_holds_a_removed_key_is_saved_at_every_pass(
     assert!(until(&|| *seen.borrow() >= first.saturating_add(PASSES)).await);
     let more = u64::try_from(saves.load(Ordering::SeqCst).saturating_sub(tried)).unwrap();
     assert!(range.contains(&more), "{more} saves");
-    stop.send_replace(true);
+    stop.cancel();
     let joined = tokio::time::timeout(test_timeout(), task).await;
     assert!(matches!(joined, Ok(Ok(()))), "joined");
 }

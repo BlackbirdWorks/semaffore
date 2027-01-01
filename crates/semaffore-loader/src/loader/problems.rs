@@ -16,7 +16,6 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::collections::HashSet;
-use std::sync::PoisonError;
 
 /// The file and the reason that `/info` lists a problem under: semaphore names the flag set file, and for one of its
 /// files says which one in the reason.
@@ -693,10 +692,7 @@ impl Loader {
     /// files change.
     fn tell_left_out(&mut self) {
         let now = std::mem::take(&mut self.pass.left_out);
-        let mut shared = self
-            .left_out_told
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut shared = self.left_out_told.lock();
         for (place, keys) in &self.told.left_out {
             if !now.contains_key(place) && shared.get(place) == Some(keys) {
                 shared.remove(place);

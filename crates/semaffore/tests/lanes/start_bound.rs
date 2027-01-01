@@ -1,8 +1,8 @@
 use rstest::rstest;
 use semaffore_core::START_CUT;
 use semaffore_testhelpers::word_of;
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
 use semaffore_config::ApiKey;
@@ -294,7 +294,7 @@ async fn the_line_of_the_start_bound_names_the_places_that_were_never_read(
     let (a, b) = (Double::new(SET, ONE), Double::new(SET, ONE));
     b.hang.store(true, Ordering::SeqCst);
     if matches!(case.first, Beside::Unreadable) {
-        *a.unreadable.lock().unwrap_or_else(PoisonError::into_inner) = vec!["sets/x.yaml"];
+        *a.unreadable.lock() = vec!["sets/x.yaml"];
     }
     let rig = Rig::start(&[Arc::clone(&a), Arc::clone(&b)]);
     rig.passes(1).await;
@@ -882,8 +882,8 @@ async fn a_block_cut_at_the_start_bound_stays_over_an_abandoned_read_and_one_tha
     let (a, cache) = restored_block_of(block_with_segments).await;
     a.gated.store(true, Ordering::SeqCst);
     // the place answers that it holds nothing, which no later pass is given again without asking
-    *a.list_fails.lock().unwrap_or_else(PoisonError::into_inner) = Some(|| SourceError::NotFound);
-    *a.hang_read.lock().unwrap_or_else(PoisonError::into_inner) = Some(SEGMENTS_FILE);
+    *a.list_fails.lock() = Some(|| SourceError::NotFound);
+    *a.hang_read.lock() = Some(SEGMENTS_FILE);
     let looks = a.lists().saturating_add(1);
     let rig = Rig::start_from(
         &[Arc::clone(&a)],
@@ -1295,7 +1295,7 @@ async fn a_public_file_with_the_same_versions_never_takes_the_keyed_build() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_pass_after_an_abandoned_one_lists_again() {
     let a = Double::new(SET, ONE);
-    *a.hang_read.lock().unwrap_or_else(PoisonError::into_inner) = Some("f.yaml");
+    *a.hang_read.lock() = Some("f.yaml");
     let rig = Rig::start(&[Arc::clone(&a)]);
     rig.status.bootstrapped();
     a.parked().await;

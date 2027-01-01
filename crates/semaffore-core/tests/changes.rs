@@ -1,10 +1,11 @@
 //! The queues of the change feed: the rows of semaphore `corehttp/streams_test.go` and `streams_pending_test.go`, and
 //! a property of the merged difference.
 
+use parking_lot::Mutex;
 use semaffore_testhelpers::prepare_flag;
 use semaffore_testhelpers::snapshot_of;
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use proptest::prelude::{prop, prop_assert_eq, proptest};
 use rstest::rstest;
@@ -349,13 +350,13 @@ async fn each(#[case] panics: Option<&'static str>, #[case] want: &[&str]) {
                 feed.close();
             }
             assert_ne!(Some(change.flag_set.as_str()), panics, "the call panics");
-            told.lock().unwrap().push(change.flag_set);
+            told.lock().push(change.flag_set);
         }
     });
     tokio::time::timeout(test_timeout(), all)
         .await
         .expect("the end of the lane");
-    assert_eq!(*done.lock().unwrap(), want);
+    assert_eq!(*done.lock(), want);
 }
 
 proptest! {

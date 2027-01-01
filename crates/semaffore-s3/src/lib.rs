@@ -17,10 +17,11 @@ mod connection;
 use aws_config::SdkConfig;
 use aws_credential_types::provider::error::CredentialsError;
 use aws_credential_types::provider::{ProvideCredentials, future};
+use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU16, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use std::time::SystemTime;
 
@@ -632,10 +633,7 @@ impl Source for S3Source {
     }
 
     fn forget_listing(&self, place: &str) {
-        // a poisoned lock fails the next listing, which tells it
-        if let Ok(mut partial) = self.partial.lock() {
-            partial.remove(place);
-        }
+        self.partial.lock().remove(place);
     }
 
     fn list<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {

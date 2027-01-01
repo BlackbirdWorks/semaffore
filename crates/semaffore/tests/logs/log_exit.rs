@@ -6,13 +6,14 @@
 //! `a_second_signal_during_the_telemetry_stop_is_reported_by_the_run` needs its signal to arrive within the 3 s bound
 //! of the telemetry stop.
 
+use parking_lot::Mutex;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use rstest::rstest;
@@ -143,10 +144,7 @@ impl Write for Gate {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
         let _ = self.entered.send(());
         let _ = self.release.recv();
-        self.written
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .extend_from_slice(bytes);
+        self.written.lock().extend_from_slice(bytes);
         Ok(bytes.len())
     }
 
@@ -182,7 +180,7 @@ async fn write_out() {
     assert!(asked, "the drop did not wait for room in the queue");
     drop(release);
     dropping.join().unwrap();
-    assert_eq!(*written.lock().unwrap(), b"one\ntwo\n");
+    assert_eq!(*written.lock(), b"one\ntwo\n");
 }
 
 /// The system calls that a thread waits in and `ThreadSanitizer` watches, by number: for events first, then on a pipe.
@@ -573,7 +571,7 @@ async fn an_empty_write_of_a_caller_does_not_end_the_wait_of_the_drop() {
     drop(release);
     dropping.join().unwrap();
     assert_eq!((asked, returned), (true, false));
-    assert_eq!(*written.lock().unwrap(), b"one\ntwo\nthree\n");
+    assert_eq!(*written.lock(), b"one\ntwo\nthree\n");
 }
 
 /// A drop, as of a future that is cancelled, returns although the writer takes nothing: it never holds a runtime thread

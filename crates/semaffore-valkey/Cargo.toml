@@ -8,6 +8,7 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+parking_lot.workspace = true
 # the official Valkey client, pinned: a 0.x crate
 valkey-glide = "=0.10.0"
 futures-util = { workspace = true, features = ["async-await-macro", "std"] }
@@ -34,6 +35,7 @@ tracing.workspace = true
 emulator = []
 
 [dev-dependencies]
+tokio-util.workspace = true
 # the recorded documents of the data contract deserialize timestamps
 jiff = { workspace = true, features = ["serde"] }
 rcgen.workspace = true

@@ -1,10 +1,12 @@
 //! What one object or prefix that the store refuses, or that the relay cannot use, does to the schedule of its place:
 //! nothing. The next pass comes after the interval, so the other flag sets of the place follow their changes.
 
+use parking_lot::Mutex;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
+use tokio_util::sync::CancellationToken;
 
 use rstest::rstest;
 use semaffore_core::{
@@ -16,7 +18,6 @@ use semaffore_loader::{
     Loader, LoaderConfig, Places, PollSettings, Polling, RefreshError, run_refreshable,
 };
 use semaffore_testhelpers::{ManualTicker, ManualWaiter, SpanStatuses};
-use tokio::sync::watch;
 
 const FLAG: &str = semaffore_testhelpers::fixtures::SINGLE_FLAG;
 const BEFORE: &str = "name: a\napiKeys: [before]\nflags: [{key: good.yaml}]\n";
@@ -175,12 +176,12 @@ struct Waits {
     registry: Arc<Registry>,
     status: Arc<Status>,
     seen: Mutex<Seen>,
-    stop: watch::Sender<bool>,
+    stop: CancellationToken,
 }
 
 impl Waiter for Waits {
     fn wait(&self, delay: Duration) -> BoxFuture<'_, ()> {
-        let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut seen = self.seen.lock();
         seen.0.push(delay.as_secs());
         let at = seen.0.len();
         if at == 1 {
@@ -199,7 +200,7 @@ impl Waiter for Waits {
         self.store.held.store(false, Ordering::SeqCst);
         Box::pin(async move {
             if at >= 4 {
-                self.stop.send_replace(true);
+                self.stop.cancel();
                 std::future::pending::<()>().await;
             }
         })
@@ -222,7 +223,7 @@ async fn polled_asked(
     places: Option<Arc<Places>>,
 ) -> (Seen, Result<(), RefreshError>) {
     let (waits, checked) = run(of_s, broken, statuses, places).await;
-    let seen = waits.seen.lock().unwrap_or_else(PoisonError::into_inner);
+    let seen = waits.seen.lock();
     (seen.clone(), checked)
 }
 
@@ -268,7 +269,8 @@ async fn run(
         normalize: Normalize::None,
     })
     .with_tracer(Arc::new(statuses.clone()));
-    let (stop, stopped) = watch::channel(false);
+    let stop = CancellationToken::new();
+    let stopped = stop.clone();
     let waits = Arc::new(Waits {
         store,
         registry,
@@ -435,11 +437,7 @@ async fn a_refusal_and_an_asked_wait_in_one_pass(
 ) {
     let faults = Broken::Always(vec![refused, Broken::Throttled("segs/s.yaml")]);
     let (lane, _) = run(of_s, faults, &SpanStatuses::of("poll"), None).await;
-    let (waits, keys) = lane
-        .seen
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone();
+    let (waits, keys) = lane.seen.lock().clone();
     let told = lane
         .status
         .report()

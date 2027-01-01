@@ -1,12 +1,13 @@
 //! `segments.resolver.default.concurrency`: the cap on the lookup calls that run at once on one connection, an addition
 //! over semaphore. A call over it is not queued. The store is gated: every wait is for its event.
 
+use parking_lot::Mutex;
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::num::NonZeroUsize;
 use std::pin::{Pin, pin};
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use rstest::rstest;
@@ -321,14 +322,14 @@ impl Span for Recorded {
 
     fn set(&mut self, key: &'static str, value: Attr) {
         if self.lookups && key.starts_with("semaphore.segment.concurrency.") {
-            let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut seen = self.seen.lock();
             seen.attrs.push((key, value));
         }
     }
 
     fn fail(&mut self, description: &str) {
         if self.lookups {
-            let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut seen = self.seen.lock();
             seen.failed.push(description.to_owned());
         }
     }
@@ -347,7 +348,7 @@ async fn the_span_of_a_refused_lookup_names_the_limit_and_the_connection() {
         lookups: false,
     }));
     rig.segments.prefetch_traced(&[("s", "bob")], &trace).await;
-    let seen = seen.lock().unwrap_or_else(PoisonError::into_inner);
+    let seen = seen.lock();
     assert_eq!(seen.failed, ["segment lookup concurrency limit"]);
     assert_eq!(
         seen.attrs,

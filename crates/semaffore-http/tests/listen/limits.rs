@@ -528,14 +528,14 @@ mod rows {
     #[tokio::test]
     async fn the_stop_aborts_the_handler_of_an_h2_stream() {
         let (dropped, gone) = oneshot::channel::<()>();
-        let guard = Arc::new(std::sync::Mutex::new(Some(Dropped(Some(dropped)))));
+        let guard = Arc::new(parking_lot::Mutex::new(Some(Dropped(Some(dropped)))));
         let entered = Arc::new(tokio::sync::Notify::new());
         let router = Router::new().route(
             "/held",
             get({
                 let entered = Arc::clone(&entered);
                 move || {
-                    let held = guard.lock().ok().and_then(|mut slot| slot.take());
+                    let held = guard.lock().take();
                     let entered = Arc::clone(&entered);
                     async move {
                         let _held = held;

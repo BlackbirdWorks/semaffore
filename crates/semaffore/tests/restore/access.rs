@@ -2,7 +2,7 @@
 
 use super::{
     Break, Bucket, FLAG, KEY_AAA, KEY_BBB, Ordering, PANICS, SourceError, as_it_is, capture_logs,
-    down, lock, look, not_listed, put, refused, run, saved_keys, seen, source, strings,
+    down, look, not_listed, put, refused, run, saved_keys, seen, source, strings,
 };
 use rstest::rstest;
 use semaffore_testhelpers::word_of;
@@ -16,7 +16,7 @@ const SET_A: &[&str] = &["set-a"];
 const NONE: &[&str] = &[];
 
 fn removed(files: &Bucket) {
-    lock(&files.files).remove("one/a.yaml");
+    files.files.lock().remove("one/a.yaml");
 }
 
 fn unkeyed(files: &Bucket) {
@@ -24,12 +24,12 @@ fn unkeyed(files: &Bucket) {
 }
 
 fn no_pass_ends(files: &Bucket) {
-    lock(&files.down).push(PANICS);
+    files.down.lock().push(PANICS);
 }
 
 fn a_pass_reads_nothing(files: &Bucket) {
-    lock(&files.down).push("one/");
-    lock(&files.fails).insert("d/g.yaml", down);
+    files.down.lock().push("one/");
+    files.fails.lock().insert("d/g.yaml", down);
 }
 
 fn broken_flags(files: &Bucket) {
@@ -37,11 +37,14 @@ fn broken_flags(files: &Bucket) {
 }
 
 fn denied_flags(files: &Bucket) {
-    lock(&files.fails).insert("f.yaml", || SourceError::Denied);
+    files.fails.lock().insert("f.yaml", || SourceError::Denied);
 }
 
 fn throttled_flags(files: &Bucket) {
-    lock(&files.fails).insert("f.yaml", || SourceError::Throttled);
+    files
+        .fails
+        .lock()
+        .insert("f.yaml", || SourceError::Throttled);
 }
 
 fn second_apart(files: &Bucket) {
@@ -71,11 +74,11 @@ async fn a_flag_set_file_turned_public_or_keyed_is_restored_as_it_was_saved(
     put(&files, "one/a.yaml", before);
     assert_eq!(reached().await, of(before), "saved");
     put(&files, "one/a.yaml", after);
-    lock(&files.down).push("one/");
+    files.down.lock().push("one/");
     assert_eq!(reached().await, of(before), "restored");
-    lock(&files.down).clear();
+    files.down.lock().clear();
     assert_eq!(reached().await, of(after), "read");
-    lock(&files.down).push("one/");
+    files.down.lock().push("one/");
     assert_eq!(reached().await, of(after), "restored again");
 }
 
@@ -116,10 +119,10 @@ async fn a_restored_default_flag_set_is_public_only_if_it_was_saved_public(
     let keys = |of: &[&str]| of.iter().map(|&key| word_of(key)).collect::<Vec<_>>();
     let (files, cache) = source(false);
     put(&files, "d/g.yaml", FLAG);
-    *lock(&files.default_keys) = keys(saved);
+    *files.default_keys.lock() = keys(saved);
     run(&files, &cache, "d/g.yaml").await;
 
-    *lock(&files.default_keys) = keys(now);
+    *files.default_keys.lock() = keys(now);
     take_down(&files);
     for restart in ["first", "second"] {
         let looked = look(&files, &cache, "d/g.yaml").await;
@@ -142,21 +145,21 @@ async fn a_copy_refused_for_its_definition_stays_until_a_pass_serves_default(
     let keys = |of: &[&str]| of.iter().map(|&key| word_of(key)).collect::<Vec<_>>();
     let (files, cache) = source(false);
     put(&files, "d/g.yaml", FLAG);
-    *lock(&files.default_keys) = keys(saved);
+    *files.default_keys.lock() = keys(saved);
     run(&files, &cache, "d/g.yaml").await;
 
-    lock(&files.down).push("one/");
+    files.down.lock().push("one/");
     for name in ["d/g.yaml", "d/typo.yaml"] {
-        lock(&files.fails).insert(name, down);
+        files.fails.lock().insert(name, down);
     }
-    *lock(&files.default_keys) = keys(edited);
+    *files.default_keys.lock() = keys(edited);
     let typo = look(&files, &cache, "d/typo.yaml").await;
     assert_eq!(
         (typo.served, typo.saved),
         (strings(&["a:1"]), strings(&["a", "default"])),
         "mistyped"
     );
-    *lock(&files.default_keys) = keys(reverted);
+    *files.default_keys.lock() = keys(reverted);
     let found = look(&files, &cache, "d/g.yaml").await;
     assert_eq!(found.served, ["a:1", "default:1"], "reverted");
     let public = found.registry.load().public().is_some();
@@ -173,11 +176,14 @@ async fn a_removed_key_does_not_stay_in_a_copy_that_cannot_be_replaced() {
     assert_eq!(saved_keys(&cache), ["set-a"], "the first copy");
 
     cache.3.store(FLAG.len(), Ordering::Relaxed);
-    lock(&files.files).insert(
+    files.files.lock().insert(
         "one/a.yaml".to_owned(),
         "apiKeys: [set-new]\nflags:\n  - key: f.yaml\n".to_owned(),
     );
-    lock(&files.files).insert("f.yaml".to_owned(), format!("{FLAG}# over the limit\n"));
+    files
+        .files
+        .lock()
+        .insert("f.yaml".to_owned(), format!("{FLAG}# over the limit\n"));
     let looked = look(&files, &cache, "").await;
     assert_eq!(seen(&looked).1, ["set-new"], "live");
     assert_eq!(saved_keys(&cache), Vec::<String>::new(), "the copy");
@@ -205,14 +211,14 @@ async fn a_rotated_key_does_not_come_back_from_the_copy(
     let (files, cache) = source(false);
     run(&files, &cache, "").await;
     assert_eq!(saved_keys(&cache), ["set-a"], "the copy");
-    lock(&files.files).remove("one/a.yaml");
+    files.files.lock().remove("one/a.yaml");
     if let Some(text) = now {
         put(&files, "one/a.yaml", text);
     }
     break_it(&files);
     let live = seen(&look(&files, &cache, "").await).1;
     let saved = saved_keys(&cache);
-    lock(&files.down).push("one/");
+    files.down.lock().push("one/");
     let restored = seen(&look(&files, &cache, "").await).1;
     assert_eq!([live, saved, restored], want.map(strings));
 }
@@ -223,12 +229,12 @@ async fn a_rotated_key_of_the_bootstrap_file_does_not_come_back_before_the_first
     let new = word_of(KEY_BBB);
     let (files, cache) = source(false);
     put(&files, "d/g.yaml", FLAG);
-    *lock(&files.default_keys) = vec![word_of(KEY_AAA)];
+    *files.default_keys.lock() = vec![word_of(KEY_AAA)];
     run(&files, &cache, "d/g.yaml").await;
 
-    *lock(&files.default_keys) = vec![new.clone()];
+    *files.default_keys.lock() = vec![new.clone()];
     // no pass of any place ends, so what answers is what was restored
-    lock(&files.down).push(PANICS);
+    files.down.lock().push(PANICS);
     let mut want = vec![new, "set-a".to_owned()];
     want.sort();
     for restart in ["first", "second"] {
@@ -244,7 +250,7 @@ async fn the_content_checksum_takes_nothing_from_the_api_keys() {
     let checksum = async |keys: &[&str]| {
         let (files, cache) = source(false);
         put(&files, "d/g.yaml", FLAG);
-        *lock(&files.default_keys) = keys.iter().map(|&key| word_of(key)).collect();
+        *files.default_keys.lock() = keys.iter().map(|&key| word_of(key)).collect();
         look(&files, &cache, "d/g.yaml").await.checksum
     };
     assert_eq!(

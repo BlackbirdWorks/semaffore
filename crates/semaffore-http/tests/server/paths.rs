@@ -1,10 +1,11 @@
 //! The path both listeners route on: repeated slashes, dot segments and a trailing slash (semaphore `cleanpath`, ahead
 //! of its router), with and without an accepted key.
 
+use parking_lot::Mutex;
 use semaffore_testhelpers::NoSpan;
 use semaffore_testhelpers::snapshot_of;
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use crate::common::sample_value;
 use axum::Router;
@@ -188,7 +189,7 @@ impl Tracer for Routes {
         false
     }
     fn server(&self, start: &ServerStart<'_>) -> Box<dyn Span> {
-        self.0.lock().expect("no panic").push(start.route);
+        self.0.lock().push(start.route);
         Box::new(NoSpan)
     }
     fn background(&self, _: Component, _: &str) -> Box<dyn Span> {
@@ -213,5 +214,5 @@ async fn the_span_of_an_escaped_path_names_the_route_that_serves_it(
     let told = Routes::default();
     let app = Traced::new(router(state()), Arc::new(told.clone()));
     status_of(app, "POST", path, Some(KEY)).await;
-    assert_eq!(*told.0.lock().expect("no panic"), [route]);
+    assert_eq!(*told.0.lock(), [route]);
 }

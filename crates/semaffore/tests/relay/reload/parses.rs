@@ -151,7 +151,7 @@ fn a_refusal_is_still_reported_after_a_dropped_pass(#[case] input: (&'static str
         let mem = segments_bucket();
         mem.put("f.yaml", &flag_file(1));
         mem.put(input.0, BROKEN);
-        let refused = mem.files.lock().unwrap().get(input.0).cloned().unwrap();
+        let refused = mem.files.lock().get(input.0).cloned().unwrap();
         let mut rig = segments_rig(&mem);
         rig.loader.pass().await;
         rig.loader.pass().await;
@@ -159,10 +159,7 @@ fn a_refusal_is_still_reported_after_a_dropped_pass(#[case] input: (&'static str
         assert_eq!(before, 1, "{}", sink.text());
         mem.put(input.0, &input.1);
         drop_during_the_parse(&mut rig, &mem).await;
-        mem.files
-            .lock()
-            .unwrap()
-            .insert(input.0.to_owned(), refused);
+        mem.files.lock().insert(input.0.to_owned(), refused);
         rig.loader.pass().await;
         rig.loader.pass().await;
         let told = (

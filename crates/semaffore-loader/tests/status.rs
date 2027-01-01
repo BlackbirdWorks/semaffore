@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio_util::sync::CancellationToken;
 
 use rstest::rstest;
 use semaffore_core::{
@@ -130,7 +131,7 @@ async fn is_restoring(
         waits: (Arc::new(TimerWaiter), Arc::new(TimerWaiter)),
         spread: Spread::new(1),
     };
-    let (_stop, stopped) = tokio::sync::watch::channel(false);
+    let stopped = CancellationToken::new();
     let task = tokio::spawn(semaffore_loader::run_lanes(
         loader, schedule, stopped, None, None,
     ));
@@ -227,14 +228,15 @@ async fn lanes(#[case] places: usize) -> Result<(), Box<dyn std::error::Error>> 
         waits: (Arc::new(Never), Arc::new(Never)),
         spread: Spread::new(1),
     };
-    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let stop = CancellationToken::new();
+    let stopped = stop.clone();
     let task = tokio::spawn(semaffore_loader::run_lanes(
         loader, schedule, stopped, None, None,
     ));
     let every = Duration::from_millis(1);
     assert!(wait_until(every, async || status.flag_sources_read()).await);
     assert_eq!(status.lanes().live(), places);
-    stop.send(true)?;
+    stop.cancel();
     within_test_timeout("the lanes", task).await??;
     assert_eq!(status.lanes().live(), 0);
     Ok(())

@@ -1,15 +1,16 @@
 //! The relay as a process: its variables and its flags, and the signals it handles. Each row starts the real
 //! binary on a free port and waits for what it asserts by polling, with a bound.
 
+use parking_lot::{Condvar, Mutex};
 use rstest::rstest;
 use semaffore_testhelpers::joined;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
-use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use semaffore::environment::{Environment, resolve};
@@ -1801,9 +1802,7 @@ impl Hung {
                     break;
                 }
                 let (lock, cvar) = &*count;
-                let mut seen = lock
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut seen = lock.lock();
                 *seen = (*seen).saturating_add(1);
                 cvar.notify_all();
                 drop(seen);
@@ -1830,16 +1829,9 @@ impl Hung {
 
     fn reached(&self) -> bool {
         let (lock, cvar) = &*self.accepted;
-        let seen = *cvar
-            .wait_timeout_while(
-                lock.lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner),
-                test_timeout(),
-                |count| *count == 0,
-            )
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .0;
-        seen > 0
+        let mut seen = lock.lock();
+        cvar.wait_while_for(&mut seen, |count| *count == 0, test_timeout());
+        *seen > 0
     }
 }
 

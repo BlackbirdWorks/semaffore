@@ -2,9 +2,9 @@
 
 use std::sync::Arc;
 use std::time::Duration;
+use tokio_util::sync::CancellationToken;
 
 use semaffore_config::FlagSets;
-use tokio::sync::watch;
 
 use crate::{
     loader::Loader,
@@ -141,7 +141,7 @@ const MAX_START_PHASE: Duration = Duration::from_secs(5);
 /// use semaffore_core::{Spread, TimerWaiter};
 /// use semaffore_loader::{PollSettings, Polling, run_refreshable};
 /// use semaffore_core::{Registry, Status};
-/// use tokio::sync::watch;
+/// use tokio_util::sync::CancellationToken;
 ///
 /// # tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
 /// let config = LoaderConfig {
@@ -149,7 +149,7 @@ const MAX_START_PHASE: Duration = Duration::from_secs(5);
 ///     set_sources: Vec::new(),
 ///     default_set: None,
 /// };
-/// let (stopper, stop) = watch::channel(false);
+/// let stop = CancellationToken::new();
 /// let polling = Polling {
 ///     loader: Loader::new(
 ///         config,
@@ -160,9 +160,9 @@ const MAX_START_PHASE: Duration = Duration::from_secs(5);
 ///     settings: PollSettings::default(),
 ///     waiter: Arc::new(TimerWaiter),
 ///     spread: Spread::new(1),
-///     stop,
+///     stop: stop.clone(),
 /// };
-/// stopper.send_replace(true);
+/// stop.cancel();
 /// run_refreshable(polling, None).await;
 /// # });
 /// ```
@@ -175,8 +175,8 @@ pub struct Polling {
     pub waiter: Arc<dyn Waiter>,
     /// The jitter of the waits.
     pub spread: Spread,
-    /// Ends the passes when it turns true.
-    pub stop: watch::Receiver<bool>,
+    /// Ends the passes when it is cancelled.
+    pub stop: CancellationToken,
 }
 
 /// Run the passes while the start waits for the connections of `startup: wait`.
@@ -186,7 +186,7 @@ pub struct Polling {
 /// complete, `waiting-for-connections` from then on, `firstPullWait`). A first pass that failed is not final: the poll
 /// loop goes on and the next pass reads again. Each connection is waited for at most `limit` (`startTimeout`); the
 /// wait of the probes is cleared when every one answered (`connectcheck.Gate.Waiting`). A connection that does not
-/// answer fails the start (`connectcheck.Gate.Record`). Returns when `stop` turns true.
+/// answer fails the start (`connectcheck.Gate.Record`). Returns when `stop` is cancelled.
 ///
 /// `places` are the checks that clients ask for ([`run_refreshable`]).
 ///
@@ -253,7 +253,7 @@ impl PollSettings {
     }
 }
 
-/// Run passes until `stop` turns true: a pass, then a wait. Returns when stopped. `places` are the checks that
+/// Run passes until `stop` is cancelled: a pass, then a wait. Returns when stopped. `places` are the checks that
 /// clients ask for (`server.configSync`).
 ///
 /// Every place is looked at by a lane of its own, a task of its own ([`run_lanes`]).

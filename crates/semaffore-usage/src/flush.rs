@@ -8,10 +8,11 @@
 
 mod drive;
 
+use parking_lot::Mutex;
 use semaffore_core::SharedTracer;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use jiff::Timestamp;
@@ -351,10 +352,6 @@ impl Queue {
         })
     }
 
-    fn owed(&self) -> MutexGuard<'_, Owed> {
-        self.owed.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
     /// Drop the oldest of `owed` over the bound and count them (Go drops the oldest events of the queue). Every path
     /// into `owed` ends here: a flush that panics every time never reaches the next [`Flusher::take_owed`].
     fn trim(&self, owed: &mut Owed) {
@@ -371,7 +368,7 @@ impl Queue {
 
     /// Add the records of a drain; true when so many wait now that they are to be sent early.
     fn push(&self, records: Vec<UsageRecord>) -> bool {
-        let mut owed = self.owed();
+        let mut owed = self.owed.lock();
         owed.extend(records);
         self.trim(&mut owed);
         owed.len() >= self.early_at
@@ -386,16 +383,12 @@ struct Fanout {
 
 impl Fanout {
     fn add(&self, queue: Arc<Queue>) {
-        self.queues
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(queue);
+        self.queues.lock().push(queue);
     }
 
     fn remove(&self, queue: &Arc<Queue>) {
         self.queues
             .lock()
-            .unwrap_or_else(PoisonError::into_inner)
             .retain(|other| !Arc::ptr_eq(other, queue));
     }
 
@@ -405,7 +398,7 @@ impl Fanout {
     /// A queue other than the one of the flusher that drains (`own`, which takes its records right after) is told when
     /// it has enough to flush early.
     fn deliver(&self, own: &Arc<Queue>, clock: Option<&(dyn Clock + Send + Sync)>) {
-        let queues = self.queues.lock().unwrap_or_else(PoisonError::into_inner);
+        let queues = self.queues.lock();
         // read under the lock, so that the times of the drains are in their order
         let now = clock.map_or(i64::MAX, |clock| clock.now().as_second());
         let records = self.ledger.drain_at(now);
@@ -659,13 +652,13 @@ impl Flusher {
         if !cut {
             resume.chunk.clear();
         }
-        *self.resume.lock().unwrap_or_else(PoisonError::into_inner) = resume;
+        *self.resume.lock() = resume;
     }
 
     /// Put the flag set the last flush did not get to first, and each flag set that was cut at the chunk it was cut
     /// at, so that a store too slow for all of them in one flush does not leave the same ones out every time.
     fn start_where_cut(&self, chunks: &mut [Chunk]) {
-        let resume = self.resume.lock().unwrap_or_else(PoisonError::into_inner);
+        let resume = self.resume.lock();
         // the chunks are in the order of their flag sets, and of their numbers within one
         for set in chunks.chunk_by_mut(|a, b| flag_set_of(a) == flag_set_of(b)) {
             let from = set
@@ -699,11 +692,7 @@ impl Flusher {
         }
         if !unreached {
             // refused counts alone fail a flush but the store answers: they have their own lines
-            let ended = self
-                .outage
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .take();
+            let ended = self.outage.lock().take();
             if let Some(ended) = ended.filter(|ended| ended.told) {
                 tracing::info!(
                     exporter = %self.name,
@@ -736,7 +725,7 @@ impl Flusher {
 
     /// Count one more failed flush of the failure that goes on; true when its warning is to be told now.
     fn first_to_tell(&self, told_elsewhere: bool) -> bool {
-        let mut held = self.outage.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut held = self.outage.lock();
         let outage = held.get_or_insert_with(|| Outage {
             since: Instant::now(),
             flushes: 0,
@@ -769,7 +758,7 @@ impl Flusher {
             OnExhausted::Keep => {
                 if let Some(attempt) = lost {
                     let flag_set = chunk.first().map(|r| r.flag_set.clone());
-                    let mut parked = self.parked.lock().unwrap_or_else(PoisonError::into_inner);
+                    let mut parked = self.parked.lock();
                     parked.push(Parked {
                         attempt,
                         flag_set: flag_set.unwrap_or_default(),

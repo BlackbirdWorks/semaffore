@@ -2,8 +2,8 @@ use rstest::rstest;
 use semaffore_core::Asked;
 use semaffore_loader::RefreshError;
 use semaffore_testhelpers::word_of;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
 use semaffore_core::{BoxFuture, SetRecord, SnapshotCache, SourceError};
@@ -52,11 +52,7 @@ async fn only_what_the_pass_reads_is_read_ahead(#[case] case: OnlyWhatCase) {
     let doubles = [Arc::clone(&double)];
     let rig = Rig::start_bounded(&doubles, &[0], None, None, Some(reads));
     rig.passes(1).await;
-    let mut asked = double
-        .asked
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone();
+    let mut asked = double.asked.lock().clone();
     asked.sort();
     assert_eq!(asked, case.want);
     rig.stopped().await;
@@ -115,10 +111,7 @@ async fn a_file_that_was_not_read_ahead_waits_for_a_reader(#[case] case: FileWas
         double.put(&format!("p/{n}/f.yaml"), ONE);
     }
     let hold = || {
-        *double
-            .slow_prefix
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some("p/");
+        *double.slow_prefix.lock() = Some("p/");
     };
     if case.later.is_none() {
         hold();
@@ -150,7 +143,6 @@ async fn a_file_that_was_not_read_ahead_waits_for_a_reader(#[case] case: FileWas
         let first = double
             .asked
             .lock()
-            .unwrap_or_else(PoisonError::into_inner)
             .iter()
             .any(|key| key == "p/first/f.yaml");
         assert!(first, "read with the others");
@@ -191,10 +183,7 @@ struct PassReadsCase {
 async fn a_pass_reads_up_to_eight_files_at_once(#[case] case: PassReadsCase) {
     let double = twenty_sets();
     let hold = || {
-        *double
-            .slow_prefix
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(case.held);
+        *double.slow_prefix.lock() = Some(case.held);
     };
     if !case.later {
         hold();
@@ -256,15 +245,8 @@ async fn reads_at_once_give_the_results_of_one_at_a_time(#[case] case: ReadsAtCa
         "sets/11.yaml",
         "name: s11\napiKeys: [k10]\nflags:\n  - key: flags/11.yaml\n",
     );
-    double
-        .unreadable
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .push("sets/12.yaml");
-    *double
-        .slow_prefix
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = case.last;
+    double.unreadable.lock().push("sets/12.yaml");
+    *double.slow_prefix.lock() = case.last;
     let reads = Arc::new(ManualWaiter::new());
     let doubles = [Arc::clone(&double)];
     let rig = Rig::start_bounded(&doubles, &[0], None, None, Some(reads));
@@ -276,7 +258,7 @@ async fn reads_at_once_give_the_results_of_one_at_a_time(#[case] case: ReadsAtCa
         assert!(held, "held");
         // a read that is not held answers as it is asked: all 20 asked are 19 ended
         let others = wait_until(Duration::from_millis(1), async || {
-            let asked = double.asked.lock().unwrap_or_else(PoisonError::into_inner);
+            let asked = double.asked.lock();
             asked.len() >= 20
         })
         .await;
@@ -364,8 +346,7 @@ async fn a_pass_reads_only_the_files_that_changed() {
     let rig = Rig::start_bounded(&doubles, &[0], None, None, Some(reads));
     rig.passes(1).await;
     let taken = || {
-        let mut asked =
-            std::mem::take(&mut *double.asked.lock().unwrap_or_else(PoisonError::into_inner));
+        let mut asked = std::mem::take(&mut *double.asked.lock());
         asked.sort();
         asked
     };
@@ -403,19 +384,13 @@ async fn an_answer_read_ahead_is_taken_after_the_start_bound() {
     for name in ["a", "b", "c"] {
         files.put(&format!("{name}.yaml"), ONE);
     }
-    *files
-        .hang_read
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = Some("a.yaml");
+    *files.hang_read.lock() = Some("a.yaml");
     let reads = Arc::new(ManualWaiter::new());
     let doubles = [sets, Arc::clone(&files)];
     let rig = Rig::start_bounded(&doubles, &[0], None, None, Some(reads));
     rig.status.bootstrapped();
     let answered = wait_until(Duration::from_millis(1), async || {
-        let ended = files
-            .answered
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let ended = files.answered.lock();
         ["b.yaml", "c.yaml"]
             .iter()
             .all(|key| ended.iter().any(|name| name == key))
@@ -439,10 +414,7 @@ async fn reads_go_on_past_a_slow_file_up_to_the_byte_budget() {
     for n in 10..30 {
         double.put(&format!("flags/{n}.yaml"), &body);
     }
-    *double
-        .slow_read
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = Some("flags/10.yaml");
+    *double.slow_read.lock() = Some("flags/10.yaml");
     let reads = Arc::new(ManualWaiter::new());
     let doubles = [Arc::clone(&double)];
     let rig = Rig::start_within(&doubles, reads, 10_000);
@@ -452,7 +424,6 @@ async fn reads_go_on_past_a_slow_file_up_to_the_byte_budget() {
     let started = double
         .asked
         .lock()
-        .unwrap_or_else(PoisonError::into_inner)
         .iter()
         .filter(|key| key.starts_with("flags/"))
         .count();
@@ -475,19 +446,13 @@ async fn one_hung_file_among_100_leaves_99_served_at_the_start_bound() {
         double.put(&format!("sets/{n}.yaml"), &set);
         double.put(&format!("flags/{n}.yaml"), ONE);
     }
-    *double
-        .hang_read
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = Some("flags/100.yaml");
+    *double.hang_read.lock() = Some("flags/100.yaml");
     let reads = Arc::new(ManualWaiter::new());
     let doubles = [Arc::clone(&double)];
     let rig = Rig::start_bounded(&doubles, &[0], None, None, Some(reads));
     rig.status.bootstrapped();
     let all_ended = wait_until(Duration::from_millis(1), async || {
-        let ended = double
-            .answered
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let ended = double.answered.lock();
         ended.len() >= 199
     })
     .await;
@@ -547,10 +512,7 @@ struct OneHungCase {
 async fn one_hung_set_file_among_100_is_waited_for_to_its_bound(#[case] case: OneHungCase) {
     let name = case.name;
     let double = hundred_sets();
-    *double
-        .slow_read
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = Some(case.hung);
+    *double.slow_read.lock() = Some(case.hung);
     let reads = Arc::new(ManualWaiter::new());
     let rig = Rig::start_timed(&double, &reads);
     rig.status.bootstrapped();
@@ -598,10 +560,7 @@ async fn flag_set_files_that_are_all_slow_are_waited_for(
     if count > 100 {
         double.put("sets/000.yaml", SET);
     }
-    *double
-        .slow_prefix
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = Some(slow);
+    *double.slow_prefix.lock() = Some(slow);
     let reads = Arc::new(ManualWaiter::new());
     let rig = Rig::start_timed(&double, &reads);
     rig.status.bootstrapped();
@@ -659,10 +618,7 @@ async fn a_name_claimed_twice_is_decided_when_the_hung_file_answers(#[case] case
     );
     let two = format!("{ONE}{}", ONE.replace("one:", "other:"));
     double.put("g.yaml", &two);
-    *double
-        .slow_read
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = Some(case.hung);
+    *double.slow_read.lock() = Some(case.hung);
     let reads = Arc::new(ManualWaiter::new());
     let rig = Rig::start_timed(&double, &reads);
     rig.status.bootstrapped();
@@ -693,14 +649,8 @@ async fn a_name_claimed_twice_is_decided_when_the_hung_file_answers(#[case] case
 #[tokio::test]
 async fn nothing_is_read_ahead_after_a_refusal() {
     let double = twenty_sets();
-    *double
-        .refused_read
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = Some("sets/10.yaml");
-    *double
-        .slow_read
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = Some("flags/11.yaml");
+    *double.refused_read.lock() = Some("sets/10.yaml");
+    *double.slow_read.lock() = Some("flags/11.yaml");
     let reads = Arc::new(ManualWaiter::new());
     let doubles = [Arc::clone(&double)];
     let rig = Rig::start_bounded(&doubles, &[0], None, None, Some(reads));
@@ -709,7 +659,6 @@ async fn nothing_is_read_ahead_after_a_refusal() {
     let started: Vec<String> = double
         .asked
         .lock()
-        .unwrap_or_else(PoisonError::into_inner)
         .iter()
         .filter(|key| key.starts_with("flags/"))
         .cloned()
@@ -736,10 +685,7 @@ async fn the_report_of_a_pass_counts_a_name_once() {
     let report = lane.marked_pass(&AtomicBool::new(false)).await;
     assert_eq!((report.sets, report.flags, report.failures), (2, 2, 0));
     // the published answer holds both files of the name: a failed listing counts it once too
-    *double
-        .list_fails
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = Some(|| SourceError::Denied);
+    *double.list_fails.lock() = Some(|| SourceError::Denied);
     let report = lane.marked_pass(&AtomicBool::new(false)).await;
     assert_eq!((report.sets, report.flags), (2, 2));
 }
@@ -816,10 +762,7 @@ async fn held_content_of_a_renamed_file_never_reaches_a_key_of_another_file(
     hand.read(0).await;
     hand.read(1).await;
     assert_eq!(hand.serves("z"), Some(1), "served");
-    *double
-        .refused_read
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = Some("h.yaml");
+    *double.refused_read.lock() = Some("h.yaml");
     // the double versions a file by its length: the comment makes the new text another one
     double.put("sets/x.yaml", &format!("{}# renamed\n", text(case.renamed)));
     hand.read(1).await;
@@ -842,10 +785,7 @@ async fn held_content_of_a_renamed_file_never_reaches_a_key_of_another_file(
     };
     assert_eq!(under_the_key(&hand), None, "before a pass");
     if case.listing_fails {
-        *double
-            .list_fails
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(|| SourceError::Denied);
+        *double.list_fails.lock() = Some(|| SourceError::Denied);
     }
     // as a lane does: what a merge told it is kept before its next pass
     hand.keep(1);
@@ -899,7 +839,7 @@ async fn segments_kept_through_a_revocation_follow_a_rename() {
         "sets/x.yaml",
         &SEGMENTED.replace("name: x", "name: renamed"),
     );
-    *double.denied.lock().unwrap_or_else(PoisonError::into_inner) = Some("seg/s.yaml");
+    *double.denied.lock() = Some("seg/s.yaml");
     rig.schedule.tick();
     rig.passes(3).await;
     assert_eq!(rig.serves("renamed"), Some(1), "fixed and renamed");
@@ -1011,30 +951,20 @@ async fn a_first_read_that_the_request_limit_refuses_keeps_the_set_waiting() {
     let a = Double::new(&set_of(&["f.yaml", "g.yaml", "k.yaml"]), ONE);
     a.put("g.yaml", &ONE.replace("one:", "other:"));
     a.put("k.yaml", &ONE.replace("one:", "third:"));
-    *a.refused_read
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = Some("g.yaml");
+    *a.refused_read.lock() = Some("g.yaml");
     // a read that fails as well ends the round of the limit, so that the next pass lists afresh
-    a.unreadable
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .push("k.yaml");
+    a.unreadable.lock().push("k.yaml");
     let rig = Rig::start(&[Arc::clone(&a)]);
     rig.passes(1).await;
     assert_eq!(rig.serves("x"), None);
     // the next pass cannot ask for the key at all: the file is still one that was never read
-    *a.denied.lock().unwrap_or_else(PoisonError::into_inner) = Some("g.yaml");
+    *a.denied.lock() = Some("g.yaml");
     rig.tick_until("the next pass", || *rig.status.subscribe().borrow() >= 2)
         .await;
     assert_eq!(rig.serves("x"), None);
-    *a.denied.lock().unwrap_or_else(PoisonError::into_inner) = None;
-    *a.refused_read
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = None;
-    a.unreadable
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clear();
+    *a.denied.lock() = None;
+    *a.refused_read.lock() = None;
+    a.unreadable.lock().clear();
     rig.tick_until("served whole", || rig.serves("x") == Some(3))
         .await;
     rig.stopped().await;
@@ -1066,7 +996,7 @@ async fn leave_reads(rig: &Rig, reads: &ManualWaiter, passes: u64) {
 async fn a_left_read_that_the_request_limit_refuses_ends_no_wait() {
     let a = Double::new(&set_of(&["f.yaml", "g.yaml"]), ONE);
     a.put("g.yaml", &ONE.replace("one:", "other:"));
-    *a.slow_read.lock().unwrap_or_else(PoisonError::into_inner) = Some("g.yaml");
+    *a.slow_read.lock() = Some("g.yaml");
     let reads = Arc::new(ManualWaiter::new());
     let rig = after_the_start(&a, &set_of(&["f.yaml", "g.yaml"]), &reads).await;
     rig.ticks_until("the left read starts", || *a.parked.borrow() >= 1)
@@ -1074,26 +1004,22 @@ async fn a_left_read_that_the_request_limit_refuses_ends_no_wait() {
     leave_reads(&rig, &reads, 2).await;
     assert_eq!(rig.serves("x"), None);
 
-    *a.refused_read
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = Some("g.yaml");
+    *a.refused_read.lock() = Some("g.yaml");
     a.slow_gate.add_permits(1);
     let ended = wait_until(Duration::from_millis(1), async || {
         rig.status.slow_reads() == 0
     });
     assert!(ended.await, "the left read ends");
     // the next pass cannot ask for the key at all, so what it knows of the file is what the left read gave
-    *a.denied.lock().unwrap_or_else(PoisonError::into_inner) = Some("g.yaml");
+    *a.denied.lock() = Some("g.yaml");
     let before = *rig.status.subscribe().borrow();
     rig.tick_until("the next pass", || {
         *rig.status.subscribe().borrow() > before
     })
     .await;
     assert_eq!(rig.serves("x"), None);
-    *a.denied.lock().unwrap_or_else(PoisonError::into_inner) = None;
-    *a.refused_read
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = None;
+    *a.denied.lock() = None;
+    *a.refused_read.lock() = None;
     rig.tick_until("served whole", || rig.serves("x") == Some(2))
         .await;
     rig.stopped().await;
@@ -1145,25 +1071,21 @@ async fn a_file_that_ended_without_content_holds_its_set_no_more(#[case] case: F
             &ONE.replace("one:", &format!("f{n}:")),
         );
     }
-    *a.slow_read.lock().unwrap_or_else(PoisonError::into_inner) = Some("h.yaml");
+    *a.slow_read.lock() = Some("h.yaml");
     // the reads of the folder are not the ones under test
-    *a.read_fails.lock().unwrap_or_else(PoisonError::into_inner) = Some(case.error);
+    *a.read_fails.lock() = Some(case.error);
     let reads = Arc::new(ManualWaiter::new());
     let rig = after_the_start(&a, &set_of(&[case.key, "h.yaml"]), &reads).await;
     rig.ticks_until(case.name, || *a.parked.borrow() >= 1).await;
     let failed = wait_until(Duration::from_millis(1), async || {
-        a.answered
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .iter()
-            .any(|key| key == case.key)
+        a.answered.lock().iter().any(|key| key == case.key)
     });
     assert!(failed.await);
     leave_reads(&rig, &reads, 2).await;
     assert_eq!(rig.serves("x"), None);
 
-    *a.read_fails.lock().unwrap_or_else(PoisonError::into_inner) = None;
-    *a.hang_read.lock().unwrap_or_else(PoisonError::into_inner) = Some(case.key);
+    *a.read_fails.lock() = None;
+    *a.hang_read.lock() = Some(case.key);
     rig.ticks_until(case.name, || *a.parked.borrow() >= 2).await;
     leave_reads(&rig, &reads, 3).await;
     a.slow_gate.add_permits(1);
@@ -1205,7 +1127,7 @@ async fn a_flag_set_file_that_does_not_decode_is_told_by_its_kind(
 async fn a_file_that_the_start_deadline_cuts_keeps_its_set_back() {
     let a = Double::new(&set_of(&["f.yaml", "g.yaml"]), ONE);
     a.put("g.yaml", &ONE.replace("one:", "other:"));
-    *a.hang_read.lock().unwrap_or_else(PoisonError::into_inner) = Some("g.yaml");
+    *a.hang_read.lock() = Some("g.yaml");
     let reads = Arc::new(ManualWaiter::new());
     let rig = Rig::start_bounded(&[Arc::clone(&a)], &[0], None, None, Some(reads));
     a.parked().await;
@@ -1240,7 +1162,7 @@ async fn a_slow_file_that_is_removed_is_not_remembered() {
     rig.tick_until("the flag set y", || rig.serves("y").is_some())
         .await;
 
-    *a.slow_read.lock().unwrap_or_else(PoisonError::into_inner) = Some("g.yaml");
+    *a.slow_read.lock() = Some("g.yaml");
     a.put("g.yaml", TWO);
     rig.schedule.tick();
     a.parked().await;
@@ -1301,7 +1223,7 @@ async fn slow_files_removed_from_under_a_named_prefix_are_not_remembered() {
             ONE.replace("one:", &format!("k{n}:")),
         )
     };
-    *a.slow_prefix.lock().unwrap_or_else(PoisonError::into_inner) = Some("p/slow-");
+    *a.slow_prefix.lock() = Some("p/slow-");
     for (parked, n) in (1_u64..).zip(0..FILES) {
         let (key, text) = file(n);
         a.put(&key, &text);
@@ -1324,7 +1246,7 @@ async fn slow_files_removed_from_under_a_named_prefix_are_not_remembered() {
         FILES
     );
 
-    *a.slow_prefix.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    *a.slow_prefix.lock() = None;
     for (key, text) in (0..FILES).map(file) {
         a.put(&key, &text);
     }
@@ -1574,10 +1496,7 @@ async fn broken_flag_files_are_listed_as_the_version_is_built(
     if build == Build::Cut {
         double.put("c.yaml", ONE);
         files.push("c.yaml");
-        *double
-            .refused_read
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some("c.yaml");
+        *double.refused_read.lock() = Some("c.yaml");
     }
     let keys = if build == Build::ClaimsOnly {
         "apiKeys: ['']"
@@ -1647,7 +1566,7 @@ async fn a_wait_that_a_store_asked_for(#[case] case: AskedCase) {
     let logs = capture_logs();
     let double = Double::new(SET, ONE);
     let until = jiff::Timestamp::UNIX_EPOCH;
-    *double.wait.lock().unwrap_or_else(PoisonError::into_inner) = Some(Asked {
+    *double.wait.lock() = Some(Asked {
         left: Duration::from_secs(case.seconds),
         until,
     });
@@ -1680,7 +1599,7 @@ async fn a_wait_past_the_start_deadline_is_told_as_one() {
     let logs = capture_logs();
     let double = Double::new(SET, ONE);
     let wait = Duration::from_hours(24);
-    *double.wait.lock().unwrap_or_else(PoisonError::into_inner) = Some(Asked {
+    *double.wait.lock() = Some(Asked {
         left: wait,
         until: jiff::Timestamp::UNIX_EPOCH,
     });

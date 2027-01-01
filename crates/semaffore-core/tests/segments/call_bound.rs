@@ -2,11 +2,12 @@
 //! `resolver.Options.CallTimeout`), the breaker and the cap. A call that reaches the bound ends, and the segment then
 //! follows its `onError`.
 
+use parking_lot::Mutex;
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::num::NonZeroUsize;
 use std::pin::{Pin, pin};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 use std::time::Duration;
 
 use rstest::rstest;
@@ -24,10 +25,7 @@ struct Over(Mutex<Vec<Duration>>);
 
 impl Waiter for Over {
     fn wait(&self, delay: Duration) -> BoxFuture<'_, ()> {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(delay);
+        self.0.lock().push(delay);
         Box::pin(async {})
     }
 }
@@ -67,7 +65,7 @@ async fn new(
         (true, true, Some(Class::Timeout))
     );
     assert_eq!(
-        *timer.0.lock().unwrap_or_else(PoisonError::into_inner),
+        *timer.0.lock(),
         // the drop is a backstop: a store that keeps the bound itself has answered by then
         [Duration::from_secs(seconds).saturating_add(Duration::from_millis(100))]
     );

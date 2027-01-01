@@ -51,7 +51,7 @@ use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::watch;
+use tokio_util::sync::CancellationToken;
 
 /// The saved flag sets built so far, by record id; none for one that does not load.
 pub(crate) struct RebuiltSets {
@@ -59,7 +59,7 @@ pub(crate) struct RebuiltSets {
     /// The restored segments documents: flag sets that saved the same file share one, and so one check of its store.
     pub(super) documents: HashMap<(ObjectId, ContentDigest), Arc<SegmentsDocument>>,
     /// True once the restore is not to wait for a segment store any more.
-    pub(super) give_up: watch::Receiver<bool>,
+    pub(super) give_up: CancellationToken,
 }
 
 /// A saved flag set as built, with the files it was built from.
@@ -504,7 +504,7 @@ impl Loader {
                 // a store that does not answer is left to the first pass, as one that fails
                 tokio::select! {
                     biased;
-                    _ = restoring.give_up.wait_for(|give_up| *give_up) => {}
+                    () = restoring.give_up.cancelled() => {}
                     () = async {
                         Box::pin(built.follow_meta()).await;
                         Box::pin(built.refresh()).await;

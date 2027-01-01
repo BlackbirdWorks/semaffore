@@ -2,13 +2,14 @@
 //! semaphore's does. The line names the bound that was in force, so a configured value that is ignored shows.
 
 use base64::Engine as _;
+use parking_lot::Mutex;
 use semaffore_testhelpers::word_of;
 use std::fmt::Debug;
 use std::fs::File;
 use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use rstest::rstest;
@@ -323,14 +324,14 @@ impl<S: Subscriber> Layer<S> for BoundLines {
 impl Visit for BoundLines {
     fn record_debug(&mut self, field: &Field, value: &dyn Debug) {
         if field.name() == "sources" {
-            self.1.lock().unwrap().push(format!("{value:?}"));
+            self.1.lock().push(format!("{value:?}"));
         }
         if field.name() == "causes" {
-            self.2.lock().unwrap().push(format!("{value:?}"));
+            self.2.lock().push(format!("{value:?}"));
         }
         if field.name() == "startTimeout" {
             let line = (tokio::time::Instant::now(), format!("{value:?}"));
-            self.0.lock().unwrap().push(line);
+            self.0.lock().push(line);
         }
     }
 }
@@ -388,7 +389,7 @@ mod run_with {
         ))
         .await;
         assert!(matches!(result, Err(RunError::StartTimeout)), "{result:?}");
-        let bounds = lines.0.lock().unwrap().clone();
+        let bounds = lines.0.lock().clone();
         let [(at, value)] = bounds.as_slice() else {
             panic!("one line of the bound: {bounds:?}");
         };
@@ -400,9 +401,9 @@ mod run_with {
             "{after:?}"
         );
         if let Some(want) = want_sources {
-            assert_eq!(*lines.1.lock().unwrap(), [want]);
+            assert_eq!(*lines.1.lock(), [want]);
         }
-        let causes = lines.2.lock().unwrap().clone();
+        let causes = lines.2.lock().clone();
         let [causes] = causes.as_slice() else {
             panic!("one line of the bound: {causes:?}");
         };

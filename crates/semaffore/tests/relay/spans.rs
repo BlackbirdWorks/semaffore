@@ -580,14 +580,14 @@ enum Fault {
 /// A store that fails as told, and the waiter of the call bound: the bound passes at once, unless it is held.
 struct Faulty {
     inner: MemoryStore,
-    fault: std::sync::Mutex<Fault>,
+    fault: parking_lot::Mutex<Fault>,
     held: AtomicBool,
     hanging: tokio::sync::Notify,
 }
 
 impl Faulty {
     fn set(&self, fault: Fault) {
-        *self.fault.lock().unwrap() = fault;
+        *self.fault.lock() = fault;
     }
 }
 
@@ -610,7 +610,7 @@ impl Store for Faulty {
         &'a self,
         commands: &'a [Command],
     ) -> BoxFuture<'a, Result<Vec<Result<Reply, StoreError>>, StoreError>> {
-        let fault = *self.fault.lock().unwrap();
+        let fault = *self.fault.lock();
         match fault {
             Fault::None => self.inner.round_trip(commands),
             Fault::Errors => Box::pin(async { Err(StoreError::Unavailable) }),
@@ -654,7 +654,7 @@ impl BreakerRig {
     async fn new() -> Self {
         let store = Arc::new(Faulty {
             inner: MemoryStore::new(),
-            fault: std::sync::Mutex::new(Fault::None),
+            fault: parking_lot::Mutex::new(Fault::None),
             held: AtomicBool::new(false),
             hanging: tokio::sync::Notify::new(),
         });

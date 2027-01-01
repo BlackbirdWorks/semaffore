@@ -96,10 +96,11 @@ pub const FLAG_CONNECTION: &str = "  fs: {type: file, path: .}\n";
 /// A `flags:` section with one source on [`FLAG_CONNECTION`]: semaphore's `Load` refuses a file that serves no flags.
 pub const FLAG_SECTION: &str = "flags: {sources: [{connection: fs, key: a.json}]}\n";
 
+use parking_lot::Mutex;
 use semaffore_core::Members;
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use jiff::Timestamp;
@@ -114,10 +115,6 @@ use semaffore_eval::Clock;
 use semaffore_eval::Queries;
 use semaffore_loader::Places;
 use std::collections::BTreeMap;
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
 
 /// The one in-memory segment store: sets, plain keys, version values, a switch that makes every call fail, and
 /// the record of the calls and commands it received.
@@ -160,7 +157,7 @@ impl MemoryStore {
     /// The answers of the next checks of the store ([`Store::init`]), in order; once they are used up it passes.
     pub fn script_init(&self, answers: impl IntoIterator<Item = Option<Result<(), InitError>>>) {
         self.has_check.store(true, Ordering::SeqCst);
-        lock(&self.inits).extend(answers);
+        self.inits.lock().extend(answers);
     }
 
     /// Leaves a refusal of the metadata read for [`Store::take_meta_denial`], as a check of the store does.
@@ -171,7 +168,7 @@ impl MemoryStore {
     /// The plan of every check asked so far.
     #[must_use]
     pub fn init_plans(&self) -> Vec<ProbePlan> {
-        lock(&self.init_plans).clone()
+        self.init_plans.lock().clone()
     }
 
     /// Every plan the store was told ([`Store::declare`]), in order.
@@ -183,12 +180,12 @@ impl MemoryStore {
     /// ```
     #[must_use]
     pub fn declared_plans(&self) -> Vec<ProbePlan> {
-        lock(&self.declared).clone()
+        self.declared.lock().clone()
     }
 
     /// Puts a set with its members.
     pub fn put_set(&self, key: &str, members: &[&str]) {
-        lock(&self.sets).insert(
+        self.sets.lock().insert(
             key.to_owned(),
             members.iter().map(|m| (*m).to_owned()).collect(),
         );
@@ -196,27 +193,29 @@ impl MemoryStore {
 
     /// Removes a set: a read of it then finds no key.
     pub fn remove_set(&self, key: &str) {
-        lock(&self.sets).remove(key);
+        self.sets.lock().remove(key);
     }
 
     /// Puts a plain key (the `keys` layout).
     pub fn put_key(&self, key: &str) {
-        lock(&self.keys).insert(key.to_owned());
+        self.keys.lock().insert(key.to_owned());
     }
 
     /// Sets the value of a version key.
     pub fn put_version(&self, key: &str, value: &str) {
-        lock(&self.versions).insert(key.to_owned(), value.to_owned());
+        self.versions
+            .lock()
+            .insert(key.to_owned(), value.to_owned());
     }
 
     /// Sets what the metadata key answers (an absent key answers [`MetaRead::Absent`]).
     pub fn put_meta(&self, key: &str, read: MetaRead) {
-        lock(&self.metas).insert(key.to_owned(), read);
+        self.metas.lock().insert(key.to_owned(), read);
     }
 
     /// Removes the metadata of a key.
     pub fn remove_meta(&self, key: &str) {
-        lock(&self.metas).remove(key);
+        self.metas.lock().remove(key);
     }
 
     /// The number of calls that read metadata (one call carries every key).
@@ -233,12 +232,12 @@ impl MemoryStore {
     /// semaffore_testhelpers::MemoryStore::new().fail_meta_watch_after(0);
     /// ```
     pub fn fail_meta_watch_after(&self, answered: u64) {
-        *lock(&self.meta_fails_after) = Some(answered);
+        *self.meta_fails_after.lock() = Some(answered);
     }
 
     /// Is this watcher call the one whose metadata reads fail?
     fn meta_read_fails(&self) -> bool {
-        let mut after = lock(&self.meta_fails_after);
+        let mut after = self.meta_fails_after.lock();
         let fails = *after == Some(0);
         *after = after.and_then(|left| left.checked_sub(1));
         fails
@@ -246,13 +245,13 @@ impl MemoryStore {
 
     /// Removes a version key.
     pub fn remove_version(&self, key: &str) {
-        lock(&self.versions).remove(key);
+        self.versions.lock().remove(key);
     }
 
     /// Every watcher call received, in order: the version keys and the metadata keys it carried (one call each).
     #[must_use]
     pub fn watched(&self) -> Vec<(Vec<String>, Vec<String>)> {
-        lock(&self.watched).clone()
+        self.watched.lock().clone()
     }
 
     /// Makes every following read of a whole set never answer.
@@ -261,7 +260,7 @@ impl MemoryStore {
     }
 
     async fn lagging(&self) {
-        let lag = *lock(&self.lag);
+        let lag = *self.lag.lock();
         if !lag.is_zero() {
             tokio::time::sleep(lag).await;
         }
@@ -274,17 +273,17 @@ impl MemoryStore {
     /// store.lag(std::time::Duration::from_secs(1));
     /// ```
     pub fn lag(&self, lag: Duration) {
-        *lock(&self.lag) = lag;
+        *self.lag.lock() = lag;
     }
 
     /// Holds back the answer of every following read of a whole set until [`MemoryStore::let_go`].
     pub fn hold_back(&self) {
-        *lock(&self.held_back) = Some(Arc::new(tokio::sync::Semaphore::new(0)));
+        *self.held_back.lock() = Some(Arc::new(tokio::sync::Semaphore::new(0)));
     }
 
     /// Answers the reads that [`MemoryStore::hold_back`] holds, and those that follow.
     pub fn let_go(&self) {
-        let held = lock(&self.held_back).take();
+        let held = self.held_back.lock().take();
         if let Some(gate) = held {
             gate.close();
         }
@@ -292,12 +291,12 @@ impl MemoryStore {
 
     /// Holds back the answer of every following watcher call until [`MemoryStore::let_watch_go`].
     pub fn hold_watch(&self) {
-        *lock(&self.held_watch) = Some(Arc::new(tokio::sync::Semaphore::new(0)));
+        *self.held_watch.lock() = Some(Arc::new(tokio::sync::Semaphore::new(0)));
     }
 
     /// Answers the calls that [`MemoryStore::hold_watch`] holds, and those that follow.
     pub fn let_watch_go(&self) {
-        let held = lock(&self.held_watch).take();
+        let held = self.held_watch.lock().take();
         if let Some(gate) = held {
             gate.close();
         }
@@ -320,7 +319,7 @@ impl MemoryStore {
 
     /// Makes every command on `key` answer an error reply (a key of the wrong type, a command the user may not run).
     pub fn refuse_key(&self, key: &str) {
-        lock(&self.refused).insert(key.to_owned());
+        self.refused.lock().insert(key.to_owned());
     }
 
     /// The number of lookup round trips received (failed ones included).
@@ -345,13 +344,13 @@ impl MemoryStore {
     /// Every command received by lookup round trips, in order.
     #[must_use]
     pub fn commands(&self) -> Vec<Command> {
-        lock(&self.commands).clone()
+        self.commands.lock().clone()
     }
 }
 
 impl Store for MemoryStore {
     fn declare(&self, plan: &ProbePlan) {
-        lock(&self.declared).push(plan.clone());
+        self.declared.lock().push(plan.clone());
     }
 
     fn kind(&self) -> &'static str {
@@ -377,8 +376,8 @@ impl Store for MemoryStore {
     }
 
     fn init<'a>(&'a self, plan: &'a ProbePlan) -> BoxFuture<'a, Option<Result<(), InitError>>> {
-        lock(&self.init_plans).push(plan.clone());
-        let answer = lock(&self.inits).pop_front().unwrap_or(Some(Ok(())));
+        self.init_plans.lock().push(plan.clone());
+        let answer = self.inits.lock().pop_front().unwrap_or(Some(Ok(())));
         Box::pin(async move { answer })
     }
 
@@ -388,16 +387,16 @@ impl Store for MemoryStore {
     ) -> BoxFuture<'a, Result<Vec<Result<Reply, StoreError>>, StoreError>> {
         Box::pin(async move {
             self.calls.fetch_add(1, Ordering::SeqCst);
-            lock(&self.commands).extend(commands.iter().cloned());
+            self.commands.lock().extend(commands.iter().cloned());
             if self.down.load(Ordering::SeqCst) {
                 return Err(StoreError::Unavailable);
             }
             if self.slow.load(Ordering::SeqCst) {
                 return Err(StoreError::Timeout);
             }
-            let sets = lock(&self.sets);
-            let keys = lock(&self.keys);
-            let refused = lock(&self.refused);
+            let sets = self.sets.lock();
+            let keys = self.keys.lock();
+            let refused = self.refused.lock();
             Ok(commands
                 .iter()
                 .map(|command| match command {
@@ -424,7 +423,7 @@ impl Store for MemoryStore {
             self.set_reads.fetch_add(1, Ordering::SeqCst);
             // as a store across a network does, this is not answered at the first poll
             tokio::task::yield_now().await;
-            let gate = lock(&self.held_back).clone();
+            let gate = self.held_back.lock().clone();
             if let Some(gate) = gate {
                 // nothing is ever added: the wait ends when the gate is closed
                 let _closed = gate.acquire().await;
@@ -438,7 +437,7 @@ impl Store for MemoryStore {
             } else if self.wrong_type.load(Ordering::SeqCst) {
                 Err(StoreError::WrongType)
             } else {
-                Ok(lock(&self.sets).get(key).map(|ids| ids.iter().collect()))
+                Ok(self.sets.lock().get(key).map(|ids| ids.iter().collect()))
             };
             self.set_answers.fetch_add(1, Ordering::SeqCst);
             answer
@@ -451,7 +450,7 @@ impl Store for MemoryStore {
             if self.down.load(Ordering::SeqCst) {
                 return Err(StoreError::Unavailable);
             }
-            Ok(Some(lock(&self.sets).get(key).map_or(0, HashSet::len)))
+            Ok(Some(self.sets.lock().get(key).map_or(0, HashSet::len)))
         })
     }
 
@@ -464,7 +463,7 @@ impl Store for MemoryStore {
             if self.down.load(Ordering::SeqCst) {
                 return Err(StoreError::Unavailable);
             }
-            let metas = lock(&self.metas);
+            let metas = self.metas.lock();
             Ok(keys
                 .iter()
                 .map(|key| metas.get(key).cloned().unwrap_or(MetaRead::Absent))
@@ -478,12 +477,12 @@ impl Store for MemoryStore {
         meta: &'a [String],
     ) -> BoxFuture<'a, Result<WatchRead, StoreError>> {
         Box::pin(async move {
-            lock(&self.watched).push((versions.to_vec(), meta.to_vec()));
+            self.watched.lock().push((versions.to_vec(), meta.to_vec()));
             if !meta.is_empty() {
                 self.meta_calls.fetch_add(1, Ordering::SeqCst);
             }
             let meta_fails = !meta.is_empty() && self.meta_read_fails();
-            let gate = lock(&self.held_watch).clone();
+            let gate = self.held_watch.lock().clone();
             if let Some(gate) = gate {
                 // nothing is ever added: the wait ends when the gate is closed
                 let _closed = gate.acquire().await;
@@ -491,8 +490,8 @@ impl Store for MemoryStore {
             if self.down.load(Ordering::SeqCst) {
                 return Err(StoreError::Unavailable);
             }
-            let tokens = lock(&self.versions);
-            let metas = lock(&self.metas);
+            let tokens = self.versions.lock();
+            let metas = self.metas.lock();
             Ok(WatchRead {
                 versions: versions
                     .iter()
@@ -508,7 +507,7 @@ impl Store for MemoryStore {
     }
 
     fn version<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<String>, StoreError>> {
-        Box::pin(async move { Ok(lock(&self.versions).get(key).cloned()) })
+        Box::pin(async move { Ok(self.versions.lock().get(key).cloned()) })
     }
 }
 
@@ -623,7 +622,7 @@ impl ManualWaiter {
     /// The delay of every wait that was asked for, in order.
     #[must_use]
     pub fn delays(&self) -> Vec<Duration> {
-        lock(&self.delays).clone()
+        self.delays.lock().clone()
     }
 
     /// How many waits were asked for.
@@ -635,7 +634,7 @@ impl ManualWaiter {
 
 impl Waiter for ManualWaiter {
     fn wait(&self, delay: Duration) -> BoxFuture<'_, ()> {
-        lock(&self.delays).push(delay);
+        self.delays.lock().push(delay);
         self.waits.fetch_add(1, Ordering::SeqCst);
         Box::pin(async move {
             if let Ok(permit) = self.permits.acquire().await {

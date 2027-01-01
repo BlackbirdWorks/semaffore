@@ -9,6 +9,7 @@ use super::{
 };
 use crate::loader::ToldUnknown;
 use crate::refresh::PlaceMap;
+use parking_lot::Mutex;
 use semaffore_core::Counter;
 use semaffore_core::DefaultSet;
 use semaffore_core::InProcess;
@@ -23,8 +24,6 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::HashSet;
 use std::sync::Arc;
-use std::sync::Mutex;
-use std::sync::PoisonError;
 use tokio::sync::Notify;
 
 impl Gather {
@@ -80,7 +79,7 @@ impl Gather {
                 claim_moves: 0,
             }),
         };
-        let slots = gather.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let slots = gather.inner.lock();
         gather.status.publish_start_places(start_places(&slots));
         drop(slots);
         gather
@@ -88,7 +87,7 @@ impl Gather {
 
     /// Told when the lane of `place` has a build to keep.
     pub(crate) fn notice(&self, place: usize) -> Arc<Notify> {
-        let mut slots = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut slots = self.inner.lock();
         let notice = Arc::clone(slots.notices.entry(place).or_default());
         drop(slots);
         notice
@@ -96,13 +95,13 @@ impl Gather {
 
     /// The flag set files that are not served because they lost a claim (see [`Slots::lost_files`]).
     pub(crate) fn lost_labels(&self) -> Arc<BTreeSet<String>> {
-        let slots = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let slots = self.inner.lock();
         Arc::clone(&slots.lost_files)
     }
 
     /// The builds of the lane of `place` that a merge served since the last call.
     pub(crate) fn take_stood(&self, place: usize) -> Vec<u64> {
-        let mut slots = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut slots = self.inner.lock();
         let mut taken = Vec::new();
         slots.stood.retain(|stood| {
             if stood.place == place {
@@ -139,7 +138,7 @@ impl Gather {
 
     /// The entries of the lane of `place` whose carried content a merge refused since the last call.
     pub(crate) fn take_forfeited(&self, place: usize) -> Vec<Named> {
-        let mut slots = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut slots = self.inner.lock();
         let mut taken = Vec::new();
         slots.forfeited.retain(|(of, named)| {
             if *of == place {
@@ -241,7 +240,7 @@ impl Gather {
         mut out: LaneOut,
         offers: bool,
     ) -> Option<LaneOut> {
-        let mut slots = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut slots = self.inner.lock();
         let index = slots.order.iter().position(|(known, _)| known == key)?;
         let built =
             matches!(key, LaneKey::Default(_)) && out.coverage == Coverage::All && out.built();
@@ -343,7 +342,7 @@ impl Gather {
     /// The start bound is over and the `flags` block has not answered (semaphore `Consumer.expire`): its read counts
     /// as cut. A restored copy says what the block held and stays served: no pass ended, so nothing is taken as gone.
     pub(crate) fn cut_at_bound(&self) {
-        let mut slots = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut slots = self.inner.lock();
         // a pass that was merging when the bound fell has told the readiness without it: said again under the merge lock
         if slots
             .outs
@@ -403,7 +402,7 @@ impl Gather {
         if restored.out.is_none() && restored.ghosts.is_empty() {
             return;
         }
-        let mut slots = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut slots = self.inner.lock();
         let Some(index) = slots.order.iter().position(|(known, _)| known == key) else {
             return;
         };
@@ -433,7 +432,7 @@ impl Gather {
 
     /// What a removed place served that the place `key` is to cover.
     pub(crate) fn held_for(&self, key: &LaneKey) -> Vec<(Arc<LaneEntry>, Option<jiff::Timestamp>)> {
-        let slots = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let slots = self.inner.lock();
         let index = slots.order.iter().position(|(known, _)| known == key);
         let held = index
             .and_then(|index| slots.held.get(index).cloned())
@@ -445,7 +444,7 @@ impl Gather {
     /// The lane of the place `key` was started again: it knows no flag set file that it has not read, so what is served
     /// of the place is held until it reads the file or finds it gone ([`hold_for_restarted`]).
     pub(crate) fn lane_restarted(&self, key: &LaneKey) {
-        let mut slots = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut slots = self.inner.lock();
         if !slots.restarted.contains(key) {
             slots.restarted.push(key.clone());
         }
@@ -454,7 +453,7 @@ impl Gather {
 
     /// The flag set files ([`set_id`]) of the restored flag sets that no place has confirmed yet.
     pub(crate) fn unconfirmed(&self) -> BTreeSet<String> {
-        let slots = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let slots = self.inner.lock();
         slots.ghosts.iter().map(|ghost| ghost.id.clone()).collect()
     }
 
@@ -471,7 +470,7 @@ impl Gather {
     /// The answer the merge holds for the place `key`: what was taken from its lane, under the API keys in force now.
     /// An answer that was dropped is not in it.
     pub(crate) fn answer_of(&self, key: &LaneKey) -> Option<LaneOut> {
-        let slots = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let slots = self.inner.lock();
         let index = slots.order.iter().position(|(known, _)| known == key);
         let answer = index.and_then(|index| slots.outs.get(index).cloned().flatten());
         drop(slots);
@@ -490,7 +489,7 @@ impl Gather {
     /// An answer that a pass made for the definition before this one is dropped by [`Gather::publish`], so it cannot
     /// bring the key back. Without a place of the flag set `default` nothing changes: [`Gather::reshape`] adds one.
     pub(crate) fn redefine(&self, default: Option<&DefaultSet>) -> bool {
-        let mut guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut guard = self.inner.lock();
         let slots = &mut *guard;
         let Some((index, (key, _))) = slots
             .order
@@ -552,7 +551,7 @@ impl Gather {
     /// A reload took the `flags` block away: its place and what it answered go in one merge (semaphore
     /// `laneSet.follow`), so no look at the readiness finds a place without an answer between the two.
     pub(crate) fn remove_block(&self) {
-        let mut slots = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut slots = self.inner.lock();
         let Some(index) = slots
             .order
             .iter()

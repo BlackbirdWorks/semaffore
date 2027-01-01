@@ -8,6 +8,7 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+parking_lot.workspace = true
 arc-swap.workspace = true
 # the combinators that race a probe against its time; no runtime and no I/O
 futures-util = { workspace = true, features = ["std"] }

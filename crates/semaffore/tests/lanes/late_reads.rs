@@ -1,10 +1,12 @@
+use parking_lot::Mutex;
 use rstest::rstest;
 use semaffore_core::PassTrace;
 use semaffore_testhelpers::word_of;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
+use tokio_util::sync::CancellationToken;
 
 use semaffore_core::{
     DefaultSet, ObjectRecord, Readiness, ReloadedPlaces, SetRecord, SetSource, SourceError, Status,
@@ -39,7 +41,7 @@ async fn a_read_past_its_bound_is_left_running_and_its_answer_is_applied() {
     rig.passes(1).await;
     assert_eq!(rig.flags_of_x(), Some(1));
 
-    *a.slow_read.lock().unwrap_or_else(PoisonError::into_inner) = Some("f.yaml");
+    *a.slow_read.lock() = Some("f.yaml");
     a.put("f.yaml", TWO);
     rig.schedule.tick();
     a.parked().await;
@@ -108,7 +110,7 @@ async fn a_read_the_start_gave_up_is_not_counted_once_the_object_is_read() {
     let a = Double::new(SET, ONE);
     a.put("g.yaml", ONE);
     a.put("sets/y.yaml", &with_key("y", Y_KEY, "g.yaml"));
-    *a.slow_read.lock().unwrap_or_else(PoisonError::into_inner) = Some("f.yaml");
+    *a.slow_read.lock() = Some("f.yaml");
     let reads = Arc::new(ManualWaiter::new());
     let rig = Rig::start_timed(&a, &reads);
     rig.status.bootstrapped();
@@ -123,15 +125,14 @@ async fn a_read_the_start_gave_up_is_not_counted_once_the_object_is_read() {
     rig.passes(1).await;
     assert_eq!(slow_objects_of_info(&rig), serde_json::json!(1));
     // the left read ends in a failure, and the object is asked for again
-    *a.read_fails.lock().unwrap_or_else(PoisonError::into_inner) =
-        Some(|| SourceError::failed("broken"));
+    *a.read_fails.lock() = Some(|| SourceError::failed("broken"));
     a.slow_gate.add_permits(1);
     rig.tick_until("the late read and the next one fail", || {
         a.failed_reads.load(Ordering::SeqCst) >= 2
             && slow_objects_of_info(&rig) == serde_json::Value::Null
     })
     .await;
-    *a.read_fails.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    *a.read_fails.lock() = None;
     rig.tick_until("the file is read", || rig.flags_of_x() == Some(1))
         .await;
     assert_eq!(slow_objects_of_info(&rig), serde_json::Value::Null);
@@ -155,7 +156,7 @@ async fn a_late_answer_of_a_keyed_read_is_read_again_without_keys() {
     rig.status.bootstrapped();
     rig.passes(1).await;
 
-    *a.slow_read.lock().unwrap_or_else(PoisonError::into_inner) = Some("f.yaml");
+    *a.slow_read.lock() = Some("f.yaml");
     a.put("f.yaml", TWO);
     rig.schedule.tick();
     a.parked().await;
@@ -212,7 +213,7 @@ async fn one_late_answer_serves_a_keyed_and_a_public_flag_set_in_either_order(
         }
     };
 
-    *a.slow_prefix.lock().unwrap_or_else(PoisonError::into_inner) = Some(key);
+    *a.slow_prefix.lock() = Some(key);
     a.put(key, &second);
     let before = asked(&a, key);
     rig.schedule.tick();
@@ -251,7 +252,7 @@ async fn a_read_started_under_keys_alone_is_not_given_to_a_public_set_that_names
     rig.status.bootstrapped();
     rig.passes(1).await;
 
-    *a.slow_prefix.lock().unwrap_or_else(PoisonError::into_inner) = Some("f.yaml");
+    *a.slow_prefix.lock() = Some("f.yaml");
     a.put("f.yaml", TWO);
     let before = asked(&a, "f.yaml");
     rig.schedule.tick();
@@ -337,7 +338,7 @@ async fn a_restore_slower_than_the_start_bound_does_not_fail_the_start() {
     assert!(restoring, "no restore");
 
     let waiter = ManualWaiter::new();
-    let (_stop, signal) = watch::channel(false);
+    let signal = CancellationToken::new();
     let mut watchdog = std::pin::pin!(semaffore::app::start_watchdog(
         Arc::clone(&rig.status),
         signal,
@@ -413,11 +414,7 @@ async fn a_read_of_a_later_pass_is_under_the_span_of_its_pass() {
     a.put("f.yaml", TWO);
     rig.schedule.tick();
     rig.passes(2).await;
-    let traced = a
-        .traced
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone();
+    let traced = a.traced.lock().clone();
     let of_file: Vec<bool> = traced
         .iter()
         .filter(|(key, _)| key == "f.yaml")
@@ -436,7 +433,7 @@ async fn a_place_added_by_a_reload_has_the_read_bound() {
         Double::new(SET, ONE),
         Double::new("name: y\npublic: true\nflags:\n  - key: f.yaml\n", TWO),
     );
-    *b.hang_read.lock().unwrap_or_else(PoisonError::into_inner) = Some("f.yaml");
+    *b.hang_read.lock() = Some("f.yaml");
     let reads = Arc::new(ManualWaiter::new());
     let rig = Rig::start_bounded(
         &[Arc::clone(&a), Arc::clone(&b)],
@@ -474,7 +471,7 @@ async fn a_place_added_by_a_reload_has_the_read_bound() {
 async fn the_start_deadline_passes_after_a_start_that_ended_in_time() {
     let status = Arc::new(Status::new());
     let waiter = Arc::new(ManualWaiter::new());
-    let (_stop, signal) = watch::channel(false);
+    let signal = CancellationToken::new();
     let watchdog = tokio::spawn({
         let (status, waiter) = (Arc::clone(&status), Arc::clone(&waiter));
         async move {
@@ -518,7 +515,7 @@ async fn a_late_bad_answer_does_not_block_the_fixed_file(
     rig.status.bootstrapped();
     rig.passes(1).await;
 
-    *a.slow_read.lock().unwrap_or_else(PoisonError::into_inner) = Some(held);
+    *a.slow_read.lock() = Some(held);
     a.put(held, "not: [valid");
     rig.schedule.tick();
     a.parked().await;
@@ -553,14 +550,14 @@ async fn a_late_failure_wakes_no_pass_and_is_not_a_read() {
     rig.status.bootstrapped();
     rig.passes(1).await;
 
-    *a.slow_read.lock().unwrap_or_else(PoisonError::into_inner) = Some("f.yaml");
+    *a.slow_read.lock() = Some("f.yaml");
     a.put("f.yaml", TWO);
     rig.schedule.tick();
     a.parked().await;
     reads.tick();
     rig.passes(2).await;
 
-    *a.read_fails.lock().unwrap_or_else(PoisonError::into_inner) = Some(|| SourceError::Denied);
+    *a.read_fails.lock() = Some(|| SourceError::Denied);
     a.slow_gate.add_permits(1);
     while rig.status.slow_reads() > 0 {
         tokio::task::yield_now().await;
@@ -575,7 +572,7 @@ async fn a_late_failure_wakes_no_pass_and_is_not_a_read() {
         "no pass of its own"
     );
 
-    *a.denied.lock().unwrap_or_else(PoisonError::into_inner) = Some("f.yaml");
+    *a.denied.lock() = Some("f.yaml");
     rig.schedule.tick();
     rig.passes(3).await;
     let unlisted = "flags c0/f.yaml: the store cannot list an entry now";
@@ -614,7 +611,7 @@ async fn a_late_answer_is_taken_by_the_next_pass_and_never_for_a_later_version(
     hand.read(0).await;
     assert_eq!(hand.serves("x"), Some(1), "{key}");
 
-    *a.slow_read.lock().unwrap_or_else(PoisonError::into_inner) = Some(key);
+    *a.slow_read.lock() = Some(key);
     a.put(key, v2);
     tokio::join!(hand.read(0), async {
         a.parked().await;
@@ -652,7 +649,7 @@ async fn a_late_answer_that_the_listing_does_not_name_is_followed_by_a_pass() {
     );
     rig.status.bootstrapped();
     rig.passes(1).await;
-    *a.slow_read.lock().unwrap_or_else(PoisonError::into_inner) = Some("f.yaml");
+    *a.slow_read.lock() = Some("f.yaml");
     a.put("f.yaml", TWO);
     rig.schedule.tick();
     a.parked().await;
@@ -680,11 +677,7 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for HeldRead {
         // the count of slow reads falls when the read tells that it ended
         if self.status.slow_reads() == 0 && self.armed.swap(false, Ordering::SeqCst) {
             self.held.send_replace(true);
-            let _ = self
-                .release
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .recv_timeout(test_timeout());
+            let _ = self.release.lock().recv_timeout(test_timeout());
         }
     }
 }
@@ -714,7 +707,7 @@ async fn a_pass_woken_by_a_read_that_has_not_returned_describes_its_key() {
     }));
     let span = tracing::dispatcher::with_default(&dispatch, || tracing::info_span!("held read"));
 
-    *a.slow_read.lock().unwrap_or_else(PoisonError::into_inner) = Some("f.yaml");
+    *a.slow_read.lock() = Some("f.yaml");
     a.put("f.yaml", TWO);
     let left = hand.read(0).instrument(span).with_subscriber(dispatch);
     tokio::join!(left, async {
@@ -753,7 +746,7 @@ async fn an_abandoned_read_ends_at_the_pass_timeout() {
     hand.status.bootstrapped();
     hand.read(0).await;
 
-    *a.hang_read.lock().unwrap_or_else(PoisonError::into_inner) = Some("f.yaml");
+    *a.hang_read.lock() = Some("f.yaml");
     a.put("f.yaml", TWO);
     tokio::join!(hand.read(0), async {
         a.parked().await;
@@ -775,7 +768,7 @@ async fn an_abandoned_read_ends_at_the_pass_timeout() {
 }
 
 fn times(seen: &Mutex<Vec<String>>, key: &str) -> usize {
-    let seen = seen.lock().unwrap_or_else(PoisonError::into_inner);
+    let seen = seen.lock();
     seen.iter().filter(|name| *name == key).count()
 }
 
@@ -825,9 +818,9 @@ async fn a_named_object_that_is_not_described_keeps_its_version_and_date(
     let date = jiff::Timestamp::from_second(2000).unwrap();
     assert_eq!(first.modified, Some(date), "{case}");
 
-    *a.hang_head.lock().unwrap_or_else(PoisonError::into_inner) = Some(named);
+    *a.hang_head.lock() = Some(named);
     if read_hangs {
-        *a.hang_read.lock().unwrap_or_else(PoisonError::into_inner) = Some(named);
+        *a.hang_read.lock() = Some(named);
     }
     rig.schedule.tick();
     a.parked().await;
@@ -861,9 +854,9 @@ async fn a_description_of_a_named_key_past_the_bound_does_not_hold_the_pass(
     rig.status.bootstrapped();
     rig.passes(1).await;
 
-    *a.hang_head.lock().unwrap_or_else(PoisonError::into_inner) = Some("f.yaml");
+    *a.hang_head.lock() = Some("f.yaml");
     if read_hangs {
-        *a.hang_read.lock().unwrap_or_else(PoisonError::into_inner) = Some("f.yaml");
+        *a.hang_read.lock() = Some("f.yaml");
     }
     a.put("f.yaml", TWO);
     rig.schedule.tick();
@@ -929,7 +922,7 @@ async fn a_read_that_found_no_free_reader_is_started_when_one_ends() {
     rig.status.bootstrapped();
     rig.passes(1).await;
 
-    *a.slow_prefix.lock().unwrap_or_else(PoisonError::into_inner) = Some("k/");
+    *a.slow_prefix.lock() = Some("k/");
     for key in NINE {
         a.put(key, TWO);
     }
@@ -942,9 +935,8 @@ async fn a_read_that_found_no_free_reader_is_started_when_one_ends() {
     assert_eq!(slow_of_info(&rig)[0], 8);
     assert_eq!(times(&a.asked, "k/8.yaml"), 1, "the ninth is not started");
 
-    *a.slow_prefix.lock().unwrap_or_else(PoisonError::into_inner) = None;
-    *a.read_fails.lock().unwrap_or_else(PoisonError::into_inner) =
-        Some(|| SourceError::failed("down"));
+    *a.slow_prefix.lock() = None;
+    *a.read_fails.lock() = Some(|| SourceError::failed("down"));
     a.slow_gate.add_permits(1);
     rig.passes(3).await;
     assert_eq!(
@@ -982,7 +974,7 @@ async fn a_late_answer_that_no_pass_asks_for_is_dropped_in_time(
         rig.passes(passes.saturating_add(1)).await;
     };
 
-    *a.slow_read.lock().unwrap_or_else(PoisonError::into_inner) = Some("f.yaml");
+    *a.slow_read.lock() = Some("f.yaml");
     a.put("f.yaml", TWO);
     rig.schedule.tick();
     a.parked().await;
@@ -1031,7 +1023,7 @@ async fn a_panic_in_an_abandoned_read_is_logged() {
     rig.status.bootstrapped();
     rig.passes(1).await;
 
-    *a.panic_read.lock().unwrap_or_else(PoisonError::into_inner) = Some("f.yaml");
+    *a.panic_read.lock() = Some("f.yaml");
     a.put("f.yaml", TWO);
     rig.schedule.tick();
     a.parked().await;
@@ -1081,10 +1073,7 @@ async fn a_prefix_that_the_request_limit_refuses_to_list_is_told_as_semaphore_te
     let double = Double::new(SET, ONE);
     double.put("p/f.yaml", ONE);
     double.put("sets/x.yaml", BY_PREFIX);
-    *double
-        .throttled
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = Some("p/");
+    *double.throttled.lock() = Some("p/");
     let rig = Rig::start(&[Arc::clone(&double)]);
     rig.passes(1).await;
     // one pass may be a cut of a round: nothing is logged yet
@@ -1138,7 +1127,7 @@ async fn what_names_a_file_publicly_is_told_by_the_kind_of_naming() {
     let double = Double::new(keyed, ONE);
     double.put("g.yaml", other);
     double.put("sets/z.yaml", &public("  - key: f.yaml\n  - prefix: q/\n"));
-    *double.denied.lock().unwrap_or_else(PoisonError::into_inner) = Some("q/");
+    *double.denied.lock() = Some("q/");
     let rig = Rig::start(&[Arc::clone(&double)]);
     rig.passes(1).await;
     assert_eq!(asked(&double, "f.yaml"), 2, "read for each");
@@ -1176,8 +1165,7 @@ async fn a_cut_block_that_names_a_key_keeps_its_copy_while_the_store_does_not_an
     rig.passes(1).await;
 
     a.unseen_heads.store(true, Ordering::SeqCst);
-    *a.read_fails.lock().unwrap_or_else(PoisonError::into_inner) =
-        Some(|| SourceError::failed("down"));
+    *a.read_fails.lock() = Some(|| SourceError::failed("down"));
     a.gate.add_permits(100);
     rig.schedule.tick();
     rig.passes(2).await;
@@ -1185,7 +1173,7 @@ async fn a_cut_block_that_names_a_key_keeps_its_copy_while_the_store_does_not_an
     assert_eq!(rig.status.readiness(), Readiness::Ready("degraded"));
 
     a.unseen_heads.store(false, Ordering::SeqCst);
-    *a.read_fails.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    *a.read_fails.lock() = None;
     a.gate.add_permits(100);
     rig.schedule.tick();
     rig.passes(3).await;
@@ -1221,7 +1209,7 @@ async fn a_restored_set_serves_its_copy_while_its_shortened_folder_cannot_be_lis
         restores: vec![Arc::new(record)],
     };
     let a = Double::new("name: x\npublic: true\nflags:\n  - prefix: team\n", ONE);
-    *a.hang_list.lock().unwrap_or_else(PoisonError::into_inner) = Some("team/");
+    *a.hang_list.lock() = Some("team/");
     let rig = Rig::start_from(&[Arc::clone(&a)], &[0], Some(Box::new(cache)), None);
     rig.status.bootstrapped();
     a.parked().await;
@@ -1282,8 +1270,7 @@ async fn a_full_outage_of_the_files_named_by_key_is_a_failed_pass(
     assert_eq!(rig.status.report().tally.failures, 0, "{name}: before");
 
     a.unseen_heads.store(true, Ordering::SeqCst);
-    *a.read_fails.lock().unwrap_or_else(PoisonError::into_inner) =
-        Some(|| SourceError::failed("down"));
+    *a.read_fails.lock() = Some(|| SourceError::failed("down"));
     // the counters of a pass are published before its readiness is told
     rig.ticks_until(name, || {
         rig.status.report().tally.failures > 0
@@ -1320,11 +1307,8 @@ async fn a_start_pass_with_a_failed_read_beside_a_cut_one_is_a_failed_pass() {
     for key in &keys {
         a.put(key, ONE);
     }
-    a.unreadable
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .push("setblock/f.yaml");
-    *a.hang_read.lock().unwrap_or_else(PoisonError::into_inner) = Some("setblock/g.yaml");
+    a.unreadable.lock().push("setblock/f.yaml");
+    *a.hang_read.lock() = Some("setblock/g.yaml");
     let rig = Rig::start_from(&[Arc::clone(&a)], &[], None, Some(block));
     rig.status.bootstrapped();
     a.parked().await;
@@ -1352,15 +1336,13 @@ async fn a_failed_listing_does_not_repeat_the_read_error_of_an_earlier_pass() {
     rig.passes(1).await;
 
     a.unseen_heads.store(true, Ordering::SeqCst);
-    *a.read_fails.lock().unwrap_or_else(PoisonError::into_inner) =
-        Some(|| SourceError::failed("down"));
+    *a.read_fails.lock() = Some(|| SourceError::failed("down"));
     rig.ticks_until("the read fails", || {
         !rig.status.report().place.unread_connections.is_empty()
     })
     .await;
 
-    *a.list_fails.lock().unwrap_or_else(PoisonError::into_inner) =
-        Some(|| SourceError::failed("gone"));
+    *a.list_fails.lock() = Some(|| SourceError::failed("gone"));
     rig.ticks_until("the listing fails", || {
         !rig.status.report().place.incomplete.is_empty()
     })
@@ -1379,12 +1361,11 @@ async fn a_failed_listing_does_not_repeat_the_read_error_of_an_earlier_pass() {
 type UnreadFault = fn(&Double);
 
 fn the_store_fails(a: &Double) {
-    *a.set_fails.lock().unwrap_or_else(PoisonError::into_inner) =
-        Some(|| SourceError::failed("down"));
+    *a.set_fails.lock() = Some(|| SourceError::failed("down"));
 }
 
 fn the_store_refuses(a: &Double) {
-    *a.set_fails.lock().unwrap_or_else(PoisonError::into_inner) = Some(|| SourceError::Denied);
+    *a.set_fails.lock() = Some(|| SourceError::Denied);
 }
 
 fn the_file_does_not_parse(a: &Double) {
@@ -1604,11 +1585,7 @@ async fn a_file_refused_for_the_key_of_a_file_that_is_not_served_does_not_block_
     rig.all_read(std::slice::from_ref(&double)).await;
     if case.fails {
         assert_eq!(rig.serves("y"), Some(2), "before");
-        double
-            .unreadable
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push("sets/x.yaml");
+        double.unreadable.lock().push("sets/x.yaml");
         double.put("sets/x.yaml", &format!("{first}# changed\n"));
         rig.ticks_until("the read fails", || {
             let report = rig.status.report();

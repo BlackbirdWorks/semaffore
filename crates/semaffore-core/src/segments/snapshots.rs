@@ -7,7 +7,6 @@ use super::Segments;
 use super::SettingMismatch;
 use super::SnapshotSegment;
 use super::SnapshotVersion;
-use super::lock;
 use crate::Waiter;
 use crate::store::{Members, MetaFault, SdkMeta, StoreError};
 use semaffore_config::Layout;
@@ -143,7 +142,7 @@ impl Segments {
     /// The label of the format of a segment that is not read for it, whether the last read failed, and whether the
     /// writer marked a change as pending.
     pub(super) fn own_unsupported_of(&self, name: &str) -> Option<(String, bool, bool)> {
-        let table = lock(&self.meta);
+        let table = self.meta.lock();
         table.unsupported.get(name).map(|&(format, pending)| {
             let label = format.map_or_else(|| "invalid".to_owned(), |n| n.to_string());
             (label, table.failed.contains(name), pending)
@@ -151,11 +150,11 @@ impl Segments {
     }
 
     pub(super) fn own_fault_of(&self, name: &str) -> Option<MetaFault> {
-        lock(&self.meta).bad.get(name).cloned()
+        self.meta.lock().bad.get(name).cloned()
     }
 
     pub(super) fn own_meta_of(&self, name: &str) -> Option<MetaStatus> {
-        let table = lock(&self.meta);
+        let table = self.meta.lock();
         table.seen.get(name).map(|meta| MetaStatus {
             meta: meta.clone(),
             stale: table.failed.contains(name),
@@ -165,7 +164,7 @@ impl Segments {
     /// The version token of a segment that follows the metadata: `None` when it has no announced metadata, the error
     /// when the read of the last pass failed (what was read before is never a fresh token).
     pub(super) fn meta_version(&self, name: &str) -> Result<Option<String>, StoreError> {
-        let table = lock(&self.meta);
+        let table = self.meta.lock();
         if table.failed.contains(name) {
             return Err(StoreError::Unavailable);
         }
@@ -174,14 +173,14 @@ impl Segments {
 
     /// Apply the version of the metadata to a lookup segment.
     pub(super) fn follow(seg: &LookupSegment, token: Option<String>) {
-        let mut followed = lock(&seg.followed);
+        let mut followed = seg.followed.lock();
         if *followed == token {
             return;
         }
         // a changed version (or a followed one that is gone) means a changed set: the answers are read again
         *followed = token;
         drop(followed);
-        let mut due = lock(&seg.hold_due);
+        let mut due = seg.hold_due.lock();
         seg.epoch.fetch_add(1, Ordering::AcqRel);
         seg.cache.clear();
         seg.held.store(Arc::new(None));
@@ -234,7 +233,7 @@ impl Segments {
         if snap.loaded.load(Ordering::Acquire) {
             return self.pull_snapshot(snap, version).await;
         }
-        let turn = Arc::clone(&lock(&snap.first));
+        let turn = Arc::clone(&snap.first.lock());
         let loaded = turn
             .get_or_init(|| async {
                 if snap.loaded.load(Ordering::Acquire) {
@@ -245,7 +244,7 @@ impl Segments {
             .await
             .clone();
         // the result is for those that waited for it: a segment that is not loaded later reads again
-        let mut now = lock(&snap.first);
+        let mut now = snap.first.lock();
         if Arc::ptr_eq(&now, &turn) {
             *now = Arc::default();
         }
@@ -322,7 +321,7 @@ impl Segments {
             clears,
         } = pulled;
         // published under the lock that `forget` clears under: never loaded with the members forgotten
-        let mut seen = lock(&snap.seen_version);
+        let mut seen = snap.seen_version.lock();
         // forgotten meanwhile: no flag set held it, and the next one that takes it reads it anew
         if snap.clears.load(Ordering::Acquire) != clears {
             return Ok(Published::Discarded);
@@ -341,7 +340,7 @@ impl Segments {
             same && snap.loaded.load(Ordering::Acquire) && Arc::ptr_eq(&snap.members.load(), old);
         if !kept {
             if held.is_some() {
-                let mut generations = lock(&snap.generations);
+                let mut generations = snap.generations.lock();
                 generations.retain(|old| old.strong_count() > 0);
                 // the held set comes here again when it is read the same but not kept: each set is listed once
                 if !generations

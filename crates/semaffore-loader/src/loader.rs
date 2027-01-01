@@ -64,6 +64,7 @@ use listing::entry_rules;
 use listing::refused_entries;
 use objects::ObjectCache;
 use offload::Offload;
+use parking_lot::Mutex;
 use parsing::read_flags;
 use parsing::repeated_keys;
 use parsing::set_file_rules;
@@ -102,9 +103,9 @@ use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::Mutex;
 use std::time::Duration;
 use tokio::sync::watch;
+use tokio_util::sync::CancellationToken;
 
 const NO_SOURCE: &str = "needs at least one source";
 
@@ -491,7 +492,7 @@ type ReadSegments = (
 );
 
 impl RebuiltSets {
-    pub(crate) fn until(give_up: watch::Receiver<bool>) -> Self {
+    pub(crate) fn until(give_up: CancellationToken) -> Self {
         Self {
             built: HashMap::new(),
             documents: HashMap::new(),

@@ -1,9 +1,7 @@
 //! The start and the supervision of the lanes.
 
 use super::restore_panicked;
-use super::{
-    Env, RESTART_WAIT, Schedule, Sent, Supervisor, changed_places, halted, in_use, retire_idle,
-};
+use super::{Env, RESTART_WAIT, Schedule, Sent, Supervisor, changed_places, in_use, retire_idle};
 use crate::lanes::Coverage;
 use crate::lanes::Gather;
 use crate::lanes::LaneKey;
@@ -30,8 +28,9 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio::sync::watch;
 use tokio::task::JoinSet;
+use tokio_util::sync::CancellationToken;
 
-/// Run a lane for each place of `loader` until `stop` turns true; returns when every lane is gone.
+/// Run a lane for each place of `loader` until `stop` is cancelled; returns when every lane is gone.
 ///
 /// `count` is told how many lanes run; without it the count of the [`Status`](semaffore_core::Status) of the loader is.
 ///
@@ -42,7 +41,7 @@ use tokio::task::JoinSet;
 pub async fn run_lanes(
     mut loader: Loader,
     schedule: Schedule,
-    mut stop: watch::Receiver<bool>,
+    stop: CancellationToken,
     places: Option<Arc<Places>>,
     count: Option<LaneCount>,
 ) {
@@ -71,13 +70,17 @@ pub async fn run_lanes(
     let (gather, mut lanes) = loader.into_lanes();
     let restored = match cache.as_mut() {
         Some(cache) => {
-            let (give_up, waiting) = watch::channel(false);
+            let give_up = CancellationToken::new();
             // a panic of the copy is told and the relay starts without it: the lanes must still run. What could not be
             // restored is not known, so nothing is written over the copy.
-            let caught =
-                AssertUnwindSafe(restore_places(cache.as_mut(), &gather, &mut lanes, waiting))
-                    .catch_unwind()
-                    .map(|restored| restored.map_err(restore_panicked).ok());
+            let caught = AssertUnwindSafe(restore_places(
+                cache.as_mut(),
+                &gather,
+                &mut lanes,
+                give_up.clone(),
+            ))
+            .catch_unwind()
+            .map(|restored| restored.map_err(restore_panicked).ok());
             let mut restore = std::pin::pin!(caught);
             status.set_restoring(true);
             tokio::select! {
@@ -86,10 +89,10 @@ pub async fn run_lanes(
                 () = async {
                     tokio::select! {
                         () = env.bound.wait(settings.pass_timeout()) => {}
-                        () = halted(&mut stop) => {}
+                        () = stop.cancelled() => {}
                     }
                 } => {
-                    give_up.send_replace(true);
+                    give_up.cancel();
                     restore.await
                 }
             }
@@ -122,7 +125,7 @@ pub async fn run_lanes(
         supervisor.gather.settle_empty();
     }
     // the writer of the cache directory runs beside the lanes in this task, so the one who joins the lanes joins it
-    let (ended, writer_stop) = watch::channel(false);
+    let ended = CancellationToken::new();
     let writer_reload = reload.clone();
     let writer = async {
         if let Some(cache) = cache {
@@ -132,7 +135,7 @@ pub async fn run_lanes(
                     status,
                     restored,
                     Watched {
-                        stop: writer_stop,
+                        stop: ended.clone(),
                         reload: writer_reload,
                     },
                 )
@@ -140,9 +143,9 @@ pub async fn run_lanes(
         }
     };
     let lanes = async {
-        supervise(supervisor, &loader, reload, (next, &mut stop), &mut merged).await;
+        supervise(supervisor, &loader, reload, (next, &stop), &mut merged).await;
         // the last save comes after the last change of the lanes: a source list followed at the stop is saved too
-        ended.send_replace(true);
+        ended.cancel();
     };
     tokio::join!(lanes, writer);
 }
@@ -152,7 +155,7 @@ pub(super) async fn restore_places(
     cache: &mut dyn SnapshotCache,
     gather: &Gather,
     lanes: &mut [Loader],
-    give_up: watch::Receiver<bool>,
+    give_up: CancellationToken,
 ) -> Restored {
     let records = cache.restore().await;
     let mut built = RebuiltSets::until(give_up);
@@ -188,7 +191,7 @@ pub(super) async fn supervise(
     mut supervisor: Supervisor,
     loader: &Loader,
     mut reload: Option<watch::Receiver<ReloadedPlaces>>,
-    (mut next, stop): (usize, &mut watch::Receiver<bool>),
+    (mut next, stop): (usize, &CancellationToken),
     merged: &mut mpsc::Receiver<Sent>,
 ) {
     let mut again: Option<BoxFuture<'static, ()>> = None;
@@ -196,7 +199,7 @@ pub(super) async fn supervise(
         // what the loop holds is borrowed, so a panic outside the guarded parts starts its next turn with it
         let turn = async {
             tokio::select! {
-                () = halted(stop) => return ControlFlow::Break(()),
+                () = stop.cancelled() => return ControlFlow::Break(()),
                 next_places = changed_places(reload.as_mut()) => match next_places {
                     Some(places) => {
                         let follow = supervisor.follow(loader, places, &mut next);
@@ -263,7 +266,7 @@ pub(super) async fn supervise(
                 let bound = Arc::clone(&supervisor.env.bound);
                 tokio::select! {
                     () = pause("flag source supervisor", bound.as_ref(), FOLLOW_RETRY) => {}
-                    () = halted(stop) => break,
+                    () = stop.cancelled() => break,
                 }
             }
         }

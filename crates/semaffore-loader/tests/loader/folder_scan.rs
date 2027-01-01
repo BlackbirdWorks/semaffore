@@ -1,11 +1,12 @@
 //! Flag files outside the prefix of every source cost requests by their folder, not by their file (semaphore
 //! `polling`: `list_test.go` `FlagFilesOutsideTheSources_*`, `ratelimit_carry_test.go`).
 
+use parking_lot::Mutex;
 use rstest::rstest;
 use semaffore_testhelpers::limited;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use semaffore_core::{
@@ -15,10 +16,6 @@ use semaffore_core::{
 use semaffore_loader::{Loader, LoaderConfig};
 
 const FLAG: &str = "f:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n";
-
-fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
-    value.lock().unwrap_or_else(PoisonError::into_inner)
-}
 
 /// Lists, heads and reads that reached the store.
 type Counts = (u64, u64, u64);
@@ -56,7 +53,7 @@ impl Store {
     }
 
     fn put(&self, key: &str, body: &str) {
-        lock(&self.objects).insert(key.to_owned(), body.to_owned());
+        self.objects.lock().insert(key.to_owned(), body.to_owned());
     }
 
     fn counts(&self) -> Counts {
@@ -91,7 +88,7 @@ impl Store {
     }
 
     fn info(&self, key: &str, body: &str) -> ObjectInfo {
-        let modified = lock(&self.modified).get(key).and_then(|seconds| {
+        let modified = self.modified.lock().get(key).and_then(|seconds| {
             let seconds = u64::try_from(*seconds).ok()?;
             std::time::UNIX_EPOCH.checked_add(Duration::from_secs(seconds))
         });
@@ -104,7 +101,7 @@ impl Store {
     }
 
     fn allowed(&self, what: &str) -> Result<(), SourceError> {
-        if lock(&self.denied).contains(what) {
+        if self.denied.lock().contains(what) {
             return Err(SourceError::Denied);
         }
         self.there()
@@ -127,7 +124,10 @@ impl Source for Shared {
             if prefix == "sets/" {
                 self.0.set_listings.fetch_add(1, Ordering::SeqCst);
             }
-            Ok(lock(&self.0.objects)
+            Ok(self
+                .0
+                .objects
+                .lock()
                 .iter()
                 .filter(|(key, _)| key.starts_with(prefix))
                 .map(|(key, body)| self.0.info(key, body))
@@ -144,7 +144,10 @@ impl Source for Shared {
             if let Err(error) = self.0.allowed(key) {
                 return (Err(error), false);
             }
-            let found = lock(&self.0.objects)
+            let found = self
+                .0
+                .objects
+                .lock()
                 .get(key)
                 .map(|body| self.0.info(key, body));
             (Ok(found.into_iter().collect()), false)
@@ -175,7 +178,10 @@ impl Source for Shared {
                 std::future::pending::<()>().await;
             }
             self.0.allowed(folder)?;
-            let mut entries: Vec<ObjectInfo> = lock(&self.0.objects)
+            let mut entries: Vec<ObjectInfo> = self
+                .0
+                .objects
+                .lock()
                 .iter()
                 .filter(|(key, _)| {
                     key.strip_prefix(folder)
@@ -196,10 +202,13 @@ impl Source for Shared {
         Box::pin(async move {
             self.0.gets.fetch_add(1, Ordering::SeqCst);
             self.0.allowed(key)?;
-            if lock(&self.0.ghost).as_deref() == Some(key) {
+            if self.0.ghost.lock().as_deref() == Some(key) {
                 return Err(SourceError::NotFound);
             }
-            let body = lock(&self.0.objects)
+            let body = self
+                .0
+                .objects
+                .lock()
                 .get(key)
                 .cloned()
                 .ok_or(SourceError::NotFound)?;
@@ -367,7 +376,10 @@ async fn a_folder_that_shrank_goes_back_to_one_listing_after_ten_passes() {
     let (store, _) = crowded();
     let mut rig = Rig::new(&store, None);
     assert_eq!(rig.pass().await, (3, 3, 4), "pass 1");
-    lock(&store.objects).retain(|key, _| !key.starts_with("flags/foreign-"));
+    store
+        .objects
+        .lock()
+        .retain(|key, _| !key.starts_with("flags/foreign-"));
     for pass in 2..=12 {
         let want = match pass {
             11 | 12 => (2, 0, 0),
@@ -572,7 +584,7 @@ async fn an_over_bound_prefix_keeps_the_last_good_copies_of_the_set() {
     assert_eq!(rig.flags(), 2, "held over the bound");
 
     // the prefix shrinks and the named file fails on the same pass
-    lock(&store.objects).retain(|key, _| !extra.contains(key));
+    store.objects.lock().retain(|key, _| !extra.contains(key));
     store.put("own/a.yaml", "not: [a flag file");
     rig.pass().await;
     assert_eq!(rig.flags(), 2, "the last good a.yaml stands in");
@@ -783,7 +795,10 @@ async fn the_same_bytes_written_again_move_the_date_of_the_flag_set(#[case] file
     let store = Store::paged(1000);
     let keys = store.flag_files("flags/", files);
     store.set("s", &keys);
-    lock(&store.modified).extend(keys.iter().map(|k| (k.clone(), 1000)));
+    store
+        .modified
+        .lock()
+        .extend(keys.iter().map(|k| (k.clone(), 1000)));
     let mut rig = Rig::new(&store, None);
     rig.pass().await;
     let date = |rig: &Rig| {
@@ -795,7 +810,10 @@ async fn the_same_bytes_written_again_move_the_date_of_the_flag_set(#[case] file
             .collect::<Vec<_>>()
     };
     assert_eq!(date(&rig), [1000]);
-    lock(&store.modified).extend(keys.first().map(|k| (k.clone(), 4600)));
+    store
+        .modified
+        .lock()
+        .extend(keys.first().map(|k| (k.clone(), 4600)));
     let (_, _, reads) = rig.pass().await;
     assert_eq!((date(&rig), reads), (vec![4600], 0));
 }
@@ -808,7 +826,7 @@ async fn a_file_deleted_between_the_listing_and_the_read_fails_alone() {
     let store = Store::paged(1000);
     store.set("a", &store.flag_files("flags/a/", 3));
     store.set("b", &store.flag_files("flags/b/", 3));
-    *lock(&store.ghost) = Some("flags/a/f-001.yaml".to_owned());
+    *store.ghost.lock() = Some("flags/a/f-001.yaml".to_owned());
     let mut rig = Rig::new(&store, None);
     rig.pass().await;
     let served: BTreeMap<String, usize> = rig
@@ -1067,9 +1085,9 @@ async fn a_refused_folder_listing_is_asked_once_in_a_round(
     for folder in 0..case.limit {
         let dir = format!("team{folder}/");
         let found = store.flag_files(&dir, 2);
-        lock(&store.denied).insert(dir);
+        store.denied.lock().insert(dir);
         if case.keys_refused {
-            lock(&store.denied).extend(found.clone());
+            store.denied.lock().extend(found.clone());
         }
         keys.extend(found);
     }

@@ -6,7 +6,7 @@ use super::meta::ConnStates;
 use super::{
     DEFAULT_MAX_ID_BYTES, Guard, Kept, LookupSegment, LookupSpec, MetaTable, NameMap, OversizeLog,
     PassLine, PassLines, Probe, Segments, SnapshotSegment, SnapshotVersion, StaticMembers,
-    StoreCheck, Ticker, lock, meta,
+    StoreCheck, Ticker, meta,
 };
 use crate::TimerWaiter;
 use crate::Waiter;
@@ -18,13 +18,13 @@ use crate::store::ProbeSegment;
 use crate::store::Store;
 use crate::trace::SharedTracer;
 use arc_swap::ArcSwap;
+use parking_lot::Mutex;
 use semaffore_breaker::Breaker;
 use semaffore_config::Layout;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::hash::RandomState;
 use std::sync::Arc;
-use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
@@ -205,8 +205,8 @@ impl Segments {
             connection = Some(seg.spec.connection.as_str());
             // what another content's segment still answers from stays
             if !seg.in_use() {
-                *lock(&seg.followed) = None;
-                let mut due = lock(&seg.hold_due);
+                *seg.followed.lock() = None;
+                let mut due = seg.hold_due.lock();
                 seg.unsupported.store(false, Ordering::Release);
                 seg.epoch.fetch_add(1, Ordering::AcqRel);
                 seg.cache.clear();
@@ -217,7 +217,7 @@ impl Segments {
         if let Some(snap) = self.snapshots.get(name) {
             connection = Some(snap.spec.connection.as_str());
             snap.carried.store(false, Ordering::Release);
-            *lock(&snap.said) = None;
+            *snap.said.lock() = None;
             // what another content's segment still answers from stays
             if !snap.in_use() {
                 snap.set.clear();
@@ -230,7 +230,7 @@ impl Segments {
             self.set_unsupported(name, false);
         }
         {
-            let mut table = lock(&self.meta);
+            let mut table = self.meta.lock();
             table.seen.remove(name);
             table.failed.remove(name);
             table.bad.remove(name);
@@ -238,13 +238,13 @@ impl Segments {
             table.mismatched.remove(name);
             table.answered.remove(name);
         }
-        if let Some(watch) = lock(&self.watch).get_mut(connection) {
+        if let Some(watch) = self.watch.lock().get_mut(connection) {
             watch.last_ok.remove(name);
             // the next holder of the segment is told of its failures, the same ones included
             watch.classes.remove(name);
         }
         for check in self.checks.iter().filter(|c| c.connection == connection) {
-            *lock(&check.probe) = Probe::default();
+            *check.probe.lock() = Probe::default();
         }
         self.followed_first.store(false, Ordering::Release);
     }
@@ -342,11 +342,13 @@ impl Segments {
                 && self
                     .checks
                     .iter()
-                    .any(|check| check.connection == connection && !lock(&check.probe).passed);
+                    .any(|check| check.connection == connection && !check.probe.lock().passed);
         }
-        used && !lock(&self.probes)
+        used && !self
+            .probes
+            .lock()
             .get(connection)
-            .is_some_and(|probe| lock(probe).passed)
+            .is_some_and(|probe| probe.lock().passed)
     }
 
     /// The checks of `connection`: those of the files read here, else one for these segments.
@@ -379,7 +381,7 @@ impl Segments {
         let Some(plan) = self.plans().remove(connection) else {
             return Vec::new();
         };
-        let probe = Arc::clone(lock(&self.probes).entry(connection.to_owned()).or_default());
+        let probe = Arc::clone(self.probes.lock().entry(connection.to_owned()).or_default());
         vec![StoreCheck {
             connection: connection.to_owned(),
             plan,
@@ -477,7 +479,7 @@ impl Segments {
             mut plan, probe, ..
         } in checks
         {
-            if !store.checks_after_start() || lock(&probe).passed {
+            if !store.checks_after_start() || probe.lock().passed {
                 continue;
             }
             // the retry schedule owns a denied metadata read (`probeMeta` returns at `metaOff`)
@@ -488,13 +490,13 @@ impl Segments {
             let Some(answer) = store.init(&plan).await else {
                 // semaphore `lazyBinding.Init`: a store that is not connected is a failed check
                 failed = true;
-                let told = Self::note_probe(&mut lock(&probe), Err(InitError::NotConnected));
+                let told = Self::note_probe(&mut probe.lock(), Err(InitError::NotConnected));
                 failures.extend(told);
                 continue;
             };
             self.states.of(connection).record(answer.is_ok());
             failed |= answer.is_err();
-            failures.extend(Self::note_probe(&mut lock(&probe), answer));
+            failures.extend(Self::note_probe(&mut probe.lock(), answer));
         }
         if let Some(span) = span {
             span.finish(failed);
@@ -622,7 +624,7 @@ impl Segments {
             if held {
                 new.kept = Arc::clone(&old.kept);
                 *new.inherited.get_mut() = true;
-                let mut sharers = lock(&old.kept.sharers);
+                let mut sharers = old.kept.sharers.lock();
                 sharers.retain(|s| {
                     s.strong_count() > 0 && !std::ptr::eq(s.as_ptr(), Arc::as_ptr(old))
                 });
@@ -635,10 +637,7 @@ impl Segments {
     /// The snapshot part of [`Segments::keep_state`] (semaphore `carryOf`): an unchanged definition that a flag set
     /// holds shares the set and the version with the earlier content, so the store is asked for them once.
     pub(super) fn keep_sets(&mut self, earlier: &Self) {
-        let told = self
-            .watch
-            .get_mut()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let told = self.watch.get_mut();
         for (name, snap) in &mut self.snapshots {
             let held = earlier.snapshots.get(name);
             let Some(held) = held.filter(|old| Arc::strong_count(old) > 1) else {
@@ -657,14 +656,16 @@ impl Segments {
             }
             // semaphore `takeHolder`: the failure that the set was last told of stays told
             let connection = &new.spec.connection;
-            let class = lock(&earlier.watch)
+            let class = earlier
+                .watch
+                .lock()
                 .get(connection)
                 .and_then(|watch| watch.classes.get(name).copied());
             if let Some(class) = class {
                 let watch = told.entry(connection.clone()).or_default();
                 watch.classes.insert(name.clone(), class);
             }
-            let mut sharers = lock(&held.set.sharers);
+            let mut sharers = held.set.sharers.lock();
             sharers
                 .retain(|s| s.strong_count() > 0 && !std::ptr::eq(s.as_ptr(), Arc::as_ptr(held)));
             sharers.push(Arc::downgrade(held));

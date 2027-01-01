@@ -1,8 +1,9 @@
 //! A forwarder between a driver and a relay that keeps what the driver sent and what it was answered. It can move the
 //! driver to another relay, as a load balancer does.
 
+use parking_lot::Mutex;
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
@@ -41,7 +42,7 @@ pub(crate) struct Tap {
 }
 
 fn keep(seen: &Held, number: usize, bytes: &[u8]) {
-    let mut held = seen.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut held = seen.lock();
     held.sent
         .entry(number)
         .or_default()
@@ -67,7 +68,7 @@ fn note(seen: &Held, port: u16, unread: &mut String) {
             break;
         };
         if let Some(answer) = answered(port, block) {
-            let mut held = seen.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut held = seen.lock();
             held.answers.push(answer);
         }
         *unread = rest.to_owned();
@@ -149,7 +150,7 @@ impl Tap {
 
     /// Whether a request held `text`.
     pub(crate) fn sent(&self, text: &str) -> bool {
-        let held = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
+        let held = self.seen.lock();
         held.sent
             .values()
             .any(|bytes| String::from_utf8_lossy(bytes).contains(text))
@@ -157,13 +158,13 @@ impl Tap {
 
     /// The answers with an `ETag`, after the first `skip`.
     pub(crate) fn answers_after(&self, skip: usize) -> Vec<Answered> {
-        let held = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
+        let held = self.seen.lock();
         held.answers.iter().skip(skip).cloned().collect()
     }
 
     /// How many answers with an `ETag` there were.
     pub(crate) fn answered(&self) -> usize {
-        let held = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
+        let held = self.seen.lock();
         held.answers.len()
     }
 }

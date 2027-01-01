@@ -10,10 +10,11 @@
 //! does the same. So in a binary that captures, every row that can do either calls [`install_logs`] (or [`capture_logs`]) before it does. The
 //! sink of a thread holds only what that thread (the one thread of a `#[tokio::test]`) told.
 
+use parking_lot::Mutex;
 use std::any::Any;
 use std::cell::RefCell;
 use std::io::Write;
-use std::sync::{Arc, Mutex, MutexGuard, Once, PoisonError};
+use std::sync::{Arc, Once};
 
 use tracing::{Level, Metadata};
 use tracing_subscriber::fmt::MakeWriter;
@@ -27,14 +28,10 @@ thread_local! {
 pub struct LogCapture(Arc<Mutex<Vec<u8>>>);
 
 impl LogCapture {
-    fn bytes(&self) -> MutexGuard<'_, Vec<u8>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
     /// Everything told so far.
     #[must_use]
     pub fn text(&self) -> String {
-        String::from_utf8_lossy(&self.bytes()).into_owned()
+        String::from_utf8_lossy(&self.0.lock()).into_owned()
     }
 
     /// How many lines contain the text.
@@ -62,25 +59,21 @@ impl LogCapture {
 pub struct LogBuffer(Arc<Mutex<Vec<u8>>>);
 
 impl LogBuffer {
-    fn bytes(&self) -> MutexGuard<'_, Vec<u8>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
     /// Everything written so far.
     #[must_use]
     pub fn text(&self) -> String {
-        String::from_utf8_lossy(&self.bytes()).into_owned()
+        String::from_utf8_lossy(&self.0.lock()).into_owned()
     }
 
     /// Forget everything written so far.
     pub fn clear(&self) {
-        self.bytes().clear();
+        self.0.lock().clear();
     }
 }
 
 impl Write for LogBuffer {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.bytes().extend_from_slice(buf);
+        self.0.lock().extend_from_slice(buf);
         Ok(buf.len())
     }
 
@@ -131,7 +124,7 @@ impl Write for ToSink {
             if let Some((sink, most)) = slot.borrow().as_ref()
                 && self.0.is_none_or(|level| level <= *most)
             {
-                sink.bytes().extend_from_slice(buf);
+                sink.0.lock().extend_from_slice(buf);
             }
         });
         if let Some(payload) = due(buf) {

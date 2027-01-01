@@ -6,9 +6,10 @@
 
 #![cfg(test)]
 
+use parking_lot::Mutex;
 use std::collections::BTreeSet;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use rstest::rstest;
@@ -65,7 +66,7 @@ impl Node {
     fn reply(&self, words: &[String]) -> String {
         let command = words.first().map(String::as_str);
         if matches!(command, Some("SMISMEMBER" | "EXISTS")) {
-            let mut received = self.received.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut received = self.received.lock();
             received.push(words.join(" "));
         }
         match (command, words.get(1).map(String::as_str)) {
@@ -302,7 +303,7 @@ async fn a_reconnect_does_not_send_the_lookups_of_a_request_again(#[case] member
     let answer = store.round_trip(&[command]).await;
     assert!(!matches!(answer.as_deref(), Ok([Ok(_)])), "{answer:?}");
     let of_the_request = || {
-        let received = node.received.lock().unwrap_or_else(PoisonError::into_inner);
+        let received = node.received.lock();
         received.iter().filter(|words| **words == asked).count()
     };
     let sent = of_the_request();
@@ -345,7 +346,7 @@ async fn a_reconnect_asks_each_node_once() {
     })
     .await;
     let asked: BTreeSet<String> = {
-        let received = node.received.lock().unwrap_or_else(PoisonError::into_inner);
+        let received = node.received.lock();
         let sent = |words: &&String| {
             !lookups.iter().any(|lookup| {
                 matches!(lookup, Command::Exists { key } if **words == format!("EXISTS {key}"))
@@ -438,7 +439,7 @@ async fn a_node_that_the_slot_read_kept_keeps_its_count() {
     let asked = format!("EXISTS {key}");
     let lookup = [Command::Exists { key }];
     let probes = || {
-        let received = node.received.lock().unwrap_or_else(PoisonError::into_inner);
+        let received = node.received.lock();
         received.iter().filter(|words| **words != asked).count()
     };
     let answer = store.round_trip(&lookup).await;

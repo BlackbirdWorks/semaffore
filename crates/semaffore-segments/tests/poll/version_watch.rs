@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::time::Duration;
+use tokio_util::sync::CancellationToken;
 
 use semaffore_core::{ConnStates, Registry, SegmentSetup, Segments, SegmentsHandle, Store, Trace};
 use semaffore_eval::Queries;
@@ -19,7 +20,6 @@ use semaffore_rules::SegmentState::{self, Member, NotMember};
 use semaffore_rules::SegmentStatus;
 use semaffore_segments::{MetaWatch, run_meta_watch};
 use semaffore_testhelpers::{ManualTicker, ManualWaiter, MemoryStore, Passes, capture_logs};
-use tokio::sync::watch;
 
 const SET: &str = "semaphore:segment:{s}";
 const SNAPSHOT: &str =
@@ -103,7 +103,7 @@ async fn settled(waiter: &ManualWaiter, waits: u64) {
 struct Run {
     waiter: Arc<ManualWaiter>,
     passes: Arc<Passes>,
-    stop: watch::Sender<bool>,
+    stop: CancellationToken,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -111,7 +111,8 @@ impl Run {
     async fn start(registry: &Arc<Registry>) -> Self {
         let waiter = Arc::new(ManualWaiter::new());
         let passes = Arc::new(Passes::default());
-        let (stop, stopped) = watch::channel(false);
+        let stop = CancellationToken::new();
+        let stopped = stop.clone();
         let task = {
             let (registry, waiter, hook) =
                 (Arc::clone(registry), Arc::clone(&waiter), passes.hook());
@@ -154,7 +155,7 @@ impl Run {
     }
 
     async fn end(self) {
-        let _ = self.stop.send(true);
+        self.stop.cancel();
         self.task.await.unwrap();
     }
 }

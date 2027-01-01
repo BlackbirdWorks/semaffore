@@ -176,6 +176,26 @@ async fn over_limit(#[case] key: usize, #[case] body: usize, #[case] want: bool)
     assert_eq!(got, (!want, want, want));
 }
 
+/// A temporary file that a crash left is removed by the next save, and a file of another name stays.
+#[rstest]
+#[case::letters_and_digits(".tmp-AbCdEfGh01234567", false)]
+#[case::of_an_earlier_build(".tmp-aaaaaaaaaaaaaaaa", false)]
+#[case::too_short(".tmp-AbCdEf", true)]
+#[case::not_ours(".tmp-AbCdEfGh0123456_", true)]
+#[tokio::test]
+async fn a_left_temporary_file(#[case] name: &str, #[case] want: bool) {
+    let base = tempfile::tempdir().unwrap();
+    let cache = base.path().join("cache");
+    let mut state = state_dir(&cache);
+    assert!(state.save(&[]).await, "the first save");
+    let left = [cache.join(name), cache.join("objects").join(name)];
+    for path in &left {
+        std::fs::write(path, "x").unwrap();
+    }
+    assert!(state.save(&[]).await, "the second save");
+    assert_eq!(left.map(|path| path.exists()), [want, want]);
+}
+
 /// A file that is named again is restored where it stands: a later flag file wins on a flag key and the first segments file keeps a segment name
 #[rstest]
 #[case::a_flag_file(false, &["a.yaml", "b.yaml", "a.yaml"], &["b.yaml", "a.yaml"])]

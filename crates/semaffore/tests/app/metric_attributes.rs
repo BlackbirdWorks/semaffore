@@ -3,10 +3,11 @@
 //! fails to evaluate, for at most 100 flags and then one overflow series. The relay process exports to a collector in the test; the protobuf of the export holds its
 //! strings as they are, so every one of them is searched for in every metric export.
 
+use parking_lot::Mutex;
 use std::fmt::Write as _;
 use std::path::Path;
 use std::process::Stdio;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
@@ -37,7 +38,7 @@ type Exports = Arc<Mutex<Vec<u8>>>;
 
 async fn collect(State(exports): State<Exports>, uri: Uri, body: Bytes) {
     if uri.path() == "/v1/metrics" {
-        exports.lock().unwrap().extend_from_slice(&body);
+        exports.lock().extend_from_slice(&body);
     }
 }
 
@@ -168,7 +169,7 @@ async fn no_metric_carries_a_flag_key_a_member_or_an_api_key() {
         .unwrap();
     assert!(status.success(), "{}", output());
 
-    let exported = exports.lock().unwrap().clone();
+    let exported = exports.lock().clone();
     for present in [
         "http.server.request.duration",
         "/ofrep/v1/evaluate/flags",

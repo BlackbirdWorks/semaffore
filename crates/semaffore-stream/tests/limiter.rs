@@ -3,8 +3,9 @@
 
 #[cfg(test)]
 mod rows {
+    use parking_lot::Mutex;
     use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-    use std::sync::{Arc, Barrier, Mutex, PoisonError};
+    use std::sync::{Arc, Barrier};
     use std::time::Duration;
 
     use futures_util::FutureExt;
@@ -582,7 +583,7 @@ mod rows {
     impl Waiter for Script {
         fn wait(&self, delay: Duration) -> BoxFuture<'_, ()> {
             let ending = self.slots.iter().filter(|slot| slot.is_ending()).count();
-            let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut seen = self.seen.lock();
             seen.push((delay, ending));
             let waits = seen.len();
             drop(seen);
@@ -667,7 +668,6 @@ mod rows {
         let seen: Vec<(u64, usize)> = script
             .seen
             .lock()
-            .expect("no panic")
             .iter()
             .map(|(delay, ending)| (delay.as_secs(), *ending))
             .collect();

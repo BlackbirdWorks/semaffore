@@ -1,12 +1,13 @@
 //! A segment store whose answers a test scripts.
 
+use parking_lot::Mutex;
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use semaffore_core::{BoxFuture, Command, Members, MetaRead, Reply, Store, StoreError};
 
 use crate::MemoryStore;
-use crate::script::{Faults, Hold, lock};
+use crate::script::{Faults, Hold};
 
 /// A kind of call of the [`Store`] port that a [`ScriptedStore`] scripts and counts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -125,7 +126,7 @@ impl ScriptedStore {
     #[must_use]
     pub fn hold(&self, call: StoreCall) -> Arc<Hold> {
         let hold = Arc::new(Hold::new());
-        lock(&self.holds).insert(call, Arc::clone(&hold));
+        self.holds.lock().insert(call, Arc::clone(&hold));
         hold
     }
 
@@ -140,7 +141,7 @@ impl ScriptedStore {
     #[must_use]
     pub fn hold_next_answer(&self, call: StoreCall) -> Arc<Hold> {
         let hold = Arc::new(Hold::new());
-        lock(&self.answers).insert(call, Arc::clone(&hold));
+        self.answers.lock().insert(call, Arc::clone(&hold));
         hold
     }
 
@@ -153,16 +154,17 @@ impl ScriptedStore {
     /// ```
     #[must_use]
     pub fn calls(&self, call: StoreCall) -> u64 {
-        lock(&self.calls).get(&call).copied().unwrap_or(0)
+        self.calls.lock().get(&call).copied().unwrap_or(0)
     }
 
     /// Counts the call, waits while it is held, and gives the fault set on it.
     async fn scripted(&self, call: StoreCall) -> Result<(), StoreError> {
-        lock(&self.calls)
+        self.calls
+            .lock()
             .entry(call)
             .and_modify(|count| *count = count.saturating_add(1))
             .or_insert(1);
-        let hold = lock(&self.holds).get(&call).cloned();
+        let hold = self.holds.lock().get(&call).cloned();
         match hold {
             Some(hold) => hold.pass().await,
             None => tokio::task::yield_now().await,
@@ -171,7 +173,7 @@ impl ScriptedStore {
     }
 
     async fn delivered<T>(&self, call: StoreCall, answer: T) -> T {
-        let hold = lock(&self.answers).remove(&call);
+        let hold = self.answers.lock().remove(&call);
         if let Some(hold) = hold {
             hold.pass().await;
         }

@@ -12,7 +12,6 @@ use semaffore_core::{
 };
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
-use std::sync::PoisonError;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 use tokio::time::Instant;
@@ -198,7 +197,7 @@ impl ValkeyStore {
     /// that name the server are asked once more.
     fn ask_naming_again(&self, client: &Arc<Client>) {
         let now = (Arc::as_ptr(client).addr(), self.revival.succeeded());
-        let mut asked = self.asked_on.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut asked = self.asked_on.lock();
         if asked.replace(now).is_some_and(|before| before != now) {
             self.client_id_refused.store(false, Ordering::Relaxed);
             self.run_id_refused.store(false, Ordering::Relaxed);

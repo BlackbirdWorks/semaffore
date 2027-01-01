@@ -3,10 +3,10 @@
 use std::io;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
+use tokio_util::sync::CancellationToken;
 
 use semaffore_core::{BoxFuture, Status, Waiter, guarded, guarded_call};
 use semaffore_stream::limiter::Limiter;
-use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 use crate::app::drain_delay;
@@ -47,11 +47,11 @@ pub struct Signals {
     /// The task; it listens until it is aborted.
     pub task: JoinHandle<()>,
     /// True from the first signal.
-    pub signalled: watch::Receiver<bool>,
+    pub signalled: CancellationToken,
     /// True once the drain delay ended.
-    pub drained: watch::Receiver<bool>,
+    pub drained: CancellationToken,
     /// True from the second signal.
-    pub hard: watch::Receiver<bool>,
+    pub hard: CancellationToken,
     /// When the drain delay ended: the clock of the shutdown timeout starts there.
     pub drained_at: Arc<OnceLock<tokio::time::Instant>>,
 }
@@ -88,12 +88,17 @@ pub struct Signals {
 /// # }
 /// ```
 pub fn spawn_signals<S: StopSignals>(signals: io::Result<S>, drain: Drain) -> Signals {
-    let (signalled, signal_rx) = watch::channel(false);
-    let (drained, drain_rx) = watch::channel(false);
-    let (hard, hard_rx) = watch::channel(false);
+    let signalled = CancellationToken::new();
+    let drained = CancellationToken::new();
+    let hard = CancellationToken::new();
+    let (signal_rx, drain_rx, hard_rx) = (signalled.clone(), drained.clone(), hard.clone());
+    // a task that is gone can hear no signal: the relay stops then. `hard` is left as it is, it says that a second
+    // signal came
+    let on_end = (signalled.clone().drop_guard(), drained.clone().drop_guard());
     let drained_at = Arc::new(OnceLock::new());
     let stamp = Arc::clone(&drained_at);
     let task = tokio::spawn(async move {
+        let _on_end = on_end;
         let Ok(mut signals) = signals else {
             std::future::pending::<()>().await;
             return;
@@ -107,7 +112,7 @@ pub fn spawn_signals<S: StopSignals>(signals: io::Result<S>, drain: Drain) -> Si
         signals.next().await;
         let _ = guarded_call(TASK, || status.shutting_down());
         tracing::info!("shutdown: readiness off, /readyz answers 503");
-        let _ = signalled.send(true);
+        signalled.cancel();
         if !delay.is_zero() {
             tracing::info!("shutdown: draining, still serving");
         }
@@ -116,7 +121,7 @@ pub fn spawn_signals<S: StopSignals>(signals: io::Result<S>, drain: Drain) -> Si
             _ = guarded(TASK, drain_delay(limiter.as_deref(), delay, waiter.as_ref())) => {}
             () = signals.next() => {
                 tracing::warn!("shutdown: the drain delay was cut short by a second signal");
-                let _ = hard.send(true);
+                hard.cancel();
             }
         }
         // the streams that are left end together, so that the listeners can (semaphore `closeStreams`)
@@ -124,9 +129,9 @@ pub fn spawn_signals<S: StopSignals>(signals: io::Result<S>, drain: Drain) -> Si
             let _ = guarded_call(TASK, || limiter.end_all());
         }
         let _ = stamp.set(tokio::time::Instant::now());
-        let _ = drained.send(true);
+        drained.cancel();
         signals.next().await;
-        let _ = hard.send(true);
+        hard.cancel();
     });
     Signals {
         task,

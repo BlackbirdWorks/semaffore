@@ -1,12 +1,13 @@
 //! A handler that panics is answered with 500 under the headers of the main port, and the service keeps serving.
 
 use crate::common::app_state;
+use parking_lot::Mutex;
 use rstest::rstest;
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::future::ready;
 use std::panic::resume_unwind;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use axum::Router;
 use axum::body::Body;
@@ -204,11 +205,11 @@ impl Span for Recorded {
     }
 
     fn set(&mut self, key: &'static str, value: Attr) {
-        self.0.1.lock().unwrap().push(format!("{key}={value:?}"));
+        self.0.1.lock().push(format!("{key}={value:?}"));
     }
 
     fn fail(&mut self, description: &str) {
-        self.0.1.lock().unwrap().push(description.to_owned());
+        self.0.1.lock().push(description.to_owned());
     }
 
     fn ok(&mut self) {}
@@ -217,7 +218,6 @@ impl Span for Recorded {
         self.0
             .0
             .lock()
-            .unwrap()
             .push((exception_type.to_owned(), message.to_owned()));
     }
 }
@@ -266,8 +266,8 @@ async fn the_server_span_of_a_panic_has_one_exception_event_with_a_fixed_text(
         Arc::new(events.clone()),
     );
     answer(&mut service, "marker").await;
-    assert_eq!(*events.0.lock().unwrap(), want);
-    let told = events.1.lock().unwrap().clone();
+    assert_eq!(*events.0.lock(), want);
+    let told = events.1.lock().clone();
     assert!(
         !told.iter().any(|text| text.contains("panic text")),
         "{told:?}"

@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio_util::sync::CancellationToken;
 
 use rstest::rstest;
 use semaffore_core::{
@@ -11,7 +12,6 @@ use semaffore_core::{
 };
 use semaffore_loader::{Loader, LoaderConfig, PollSettings, Schedule};
 use semaffore_testhelpers::{wait_until, within_test_timeout};
-use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 /// A schedule that never comes due: the lanes make their first pass and wait.
@@ -38,7 +38,7 @@ impl Source for Empty {
 struct Running {
     count: LaneCount,
     status: Arc<Status>,
-    stop: watch::Sender<bool>,
+    stop: CancellationToken,
     task: JoinHandle<()>,
 }
 
@@ -67,7 +67,8 @@ fn run(places: usize) -> Running {
         waits: (Arc::new(Never), Arc::new(Never)),
         spread: Spread::new(1),
     };
-    let (stop, stopped) = watch::channel(false);
+    let stop = CancellationToken::new();
+    let stopped = stop.clone();
     let count = LaneCount::default();
     let task = tokio::spawn(semaffore_loader::run_lanes(
         loader,
@@ -94,7 +95,7 @@ impl Running {
     }
 
     async fn end(self) -> Result<LaneCount, Box<dyn std::error::Error>> {
-        self.stop.send(true)?;
+        self.stop.cancel();
         within_test_timeout("the lanes", self.task).await??;
         Ok(self.count)
     }

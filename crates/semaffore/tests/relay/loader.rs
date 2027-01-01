@@ -7,10 +7,11 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio_util::sync::CancellationToken;
 
 use semaffore_core::{BoxFuture, Readiness, Registry, SetSource, Source, Spread, Status, Waiter};
 use semaffore_loader::{Loader, LoaderConfig, PollSettings, Polling, run_refreshable};
-use tokio::sync::{Mutex, mpsc, watch};
+use tokio::sync::{Mutex, mpsc};
 
 use crate::{FLAGS_A, Rig, TENANT, from_bootstrap::from_bootstrap, standard_files, tenant_set};
 
@@ -553,7 +554,8 @@ async fn the_poll_loop_applies_changes_one_tick_at_a_time() {
         prepared.dir,
     );
     let (tick, ticks) = mpsc::channel(1);
-    let (stop, stopped) = watch::channel(false);
+    let stop = CancellationToken::new();
+    let stopped = stop.clone();
     let mut passes = status.subscribe();
     let task = tokio::spawn(async move {
         let waiter: Arc<dyn Waiter> = Arc::new(Ticks(Mutex::new(ticks)));
@@ -596,7 +598,7 @@ async fn the_poll_loop_applies_changes_one_tick_at_a_time() {
             .map(|s| s.flags.len()),
         Some(1)
     );
-    stop.send(true).unwrap();
+    stop.cancel();
     task.await.unwrap();
 }
 

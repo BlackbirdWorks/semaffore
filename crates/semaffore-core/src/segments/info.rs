@@ -186,7 +186,7 @@ impl Bindings {
             let mut written: Vec<Arc<super::StaticMembers>> =
                 flag_set.statics.values().cloned().collect();
             for unit in &flag_set.units {
-                let shared = super::lock(&unit.shared_statics);
+                let shared = unit.shared_statics.lock();
                 written.extend(shared.values().filter_map(Weak::upgrade));
             }
             for set in written {
@@ -225,7 +225,9 @@ impl Bindings {
             // by the set held, as `add` counts it
             if counted.insert(Arc::as_ptr(&snap.set).addr()) {
                 sets = sets.saturating_add(
-                    super::lock(&snap.set.generations)
+                    snap.set
+                        .generations
+                        .lock()
                         .iter()
                         .filter(|set| set.strong_count() > 0)
                         .count(),

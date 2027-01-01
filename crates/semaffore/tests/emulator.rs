@@ -604,11 +604,11 @@ impl JsonValue for reqwest::Response {
 }
 
 /// A clock that only moves when the test says so.
-struct Stepped(Arc<std::sync::Mutex<Duration>>);
+struct Stepped(Arc<parking_lot::Mutex<Duration>>);
 
 impl Elapsed for Stepped {
     fn elapsed(&self) -> Duration {
-        *self.0.lock().unwrap()
+        *self.0.lock()
     }
 }
 
@@ -618,7 +618,7 @@ async fn the_request_limit_allows_its_rate_under_an_injected_clock() {
     let (emulator, _bucket, _) = Box::pin(seeded("limit", 1)).await;
     let source = source_for(&emulator.endpoint, "bucket-limit", "").await;
     let stats = source.stats();
-    let now = Arc::new(std::sync::Mutex::new(Duration::ZERO));
+    let now = Arc::new(parking_lot::Mutex::new(Duration::ZERO));
     let limit = Arc::new(Limit::new(3, Arc::new(Stepped(Arc::clone(&now)))));
     let limited = Limited::behind(source, Arc::clone(&limit));
     // 8 polls at one instant: the burst of one second's worth (3) goes out, the rest is refused
@@ -628,13 +628,13 @@ async fn the_request_limit_allows_its_rate_under_an_injected_clock() {
     assert_eq!(sent(&stats), 3);
     assert_eq!(limit.refused(), 5);
     // half a second later: 1.5 tokens, one more request
-    *now.lock().unwrap() = Duration::from_millis(500);
+    *now.lock() = Duration::from_millis(500);
     for _ in 0..4 {
         let _ = limited.list("sets/").await;
     }
     assert_eq!(sent(&stats), 4);
     // two seconds later the bucket is full again, never above the burst
-    *now.lock().unwrap() = Duration::from_secs(3);
+    *now.lock() = Duration::from_secs(3);
     for _ in 0..8 {
         let _ = limited.list("sets/").await;
     }
@@ -719,7 +719,7 @@ async fn a_transient_failure_is_retried_once_and_the_pass_succeeds(
 #[tokio::test]
 async fn the_request_limit_counts_pages_and_a_stopped_listing_resumes() {
     let (emulator, _bucket, _) = Box::pin(seeded("pages", 5)).await;
-    let now = Arc::new(std::sync::Mutex::new(Duration::ZERO));
+    let now = Arc::new(parking_lot::Mutex::new(Duration::ZERO));
     let limit = Arc::new(Limit::new(2, Arc::new(Stepped(Arc::clone(&now)))));
     let source = source_for(&emulator.endpoint, "bucket-pages", "")
         .await
@@ -731,7 +731,7 @@ async fn the_request_limit_counts_pages_and_a_stopped_listing_resumes() {
     assert!(matches!(&first, Err(SourceError::Throttled)), "{first:?}");
     assert_eq!((stats.lists(), limit.refused()), (2, 1));
     // a second later: one page is left, not three
-    *now.lock().unwrap() = Duration::from_secs(1);
+    *now.lock() = Duration::from_secs(1);
     let all = source.list("sets/").await.unwrap();
     assert_eq!(all.len(), 5, "the pages of both listings, once each");
     assert_eq!(stats.lists(), 3, "resumed after the last good page");
@@ -990,7 +990,7 @@ async fn a_round_under_the_request_limit_ends_in_thirteen_passes() {
             .put("bucket-round", &format!("round/r{i:02}.yaml"), body)
             .await;
     }
-    let now = Arc::new(std::sync::Mutex::new(Duration::ZERO));
+    let now = Arc::new(parking_lot::Mutex::new(Duration::ZERO));
     let source = source_for(&emulator.endpoint, "bucket-round", "")
         .await
         .with_limit(Arc::new(Limit::new(5, Arc::new(Stepped(Arc::clone(&now))))));
@@ -1017,7 +1017,7 @@ async fn a_round_under_the_request_limit_ends_in_thirteen_passes() {
         if report.sets == 60 || made.len() > 20 {
             break;
         }
-        let mut at = now.lock().unwrap();
+        let mut at = now.lock();
         *at = at.saturating_add(Duration::from_secs(1));
     }
     assert_eq!(made, [5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 3]);
@@ -1131,7 +1131,7 @@ async fn the_relay_exports_the_operations_of_an_s3_connection() {
             .map(|(_, value)| *value)
             .sum::<i64>()
     };
-    let exported = || metrics_collector::series(&exports.lock().unwrap());
+    let exported = || metrics_collector::series(&exports.lock());
     let listed = wait_until(Duration::from_millis(100), async || {
         operations(&exported(), "list") >= 4
     })

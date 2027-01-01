@@ -34,6 +34,7 @@ license = "MIT"
 [workspace.dependencies]
 # default features off where a crate picks its own: each crate names its features
 tokio = { version = "1", default-features = false }
+# the stop token of the shutdown, and the task tools of the listeners
 tokio-util = { version = "0.7", default-features = false }
 tracing = "0.1"
 reqwest = { version = "0.13", default-features = false }
@@ -83,11 +84,13 @@ num-traits = { version = "0.2", default-features = false, features = ["std"] }
 governor = { version = "0.10", default-features = false, features = ["std"] }
 # maps that requests read while background work writes, locked by shard
 dashmap = "6"
+# the synchronous locks: a panic under one leaves no poison to recover from, and a lock is one byte (already in the tree)
+parking_lot = "0.12"
 # the request, header and URI types that hyper, axum and the AWS SDK share
 http = "1"
 # socket options that tokio does not set
 socket2 = "0.6"
-# dev-dependency only: a directory a test owns and that goes with it
+# a temporary file that is renamed into place or removed (the state directory), and a directory a test owns
 tempfile = "3"
 # TLS on tokio streams, with rustls
 tokio-rustls = { version = "0.26", default-features = false }

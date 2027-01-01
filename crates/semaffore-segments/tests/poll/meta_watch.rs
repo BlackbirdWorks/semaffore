@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::time::Duration;
+use tokio_util::sync::CancellationToken;
 
 use semaffore_core::{
     ConnStates, FileId, MetaRead, Registry, SegmentSetup, Segments, SegmentsHandle, Snapshot,
@@ -23,7 +24,6 @@ use semaffore_segments::{MetaWatch, run_meta_watch};
 use semaffore_testhelpers::{
     Hold, ManualTicker, ManualWaiter, MemoryStore, Passes, ScriptedStore, StoreCall, capture_logs,
 };
-use tokio::sync::watch;
 
 const ONE: &str = "segments:\n  - {name: sa, connection: a, mode: snapshot}\n";
 const ONE_B: &str = "segments:\n  - {name: sb, connection: b, mode: snapshot}\n";
@@ -109,9 +109,10 @@ fn spawn_watch(
     waiter: &Arc<ManualWaiter>,
     passes: &Arc<Passes>,
     spread: fn(Duration) -> Duration,
-) -> (watch::Sender<bool>, tokio::task::JoinHandle<()>) {
+) -> (CancellationToken, tokio::task::JoinHandle<()>) {
     let (registry, waiter, on_pass) = (Arc::clone(registry), Arc::clone(waiter), passes.hook());
-    let (stop, stopped) = watch::channel(false);
+    let stop = CancellationToken::new();
+    let stopped = stop.clone();
     let task = tokio::spawn(async move {
         let watched = MetaWatch {
             connection: "a".to_owned(),
@@ -173,7 +174,7 @@ async fn a_version_bump_is_seen_after_one_tick_with_no_flag_pass() {
     assert_eq!(seen.meta.version, Some(2), "seen after one interval");
     assert_eq!(store.meta_calls(), 3, "one call for each due time");
     // the shutdown ends the task
-    let _ = stop.send(true);
+    stop.cancel();
     task.await.unwrap();
 }
 
@@ -205,7 +206,7 @@ async fn two_flag_sets_on_one_connection_share_the_state_of_the_connection() {
     assert!(states.of("a").is_off());
     // a state made new (the connection settings changed) starts again
     assert!(!ConnStates::default().of("a").is_off());
-    let _ = stop.send(true);
+    stop.cancel();
     task.await.unwrap();
 }
 
@@ -228,7 +229,8 @@ async fn a_store_that_hangs_delays_no_other_connection_and_no_flag_pass() {
     assert_eq!(loads.0.refresh().await, 0, "the first load");
     let (wait_a, wait_b) = (Arc::new(ManualWaiter::new()), Arc::new(ManualWaiter::new()));
     let (passes_a, passes_b) = (Arc::new(Passes::default()), Arc::new(Passes::default()));
-    let (stop, stopped) = watch::channel(false);
+    let stop = CancellationToken::new();
+    let stopped = stop.clone();
     let mut tasks = Vec::new();
     for (name, waiter, hook) in [
         ("a", &wait_a, passes_a.hook()),
@@ -290,7 +292,7 @@ async fn a_store_that_hangs_delays_no_other_connection_and_no_flag_pass() {
     );
     // a flag pass of the set that follows the hanging connection is not held by the watcher; its set is still not known
     assert_eq!(handles.first().unwrap().0.refresh().await, 1);
-    let _ = stop.send(true);
+    stop.cancel();
     for task in tasks {
         // the hung task is stopped by the signal as well
         let _ = tokio::time::timeout(semaffore_testhelpers::test_timeout(), task)
@@ -333,7 +335,7 @@ async fn a_metadata_failure_is_told_once_for_each_distinct_text() {
         2,
         "told again after a read that worked"
     );
-    let _ = stop.send(true);
+    stop.cancel();
     task.await.unwrap();
 }
 
@@ -408,7 +410,7 @@ async fn a_pass_of_slow_reads_that_keep_moving_is_not_hung() {
         log.text()
     );
     assert_eq!(log.lines_with("a segment store fails"), 0);
-    let _ = stop.send(true);
+    stop.cancel();
     task.await.unwrap();
 }
 
@@ -447,7 +449,7 @@ async fn a_hung_pass_that_moves_again_is_not_reported_hung() {
         "{}",
         log.text()
     );
-    let _ = stop.send(true);
+    stop.cancel();
     task.await.unwrap();
 }
 
@@ -731,7 +733,8 @@ async fn released(segments: &Arc<Segments>) {
     registry.store(snapshot_of(vec![set]));
     let waiter = Arc::new(ManualWaiter::default());
     let passes = Arc::new(Passes::default());
-    let (stop, stopped) = watch::channel(false);
+    let stop = CancellationToken::new();
+    let stopped = stop.clone();
     let watched = MetaWatch {
         connection: "a".to_owned(),
         registry,
@@ -744,7 +747,7 @@ async fn released(segments: &Arc<Segments>) {
     });
     settled(&waiter, 1).await;
     advance(&waiter, &passes, 1).await;
-    stop.send(true).unwrap();
+    stop.cancel();
     task.await.unwrap();
 }
 
@@ -765,7 +768,8 @@ async fn an_unsupported_snapshot_that_never_loaded_does_not_hasten_the_refresh()
     segments.refresh().await;
     let waiter = Arc::new(ManualWaiter::new());
     let passes = Arc::new(Passes::default());
-    let (stop, stopped) = watch::channel(false);
+    let stop = CancellationToken::new();
+    let stopped = stop.clone();
     let task = {
         let (waiter, hook) = (Arc::clone(&waiter), passes.hook());
         tokio::spawn(async move {
@@ -792,7 +796,7 @@ async fn an_unsupported_snapshot_that_never_loaded_does_not_hasten_the_refresh()
         segment_stats(segments).snapshot_loads,
         pulled.saturating_add(1)
     );
-    let _ = stop.send(true);
+    stop.cancel();
     task.await.unwrap();
 }
 
@@ -818,6 +822,6 @@ async fn a_reload_moves_the_watcher_to_the_new_bindings() {
     advance(&waiter, &passes, 2).await;
     let seen = handles.first().unwrap().0.meta_of("sc").unwrap();
     assert_eq!(seen.meta.version, Some(7));
-    let _ = stop.send(true);
+    stop.cancel();
     task.await.unwrap();
 }

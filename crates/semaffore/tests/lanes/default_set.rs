@@ -1,7 +1,7 @@
 use rstest::rstest;
 use semaffore_testhelpers::word_of;
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
 use semaffore_config::ApiKey;
@@ -417,16 +417,9 @@ async fn a_key_added_with_new_files_waits_until_all_of_them_are_read(#[case] cas
     rig.tick_until(case.name, || reach() == [Some((1, "s")), None])
         .await;
 
-    *double.denied.lock().unwrap_or_else(PoisonError::into_inner) = case.denied;
-    double
-        .unlisted
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .extend(case.unlisted);
-    *double
-        .read_fails
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = case.read_fails;
+    *double.denied.lock() = case.denied;
+    double.unlisted.lock().extend(case.unlisted);
+    *double.read_fails.lock() = case.read_fails;
     rig.sources.0.send_replace(read_block(
         &[SERVED_KEY, OTHER_KEY],
         case.flags,
@@ -447,16 +440,9 @@ async fn a_key_added_with_new_files_waits_until_all_of_them_are_read(#[case] cas
     rig.passes(before.saturating_add(1)).await;
     assert_eq!(reach(), [case.pending, None]);
 
-    *double.denied.lock().unwrap_or_else(PoisonError::into_inner) = None;
-    double
-        .unlisted
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clear();
-    *double
-        .read_fails
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = None;
+    *double.denied.lock() = None;
+    double.unlisted.lock().clear();
+    *double.read_fails.lock() = None;
     rig.tick_until(case.name, || reach() == [case.read, case.read])
         .await;
     rig.stopped().await;
@@ -524,13 +510,9 @@ async fn a_copy_with_content_of_the_old_default_set_is_not_restored(#[case] case
     let pending = seen_by(&rig)[0];
 
     if case.reads {
-        double
-            .unlisted
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(case.denied);
+        double.unlisted.lock().push(case.denied);
     } else {
-        *double.denied.lock().unwrap_or_else(PoisonError::into_inner) = Some(case.denied);
+        *double.denied.lock() = Some(case.denied);
     }
     let (flags, segments) = case.after;
     let block = read_block(&[SERVED_KEY, OTHER_KEY], flags, &[segments]);
@@ -755,7 +737,7 @@ async fn a_reload_that_removes_every_key_never_serves_what_was_behind_them(
         .0
         .send_replace(one_place(&[SERVED_KEY], Some("f.yaml"), None));
     rig.tick_until(case.name, keyed).await;
-    *double.denied.lock().unwrap_or_else(PoisonError::into_inner) = case.denied;
+    *double.denied.lock() = case.denied;
     rig.sources
         .0
         .send_replace(one_place(&[], case.key, case.prefix));
@@ -773,7 +755,7 @@ async fn a_reload_that_removes_every_key_never_serves_what_was_behind_them(
     assert_eq!((public(), keyed()), (false, false));
 
     // the files can be read: the block is served, without a key
-    *double.denied.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    *double.denied.lock() = None;
     double.put("g.yaml", ONE);
     double.put("none/x.yaml", ONE);
     rig.tick_until(case.name, public).await;
@@ -811,11 +793,7 @@ async fn a_flag_set_taken_over_by_a_reload_is_never_served_without_a_key() {
         &format!("public: true\napiKeys: ['']\n{BODY}"),
     );
     settle().await;
-    double
-        .unreadable
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .push("f.yaml");
+    double.unreadable.lock().push("f.yaml");
     double.put("sets/x.yaml", &format!("public: true\n{BODY}"));
     let public = || rig.registry.load().public().is_some();
     rig.tick_until("public", public).await;
@@ -869,10 +847,7 @@ async fn a_cut_pass_does_not_serve_what_a_dropped_pass_read() {
     assert_eq!(flags(OTHER_KEY), Some(1));
     // it finds a file that changed again, and the limit refuses its read
     double.put("sets/x.yaml", &format!("{TWO}# changed\n"));
-    *double
-        .set_fails
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = Some(|| SourceError::Throttled);
+    *double.set_fails.lock() = Some(|| SourceError::Throttled);
     let before = *rig.status.subscribe().borrow();
     double.gated.store(false, Ordering::SeqCst);
     double.gate.add_permits(8);
@@ -926,10 +901,7 @@ async fn a_key_that_waits_for_the_block_is_its_own_once_a_pass_ends(#[case] case
     })
     .await;
 
-    *double
-        .slow_prefix
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = Some("d/new");
+    *double.slow_prefix.lock() = Some("d/new");
     // the new file of the block is listed and cannot be used
     double.put("d/new.yaml", "{");
     rig.sources.0.send_replace(ReloadedPlaces {
@@ -945,7 +917,7 @@ async fn a_key_that_waits_for_the_block_is_its_own_once_a_pass_ends(#[case] case
         let again = wait_until(Duration::from_millis(1), async || {
             rig.bound.tick();
             rig.schedule.tick();
-            let asked = double.asked.lock().unwrap_or_else(PoisonError::into_inner);
+            let asked = double.asked.lock();
             asked.iter().filter(|key| *key == "d/new.yaml").count() > 1
         })
         .await;
@@ -984,10 +956,7 @@ async fn a_block_that_lost_every_key_has_not_answered() {
     rig.tick_until("start", || flags() == Some(2)).await;
     assert_eq!(rig.status.readiness(), Readiness::Ready("serving"));
 
-    *double
-        .slow_prefix
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = Some("d/");
+    *double.slow_prefix.lock() = Some("d/");
     double.put("d/new.yaml", TWO);
     rig.sources.0.send_replace(ReloadedPlaces {
         set_sources: Vec::new(),
@@ -1048,10 +1017,7 @@ async fn a_block_that_has_not_answered_takes_no_key_from_a_flag_set_file(
         "sets/y.yaml",
         &format!("name: y\napiKeys: [{keys}]\nflags:\n  - key: f.yaml\n"),
     );
-    *double
-        .slow_prefix
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = Some("d/");
+    *double.slow_prefix.lock() = Some("d/");
     let rig = Rig::start_from(&[Arc::clone(&double)], &[0], None, None);
     let flags = |key| {
         let snapshot = rig.registry.load();
@@ -1065,10 +1031,7 @@ async fn a_block_that_has_not_answered_takes_no_key_from_a_flag_set_file(
         let file = format!("d/{turn}.yaml");
         double.put(&file, TWO);
         if matches!(case.fault, Some(Fault::Panic)) {
-            *double
-                .panic_read
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner) = Some("d/0.yaml");
+            *double.panic_read.lock() = Some("d/0.yaml");
         }
         rig.sources.0.send_replace(ReloadedPlaces {
             set_sources: vec![source_of(0)],
@@ -1082,7 +1045,7 @@ async fn a_block_that_has_not_answered_takes_no_key_from_a_flag_set_file(
         // the lane of this definition has begun to read, so the reload was followed
         let reads = wait_until(Duration::from_millis(1), async || {
             rig.schedule.tick();
-            let asked = double.asked.lock().unwrap_or_else(PoisonError::into_inner);
+            let asked = double.asked.lock();
             asked.contains(&file)
         })
         .await;
@@ -1099,7 +1062,7 @@ async fn a_block_that_has_not_answered_takes_no_key_from_a_flag_set_file(
                 rig.bound.tick();
             }
             rig.schedule.tick();
-            let asked = double.asked.lock().unwrap_or_else(PoisonError::into_inner);
+            let asked = double.asked.lock();
             asked.iter().filter(|key| *key == "d/0.yaml").count() > 1
         })
         .await;
@@ -1134,10 +1097,7 @@ async fn a_failed_read_after_a_key_refusal_serves_no_older_keys(
     rig.respell();
     rig.tick_until(name, || !reached()).await;
 
-    *double
-        .set_fails
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = Some(|| SourceError::failed("down"));
+    *double.set_fails.lock() = Some(|| SourceError::failed("down"));
     double.put("sets/x.yaml", &format!("{keyed}# next\n"));
     rig.respell();
     for _ in 0..3 {

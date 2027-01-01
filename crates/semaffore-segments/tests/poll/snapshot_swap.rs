@@ -3,9 +3,11 @@
 use semaffore_testhelpers::segment_stats;
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use tokio_util::sync::CancellationToken;
 
+use parking_lot::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, mpsc};
+use std::sync::mpsc;
 use std::time::Duration;
 
 use futures_util::FutureExt as _;
@@ -22,7 +24,6 @@ use semaffore_testhelpers::{
     ManualTicker, ManualWaiter, MemoryStore, Passes, watch_pass, within_test_timeout,
 };
 use tokio::runtime::Runtime;
-use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 async fn states_of(segments: &Segments) -> [SegmentState; 2] {
@@ -137,7 +138,7 @@ impl Store for Counted {
     }
 
     fn members<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Option<Members>, StoreError>> {
-        let set = self.ids.lock().unwrap().iter().collect();
+        let set = self.ids.lock().iter().collect();
         self.reads.fetch_add(1, Ordering::SeqCst);
         Box::pin(async move { Ok(Some(set)) })
     }
@@ -181,7 +182,7 @@ struct HeldPull {
     registry: Arc<Registry>,
     waiter: Arc<ManualWaiter>,
     passes: Arc<Passes>,
-    stop: watch::Sender<bool>,
+    stop: CancellationToken,
     watcher: JoinHandle<()>,
     open: mpsc::Sender<()>,
     occupied: JoinHandle<Result<(), mpsc::RecvError>>,
@@ -236,7 +237,7 @@ async fn held_pull(loaded: bool, written: &[&'static str]) -> HeldPull {
 
     let (open, gate) = mpsc::channel::<()>();
     let occupied = tokio::task::spawn_blocking(move || gate.recv());
-    *store.ids.lock().unwrap() = written.to_vec();
+    *store.ids.lock() = written.to_vec();
     store.rest.put_version("ver", "2");
     let waiter = Arc::new(ManualWaiter::new());
     let passes = Arc::new(Passes::default());
@@ -276,8 +277,9 @@ fn start_watcher(
     registry: &Arc<Registry>,
     waiter: &Arc<ManualWaiter>,
     passes: &Arc<Passes>,
-) -> (watch::Sender<bool>, JoinHandle<()>) {
-    let (stop, stopped) = watch::channel(false);
+) -> (CancellationToken, JoinHandle<()>) {
+    let stop = CancellationToken::new();
+    let stopped = stop.clone();
     let meta = MetaWatch {
         connection: "a".to_owned(),
         registry: Arc::clone(registry),
@@ -331,7 +333,7 @@ fn a_set_forgotten_while_it_is_compared_is_not_installed(
         assert_eq!(state_of_alice(&again).await, Unknown);
         assert_eq!(again.refresh().await, 0);
         assert_eq!(state_of_alice(&again).await, read_anew);
-        held.stop.send(true).unwrap();
+        held.stop.cancel();
         held.watcher.await.unwrap();
     });
 }
@@ -348,7 +350,7 @@ fn a_first_load_forgotten_while_it_is_compared_is_read_anew(
     one_blocking_thread().block_on(async {
         let held = held_pull(false, &["alice"]).await;
         let again = held.reload_takes_it_anew().await;
-        *held.store.ids.lock().unwrap() = written_anew.to_vec();
+        *held.store.ids.lock() = written_anew.to_vec();
         let mut refresh = Box::pin(again.refresh());
         assert_eq!((&mut refresh).now_or_never(), None);
 
@@ -366,7 +368,7 @@ fn a_first_load_forgotten_while_it_is_compared_is_read_anew(
 
         assert_eq!((failed, state_of_alice(&again).await), (0, want));
         assert_eq!(segment_stats(&again).snapshot_sets, 1);
-        held.stop.send(true).unwrap();
+        held.stop.cancel();
         held.watcher.await.unwrap();
     });
 }
@@ -386,6 +388,6 @@ async fn a_replaced_snapshot_is_not_kept_by_the_watcher() {
         .store(semaffore_testhelpers::snapshot_of(Vec::new()));
 
     assert_eq!(replaced.strong_count(), 0);
-    held.stop.send(true).unwrap();
+    held.stop.cancel();
     held.watcher.await.unwrap();
 }

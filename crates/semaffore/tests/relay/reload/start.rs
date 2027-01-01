@@ -19,6 +19,7 @@ use std::time::Duration;
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
 
 const START_LIMIT: Duration = Duration::from_secs(30);
 
@@ -76,7 +77,7 @@ struct Wired {
     base: String,
     up: watch::Sender<bool>,
     tick: mpsc::Sender<()>,
-    stop: watch::Sender<bool>,
+    stop: CancellationToken,
     task: JoinHandle<Result<(), semaffore_core::StartFailed>>,
     server: Option<oneshot::Sender<()>>,
 }
@@ -84,7 +85,8 @@ struct Wired {
 fn wire(loader: Loader, registry: &Arc<Registry>, status: &Arc<Status>, never: bool) -> Wired {
     let (up, up_rx) = watch::channel(false);
     let (tick, ticks) = mpsc::channel(4);
-    let (stop, stopped) = watch::channel(false);
+    let stop = CancellationToken::new();
+    let stopped = stop.clone();
     status.waiting_for_connections(true);
     let awaited: Arc<dyn Awaited> = Arc::new(Switch { up: up_rx });
     let gate = StartGate {
@@ -171,7 +173,7 @@ impl Wired {
     }
 
     async fn end(self) {
-        self.stop.send(true).unwrap();
+        self.stop.cancel();
         assert_eq!(self.task.await.unwrap(), Ok(()));
     }
 }
@@ -222,7 +224,7 @@ async fn a_failed_first_pass_is_retried_and_readiness_needs_both() {
     let mem = Arc::new(Mem::default());
     mem.put("sets/s.yaml", SET);
     mem.put("f.yaml", &flag_file(1));
-    *mem.fail_prefix.lock().unwrap() = Some("sets/".to_owned());
+    *mem.fail_prefix.lock() = Some("sets/".to_owned());
     let (loader, registry, status) = wired_rig(&mem);
     let wired = wire(loader, &registry, &status, false).serve().await;
     wired.passes(1).await;
@@ -238,7 +240,7 @@ async fn a_failed_first_pass_is_retried_and_readiness_needs_both() {
         (503, "flag-source-unread".to_owned()),
         "the store is up, the source still is not read"
     );
-    *mem.fail_prefix.lock().unwrap() = None;
+    *mem.fail_prefix.lock() = None;
     wired.tick.send(()).await.unwrap();
     wired.passes(2).await;
     assert_eq!(wired.probe("/readyz").await, (200, "serving".to_owned()));
@@ -337,9 +339,10 @@ async fn a_segment_store_that_was_down_at_the_first_pass_is_read_by_the_next() {
 #[tokio::test]
 async fn start_failure(#[case] signalled: bool, #[case] want_failure: bool) {
     let (failed_tx, failed_rx) = oneshot::channel::<semaffore_core::StartFailed>();
-    let (signal_tx, signal_rx) = watch::channel(false);
+    let signal_tx = CancellationToken::new();
+    let signal_rx = signal_tx.clone();
     if signalled {
-        signal_tx.send(true).unwrap();
+        signal_tx.cancel();
     }
     failed_tx
         .send(store_failed("store", Class::Timeout))
@@ -367,7 +370,7 @@ async fn start_failure(#[case] signalled: bool, #[case] want_failure: bool) {
 async fn first_start_end() {
     let sink = capture_logs();
     let (failed_tx, failed_rx) = oneshot::channel::<semaffore_core::StartFailed>();
-    let (_signal_tx, signal_rx) = watch::channel(false);
+    let signal_rx = CancellationToken::new();
     failed_tx
         .send(store_failed("store-one", Class::Timeout))
         .unwrap();

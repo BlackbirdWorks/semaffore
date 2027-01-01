@@ -13,6 +13,7 @@ use semaffore_testhelpers::ManualTicker;
 use semaffore_testhelpers::word_of;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio_util::sync::CancellationToken;
 
 use crate::common_serve::serve;
 use semaffore_core::{Elapsed, Registry, Spread, Waiter};
@@ -21,7 +22,7 @@ use semaffore_http::{ops_router, router};
 use semaffore_loader::{BoundedCheck, Places, PollSettings, Polling, WAIT, run_refreshable};
 use semaffore_testhelpers::ManualWaiter;
 use tokio::net::TcpListener;
-use tokio::sync::{oneshot, watch};
+use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tower::ServiceExt as _;
 
@@ -51,7 +52,7 @@ struct Sync {
     /// The bound of the wait of a request.
     bound: Arc<ManualWaiter>,
     clock: Arc<ManualTicker>,
-    stop: watch::Sender<bool>,
+    stop: CancellationToken,
     ended: Vec<oneshot::Sender<()>>,
     tasks: Vec<JoinHandle<()>>,
 }
@@ -97,7 +98,8 @@ impl Sync {
             settings: Arc::new(settings),
             ..state
         };
-        let (stop, stopped) = watch::channel(false);
+        let stop = CancellationToken::new();
+        let stopped = stop.clone();
         let mut tasks = Vec::new();
         if poll {
             let waiter: Arc<dyn Waiter> = Arc::<ManualWaiter>::clone(&schedule);
@@ -190,7 +192,7 @@ impl Sync {
     }
 
     async fn finish(mut self) {
-        let _ = self.stop.send(true);
+        self.stop.cancel();
         for end in self.ended.drain(..) {
             let _ = end.send(());
         }
