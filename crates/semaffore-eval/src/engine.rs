@@ -22,6 +22,7 @@ use crate::bucket::{MULTIPLIER, PercentagePlan, hash, trunc_u32};
 use crate::metadata::AnswerMetadata;
 use crate::prepared::PreparedFlag;
 use crate::queries::Queries;
+use crate::written::AnswerSlot;
 
 /// The variation name of an answer that serves the default value of the caller.
 pub const SDK_DEFAULT: &str = "SdkDefault";
@@ -342,6 +343,8 @@ pub struct Outcome<'a> {
     /// answer adds from [`Outcome::evaluated_rule_name`]: a map of its own for each rule would grow as rules times
     /// metadata.
     pub metadata: &'a AnswerMetadata,
+    /// Where the written form of this answer is kept, for a variation served by a rule of the flag as loaded.
+    pub written: Option<&'a AnswerSlot>,
 }
 
 impl Outcome<'_> {
@@ -370,6 +373,8 @@ impl Outcome<'_> {
             track_events: self.track_events,
             version: self.version.map(owned),
             metadata,
+            // the slot is of a stage built for this answer alone
+            written: None,
         }
     }
 }
@@ -382,6 +387,7 @@ struct PreparedRule {
     variation_index: Option<usize>,
     requires_bucketing: bool,
     dynamic: bool,
+    written: Box<[AnswerSlot]>,
 }
 
 /// The precomputed evaluation metadata for the default rule.
@@ -391,6 +397,7 @@ struct PreparedDefault {
     variation_index: Option<usize>,
     requires_bucketing: bool,
     dynamic: bool,
+    written: Box<[AnswerSlot]>,
 }
 
 /// The flag as it serves between two dates of its scheduled steps.
@@ -432,6 +439,20 @@ fn plan_of(
     Some(PercentagePlan::new(shares, variations))
 }
 
+/// A slot for each answer a rule can give: one, or one for each variation of a rule that splits users.
+fn slots_of(rule: &Rule, variations: Option<&semaffore_config::Variations>) -> Box<[AnswerSlot]> {
+    let splits = rule.percentage.as_ref().is_some_and(|p| !p.is_empty())
+        || rule.progressive_rollout.is_some();
+    let count = if splits {
+        variations.map_or(0, semaffore_config::Variations::len)
+    } else {
+        1
+    };
+    std::iter::repeat_with(AnswerSlot::default)
+        .take(count)
+        .collect()
+}
+
 fn condition_of(rule: &Rule, queries: &Queries) -> Condition {
     match rule.query.as_deref() {
         None => Condition::Always,
@@ -458,6 +479,7 @@ impl Stage {
                     .and_then(|name| variations?.position(name)),
                 requires_bucketing: rule_requires_bucketing(rule),
                 dynamic: is_dynamic(rule),
+                written: slots_of(rule, variations),
             })
             .collect();
         let default_rule = flag.default_rule.as_ref().map(|rule| PreparedDefault {
@@ -468,6 +490,7 @@ impl Stage {
                 .and_then(|name| variations?.position(name)),
             requires_bucketing: rule_requires_bucketing(rule),
             dynamic: is_dynamic(rule),
+            written: slots_of(rule, variations),
         });
         Self {
             rules,
@@ -500,6 +523,22 @@ impl Stage {
             .map(Cow::Borrowed)
     }
 
+    /// The slot of the answer of a targeting rule, or of the default rule with no index.
+    fn slot(
+        &self,
+        rule_index: Option<usize>,
+        variation_index: Option<usize>,
+    ) -> Option<&AnswerSlot> {
+        let slots = match rule_index {
+            Some(at) => &self.prepared_rule(at)?.written,
+            None => &self.default_rule.as_ref()?.written,
+        };
+        match &**slots {
+            [only] => Some(only),
+            several => several.get(variation_index?),
+        }
+    }
+
     /// The metadata of the flag.
     pub(crate) const fn metadata(&self) -> &AnswerMetadata {
         &self.metadata
@@ -523,6 +562,7 @@ fn unserved(stage: &Stage, reason: Reason) -> Outcome<'_> {
         track_events: stage.flag.track_events.unwrap_or(true),
         version: stage.flag.version.as_deref().map(Cow::Borrowed),
         metadata: stage.metadata(),
+        written: None,
     }
 }
 
@@ -1058,6 +1098,7 @@ fn served<'a>(stage: &'a Stage, chosen: Chosen<'a>, tally: Tally) -> Outcome<'a>
             .map(Cow::Borrowed),
         track_events: flag.track_events.unwrap_or(true),
         version: flag.version.as_deref().map(Cow::Borrowed),
+        written: stage.slot(chosen.rule_index, chosen.variation_index),
     }
 }
 

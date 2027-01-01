@@ -18,10 +18,13 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::Response;
 use http_body_util::LengthLimitError;
 use percent_encoding::percent_decode_str;
-use semaffore_eval::{AnswerMetadata, Context, ErrorCode, NoKey, Outcome, Reason};
-use serde::ser::SerializeMap;
+use semaffore_eval::{
+    AnswerForm, AnswerMetadata, AnswerShape, Context, ErrorCode, NoKey, Outcome, Reason,
+};
+use serde::ser::{SerializeMap, SerializeSeq};
 use serde::{Serialize, Serializer};
 use serde_json::Value;
+use serde_json::value::RawValue;
 use utoipa::ToSchema;
 
 use semaffore_config::gojson;
@@ -188,12 +191,48 @@ struct Items<'a> {
 
 impl Serialize for Items<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_seq(
-            self.outcomes
-                .iter()
-                .map(|(key, outcome)| item(key, outcome, self.legacy_only)),
-        )
+        let mut items = serializer.serialize_seq(Some(self.outcomes.len()))?;
+        for (key, outcome) in self.outcomes {
+            match held_item(key, outcome, self.legacy_only) {
+                Some(text) => items.serialize_element(text)?,
+                None => items.serialize_element(&item(key, outcome, self.legacy_only))?,
+            }
+        }
+        items.end()
     }
+}
+
+/// The item of `outcome` from the slot of the rule that gave it, where that holds this very answer: a flag's key,
+/// value, variant and metadata are then written once for the flag and not for each request.
+fn held_item<'a>(key: &str, outcome: &'a Outcome<'_>, legacy_only: bool) -> Option<&'a RawValue> {
+    let shape = shape_of(key, outcome, legacy_only, AnswerForm::Item);
+    outcome
+        .written?
+        .get_or_write(shape, || text_of(&item(key, outcome, legacy_only)))
+}
+
+/// What the written form of an answer to one flag, or of a bulk item, depends on.
+fn shape_of<'a>(
+    key: &'a str,
+    outcome: &'a Outcome<'_>,
+    legacy_only: bool,
+    form: AnswerForm,
+) -> AnswerShape<'a> {
+    AnswerShape {
+        key,
+        variant: &outcome.variation,
+        reason: outcome.reason,
+        segment_status: outcome.segment_status,
+        dynamic_segment: outcome.dynamic_segment,
+        legacy_only,
+        form,
+    }
+}
+
+/// `answer` in Go's form, as a text that the serialiser takes as it is.
+fn text_of(answer: &impl Serialize) -> Option<Box<RawValue>> {
+    let bytes = gojson::to_vec(answer).ok()?;
+    RawValue::from_string(String::from_utf8(bytes).ok()?).ok()
 }
 
 #[derive(Serialize, ToSchema)]
@@ -543,30 +582,42 @@ pub async fn evaluate_one(
             },
         );
     }
+    let legacy_only = state.settings.disable_semaphore_metadata;
+    let shape = shape_of(
+        &flag_key,
+        &outcome,
+        legacy_only,
+        AnswerForm::Single {
+            cacheable: outcome.cacheable,
+        },
+    );
+    let held = outcome.written.and_then(|slot| {
+        slot.get_or_write(shape, || text_of(&single(&flag_key, &outcome, legacy_only)))
+    });
+    held.map_or_else(
+        || json_body(StatusCode::OK, &single(&flag_key, &outcome, legacy_only)),
+        |text| json_body(StatusCode::OK, &text),
+    )
+}
+
+/// The answer to one flag that did not fail.
+fn single<'a>(key: &'a str, outcome: &'a Outcome<'_>, legacy_only: bool) -> Single<'a> {
     let metadata = Metadata {
         held: outcome.metadata,
-        added: added(
-            &outcome,
-            state.settings.disable_semaphore_metadata,
-            outcome.cacheable,
-        ),
+        added: added(outcome, legacy_only, outcome.cacheable),
         drop_cacheable: outcome.dynamic_segment,
     };
-    let value = if outcome.reason == Reason::Disabled {
-        None
-    } else {
-        outcome.value.as_deref()
-    };
-    json_body(
-        StatusCode::OK,
-        &Single {
-            key: &flag_key,
-            value,
-            reason: ofrep_reason(outcome.reason),
-            variant: &outcome.variation,
-            metadata,
+    Single {
+        key,
+        value: if outcome.reason == Reason::Disabled {
+            None
+        } else {
+            outcome.value.as_deref()
         },
-    )
+        reason: ofrep_reason(outcome.reason),
+        variant: &outcome.variation,
+        metadata,
+    }
 }
 
 fn tag_of(body: &[u8]) -> String {

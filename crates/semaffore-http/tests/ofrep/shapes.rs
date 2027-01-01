@@ -26,11 +26,10 @@ unservable: {variations: {a: 1}, defaultRule: {}}
 unheld: {variations: {on: 1}, metadata: {nested: [1]}, defaultRule: {variation: on}}
 "#;
 
-/// The body a relay with the flags above answers to a `POST` of `body` to `path`.
-async fn ask(path: &str, body: &'static str) -> String {
-    let flags = semaffore_testhelpers::flags(FLAGS).expect("flags").0;
+/// A snapshot of one open flag set with `flags`.
+fn publish(registry: &Registry, flags: &str) {
+    let flags = semaffore_testhelpers::flags(flags).expect("flags").0;
     let queries = Queries::for_flags(flags.values());
-    let registry = Arc::new(Registry::default());
     registry.store(snapshot_of(vec![semaffore_testhelpers::flag_set(
         "open".to_owned(),
         Vec::new(),
@@ -38,7 +37,11 @@ async fn ask(path: &str, body: &'static str) -> String {
         "v".to_owned(),
         Arc::default(),
     )]));
-    let app = router(app_state(registry, Settings::default()));
+}
+
+/// The body that the relay over `registry` answers to a `POST` of `body` to `path`.
+async fn ask_of(registry: &Arc<Registry>, path: &str, body: &'static str) -> String {
+    let app = router(app_state(Arc::clone(registry), Settings::default()));
     let request = Request::post(path)
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from(body))
@@ -49,6 +52,13 @@ async fn ask(path: &str, body: &'static str) -> String {
     };
     let bytes = response.into_body().collect().await.expect("body");
     String::from_utf8(bytes.to_bytes().to_vec()).expect("utf8")
+}
+
+/// The body a relay with the flags above answers to a `POST` of `body` to `path`.
+async fn ask(path: &str, body: &'static str) -> String {
+    let registry = Arc::new(Registry::default());
+    publish(&registry, FLAGS);
+    ask_of(&registry, path, body).await
 }
 
 const USER: &str = r#"{"context":{"targetingKey":"user"}}"#;
@@ -82,4 +92,75 @@ async fn post_ofrep_v1_evaluate_flags_key(#[case] key: &str, #[case] want: &str)
 #[tokio::test]
 async fn post_ofrep_v1_evaluate_flags(#[case] body: &'static str, #[case] want: &str) {
     assert_eq!(ask("/ofrep/v1/evaluate/flags", body).await, want);
+}
+
+/// Flags with every class of character that Go escapes, in each place of an answer, and one flag whose rule answers one
+/// user while its default answers the others.
+const ESCAPES: &str = r#"
+"k<>&\u2028\u2029\n\r\t\u0001\b\f": {variations: {"v<>&\u2028\u2029\n\u0001\b\f": "s<>&\u2028\u2029\n\r\t\u0001\b\f"}, metadata: {"m<>&\u2029\b": "n<>&\u2028\n\r\t\u0001\f", nest: {"<": "<"}, num: 1e30}, defaultRule: {variation: "v<>&\u2028\u2029\n\u0001\b\f"}}
+targeted: {variations: {a: {"<n>": ["&", "\u2028"]}, b: "b&"}, metadata: {team: "<core>"}, targeting: [{name: "r<1>\u2029", query: 'targetingKey eq "user"', variation: a}], defaultRule: {variation: b}}
+"#;
+
+const OTHER: &str = r#"{"context":{"targetingKey":"other"}}"#;
+
+const FOR_USER: &str = concat!(
+    r#"{"flags":[{"key":"k\u003c\u003e\u0026\u2028\u2029\n\r\t\u0001\b\f","value":"s\u003c\u003e\u0026\u2028\u2029\n\r\t\u0001\b\f","reason":"STATIC","variant":"v\u003c\u003e\u0026\u2028\u2029\n\u0001\b\f","metadata":{"m\u003c\u003e\u0026\u2029\b":"n\u003c\u003e\u0026\u2028\n\r\t\u0001\f","num":1e+30}},{"key":"targeted","value":{"\u003cn\u003e":["\u0026","\u2028"]},"reason":"TARGETING_MATCH","variant":"a","metadata":{"evaluatedRuleName":"r\u003c1\u003e\u2029","team":"\u003ccore\u003e"}}]}"#,
+    "\n"
+);
+
+const FOR_OTHER: &str = concat!(
+    r#"{"flags":[{"key":"k\u003c\u003e\u0026\u2028\u2029\n\r\t\u0001\b\f","value":"s\u003c\u003e\u0026\u2028\u2029\n\r\t\u0001\b\f","reason":"STATIC","variant":"v\u003c\u003e\u0026\u2028\u2029\n\u0001\b\f","metadata":{"m\u003c\u003e\u0026\u2029\b":"n\u003c\u003e\u0026\u2028\n\r\t\u0001\f","num":1e+30}},{"key":"targeted","value":"b\u0026","reason":"TARGETING_MATCH","variant":"b","metadata":{"semaphore_defaultRule":true,"team":"\u003ccore\u003e"}}]}"#,
+    "\n"
+);
+
+/// The same answers, whether the relay writes them for the first time or holds them from a request before.
+#[rstest]
+#[case::written_then_held(&[(USER, FOR_USER), (USER, FOR_USER)])]
+#[case::another_rule_after_a_held_one(&[(USER, FOR_USER), (OTHER, FOR_OTHER), (USER, FOR_USER)])]
+#[case::the_default_first(&[(OTHER, FOR_OTHER), (USER, FOR_USER), (OTHER, FOR_OTHER)])]
+#[tokio::test]
+async fn post_ofrep_v1_evaluate_flags_again(#[case] asked: &[(&'static str, &str)]) {
+    let registry = Arc::new(Registry::default());
+    publish(&registry, ESCAPES);
+    for (body, want) in asked {
+        assert_eq!(
+            ask_of(&registry, "/ofrep/v1/evaluate/flags", body).await,
+            *want
+        );
+    }
+}
+
+#[rstest]
+#[case::a_value(
+    "f: {variations: {on: 1}, defaultRule: {variation: on}}",
+    "f: {variations: {on: 2}, defaultRule: {variation: on}}"
+)]
+#[case::metadata(
+    "f: {variations: {on: 1}, metadata: {a: x}, defaultRule: {variation: on}}",
+    "f: {variations: {on: 1}, metadata: {a: y}, defaultRule: {variation: on}}"
+)]
+#[tokio::test]
+async fn post_ofrep_v1_evaluate_flags_after_a_reload(#[case] before: &str, #[case] after: &str) {
+    let registry = Arc::new(Registry::default());
+    publish(&registry, before);
+    let old = ask_of(&registry, "/ofrep/v1/evaluate/flags", USER).await;
+    publish(&registry, after);
+    let new = ask_of(&registry, "/ofrep/v1/evaluate/flags", USER).await;
+    let fresh = Arc::new(Registry::default());
+    publish(&fresh, after);
+    assert_ne!(new, old);
+    assert_eq!(new, ask_of(&fresh, "/ofrep/v1/evaluate/flags", USER).await);
+}
+
+#[rstest]
+#[case::escaped_key_and_variant("a%3Cflag%3E", concat!(r#"{"key":"a\u003cflag\u003e","value":true,"reason":"STATIC","variant":"v\u00261","metadata":{"gofeatureflag_cacheable":true,"semaphore_cacheable":true}}"#, "\n"))]
+#[case::an_object("nested", concat!(r#"{"key":"nested","value":{"a":{"b":null},"z":1e+30},"reason":"STATIC","variant":"on","metadata":{"gofeatureflag_cacheable":true,"semaphore_cacheable":true}}"#, "\n"))]
+#[tokio::test]
+async fn post_ofrep_v1_evaluate_flags_key_again(#[case] key: &str, #[case] want: &str) {
+    let registry = Arc::new(Registry::default());
+    publish(&registry, FLAGS);
+    let path = format!("/ofrep/v1/evaluate/flags/{key}");
+    for _ in 0..2 {
+        assert_eq!(ask_of(&registry, &path, USER).await, want);
+    }
 }

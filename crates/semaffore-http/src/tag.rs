@@ -5,6 +5,7 @@
 //! length. A tag may derive from an API key, so it is never logged, put on a span or used as a label.
 
 use std::collections::BTreeSet;
+use std::io::Write as _;
 
 use axum::http::HeaderValue;
 use itertools::Itertools as _;
@@ -47,6 +48,14 @@ fn frame_merged_attributes(
     enrichment: &Map<String, Value>,
 ) {
     framed.tag(b'{');
+    // the usual request: nothing to lay over, so no merge
+    if enrichment.is_empty() {
+        for (name, value) in attributes {
+            frame_entry(framed, name, value);
+        }
+        framed.tag(b'}');
+        return;
+    }
     // on a name both hold, the enrichment wins
     for pair in attributes
         .iter()
@@ -60,8 +69,15 @@ fn frame_merged_attributes(
 
 /// `"in-<32 hex>"`.
 fn format_input_tag(digest: &[u8; 32]) -> Option<HeaderValue> {
-    let hex = semaffore_core::hex(digest.get(..DIGEST_BYTES)?);
-    HeaderValue::try_from(format!("\"{PREFIX}{hex}\"")).ok()
+    let mut digits = [0_u8; DIGEST_BYTES * 2];
+    hex::encode_to_slice(digest.get(..DIGEST_BYTES)?, &mut digits).ok()?;
+    // on the stack, so that the header value is the only allocation
+    let mut tag = [0_u8; 1 + PREFIX.len() + DIGEST_BYTES * 2 + 1];
+    let mut rest = tag.as_mut_slice();
+    for part in [b"\"".as_slice(), PREFIX.as_bytes(), &digits, b"\""] {
+        rest.write_all(part).ok()?;
+    }
+    HeaderValue::from_bytes(&tag).ok()
 }
 
 impl Asked<'_> {

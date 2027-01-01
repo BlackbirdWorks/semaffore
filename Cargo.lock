@@ -3838,6 +3838,7 @@ dependencies = [
  "dashmap",
  "futures-util",
  "h2",
+ "hex",
  "http-body-util",
  "hyper",
  "hyper-util",
