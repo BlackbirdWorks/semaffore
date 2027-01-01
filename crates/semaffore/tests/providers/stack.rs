@@ -170,13 +170,11 @@ impl Stores {
                 config = config.replace(level, "level: debug");
             }
             if setup.stream {
+                let sse = "sse: {enabled: true}";
+                assert_eq!(config.matches(sse).count(), 1, "bootstrap.yaml: {sse}");
                 let url = format!("http://{RELAY_HOST}:{}", ports.0);
-                config = config.replace(
-                    "server:\n",
-                    &format!(
-                        "server:\n  streams: {{sse: {{enabled: true, publicUrl: \"{url}\"}}}}\n"
-                    ),
-                );
+                let advertised = format!("sse: {{enabled: true, publicUrl: \"{url}\"}}");
+                config = config.replace(sse, &advertised);
             }
             format!("{config}segments:\n  lru: {{ttl: 2s, negativeTtl: 1s}}\n")
         })
