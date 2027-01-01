@@ -113,8 +113,8 @@ impl Line {
         }
     }
 
-    /// The line of a CORS preflight. It is written at `debug` also when the policy refuses it, as that of a refused key
-    /// is: a caller needs no key for it either.
+    /// The line of a CORS preflight. It is written at `debug`, as that of a refused key is: a caller needs no key for it
+    /// either.
     pub(crate) const fn of_preflight(mut self) -> Self {
         self.preflight = true;
         self

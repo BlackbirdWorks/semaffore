@@ -54,6 +54,7 @@ use futures_util::FutureExt;
 use futures_util::future::Either;
 use semaffore_eval::Clock;
 use serde::Serialize;
+use tower_http::cors::Cors;
 use tower_service::Service;
 use tracing::Instrument as _;
 use utoipa::ToSchema;
@@ -110,6 +111,8 @@ struct Shared {
     websocket: bool,
     /// The clock of the `latency` of the access log.
     clock: Arc<dyn Elapsed>,
+    /// What answers a CORS preflight.
+    preflight: Cors<Router>,
 }
 
 /// Why the main port refuses a request ahead of the router.
@@ -141,9 +144,12 @@ fn told_in(ids: &tracing::Span, line: Option<&Line>, shared: &Shared, response: 
     }
 }
 
+/// An answer of the main port that takes a future of its own.
+type Boxed = Pin<Box<dyn Future<Output = Result<Response, Infallible>> + Send>>;
+
 /// What the main port got from the inner service for one request.
 enum Routed<F> {
-    /// An answer made here, the inner service is not called: a preflight or a refused key.
+    /// An answer made here, the inner service is not called: a refused key.
     Answered(Response),
     /// The refusal of a stream, made here too.
     Stream(StreamRefusal),
@@ -202,7 +208,7 @@ impl Shared {
     fn finish(
         &self,
         response: &mut Response,
-        cors: &cors::Request,
+        cors: cors::Request,
         health: bool,
         unread_body: bool,
     ) {
@@ -232,7 +238,7 @@ impl Shared {
         }
         match cors {
             cors::Request::Simple => cors::grant(headers),
-            cors::Request::Preflight(_) => cors::vary_preflight(headers),
+            cors::Request::Preflight => cors::vary_preflight(headers),
             cors::Request::None => {}
         }
         // a stream says `no-cache` too, next to what the port says (semaphore `setSSEHeaders`)
@@ -253,6 +259,7 @@ impl Shared {
             sse: settings.streams.is_some() && settings.sse.is_some(),
             websocket: settings.streams.is_some() && settings.ws.is_some(),
             clock: Arc::clone(&settings.access_clock.0),
+            preflight: cors::preflight(),
             version: settings
                 .version_header
                 .then(|| HeaderValue::from_str(&settings.version).ok())
@@ -394,6 +401,35 @@ impl<S> MainService<S>
 where
     S: Service<Request, Response = Response, Error = Infallible>,
 {
+    /// Answer a preflight: `tower-http` makes the grant, the headers and the line of the port go on it. Boxed, as it is
+    /// no evaluation request.
+    fn preflight(
+        &self,
+        request: Request,
+        arrival: &Arrival,
+        health: bool,
+        unread_body: bool,
+    ) -> Boxed {
+        // every line of a preflight is a debug line, so none is built with debug off
+        let line = arrival
+            .detailed
+            .then(|| arrival.line(&request, &self.shared).of_preflight());
+        let ids = line
+            .as_ref()
+            .map_or_else(tracing::Span::none, |_| ids_span(arrival.trace_link));
+        let answer = self.shared.preflight.clone().call(request);
+        let shared = Arc::clone(&self.shared);
+        Box::pin(async move {
+            let mut response = match answer.await {
+                Ok(response) => response,
+                Err(never) => match never {},
+            };
+            shared.finish(&mut response, cors::Request::Preflight, health, unread_body);
+            told_in(&ids, line.as_ref(), &shared, &response);
+            Ok(response)
+        })
+    }
+
     /// Ask whether `request` is admitted and hand it to the inner service when it is. `line` and `traced` are written
     /// ahead of the inner call, so that they stay when it panics.
     fn route(
@@ -431,11 +467,8 @@ where
 {
     type Response = Response;
     type Error = Infallible;
-    /// An answer made here is ready at once and nothing is boxed for it; a routed request is boxed.
-    type Future = Either<
-        Ready<Result<Response, Infallible>>,
-        Pin<Box<dyn Future<Output = Result<Response, Infallible>> + Send>>,
-    >;
+    /// A refusal made here is ready at once and nothing is boxed for it; a routed request or a preflight is boxed.
+    type Future = Either<Ready<Result<Response, Infallible>>, Boxed>;
 
     fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Infallible>> {
         self.inner.poll_ready(cx)
@@ -470,23 +503,16 @@ where
         };
         // the panic catch of the main port (semaphore's recovery middleware): a handler that panics, while it is called or
         // while its future runs, becomes a 500 under the headers below and the process keeps serving
-        let routed = match &cors {
-            cors::Request::Preflight(answer) => {
-                let response = answer.respond();
-                // every line of a preflight is a debug line, so none is built with debug off
-                if detailed {
-                    line = Some(arrival.line(&request, &self.shared).of_preflight());
-                }
-                Routed::Answered(response)
-            }
-            cors::Request::None | cors::Request::Simple => {
-                std::panic::catch_unwind(AssertUnwindSafe(|| {
-                    self.route(request, &arrival, &mut line, &mut traced)
-                }))
-                .map_err(semaffore_core::discard_panic)
-                .unwrap_or(Routed::Panicked)
-            }
-        };
+        if matches!(cors, cors::Request::Preflight) {
+            return Either::Right(self.preflight(request, &arrival, health, unread_body));
+        }
+        // the panic catch of the main port (semaphore's recovery middleware): a handler that panics, while it is called or
+        // while its future runs, becomes a 500 under the headers below and the process keeps serving
+        let routed = std::panic::catch_unwind(AssertUnwindSafe(|| {
+            self.route(request, &arrival, &mut line, &mut traced)
+        }))
+        .map_err(semaffore_core::discard_panic)
+        .unwrap_or(Routed::Panicked);
         let shared = &self.shared;
         // every line logged while the request runs, is answered or is dropped carries the IDs
         let written = line.is_some() || matches!(routed, Routed::Panicked | Routed::Future(_));
@@ -495,15 +521,13 @@ where
             .unwrap_or_else(tracing::Span::none);
         let future = match routed {
             Routed::Answered(mut response) => {
-                self.shared
-                    .finish(&mut response, &cors, health, unread_body);
+                self.shared.finish(&mut response, cors, health, unread_body);
                 told_in(&ids, line.as_ref(), shared, &response);
                 return Either::Left(ready(Ok(response)));
             }
             Routed::Stream(refusal) => {
                 let mut response = refusal.respond();
-                self.shared
-                    .finish(&mut response, &cors, health, unread_body);
+                self.shared.finish(&mut response, cors, health, unread_body);
                 refusal.after(&mut response);
                 told_in(&ids, line.as_ref(), shared, &response);
                 return Either::Left(ready(Ok(response)));
@@ -526,7 +550,7 @@ where
             };
             pending
                 .held
-                .finish(&mut response, &cors, health, unread_body);
+                .finish(&mut response, cors, health, unread_body);
             if let Some(line) = pending.line.take() {
                 told(&line, pending.held.clock(), &response);
             }

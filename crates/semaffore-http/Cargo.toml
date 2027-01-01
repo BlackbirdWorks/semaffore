@@ -34,6 +34,8 @@ time = { version = "0.3", default-features = false }
 tokio-rustls = { workspace = true, features = ["aws_lc_rs", "tls12"] }
 x509-parser = { version = "0.18", default-features = false }
 tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "rt", "sync", "time"] }
+tower-http.workspace = true
+tower-layer = "0.3"
 tower-service = "0.3"
 tracing.workspace = true
 jiff = { workspace = true, features = ["serde"] }

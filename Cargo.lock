@@ -3825,6 +3825,8 @@ dependencies = [
  "tokio-tungstenite",
  "tokio-util",
  "tower",
+ "tower-http",
+ "tower-layer",
  "tower-service",
  "tracing",
  "utoipa",

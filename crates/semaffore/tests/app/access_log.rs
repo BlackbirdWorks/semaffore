@@ -572,7 +572,7 @@ const DEBUG: tracing::Level = tracing::Level::DEBUG;
 const INFO: tracing::Level = tracing::Level::INFO;
 const PREFLIGHT: &[(&str, &str)] = &[
     ("Origin", "https://page.example"),
-    ("Access-Control-Request-Method", "TRACE"),
+    ("Access-Control-Request-Method", "POST"),
 ];
 /// A level, the method and path of a request, and its headers.
 type Ask = (tracing::Level, &'static str, &'static str);
@@ -589,8 +589,8 @@ type Written = Option<(&'static str, &'static str)>;
 #[case::unready_probe_quiet_by_its_cleaned_path(Listener::Ops, (INFO, "GET", "//readyz"), 503, None)]
 #[case::info_path_at_info(Listener::Ops, (INFO, "GET", "/info"), 200, None)]
 #[case::info_path_at_debug(Listener::Ops, (DEBUG, "GET", "/info"), 200, Some(("DEBUG", "/info")))]
-#[case::refused_preflight_at_info(Listener::Main, (INFO, "OPTIONS", "/ofrep/v1/evaluate/flags"), 403, None)]
-#[case::refused_preflight_at_debug(Listener::Main, (DEBUG, "OPTIONS", "/ofrep/v1/evaluate/flags"), 403, Some(("DEBUG", "/")))]
+#[case::preflight_at_info(Listener::Main, (INFO, "OPTIONS", "/ofrep/v1/evaluate/flags"), 200, None)]
+#[case::preflight_at_debug(Listener::Main, (DEBUG, "OPTIONS", "/ofrep/v1/evaluate/flags"), 200, Some(("DEBUG", "/")))]
 #[case::document(Listener::Documents(true), (DEBUG, "GET", "/swagger/openapi.json"), 200, Some(("DEBUG", "/swagger/openapi.json")))]
 #[case::document_without_slash(Listener::Documents(true), (DEBUG, "GET", "/swagger"), 307, Some(("DEBUG", "/swagger")))]
 #[case::document_with_slash(Listener::Documents(true), (DEBUG, "GET", "/swagger/"), 302, Some(("DEBUG", "/swagger/")))]
@@ -639,7 +639,7 @@ async fn the_line_of_a_request(
     assert_eq!(got, want);
 }
 
-/// Only a preflight that is refused is quiet: any other 403 is still a warning.
+/// A 403 is a warning.
 #[rstest]
 #[case::cross_site_request(Listener::Documents(true), "/swagger/openapi.json", &[("Sec-Fetch-Site", "cross-site")])]
 #[case::websocket_from_a_foreign_origin(
