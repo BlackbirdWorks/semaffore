@@ -139,7 +139,7 @@ segments:
   - {name: staff, connection: main, mode: lookup, lru: {maxEntries: 200000}}
 ```
 
-- **Memory:** about 104 bytes per entry (ids of up to 9 bytes; longer ids cost more).
+- **Memory:** a few hundred bytes of memory per cached answer (more for long IDs).
 - **Upper bound:** more entries than the distinct ids the segment is asked about within `ttl` (30 s by default;
   `negativeTtl`, 5 s, for a non-member) do not help the answer cache, because answers expire; only reaching the size of
   the set does (see Whole sets). `shards` is accepted and has no effect.
