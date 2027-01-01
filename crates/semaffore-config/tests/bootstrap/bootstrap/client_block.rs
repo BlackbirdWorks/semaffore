@@ -11,7 +11,6 @@ use serde as _;
 use serde_json as _;
 use thiserror as _;
 use url as _;
-use yaml_serde as _;
 
 /// The words of the marker value.
 const MARKER_WORDS: &str = "marker 41";
@@ -35,54 +34,48 @@ fn refusal(block: &str) -> Option<String> {
 #[rstest]
 #[case::the_timeout_of_the_dialer(
     "Dialer: {Timeout: 5s}",
-    Some("Dialer.Timeout: use timeouts.connect")
+    Some(".Dialer.Timeout: use timeouts.connect")
 )]
 #[case::the_timeout_of_the_dialer_small_first_letters(
     "dialer: {timeout: 5s}",
-    Some("dialer.timeout: use timeouts.connect")
+    Some(".dialer.timeout: use timeouts.connect")
 )]
 #[case::a_password(
     "Password: {M}",
-    Some("Password: a secret is never written inline: use password (a secret reference)")
+    Some(".Password: a secret is never written inline: use password (a secret reference)")
 )]
 #[case::with_a_small_first_letter(
     "password: {M}",
-    Some("password: a secret is never written inline: use password (a secret reference)")
+    Some(".password: a secret is never written inline: use password (a secret reference)")
 )]
-#[case::a_user_name("Username: '{M}'", Some("Username: use username"))]
-#[case::the_tls_settings("tlsConfig: '{M}'", Some("tlsConfig: use tls"))]
-#[case::the_write_timeout("ConnWriteTimeout: '{M}'", Some("ConnWriteTimeout: use timeouts.io"))]
+#[case::a_user_name("Username: '{M}'", Some(".Username: use username"))]
+#[case::the_tls_settings("tlsConfig: '{M}'", Some(".tlsConfig: use tls"))]
+#[case::the_write_timeout("ConnWriteTimeout: '{M}'", Some(".ConnWriteTimeout: use timeouts.io"))]
 #[case::a_misspelt_option(
     "maxFlushDeley: '{M}'",
-    Some(
-        "<name on line 3 column 50>: unknown key; the nearest names are maxFlushDelay, alwaysRESP2, azFromInfo",
-    )
+    Some(": unknown key 1 of 1; the nearest names are maxFlushDelay, alwaysRESP2, azFromInfo",)
 )]
 #[case::a_misspelt_option_of_the_dialer(
     "Dialer: {KeepAlve: '{M}'}",
     Some(
-        "Dialer.<name on line 3 column 59>: unknown key; the nearest names are keepAlive, resolver, keepAliveConfig",
+        ".Dialer: unknown key 1 of 1; the nearest names are keepAlive, resolver, keepAliveConfig",
     )
 )]
 #[case::a_misspelt_option_of_the_resolver(
     "dialer: {resolver: {preferGoo: '{M}'}}",
-    Some(
-        "dialer.resolver.<name on line 3 column 70>: unknown key; the nearest names are preferGo, strictErrors",
-    )
+    Some(".dialer.resolver: unknown key 1 of 1; the nearest names are preferGo, strictErrors",)
 )]
 #[case::an_option_of_the_resolver_that_yaml_cannot_carry(
     "Dialer: {Resolver: {Dial: '{M}'}}",
-    Some("Dialer.Resolver.Dial: cannot be set from YAML (func)")
+    Some(".Dialer.Resolver.Dial: cannot be set from YAML (func)")
 )]
 #[case::a_value_written_into_the_name(
     "maxFlushDelay:{M}",
-    Some(
-        "<name on line 3 column 50>: unknown key; the nearest names are maxFlushDelay, alwaysRESP2, clusterOption",
-    )
+    Some(": unknown key 1 of 1; the nearest names are maxFlushDelay, alwaysRESP2, clusterOption",)
 )]
 #[case::an_option_that_yaml_cannot_carry(
     "dialFn: '{M}'",
-    Some("dialFn: cannot be set from YAML (func)")
+    Some(".dialFn: cannot be set from YAML (func)")
 )]
 #[case::options_that_valkey_go_has_under_both_spellings(
     "MaxFlushDelay: 1ms, clientName: a, dialer: {KeepAlive: 5s, keepAliveConfig: {Idle: 5s}, resolver: {PreferGo: true, strictErrors: true}}",
@@ -94,10 +87,10 @@ fn from_yaml_with_an_option_of_the_client_block_is_taken_or_refused(
 ) {
     let marker = marker();
     let told = refusal(&block.replace("{M}", &marker));
-    let want = want.map(|want| (format!("connections.v.client.{want}"), false));
+    let want = want.map(|want| (format!("connections.v.client{want}"), false));
     let got = told.map(|told| {
         let end = told
-            .find("connections.v.client.")
+            .find("connections.v.client")
             .and_then(|at| told.get(at..))
             .unwrap_or_default();
         (end.to_owned(), told.contains(&marker))

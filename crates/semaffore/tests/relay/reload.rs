@@ -172,8 +172,8 @@ fn flag_file(value: i64) -> String {
 
 const BROKEN: &str = "f: [not a flag";
 
-// a text that is YAML and does not fit the model: its reason has no line, unlike the syntax error of BROKEN
-const BROKEN_OTHER: &str = "g: {variations: [not, a, map]}";
+// a text that is YAML and does not fit the model, on another line than the syntax error of BROKEN: another reason
+const BROKEN_OTHER: &str = "# another\ng: {variations: [not, a, map]}";
 
 const NOT_FAILING: &str = "is not failing any more";
 

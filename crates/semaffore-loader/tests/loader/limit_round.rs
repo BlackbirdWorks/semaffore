@@ -1535,7 +1535,7 @@ async fn a_check_waits_for_the_limit_and_tells_why_a_file_cannot_be_read() {
         files.put(key, FLAGS);
     }
     files.denied.lock().insert("d.yaml".to_owned());
-    let mut set_file = "public: true\ncolour: red\nflags:\n".to_owned();
+    let mut set_file = "public: true\nname: Bad\nflags:\n".to_owned();
     for key in keys.iter().chain(&["gone.yaml"]) {
         writeln!(set_file, "  - key: {key}").unwrap();
     }

@@ -17,6 +17,6 @@ files:
       - {name: c, connection: nowhere}
 code: 1
 lines:
-- 'error: flags/a.yaml: line 3: variations: an alias names no anchor (named by flagsets/a.yaml)'
+- 'error: flags/a.yaml: yaml: the text does not read as YAML at line 3 column 16 (named by flagsets/a.yaml)'
 - 'error: segs.yaml: line 4: segments[0].name: not 1 to 64 characters of a-z, 0-9, _ and - (named by flagsets/a.yaml)'
 - 'error: segs.yaml: line 5: segments[1].connection: the connection cannot serve this definition'

@@ -33,7 +33,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { crate: semaffore-yaml, tests: "*" }
           - { crate: semaffore-config, tests: "b*" }
           - { crate: semaffore-config, tests: "c*" }
           - { crate: semaffore-config, tests: "e*" }

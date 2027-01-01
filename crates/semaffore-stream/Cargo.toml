@@ -24,7 +24,6 @@ rstest.workspace = true
 semaffore-eval = { path = "../semaffore-eval" }
 semaffore-testhelpers = { path = "../semaffore-testhelpers" }
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "sync"] }
-yaml_serde.workspace = true
 
 [lints]
 workspace = true

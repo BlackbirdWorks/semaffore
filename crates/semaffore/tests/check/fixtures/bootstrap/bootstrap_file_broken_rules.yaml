@@ -12,8 +12,8 @@ files:
       adminKeys: ['', $MARKER]
 code: 1
 lines:
-- 'error: bootstrap.yaml: auth.adminKeys[0]: an admin key is not empty (line 10)'
-- 'error: bootstrap.yaml: bootstrap file: version: version 2 required (line 1)'
-- 'error: bootstrap.yaml: connection: "<name on line 7 column 20>" is not a connection of the file (flagSets.sources[0].connection, line 7)'
-- 'error: bootstrap.yaml: flagSets.jitter: expected a number from 0 up to, not including, 1 (line 5)'
-- 'error: bootstrap.yaml: flagSets.sources[1].prefix: expected a key prefix without a leading slash and without .. (line 8)'
+  - "error: bootstrap.yaml: auth.adminKeys[0]: an admin key is not empty"
+  - "error: bootstrap.yaml: bootstrap file: version: version 2 required"
+  - "error: bootstrap.yaml: flagSets.jitter: expected a number from 0 up to, not including, 1"
+  - "error: bootstrap.yaml: flagSets.sources[0].connection: \"<name not shown>\" is not a connection of the file"
+  - "error: bootstrap.yaml: flagSets.sources[1].prefix: expected a key prefix without a leading slash and without .."

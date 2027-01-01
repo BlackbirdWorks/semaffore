@@ -4,7 +4,7 @@
 
 use std::fmt;
 
-use crate::{UNWRITTEN, valid_name};
+use crate::valid_name;
 
 /// Where a written name stands in its document, both from 1. The text around it names the file.
 ///
@@ -73,7 +73,7 @@ impl<'a> Told<'a> {
     #[must_use]
     pub fn chosen(name: &'a str, place: Place) -> Self {
         // the empty name and the one that stands in for a value that is not written are no user's text
-        if valid_name(name) || name.is_empty() || name == UNWRITTEN {
+        if valid_name(name) || name.is_empty() {
             Self::accepted(name)
         } else {
             Self::at(place)

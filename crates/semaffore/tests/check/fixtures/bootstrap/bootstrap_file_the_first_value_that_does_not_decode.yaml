@@ -1,0 +1,16 @@
+files:
+  bootstrap.yaml: |
+    version: 2
+    colour: $MARKER
+    connections:
+      control: {type: file, path: .}
+    flagSets:
+      jitter: $MARKER
+      maxObjects: [$MARKER]
+      sources:
+        - {connection: control, prefix: flagsets/}
+    version: 3
+code: 1
+lines:
+  - "error: bootstrap.yaml: bootstrap file: yaml: invalid value at line 6 column 11"
+  - "warning: bootstrap.yaml: not checked: the files of the folders: the bootstrap file is refused"

@@ -14,9 +14,9 @@ files:
         - {connection: control, prefix: flagsets/}
 code: 1
 lines:
-- 'error: bootstrap.yaml: bootstrap file: connection "seg": tls.serverName (the GLIDE client checks the certificate against the address host) is not supported yet'
-- 'error: bootstrap.yaml: bootstrap file: connections.seg.sentinel (the GLIDE client has no Sentinel discovery; give the endpoint in addresses): not supported by semaffore (line 3)'
-- 'error: bootstrap.yaml: connections.seg.client.ReplicaOnly (the GLIDE client finds and follows the topology itself): not supported by semaffore (line 8)'
-- 'error: bootstrap.yaml: connections.seg.client.SelectDB (the GLIDE client finds and follows the topology itself): not supported by semaffore (line 8)'
-- 'warning: bootstrap.yaml: not checked: connections.seg: the store is not dialled'
-- 'warning: bootstrap: no flag set file was found under flagSets.sources'
+  - "error: bootstrap.yaml: bootstrap file: connection \"seg\": tls.serverName (the GLIDE client checks the certificate against the address host) is not supported yet"
+  - "error: bootstrap.yaml: bootstrap file: connections.seg.sentinel (the GLIDE client has no Sentinel discovery; give the endpoint in addresses): not supported by semaffore"
+  - "error: bootstrap.yaml: connections.seg.client.ReplicaOnly (the GLIDE client finds and follows the topology itself): not supported by semaffore"
+  - "error: bootstrap.yaml: connections.seg.client.SelectDB (the GLIDE client finds and follows the topology itself): not supported by semaffore"
+  - "warning: bootstrap.yaml: not checked: connections.seg: the store is not dialled"
+  - "warning: bootstrap: no flag set file was found under flagSets.sources"

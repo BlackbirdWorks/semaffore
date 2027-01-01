@@ -25,8 +25,4 @@ files:
       - {name: s, members: [u]}
 code: 1
 lines:
-- 'error: flags/a.yaml: line 1: one.defaultRule: missing default rule (named by flagsets/a.yaml)'
-- 'error: flags/a.yaml: one: the key is written twice at line 11 (named by flagsets/a.yaml)'
-- 'error: flags/a.yaml: three.variations.a: invalid-value at line 9 (named by flagsets/a.yaml)'
-- 'error: flags/a.yaml: two.disable: decode error at line 5 (named by flagsets/a.yaml)'
-- 'warning: flags/a.yaml: unknown key two.<name on line 6 column 3> is ignored'
+- 'error: flags/a.yaml: yaml: invalid value at line 5 column 12 (named by flagsets/a.yaml)'

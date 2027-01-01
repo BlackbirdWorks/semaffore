@@ -17,5 +17,4 @@ files:
       - {name: a, members: [x]}
 code: 1
 lines:
-- 'error: bootstrap.yaml: bootstrap file: flagSets.sources[0].key: connection "control" is not of type http, github, gitlab, bitbucket, kubernetesConfigMap, mongodb, postgresql or dynamodb: use prefix (line 6)'
-- 'warning: bootstrap.yaml: not checked: flagSets.sources[0]: it has a key, so no files are read for it'
+  - "error: bootstrap.yaml: bootstrap file: flagSets.sources[0].key: connection \"control\" is not of type http, github, gitlab, bitbucket, kubernetesConfigMap, mongodb, postgresql or dynamodb: use prefix"

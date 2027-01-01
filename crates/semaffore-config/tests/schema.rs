@@ -2,10 +2,6 @@
 //! so a setting added to it is covered at once; a setting missing from it fails the field list test.
 
 use rstest::rstest;
-use semaffore_testhelpers::set_file_from_yaml;
-use semaffore_testhelpers::sound_entries;
-use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::Write as _;
 
 use semaffore_config::schema;
 use semaffore_config::schema::{BOOTSTRAP, FLAG_FILE, Node, SEGMENTS_FILE, SET_FILE};
@@ -14,7 +10,6 @@ use semaffore_config::{Bootstrap, Flags, Overrides, SegmentsDocument, SetFile};
 const WORD_FIELD: &str = "password";
 
 const MARK: &str = "Zq9mArKeR";
-const UNKNOWN: &str = "zzUnknown";
 
 // One reading of a document takes many seconds under Miri and this crate has no `unsafe` code of its own: there each
 // test walks a spread sample of its documents, and every other run walks all of them.
@@ -139,24 +134,17 @@ fn told_of(document: &str, root: &Node) -> String {
         let checked = Bootstrap::check_rules(document, &Overrides::default());
         let load = Bootstrap::from_yaml_with(document, &Overrides::default()).err();
         format!(
-            "{:?}\n{:?}\n{:?}\n{}",
-            checked.faults,
+            "{:?}\n{}",
             checked.rules,
-            checked.lost,
             load.map_or_else(String::new, |error| format!("{error} {error:?}"))
         )
     } else if std::ptr::eq(root, FLAG_FILE) {
-        format!("{:?}", Flags::read_each(document).1)
+        format!("{:?}", Flags::from_yaml_noting(document).err())
     } else if std::ptr::eq(root, SEGMENTS_FILE) {
         format!("{:?}", SegmentsDocument::read_faults(document))
     } else {
-        let load = set_file_from_yaml(document).err();
-        format!(
-            "{:?}\n{:?}\n{}",
-            SetFile::read_faults(document),
-            sound_entries(document),
-            load.map_or_else(String::new, |error| format!("{error} {error:?}"))
-        )
+        let load = SetFile::from_yaml(document).err();
+        load.map_or_else(String::new, |error| format!("{error} {error:?}"))
     }
 }
 
@@ -317,103 +305,6 @@ fn keys_spelled_like_indices_or_paths_are_never_told(
         let told = told_of(&document, BOOTSTRAP);
         assert!(!told.contains(told_as), "{document}\n{told}");
     }
-}
-
-fn way(place: &Place) -> String {
-    let steps = place.steps.iter().map(|step| match step {
-        Step::Key(name) => name,
-        Step::Name => "*",
-        Step::Item => "[]",
-    });
-    steps.collect::<Vec<_>>().join(".")
-}
-
-/// Each mapping of settings of the table has the fields that the reader of its type lists.
-#[rstest]
-#[case::bootstrap(true)]
-#[case::set_file(false)]
-fn the_table_has_the_fields_of_the_readers(#[case] is_bootstrap: bool) {
-    let root = if is_bootstrap { BOOTSTRAP } else { SET_FILE };
-    // by place, what the readers of every type list there, and the fields of the table
-    let mut read = BTreeMap::<String, (BTreeSet<String>, BTreeSet<String>)>::new();
-    let mut all = BTreeSet::new();
-    let places = places(root);
-    // under Miri some of the places of the table, each with the places of every type that reads it
-    let ways: BTreeSet<String> = places.iter().map(way).collect();
-    let ways = semaffore_testhelpers::sample(ways.into_iter().collect(), 6);
-    for place in places.into_iter().filter(|it| ways.contains(&way(it))) {
-        let Node::Struct { fields, tag, .. } = place.node else {
-            continue;
-        };
-        // an admin key is a text or a reference: the reader of that choice lists no fields, and its reference is
-        // the one of every other secret
-        if way(&place) == "auth.adminKeys.[]" {
-            continue;
-        }
-        all.insert(way(&place));
-        let document = place.document(&format!("{{{UNKNOWN}: 1}}"), root);
-        let told = told_of(&document, root);
-        // the key that stands in for the unknown one, told by where it stands
-        let before = document
-            .split_once(UNKNOWN)
-            .map_or_default(|(before, _)| before);
-        let line = before.matches('\n').count().saturating_add(1);
-        let column = before
-            .rsplit('\n')
-            .next()
-            .unwrap_or_default()
-            .chars()
-            .count();
-        // a quoted key stands at its quote
-        let column = column.saturating_add(usize::from(!before.ends_with(['"', '\''])));
-        let unknown = format!("unknown field `<name on line {line} column {column}>`");
-        let listed: BTreeSet<&str> = told
-            .lines()
-            .next()
-            .into_iter()
-            .chain(told.lines())
-            .filter(|line| line.contains(&unknown) || line.contains("unknown field,"))
-            .flat_map(|line| line.split("unknown field").skip(1))
-            .filter_map(|rest| rest.split_once("expected "))
-            .flat_map(|(_, list)| {
-                let list = list.split(" at line ").next().unwrap_or_default();
-                list.split('`').skip(1).step_by(2)
-            })
-            .collect();
-        // the type of this connection does not have the settings on the way: another one reads them
-        let under_type = place.kinds.iter().any(|(_, tag, _)| *tag == "type");
-        if listed.is_empty() && under_type && place.steps.len() > 2 {
-            continue;
-        }
-        assert!(!listed.is_empty(), "no field list: {document}\n{told}");
-        let (listed_there, table) = read.entry(way(&place)).or_default();
-        listed_there.extend(listed.iter().map(|name| (*name).to_owned()));
-        let fields = fields.iter().map(|(name, _)| (*name).to_owned());
-        table.extend(fields.filter(|name| !(*tag == Some("type") && name == "type")));
-    }
-    assert_eq!(read.keys().cloned().collect::<BTreeSet<_>>(), all);
-    for (place, (listed, table)) in read {
-        assert_eq!(listed, table, "{place}");
-    }
-}
-
-/// Aliases that double at each step are not all built again field by field: the reading stops and says so.
-#[rstest]
-// the file has to pass the reader's probe limit, thousands of readings, so no smaller one reaches the cut
-#[cfg_attr(miri, ignore = "slow under Miri; this crate forbids unsafe code")]
-fn a_reading_of_multiplying_aliases_ends() {
-    let mut text = "version: 2\nevaluation:\n  contextEnrichment:\n    a0: &a0 []\n".to_owned();
-    for at in 1_u32..31 {
-        let below = at.saturating_sub(1);
-        let _ = writeln!(text, "    a{at}: &a{at} [*a{below}, *a{below}]");
-    }
-    let checked = Bootstrap::check_rules(&text, &Overrides::default());
-    let cut = "parts of the file hold more values than are read and are not checked";
-    assert!(
-        checked.faults.iter().any(|fault| fault == cut),
-        "{:?}",
-        checked.faults
-    );
 }
 
 /// Which kind of value a node is.

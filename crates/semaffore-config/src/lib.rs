@@ -19,18 +19,9 @@ mod setfile;
 mod spanattr;
 mod streaming;
 mod told;
+mod unknown;
 mod weborigin;
-
-/// The newtype a segment member is read as: the tree reader takes only a string for it.
-const MEMBER: &str = "$member";
-/// Stands for a required field of the bootstrap file that is not written, so that the rest of its mapping is read. A
-/// fault that names it is not told.
-// with a character that no name takes and nobody writes, so no text of a file reads as the stand-in
-const UNWRITTEN: &str = "unwritten\u{b7}field";
-/// The newtype name under which every scalar is a key of the tree reader.
-const ANY_KEYS: &str = "$anyKeys";
-/// The struct name of the context enrichment, whose map takes a null key in the tree reader.
-const ENRICHMENT: &str = "$enrichment";
+pub mod yaml;
 
 /// `apiVersion` and `kind` of a segments file as written, before any decoding (`headerOf`).
 type Header = [Option<String>; 2];
@@ -52,11 +43,10 @@ pub use connection::{
     semaphore_serves,
 };
 pub use date::{UtcTime, parse_current_date_time};
-pub use error::{ConfigError, Location, ReadFault, YamlError, YamlFault};
+pub use error::{ConfigError, Location, YamlError, YamlFault};
 pub use flags::{
-    Experimentation, Flag, FlagSpanAttributes, Flags, MAX_FAULTS, Metadata, OnError,
-    ProgressiveRollout, ProgressiveRolloutStep, Rule, ScheduledStep, UnknownKeys, Variations,
-    WRITTEN_TWICE,
+    Experimentation, Flag, FlagSpanAttributes, Flags, Metadata, OnError, ProgressiveRollout,
+    ProgressiveRolloutStep, Rule, ScheduledStep, Variations,
 };
 pub use framed::Framed;
 pub use ignored::{IgnoredKey, Unread};
@@ -66,10 +56,11 @@ pub use segments::{
     Layout, MissingKey, Mode, SegmentDefinition, SegmentLru, SegmentOnError, SegmentVersion,
     SegmentsDocument,
 };
-pub use setfile::{Entry, FlagSet, FlagSetDocument, SetFile, SoundEntry, UnreadEntry, as_folder};
+pub use setfile::{Entry, FlagSet, FlagSetDocument, SetFile, as_folder};
 pub use spanattr::{SpanHeaderError, check_header_name, check_span_header};
 pub use streaming::{Collector, InProcess, Streams, normal_origin};
 pub use told::{Name, Place, Told};
+pub use unknown::UnknownKeys;
 pub use weborigin::{OriginError, PublicUrl, web_origin};
 
 /// Refuse a JSON or TOML object key; only `.yaml` and `.yml` are read.
@@ -132,69 +123,5 @@ pub fn shown_name(name: &str) -> String {
         .collect()
 }
 
-use std::sync::Arc;
-
-/// Where the file writes its names: one that is not told is named by its line. No part of what a bootstrap file
-/// says: two files that differ only in where a name stands are equal.
-#[derive(Clone, Default)]
-struct Names {
-    /// The keys of the `connections` block, in the order of the file.
-    connections: Vec<(Arc<str>, Place)>,
-    /// The keys of the `exporters` block, in the order of the file.
-    exporters: Vec<(Arc<str>, Place)>,
-    /// The values that name a connection, and the `name` of a flag set file, with their places: by key path.
-    references: std::collections::BTreeMap<String, (Arc<str>, Place)>,
-    /// The keys of each `client` block, by connection.
-    clients: std::collections::BTreeMap<Arc<str>, Vec<(String, Place)>>,
-}
-
-/// It holds names as written, so it shows none.
-impl std::fmt::Debug for Names {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Names")
-    }
-}
-
-impl PartialEq for Names {
-    fn eq(&self, _: &Self) -> bool {
-        true
-    }
-}
-
-impl Names {
-    fn place_in(block: &[(Arc<str>, Place)], name: &str) -> Place {
-        let declared = block.iter().find(|(one, _)| **one == *name);
-        declared.map_or_default(|(_, place)| *place)
-    }
-
-    /// Where the value `name` at the key path `path`, its indexes those of the file, stands. No other value that
-    /// writes the name stands in for it: that could be another line than the one meant.
-    fn value_place(&self, path: &str, name: &str) -> Place {
-        let written = self
-            .references
-            .get(path)
-            .filter(|(text, _)| **text == *name);
-        written.map_or_default(|(_, place)| *place)
-    }
-
-    /// The connection that the value at `path` names: by its declaration if there is one, so that a reference and its
-    /// block are told alike. A name that no connection declares is unknown, whatever its shape: it is told by where
-    /// this value stands.
-    fn reference<'a>(&self, path: &str, name: &'a str) -> Told<'a> {
-        let declared = self.connections.iter().any(|(one, _)| **one == *name);
-        // the empty name and the one that stands in for a value that is not written are no user's text
-        if declared || name.is_empty() || name == UNWRITTEN {
-            self.connection(name)
-        } else {
-            Told::at(self.value_place(path, name))
-        }
-    }
-
-    fn connection<'a>(&self, name: &'a str) -> Told<'a> {
-        Told::chosen(name, Self::place_in(&self.connections, name))
-    }
-
-    fn exporter<'a>(&self, name: &'a str) -> Told<'a> {
-        Told::chosen(name, Self::place_in(&self.exporters, name))
-    }
-}
+/// The most lines a check tells of one flag or document.
+pub const MAX_FAULTS: usize = 20;

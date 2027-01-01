@@ -18,7 +18,7 @@ const BULK: &str = "/ofrep/v1/evaluate/flags";
 const PINNED_YAML: &str = include_str!("../../../provider_tests/ofrep-document/document.yaml");
 
 fn pinned() -> Value {
-    yaml_serde::from_str(PINNED_YAML).unwrap()
+    semaffore_config::yaml::from_str(PINNED_YAML).unwrap()
 }
 
 fn ours() -> Value {

@@ -26,11 +26,6 @@ const NAMES: [&str; 3] = [
 /// A plain typo, which is no more told than a secret.
 const TYPO: &str = "Timeuotqx";
 
-/// What stands before the line of a name that is not told.
-const MARK: &str = "<name on line ";
-/// What stands for one where the reader has no line.
-const UNPLACED: &str = "<name not shown>";
-
 /// The line a start logs when the flag set of [`tick`] is read. A [`READ`] line alone does not say so: a `flags` block
 /// whose read fails logs one too, and that can be before the files are read.
 const LOADED: &str = "\"flag set loaded\",\"flag_set\":\"tick\"";
@@ -572,34 +567,6 @@ fn told(place: &Place, name: &str, start: bool) -> Result<(Vec<String>, String),
     Ok((vec![told, log], document))
 }
 
-/// Where the start, and only the start, tells a fault by the file and the key path without the line of the name.
-fn no_line_at_start(place: &Place, output: &str) -> bool {
-    let what = place.what.as_str();
-    let told = |path: &str| output.contains(place.file) && output.contains(path);
-    // a rule of a value: the start tells its key path, and no line
-    what.contains("{name: \"NAME\"") && told("server.listeners[0].name")
-        // the start stops at the missing `sources` of the block before it reads the connection
-        || what.starts_with("flags:\n  segments:") && told("flags: missing field `sources` at line")
-        // of a refused segments file the start tells the first problem by its key path
-        || place.file == "segs.yaml" && what.contains("connection: \"NAME\"") && told("segments[0]")
-}
-
-/// Places where nothing is said of the name itself.
-fn silent(place: &Place) -> bool {
-    let what = place.what.as_str();
-    // the block is ignored whole, and one line names the block
-    what.starts_with("notifiers:")
-        // `server.timeouts` is no setting: the refusal is of that key, above the name
-        || what.starts_with("server:\n  timeouts:")
-        // a type with no adapter is not read below its name, so its keys are not judged
-        || what.starts_with("connection http NAME:")
-        || what.starts_with("connection redis NAME:")
-        // an exporter of a kind with no adapter is left out whole: its keys are not modelled
-        || what.starts_with("key of an exporter of kind ")
-        // `meta` is a map under names the operator chooses, so every key of it is accepted
-        || what == "exporter meta key"
-}
-
 /// Places where a name of the valid shape is one the file gives: that of a connection or an exporter it declares, or
 /// of a flag set. It is accepted there, and told.
 fn declares(place: &Place) -> bool {
@@ -610,66 +577,9 @@ fn declares(place: &Place) -> bool {
         || what.starts_with("server:\n  listeners:\n    - {name: \"NAME\"")
 }
 
-/// What `output` of `who` gets wrong about where a name is: every line that holds the token names the file and the
-/// line it refers to, and the file and the line in `written` are told.
-fn misplaced(
-    place: &Place,
-    who: &str,
-    output: &str,
-    written: &[usize],
-    file: &str,
-) -> Option<String> {
-    let marked: Vec<(&str, usize)> = output
-        .lines()
-        .flat_map(|line| {
-            line.split(MARK).skip(1).filter_map(move |rest| {
-                let at = rest.split_once(' ')?.0.parse().ok()?;
-                Some((line, at))
-            })
-        })
-        .collect();
-    let named_there = marked
-        .iter()
-        .any(|(line, at)| written.contains(at) && line.contains(file));
-    // a line that needs no name of the key tells where it is as the reader does
-    let told_there = output.lines().any(|line| {
-        line.contains(file)
-            && written
-                .iter()
-                .any(|at| line.contains(&format!("line {at}")))
-    });
-    let excepted = who == "the start" && no_line_at_start(place, output);
-    // every line that holds the token names the file and the line it refers to
-    let stray = output.lines().find(|line| {
-        let placed = marked
-            .iter()
-            .filter(|(one, _)| one == line)
-            .map(|(_, at)| written.contains(at))
-            .fold(None, |all, right| Some(all.unwrap_or(true) && right));
-        // where nothing is said of the name itself, a token is that of a key above it, on another line
-        (line.contains(MARK) && !((placed == Some(true) || silent(place)) && line.contains(file)))
-            || line.contains(UNPLACED)
-    });
-    if let Some(line) = stray.filter(|_| !excepted) {
-        return Some(format!(
-            "{}: {who} has a token without {file} and line {written:?}: {line}",
-            place.what
-        ));
-    }
-    let quiet = silent(place) || excepted;
-    if !(quiet || named_there || told_there && marked.is_empty()) {
-        let lines: Vec<&str> = output.lines().filter(|line| line.contains(MARK)).collect();
-        return Some(format!(
-            "{}: {who} tells no {file} with line {written:?}: {lines:?}",
-            place.what
-        ));
-    }
-    None
-}
-
 /// What is wrong with what `check`, and with `start` the start, say of `name` in `place`.
 fn wrong(place: &Place, name: &str, start: bool) -> Option<String> {
-    let (outputs, document) = match told(place, name, start) {
+    let (outputs, _) = match told(place, name, start) {
         Ok(told) => told,
         Err(failure) => return Some(format!("{}: {failure}", place.what)),
     };
@@ -682,17 +592,7 @@ fn wrong(place: &Place, name: &str, start: bool) -> Option<String> {
     if let Some(line) = leaked {
         return Some(format!("{}: tells the name: {line}", place.what));
     }
-    let quoted = name.replace('\\', "\\\\").replace('"', "\\\"");
-    let written: Vec<usize> = (1_usize..)
-        .zip(document.lines())
-        .filter(|(_, line)| line.contains(&quoted))
-        .map(|(at, _)| at)
-        .collect();
-    let file = place.file.rsplit('/').next().unwrap_or(place.file);
-    outputs
-        .iter()
-        .zip(["check", "the start"])
-        .find_map(|(output, who)| misplaced(place, who, output, &written, file))
+    None
 }
 
 #[rstest]

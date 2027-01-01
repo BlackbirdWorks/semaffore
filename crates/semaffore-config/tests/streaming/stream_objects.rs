@@ -122,15 +122,15 @@ const REMOVED: &str = "server.ofrepEventStream: unknown key: \"ofrepEventStream\
 )]
 #[case::an_unknown_key_of_sse(
     "  streams: {sse: {enabled: true, baseUrl: x}}",
-    "yaml: server.streams.sse.<name on line 8 column 34>: unknown key: \"<name on line 8 column 34>\" at line 8 column 34"
+    "server.streams.sse: unknown key 1 of 1"
 )]
 #[case::an_unknown_key_of_websocket(
     "  streams: {websocket: {enabled: true, publicUrl: x}}",
-    "yaml: server.streams.websocket.<name on line 8 column 40>: unknown key: \"<name on line 8 column 40>\" at line 8 column 40"
+    "server.streams.websocket: unknown key 1 of 1"
 )]
 #[case::enabled_as_a_text(
     "  streams: {sse: {enabled: yes}}",
-    "yaml: server.streams.sse.enabled: expected a boolean at line 8 column 28"
+    "yaml: expected a boolean at line 8 column 28"
 )]
 fn a_removed_or_wrong_form_is_refused_with_what_to_write(#[case] input: &str, #[case] want: &str) {
     let got = read(input).map_or_else(|e| e.to_string(), |_| String::new());

@@ -17,7 +17,4 @@ files:
       - {name: [2], connection: control}
 code: 1
 lines:
-- 'error: flags/s.yaml: line 4: segments[0].connection: the connection cannot serve this definition'
-- 'error: flags/s.yaml: line 5: segments[1].connection: the connection cannot serve this definition'
-- 'error: flags/s.yaml: segments[0].name: decode error at line 4 (named by flagsets/a.yaml)'
-- 'error: flags/s.yaml: segments[1].name: decode error at line 5 (named by flagsets/a.yaml)'
+- 'error: flags/s.yaml: yaml: invalid value at line 4 column 12 (named by flagsets/a.yaml)'

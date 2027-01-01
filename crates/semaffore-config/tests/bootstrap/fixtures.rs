@@ -1,7 +1,6 @@
 //! Parity tests: real semaphore documents load into typed values.
 
 use rstest::rstest;
-use semaffore_testhelpers::set_file_from_yaml;
 use semaffore_testhelpers::word_of;
 use std::time::Duration;
 
@@ -65,14 +64,14 @@ fn a_full_semaphore_bootstrap_loads_and_names_what_is_ignored() {
 #[rstest]
 #[case::version_missing("connections: {}\n", "missing field `version`")]
 #[case::wrong_version("version: 1\n", "version: version 2 required")]
-#[case::unknown_key("version: 2\nbogus: 1\n", "unknown field `<name on line 2 column 1>`")]
+#[case::unknown_key("version: 2\nbogus: 1\n", "top level: unknown key 1 of 1")]
 #[case::http_connection(
     "version: 2\nconnections:\n  f: {type: http, url: x}\nflags: {sources: [{connection: f, key: a.yaml}]}\n",
     "connections.f.type: http: not supported by semaffore"
 )]
 #[case::unknown_connection_ref(
     "version: 2\nflags:\n  sources:\n    - {connection: nope, key: a.yaml}\n",
-    "connection: \"<name on line 4 column 20>\" is not a connection of the file"
+    "flags.sources[0].connection: \"<name not shown>\" is not a connection of the file"
 )]
 #[case::zero_duration("version: 2\nstartTimeout: 0s\n", "expected a positive duration")]
 #[case::secret_with_two_sources(
@@ -138,7 +137,7 @@ fn quoted_strings_stay_strings() {
     let variations = flags.0.get("quoted").unwrap().variations().unwrap();
     let values: Vec<Option<&str>> = ["a", "b", "c", "d", "e", "f"]
         .iter()
-        .map(|k| variations.get(k).and_then(yaml_serde::Value::as_str))
+        .map(|k| variations.get(k).and_then(serde_json::Value::as_str))
         .collect();
     assert_eq!(
         values,
@@ -240,7 +239,7 @@ fn segments_files() {
 
 #[rstest]
 fn flag_set_files() {
-    let set = set_file_from_yaml(fixture!("setfile-s3-valkey.yaml")).unwrap();
+    let set = semaffore_config::SetFile::from_yaml(fixture!("setfile-s3-valkey.yaml")).unwrap();
     assert_eq!(
         set.flags.first().unwrap().key.as_deref(),
         Some("flags/checkout.yaml")
@@ -250,7 +249,7 @@ fn flag_set_files() {
         Some("segments/audiences.yaml")
     );
     assert!(matches!(
-        set_file_from_yaml("name: a\nbogus: 1\n"),
+        semaffore_config::SetFile::from_yaml("name: a\nbogus: 1\n"),
         Err(ConfigError::Yaml(_))
     ));
 

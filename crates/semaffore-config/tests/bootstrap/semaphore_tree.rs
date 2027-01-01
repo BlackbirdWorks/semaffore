@@ -1,11 +1,10 @@
 //! Walks the YAML documents of a semaphore checkout (`SEMAPHORE_SRC`) and loads every in-scope one.
 
-use semaffore_testhelpers::set_file_from_yaml;
 use std::path::{Path, PathBuf};
 
 use rstest::rstest;
 use semaffore_config::{ConfigError, FlagSetDocument};
-use yaml_serde::Value;
+use serde_json::Value;
 
 fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
@@ -64,7 +63,7 @@ enum Kind {
 }
 
 fn classify(text: &str) -> Option<Kind> {
-    let Ok(Value::Mapping(map)) = yaml_serde::from_str::<Value>(text) else {
+    let Ok(Value::Object(map)) = semaffore_config::yaml::from_str::<Value>(text) else {
         return None;
     };
     let has = |k: &str| map.get(k).is_some();
@@ -77,19 +76,16 @@ fn classify(text: &str) -> Option<Kind> {
         Some(_) => return None,
         None => {}
     }
-    let lists = |k: &str| map.get(k).is_none_or(Value::is_sequence);
+    let lists = |k: &str| map.get(k).is_none_or(Value::is_array);
     if (has("flags") || has("segments") || has("apiKeys")) && lists("flags") && lists("segments") {
         let known = ["name", "apiKeys", "flags", "segments"];
-        if map
-            .keys()
-            .all(|k| k.as_str().is_some_and(|s| known.contains(&s)))
-        {
+        if map.keys().all(|k| known.contains(&k.as_str())) {
             return Some(Kind::SetFile);
         }
     }
     let flaggy = !map.is_empty()
         && map.values().all(|v| {
-            v.as_mapping()
+            v.as_object()
                 .is_some_and(|m| m.get("variations").is_some() || m.get("defaultRule").is_some())
         });
     flaggy.then_some(Kind::Flags)
@@ -162,7 +158,7 @@ fn load(kind: &Kind, text: &str) -> Result<(), ConfigError> {
         Kind::Bootstrap => semaffore_testhelpers::bootstrap(text).map(drop),
         Kind::Segments => semaffore_testhelpers::segments_document(text).map(drop),
         Kind::FlagSetDoc => FlagSetDocument::from_yaml(text).map(drop),
-        Kind::SetFile => set_file_from_yaml(text).map(drop),
+        Kind::SetFile => semaffore_config::SetFile::from_yaml(text).map(drop),
         Kind::Flags => semaffore_testhelpers::flags(text).map(drop),
     }
 }

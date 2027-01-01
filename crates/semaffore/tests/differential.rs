@@ -2272,49 +2272,37 @@ fn bad_stream_files() -> &'static [&'static str] {
     ]
 }
 
-/// Unknown keys of these files. The Go relay prints each one (`unknown key: "name"`, the name in the path too, an empty
-/// one for a key that is a list); semaffore never prints an unknown key, since a secret can be typed there, and gives
-/// its line and column instead. Each pair is the Go line and the one of semaffore.
-const KNOWN_NAME_DIFFERENCES: &[(&str, &str)] = &[
+/// Files that the two relays refuse with other lines: semaffore never prints an unknown key, and of a file that does not
+/// read it tells the first fault alone. Each pair is the `server` block and the lines of semaffore.
+const KNOWN_READING_DIFFERENCES: &[(&str, &[&str])] = &[
     (
-        r#"server.streams.zzqqbanana: unknown key: "zzqqbanana""#,
-        r#"server.streams.<name on line 8 column 13>: unknown key: "<name on line 8 column 13>""#,
+        "  streams: {zzqqbanana: 1}\n",
+        &["server.streams: unknown key 1 of 1"],
     ),
     (
-        r#"server.streams.: unknown key: """#,
-        r#"server.streams.<name on line 8 column 37>: unknown key: "<name on line 8 column 37>""#,
+        "  streams: {sse: {enabled: true}, sse: {enabled: false}}\n",
+        &["a key is written twice"],
     ),
     (
-        r#"server.streams.: unknown key: """#,
-        r#"server.streams.<name on line 8 column 34>: unknown key: "<name on line 8 column 34>""#,
+        "  streams: {sse: {enabled: true}, ? [a] : 1}\n",
+        &["invalid value"],
     ),
     (
-        r#"server.collector.banana: unknown key: "banana""#,
-        r#"server.collector.<name on line 8 column 15>: unknown key: "<name on line 8 column 15>""#,
+        "  streams: {sse: {enabled: 1}, ? [a] : 1}\n",
+        &["expected a boolean"],
     ),
     (
-        r#"server.inProcessEvaluation.maxInlinedSegmentSize.count: unknown key: "count""#,
-        r#"server.inProcessEvaluation.maxInlinedSegmentSize.<name on line 14 column 49>: unknown key: "<name on line 14 column 49>""#,
+        "  collector: {banana: 1, maxBodySize: abc}\n  streams:\n    sse: {enabled: 1}\n    maxConnections: a\n    reconnectMin: 5\n    allowedOrigins: [1, ~]\n  inProcessEvaluation: {maxInlinedSegmentSize: {count: 1}}\n",
+        &["invalid size: expected a size such as \"64KiB\", with a fraction only above the byte"],
+    ),
+    (
+        "  inProcessEvaluation: []\n",
+        &["server.inProcessEvaluation: expected a boolean or an object"],
     ),
 ];
 
-/// Take each pair of [`KNOWN_NAME_DIFFERENCES`] that the two refusals have out of both, and mark it as used.
-fn take_known_names(go: &mut Vec<String>, ours: &mut Vec<String>, used: &mut [bool]) {
-    for (&(theirs, own), used) in KNOWN_NAME_DIFFERENCES.iter().zip(used) {
-        let at = (
-            go.iter().position(|line| line == theirs),
-            ours.iter().position(|line| line == own),
-        );
-        if let (Some(go_at), Some(ours_at)) = at {
-            go.remove(go_at);
-            ours.remove(ours_at);
-            *used = true;
-        }
-    }
-}
-
 /// Bad settings of streams, in-process evaluation and the collector: the Go relay refuses each file, and semaffore
-/// refuses it at the same paths with the same texts.
+/// refuses it at the same paths with the same texts, but for [`KNOWN_READING_DIFFERENCES`].
 #[rstest]
 #[tokio::test]
 async fn both_relays_refuse_bad_stream_settings_with_the_same_text() {
@@ -2332,7 +2320,7 @@ async fn both_relays_refuse_bad_stream_settings_with_the_same_text() {
     let files = bad_stream_files()
         .iter()
         .map(|&server| (server.to_owned(), None));
-    let mut used = vec![false; KNOWN_NAME_DIFFERENCES.len()];
+    let mut used = vec![false; KNOWN_READING_DIFFERENCES.len()];
     for (server, only_go) in files.chain(differing) {
         let text = format!("{HEAD}{server}");
         let dir = tempfile::tempdir().unwrap();
@@ -2400,16 +2388,23 @@ async fn both_relays_refuse_bad_stream_settings_with_the_same_text() {
         }
         go.sort_unstable();
         ours.sort_unstable();
-        take_known_names(&mut go, &mut ours, &mut used);
-        assert_eq!(ours, go, "{server}");
+        let known = KNOWN_READING_DIFFERENCES
+            .iter()
+            .position(|(file, _)| *file == server);
+        match known {
+            Some(at) => {
+                assert_eq!(ours, KNOWN_READING_DIFFERENCES[at].1, "{server}");
+                assert_ne!(ours, go, "a listed file that reads alike: {server}");
+                used[at] = true;
+            }
+            None => assert_eq!(ours, go, "{server}"),
+        }
     }
-    // a pair whose lines are not told any more is taken off the list
-    let unused: Vec<_> = KNOWN_NAME_DIFFERENCES
-        .iter()
-        .zip(&used)
-        .filter(|(_, used)| !**used)
-        .collect();
-    assert!(unused.is_empty(), "no refusal has these lines: {unused:?}");
+    // a file that is not in the rows any more is taken off the list
+    assert!(
+        used.iter().all(|used| *used),
+        "not every listed file is a row: {used:?}"
+    );
 }
 
 /// How the first read of the `flags` block goes: the two ways a relay with that block alone ends ready, `degraded`.

@@ -2,15 +2,15 @@
 //! adapter takes its name out of the `serde` aliases of the enum, out of [`NOT_YET_TYPES`] and out of
 //! [`semaphore_serves`].
 
-use crate::Names;
 use std::collections::BTreeMap;
 
-use yaml_serde::Value;
+use serde_json::Value;
 
 use crate::error::ConfigError;
 use crate::ignored::IgnoredKey;
 use crate::rules::{STARTUP_FAIL, STARTUP_NOT_SUPPORTED};
 use crate::segments::{Mode, SegmentDefinition};
+use crate::{Place, Told};
 
 /// The connection types of semaphore with no adapter here: the names of [`Connection::Unsupported`].
 const NOT_YET_TYPES: &[&str] = &[
@@ -35,15 +35,14 @@ const NOT_YET_TYPES: &[&str] = &[
 #[must_use]
 pub(super) fn unusable_connections(root: &Value) -> BTreeMap<String, String> {
     IgnoredKey::get(root, "connections")
-        .and_then(Value::as_mapping)
+        .and_then(Value::as_object)
         .into_iter()
         .flatten()
         .filter_map(|(name, connection)| {
             let kind = IgnoredKey::get(connection, "type").and_then(Value::as_str)?;
             NOT_YET_TYPES
                 .contains(&kind)
-                .then(|| Some((name.as_str()?.to_owned(), kind.to_owned())))
-                .flatten()
+                .then(|| (name.to_owned(), kind.to_owned()))
         })
         .collect()
 }
@@ -51,7 +50,7 @@ pub(super) fn unusable_connections(root: &Value) -> BTreeMap<String, String> {
 /// What semaphore refuses of the `startup` key of a connection with no adapter here, used or not (`decode.go`
 /// `refuseKey`): `fail` on every type, and anything but `skip` on a type with no start-up check (every one but redis).
 #[must_use]
-pub(super) fn startup_faults(root: &Value, names: &Names) -> Vec<ConfigError> {
+pub(super) fn startup_faults(root: &Value) -> Vec<ConfigError> {
     let kinds = unusable_connections(root);
     let Some(connections) = IgnoredKey::get(root, "connections") else {
         return Vec::new();
@@ -61,14 +60,14 @@ pub(super) fn startup_faults(root: &Value, names: &Names) -> Vec<ConfigError> {
         .filter_map(|(name, kind)| {
             // a written `null` is a key too
             let connection = IgnoredKey::get(connections, name)?;
-            let value = connection.as_mapping()?.get("startup")?;
+            let value = connection.as_object()?.get("startup")?;
             let reason = match value.as_str() {
                 Some("fail") => STARTUP_FAIL,
                 Some("skip") => return None,
                 _ if kind == "redis" => return None,
                 _ => STARTUP_NOT_SUPPORTED,
             };
-            let name = names.connection(name);
+            let name = Told::chosen(name, Place::default());
             Some(ConfigError::invalid(
                 format!("connections.{name}.startup"),
                 reason,

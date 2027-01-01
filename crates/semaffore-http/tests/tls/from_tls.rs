@@ -40,7 +40,7 @@ fn shown(source: &CertSource) -> String {
 #[case::generated("{selfSigned: {hosts: [relay.local]}}", Ok("generated for \"::1\" and [\"relay.local\"]".to_owned()))]
 #[tokio::test]
 async fn from_tls(#[case] yaml: &str, #[case] want: Result<String, &str>) {
-    let block: Tls = yaml_serde::from_str(yaml).unwrap();
+    let block: Tls = semaffore_config::yaml::from_str(yaml).unwrap();
     let got = CertSource::from_tls(&block, 0, "[::1]:1", &var, false)
         .await
         .map(|source| shown(&source))

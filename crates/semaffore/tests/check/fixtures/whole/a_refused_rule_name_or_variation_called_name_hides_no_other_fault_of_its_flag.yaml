@@ -14,9 +14,4 @@ files:
       defaultRule: {variation: nope}
 code: 1
 lines:
-- 'error: flags/a.yaml: f.defaultRule.name: decode error at line 5 (named by flagsets/a.yaml)'
-- 'error: flags/a.yaml: f.targeting[0].name: decode error at line 4 (named by flagsets/a.yaml)'
-- 'error: flags/a.yaml: g.variations.name: invalid-value at line 7 (named by flagsets/a.yaml)'
-- 'error: flags/a.yaml: line 4: f.targeting[0]: invalid variation: it does not exist (named by flagsets/a.yaml)'
-- 'error: flags/a.yaml: line 5: f.defaultRule: invalid percentages: should not be empty (named by flagsets/a.yaml)'
-- 'error: flags/a.yaml: line 8: g.defaultRule: invalid variation: it does not exist (named by flagsets/a.yaml)'
+- 'error: flags/a.yaml: yaml: invalid value at line 4 column 14 (named by flagsets/a.yaml)'

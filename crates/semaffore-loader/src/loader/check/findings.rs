@@ -3,36 +3,24 @@
 use super::super::EntryAt;
 use super::super::FileKind;
 use super::super::NO_SOURCE;
-use super::super::SetFault;
 use super::super::set_file_rules;
 use super::Finding;
 use semaffore_config::Entry;
 use semaffore_config::SegmentDefinition;
 use semaffore_config::SetFile;
-use semaffore_config::UnreadEntry;
 use semaffore_core::DEFINED_TWICE;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
-/// The entries of a flag set file as far as they read, and what of each is written and not read.
-pub(super) fn listed(
-    text: &str,
-    told: &BTreeMap<String, String>,
-) -> (Vec<(EntryAt, Entry)>, BTreeMap<EntryAt, UnreadEntry>) {
-    let [flags, segments] = SetFile::sound_entries_told(text, told);
-    let mut unread_entries = BTreeMap::new();
-    let lists = [("flags", flags), ("segments", segments)];
-    let entries = lists
+/// The entries of a flag set file, each with its list and its place in it.
+pub(super) fn listed(file: &SetFile) -> Vec<(EntryAt, Entry)> {
+    [("flags", &file.flags), ("segments", &file.segments)]
         .into_iter()
-        .flat_map(|(list, sound)| sound.into_iter().map(move |one| (list, one)))
-        .map(|(list, one)| {
-            if one.unread != UnreadEntry::default() {
-                unread_entries.insert((list, one.at), one.unread);
-            }
-            ((list, one.at), one.entry)
+        .flat_map(|(list, entries)| {
+            let placed = entries.iter().cloned().enumerate();
+            placed.map(move |(at, entry)| ((list, at), entry))
         })
-        .collect();
-    (entries, unread_entries)
+        .collect()
 }
 
 /// A set file that does not decode is told value by value, so the one line of the pass for it says nothing more.
@@ -125,21 +113,12 @@ pub(super) fn kind_of_list(list: &str) -> FileKind {
 }
 
 /// Add to `ruled` the rules that the fields of a flag set file break, each with its key path.
-pub(super) fn judge_fields(
-    fields: &SetFile,
-    key: &str,
-    (unread_flags, unread_keys): (bool, bool),
-    ruled: &mut Vec<(String, String)>,
-) {
+pub(super) fn judge_fields(fields: &SetFile, key: &str, ruled: &mut Vec<(String, String)>) {
     // semaphore `Consumer.finish`: a flag set needs a flag file, a segments file does not count
-    if fields.flags.is_empty() && !unread_flags {
+    if fields.flags.is_empty() {
         ruled.push(("flags".to_owned(), NO_SOURCE.to_owned()));
     }
     for (path, fault) in set_file_rules(fields, key) {
-        // of a value that does not decode, the key settings are judged by what reads of the text, below
-        if unread_keys && !matches!(fault, SetFault::Name(_)) {
-            continue;
-        }
         ruled.push((path, fault.into_text()));
     }
 }

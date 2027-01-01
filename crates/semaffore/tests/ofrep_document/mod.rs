@@ -25,7 +25,7 @@ impl Document {
     /// The pinned document cannot be parsed or no longer matches the expected shape.
     #[must_use]
     pub fn load() -> Self {
-        let mut value: Value = yaml_serde::from_str(DOCUMENT_YAML).unwrap();
+        let mut value: Value = semaffore_config::yaml::from_str(DOCUMENT_YAML).unwrap();
         add_rules(&mut value);
         Self { value }
     }

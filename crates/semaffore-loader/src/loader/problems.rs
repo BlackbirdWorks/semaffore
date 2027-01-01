@@ -9,7 +9,8 @@ use super::{
 };
 use crate::loader::ObjectId;
 use semaffore_config::ConfigError;
-use semaffore_config::ReadFault;
+use semaffore_config::ScalarError;
+use semaffore_config::YamlError;
 use semaffore_core::InvalidFile;
 use semaffore_eval::FindingKind;
 use std::collections::BTreeMap;
@@ -119,6 +120,26 @@ pub(super) fn note_twice(
     }
 }
 
+/// A document that does not decode: the line, and the reason only of a date, whose text is fixed (semaphore
+/// `redactDecode`).
+fn redact_decode(yaml: &YamlError) -> String {
+    let date = ScalarError::Date.to_string();
+    let why = if yaml.to_string().contains(&date) {
+        date.as_str()
+    } else {
+        "decode error"
+    };
+    yaml.location().map_or_else(
+        || format!("the object is not a valid document: {why}"),
+        |at| {
+            format!(
+                "the object is not a valid document: {why} at line {}",
+                at.line()
+            )
+        },
+    )
+}
+
 /// The reason of a refused document as the log tells it: its class, the line for a document that does not decode, and
 /// for a rule that is broken the count of problems and the first one, never what the text says (a reader's message
 /// can repeat a value or a key). Semaphore: `redact`, `redactDecode`. Differences, none of them a value: semaffore's
@@ -127,16 +148,7 @@ pub(super) fn note_twice(
 /// and does not refuse the document.
 pub(super) fn redact(err: &ConfigError) -> String {
     match err {
-        ConfigError::Yaml(yaml) => yaml.location().map_or_else(
-            || "the object is not a valid document: decode error".to_owned(),
-            |at| {
-                format!(
-                    "the object is not a valid document: decode error at line {}",
-                    at.line()
-                )
-            },
-        ),
-        ConfigError::Read(fault) => redact_fault(fault),
+        ConfigError::Yaml(yaml) => redact_decode(yaml),
         ConfigError::Invalid { path, reason } => {
             format!("the object is not valid: 1 problems, first problem: {path}: {reason}")
         }
@@ -148,48 +160,6 @@ pub(super) fn redact(err: &ConfigError) -> String {
         ConfigError::Many(all) => format!("the object is not valid: {} problems", all.len()),
     }
 }
-
-/// A fault of the flag reader as `redactDecode` and `redact` of semaphore tell it: the line of the node, and for a date
-/// the path and the fixed reason; for a value of the flag check the code and the flag key (a name the author wrote).
-pub(super) fn redact_fault(fault: &ReadFault) -> String {
-    match fault {
-        ReadFault::Decode { line: Some(line) } => {
-            format!("the object is not a valid document: decode error at line {line}")
-        }
-        ReadFault::Decode { line: None } => {
-            "the object is not a valid document: decode error".to_owned()
-        }
-        ReadFault::Date { path, reason, line } if !path.is_empty() => {
-            let path: String = path
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ")
-                .chars()
-                .take(MAX_REDACT_PATH)
-                .collect();
-            line.map_or_else(
-                || format!("the object is not a valid document: {path}: {reason}"),
-                |line| {
-                    format!("the object is not a valid document: {path}: {reason} at line {line}")
-                },
-            )
-        }
-        ReadFault::Date { line, .. } => redact_fault(&ReadFault::Decode { line: *line }),
-        ReadFault::Value { flag: Some(flag) } => {
-            format!(
-                "the object is not valid: 1 problems, first problem: invalid-value, in flags {}",
-                flag_name(flag)
-            )
-        }
-        ReadFault::Unchecked => "the object is not valid".to_owned(),
-        ReadFault::Value { flag: None } => {
-            "the object is not valid: 1 problems, first problem: invalid-value".to_owned()
-        }
-    }
-}
-
-/// The longest path of a date fault the log tells (`maxRedactPath`).
-pub(super) const MAX_REDACT_PATH: usize = 200;
 
 /// The code of `flagspec.ValidateFlags` for a finding that this check shares with it (`flagspec.ValidateFlags`: the
 /// structural rules run before `flagcheck`, and the reason of a refusal then carries the code of the first problem).
@@ -211,7 +181,6 @@ pub(super) const fn flagspec_code(kind: &FindingKind) -> Option<&'static str> {
             Some("undeclared-variation")
         }
         FindingKind::NonFiniteNumber
-        | FindingKind::NonStringKey
         | FindingKind::SegmentInDefaultRule
         | FindingKind::InvalidQuery(_)
         | FindingKind::InvalidJsonLogic

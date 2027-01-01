@@ -13,7 +13,7 @@ pub(crate) fn json_and_yaml(text: &str) -> Option<(String, String)> {
     if text.contains('*') && text.contains('&') {
         return None;
     }
-    let document: Value = yaml_serde::from_str(text).ok()?;
+    let document: Value = semaffore_config::yaml::from_str(text).ok()?;
     document.as_object()?;
     let (mut json, mut yaml) = (String::new(), String::new());
     write_json(&document, &mut json)?;

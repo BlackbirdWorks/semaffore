@@ -11,5 +11,4 @@ files:
       defaultRule: {variation: [1]}
 code: 1
 lines:
-- 'error: flags/a.yaml: a.defaultRule.defaultRule.variation: decode error at line 5 (named by flagsets/a.yaml)'
-- 'error: flags/a.yaml: line 1: a.defaultRule: missing default rule (named by flagsets/a.yaml)'
+- 'error: flags/a.yaml: yaml: invalid value at line 5 column 28 (named by flagsets/a.yaml)'

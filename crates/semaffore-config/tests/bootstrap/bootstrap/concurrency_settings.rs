@@ -16,7 +16,10 @@ const BELOW: &str =
 #[case::a_limit_of_zero("{concurrency: {limit: 0}}", Ok(Some(0)))]
 #[case::a_limit("{concurrency: {limit: 64}}", Ok(Some(64)))]
 #[case::a_negative_limit("{concurrency: {limit: -1}}", Err(BELOW))]
-#[case::an_unknown_key("{concurrency: {max: 1}}", Err("unknown field `<name on line "))]
+#[case::an_unknown_key(
+    "{concurrency: {max: 1}}",
+    Err("segments.resolver.default.concurrency: unknown key 1 of 1")
+)]
 fn from_yaml_with_the_concurrency_sub_object_is_read(
     #[case] default: &str,
     #[case] want: Result<Option<i64>, &str>,

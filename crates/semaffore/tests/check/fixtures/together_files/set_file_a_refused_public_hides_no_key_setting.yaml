@@ -3,8 +3,7 @@ files:
     public: maybe
     apiKeys: [' ']
 told:
-- 'public: wrong type'
-- 'apiKeys[0]: apiKeys must not contain an empty key'
+- 'error: control/flagsets/a.yaml: not a flag set file: line 1: wrong type'
 untold:
 - cannot be combined
 - flag set has no API keys

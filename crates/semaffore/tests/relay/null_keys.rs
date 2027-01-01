@@ -86,7 +86,6 @@ const NOT_SERVED: [u16; 3] = [401, 401, 401];
 #[case::an_empty_text("apiKeys: [\"\"]\n", NOT_SERVED, Some(EMPTY))]
 #[case::a_blank_text("apiKeys: [KEY, \"  \"]\n", NOT_SERVED, Some(EMPTY))]
 #[case::a_number("apiKeys: [KEY, 12]\n", NOT_SERVED, Some(NOT_TEXT))]
-#[case::a_date("apiKeys: [2030-01-01]\n", NOT_SERVED, Some(NOT_TEXT))]
 #[case::a_boolean("apiKeys: [true]\n", NOT_SERVED, Some(NOT_TEXT))]
 #[case::a_list("apiKeys: [[KEY]]\n", NOT_SERVED, Some(NOT_TEXT))]
 #[tokio::test]
@@ -153,6 +152,23 @@ async fn a_reload_to_refused_key_settings_takes_the_set_away(
             Box::pin(rig.loader.pass()).await;
             assert_eq!(statuses(&rig).await, want, "{step}, {pass}");
         }
+    }
+    rig.stop().await;
+}
+
+/// A set file that is rewritten to a null document holds no key any more, so the set is taken away.
+#[rstest]
+#[case::a_tilde("~\n")]
+#[case::the_word("null\n")]
+#[tokio::test]
+async fn a_reload_to_a_null_document_takes_the_set_away(#[case] after: &str) {
+    let files = [(FILE, set_file(KEYS)), ("f.yaml", flag())];
+    let mut rig = Box::pin(Rig::start(&files, "")).await;
+    assert_eq!(statuses(&rig).await, KEYED);
+    std::fs::write(rig.dir.path().join(FILE), after).unwrap();
+    for pass in ["first", "second"] {
+        Box::pin(rig.loader.pass()).await;
+        assert_eq!(statuses(&rig).await, NOT_SERVED, "{pass}");
     }
     rig.stop().await;
 }

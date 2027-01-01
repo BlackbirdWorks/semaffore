@@ -165,7 +165,7 @@ fuzz_target!(|data: &[u8]| {
         return;
     };
     // what `check` reads of the same text
-    let _ = (Flags::read_each(text), Flags::unknown_of(text));
+    let _ = Flags::lines_of(text, ["f"].into_iter());
 
     let first = Flags::from_yaml_noting(text);
     let second = Flags::from_yaml_noting(text);

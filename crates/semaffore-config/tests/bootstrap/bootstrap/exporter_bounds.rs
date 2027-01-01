@@ -12,7 +12,6 @@ fn paths(err: &ConfigError, out: &mut Vec<String>) {
         ConfigError::Invalid { path, .. } => out.push(path.clone()),
         ConfigError::NotSupported { key } => out.push(format!("not supported: {key}")),
         ConfigError::Yaml(_) => out.push("yaml".to_owned()),
-        ConfigError::Read(_) => out.push("read".to_owned()),
         ConfigError::SetFileKeys { .. } => out.push("set file".to_owned()),
     }
 }

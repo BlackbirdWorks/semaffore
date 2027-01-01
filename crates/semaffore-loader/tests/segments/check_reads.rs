@@ -18,7 +18,7 @@ use semaffore_testhelpers::ScriptedSource;
     &["flagsets/b.yaml"]
 )]
 #[case::one_sound_entry_among_them(
-    "public: maybe\nflags:\n  - {}\n  - key: a.yaml\n",
+    "public: true\nflags:\n  - {}\n  - key: a.yaml\n",
     &["a.yaml", "flagsets/b.yaml"]
 )]
 #[tokio::test]
@@ -63,7 +63,7 @@ async fn check_reads_only_what_a_sound_entry_of_a_refused_set_file_names(
     &[
                 (
                     "flagsets/b.yaml",
-                    "public: maybe\nflags:\n  - {key: empty.yaml}\n",
+                    "public: true\nflags:\n  - {key: empty.yaml}\n",
                 ),
                 ("empty.yaml", ""),
             ],
@@ -72,7 +72,7 @@ async fn check_reads_only_what_a_sound_entry_of_a_refused_set_file_names(
 #[case::a_set_file_that_names_itself_as_segments(
     &[(
                 "flagsets/b.yaml",
-                "colour: x\nflags:\n  - {key: a.yaml}\nsegments:\n  - {key: flagsets/b.yaml}\n",
+                "public: true\nflags:\n  - {key: a.yaml}\nsegments:\n  - {key: flagsets/b.yaml}\n",
             )],
     ("apiVersion", "named by flagsets/b.yaml")
 )]
@@ -84,7 +84,7 @@ async fn check_reads_only_what_a_sound_entry_of_a_refused_set_file_names(
                 ),
                 (
                     "flagsets/b.yaml",
-                    "colour: x\nflags:\n  - {key: a.yaml}\nsegments:\n  - {key: both.yaml}\n",
+                    "public: true\nflags:\n  - {key: a.yaml}\nsegments:\n  - {key: both.yaml}\n",
                 ),
                 ("both.yaml", "f:\n  variations: {a: 1}\n"),
             ],
