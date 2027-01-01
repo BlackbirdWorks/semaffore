@@ -147,6 +147,7 @@ impl SharedQueries {
                 }
             }
         }
+        drop(entries);
         missing
     }
 
@@ -214,8 +215,11 @@ impl Queries {
         shared.keep(compiled, &mut parsed);
         // each text of the set once, and one that does not parse once for each rule that has it
         let failed = texts.iter().filter(|text| !parsed.contains_key(**text));
-        let parses = parsed.len().saturating_add(failed.count());
-        Self { parsed, parses }
+        let total = parsed.len().saturating_add(failed.count());
+        Self {
+            parsed,
+            parses: total,
+        }
     }
 
     /// Every `segment()` term of every rule of the flag (scheduled steps included), as `(segment, attribute path)`,

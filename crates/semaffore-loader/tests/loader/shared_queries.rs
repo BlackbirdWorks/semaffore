@@ -108,14 +108,11 @@ impl Waiter for Never {
 
 /// Many distinct rules, so that the two files are compiled at the same time. The same texts under other flag keys.
 fn many(name: &str, rules: usize) -> String {
-    (0..rules)
-        .map(|n| {
-            format!(
-                "{name}-{n}:\n  variations: {{off: false, on: true}}\n  targeting:\n    - {{query: 'key eq \"user-{n}\"', \
-                 variation: on}}\n  defaultRule: {{variation: off}}\n"
-            )
-        })
-        .collect()
+    let mut text = String::new();
+    for n in 0..rules {
+        text.push_str(&flag(&format!("{name}-{n}"), "off").replace("user-1", &format!("user-{n}")));
+    }
+    text
 }
 
 /// Two places, each with a lane of its own, load their first pass side by side: both finish, and each text has one

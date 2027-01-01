@@ -209,10 +209,10 @@ async fn a_bulk_that_is_given_up_in_progress_counts_no_usage(
 /// How many polls of the bulk request end in a wait before the one that answers.
 async fn waits(plain: usize) -> usize {
     let relay = counted_relay(&Events::default(), None, plain);
-    let mut bulk = Box::pin(relay.oneshot(request("", &[])));
-    let mut count = 0;
+    let mut bulk = std::pin::pin!(relay.oneshot(request("", &[])));
+    let mut count = 0_usize;
     while poll_once(bulk.as_mut()).await.is_pending() {
-        count += 1;
+        count = count.saturating_add(1);
     }
     assert!(count > 0, "a heavy bulk yields");
     count
