@@ -1,5 +1,6 @@
-//! Model checks of the crate under loom, which runs each model under every interleaving of its threads, with no bound
-//! on preemptions (`LOOM_MAX_PREEMPTIONS` sets one). They are built with `--cfg loom` alone (`task loom`); see `docs/dev/model-checking.md`.
+//! Model checks of the crate under loom, which runs each model under the interleavings of its threads that loom explores,
+//! with no bound on preemptions (`LOOM_MAX_PREEMPTIONS` sets one). They are built with `--cfg loom` alone
+//! (`task loom`); `docs/dev/model-checking.md` has the limits.
 
 use arc_swap as _;
 #[cfg(not(loom))]

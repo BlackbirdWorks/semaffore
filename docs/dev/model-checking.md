@@ -1,7 +1,21 @@
 # Model checking
 
-[loom](https://crates.io/crates/loom) runs a test under every interleaving of its threads that the memory model
-allows. Ordinary tests reach only the interleavings the scheduler happens to produce.
+[loom](https://crates.io/crates/loom) runs a test again and again, once for each way its threads can interleave under
+the C11 memory model, as far as loom models that memory model. Ordinary tests reach only the interleavings the
+scheduler happens to produce.
+
+A passing model is not a proof for every execution the memory model allows. The
+[documentation of loom 0.7.3](https://docs.rs/loom/0.7.3/loom/#limitations-and-caveats) and its
+[README](https://github.com/tokio-rs/loom/blob/v0.7.3/README.md) say:
+
+- it cannot emulate every reordering that `Relaxed` allows, nor some reorderings across different atomic variables with
+  other orderings, so there are faults it cannot catch;
+- it does not explore load buffering;
+- it treats `SeqCst` loads, stores and updates as `AcqRel`, which can report a fault that cannot happen
+  (`fence(SeqCst)` is supported).
+
+The modelled code uses `Relaxed` (the reconnects a breaker has seen, the failure streak of a recovery), `Acquire`,
+`Release` and `AcqRel`, and no `SeqCst`; only the models' own counters use `SeqCst`.
 
 ## How to run it
 
@@ -10,8 +24,8 @@ task loom
 ```
 
 This is `cargo test --release -p semaffore-breaker --test loom` with `RUSTFLAGS="--cfg loom"` and a target directory of
-its own. The flag is for the model build only, never for a build that ships. The CI job `loom` runs the same. It is not
-part of `ci-ok` until it has been stable for a week.
+its own. The flag is for the model build only, never for a build that ships. `task loom` and the CI job `loom` also run
+Clippy on that build, with warnings denied. The job is not part of `ci-ok` until it has been stable for a week.
 
 `LOOM_MAX_PREEMPTIONS` bounds a run; no bound is set, and the whole run takes seconds. `LOOM_LOG=trace` and
 `LOOM_CHECKPOINT_FILE` help to follow a failing interleaving (see the loom documentation).
@@ -26,7 +40,7 @@ alone.
 ## What is checked
 
 Every model is in `crates/semaffore-breaker/tests/loom/`, goes through the public API of the crate, and is explored
-with no preemption bound, with two to four threads.
+with no preemption bound, with two or three threads.
 
 Store recovery (`recovery.rs`):
 
@@ -60,7 +74,7 @@ Breaker (`breaker.rs`):
 Found with:
 
 ```sh
-git grep -n -E 'Atomic(U|I|Bool|Usize|Ptr)|Mutex|RwLock|OnceLock|Notify|Semaphore|compare_exchange|fetch_(add|sub|update)' -- 'crates/*/src/*'
+git grep -n -E 'Atomic(U|I|Bool|Usize|Ptr)[0-9a-z]*|Mutex|RwLock|OnceLock|Notify|Semaphore|compare_exchange|fetch_(add|sub|update|max)' -- 'crates/*/src/*'
 ```
 
 `ArcSwap`, `DashMap`, `watch` and `moka` were searched too. `semaffore-testhelpers` (test doubles) is left out.
@@ -85,6 +99,7 @@ Left for the next part:
 | `core/src/segments/gate.rs` | cap of calls out, its refusal log | partly (tokio `Semaphore`) |
 | `core/src/segments/mod.rs`, `set.rs`, `request.rs`, `request/answers.rs`, `call.rs` | held sets, members, per-segment flags | partly (`ArcSwap`, tokio) |
 | `core/src/segments/meta.rs`, `meta/reads.rs`, `meta/held_sets.rs` | connection state, metadata, epochs, counters | partly (tokio `Mutex`, `Notify`) |
+| `core/src/segments/snapshots.rs` | epoch and held set of a lookup segment whose version changed | partly (`ArcSwap`, `moka`) |
 | `core/src/changes.rs` | change feed queues, content sum | partly (`Notify`, `OnceLock`) |
 | `core/src/inprocess.rs` | forms made once and shared | no (`ArcSwap`, `watch`, `OnceLock`) |
 | `core/src/rulefail.rs` | log budget and counters of failed rules | yes |
@@ -92,7 +107,7 @@ Left for the next part:
 | `core/src/events.rs` | ingestion counters | yes |
 | `core/src/usage.rs` | usage counts between a count and a flush | yes |
 | `core/src/trace.rs` | open flag source passes | yes |
-| `core/src/calls.rs`, `pretag.rs`, `scheduled.rs` | values set once | partly (`OnceLock`) |
+| `core/src/calls.rs`, `pretag.rs`, `scheduled.rs`, `state/flag_set.rs` | values set once | partly (`OnceLock`) |
 | `core/src/cache.rs` | reload notices | no (`watch`) |
 | `core/src/state/loading.rs`, `status.rs` | load and readiness marks | yes |
 | `core/src/state/registry.rs` | the published snapshot | no (`ArcSwap`, `watch`) |
@@ -115,5 +130,6 @@ Left for the next part:
 | `s3/src/connection.rs`, `lib.rs` | held requests, partial reads, counters | yes |
 | `otel/src/export_state.rs` | exporter health | yes |
 | `valkey/src/lib.rs`, `stall.rs`, `usage.rs`, `lookup.rs`, `lookup/send.rs` | probe timing, stall tally, write attempts, refusal marks | yes |
+| `valkey/src/transaction.rs` | claim of the one try of a refused transaction, its try count | partly (tokio task) |
 | `valkey/src/connect.rs`, `connector.rs`, `shards.rs`, `recovery.rs` | one dial or reconnect at a time | no (`ArcSwap`, `watch`, `Notify`) |
 | `semaffore/src/app.rs`, `app/*.rs`, `reload.rs`, `signals.rs`, `logs.rs` | shutdown and reload wiring | no (tokio) |
