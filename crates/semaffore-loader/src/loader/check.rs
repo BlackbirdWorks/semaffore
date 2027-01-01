@@ -274,7 +274,14 @@ impl Loader {
             let places = lane.told.left_out().iter().chain(&lane.pass.left_out);
             places.map(move |(place, keys)| {
                 let files = named_flags(keys.iter().map(String::as_str));
-                Finding::warning(&lane.file_of(place), format!("{LEFT_OUT_WARNING}: {files}"))
+                // the root of a connection has no folder to name
+                let (connection, prefix) = place;
+                let folder = if prefix.is_empty() {
+                    connection.clone()
+                } else {
+                    lane.file_of(place)
+                };
+                Finding::warning(&folder, format!("{LEFT_OUT_WARNING}: {files}"))
             })
         };
         lanes.iter().flat_map(left).collect()
