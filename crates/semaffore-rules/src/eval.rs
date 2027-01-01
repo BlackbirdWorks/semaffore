@@ -255,7 +255,7 @@ const fn invalid_operation(op: CompareOp, right: &Literal) -> bool {
             op,
             CompareOp::Co | CompareOp::Sw | CompareOp::Ew | CompareOp::In
         ),
-        Literal::Str { .. } | Literal::Strs(_) => false,
+        Literal::Str(_) | Literal::Strs(_) => false,
     }
 }
 
@@ -280,7 +280,7 @@ fn compare<'a>(
             | CompareOp::In => None,
         },
         Literal::Bool(want) => compare_bool(left, op, *want),
-        Literal::Str { folded, .. } => compare_text(left, op, folded.as_str(), folds),
+        Literal::Str(folded) => compare_text(left, op, folded, folds),
         // by exact value (semaphore's `IntOperation`): 5.5 is not 5, and 1e30 is above every integer
         Literal::Int(want) => match left {
             Operand::Int(have) => from_ordering(op, have.cmp(want)),
@@ -429,7 +429,7 @@ fn member(left: Operand<'_>, right: &Literal) -> Option<bool> {
         | Literal::Bool(_)
         | Literal::Int(_)
         | Literal::Float(_)
-        | Literal::Str { .. }
+        | Literal::Str(_)
         | Literal::Version(_) => None,
     }
 }
@@ -652,7 +652,7 @@ const fn looked_through(left: Operand<'_>, right: &Literal) -> usize {
         | Literal::Bool(_)
         | Literal::Int(_)
         | Literal::Float(_)
-        | Literal::Str { .. }
+        | Literal::Str(_)
         | Literal::Version(_) => 0,
     };
     text.saturating_add(elements)

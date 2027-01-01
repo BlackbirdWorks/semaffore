@@ -38,13 +38,9 @@ pub enum Literal {
     Bool(bool),
     /// `null`
     Null,
-    /// A string; the text keeps its escapes as written, as in semaphore.
-    Str {
-        /// The text between the quotes.
-        text: String,
-        /// The lower case form, which every comparison but `in` uses.
-        folded: String,
-    },
+    /// A string in lower case, which is what every comparison of a single string uses: the text between the quotes,
+    /// its escapes as written (as in semaphore).
+    Str(Box<str>),
     /// An integer.
     Int(i64),
     /// A decimal number.

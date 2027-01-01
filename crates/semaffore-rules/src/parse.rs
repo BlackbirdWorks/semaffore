@@ -536,10 +536,7 @@ impl Parser<'_> {
         match self.peek() {
             Some('"') => {
                 let text = self.string()?;
-                Ok(Literal::Str {
-                    folded: crate::fold::lower(&text),
-                    text,
-                })
+                Ok(Literal::Str(crate::fold::lower(&text).into_boxed_str()))
             }
             Some('[') => self.list(),
             _ => {
@@ -618,7 +615,7 @@ impl Parser<'_> {
             Literal::Int(_)
             | Literal::Bool(_)
             | Literal::Null
-            | Literal::Str { .. }
+            | Literal::Str(_)
             | Literal::Version(_)
             | Literal::Ints(_)
             | Literal::Floats(_)

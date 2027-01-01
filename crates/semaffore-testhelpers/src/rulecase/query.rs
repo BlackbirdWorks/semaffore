@@ -283,7 +283,7 @@ fn bound(node: &Node, text: usize) -> usize {
             Literal::Strs(list) => list.len(),
             Literal::Bool(_)
             | Literal::Null
-            | Literal::Str { .. }
+            | Literal::Str(_)
             | Literal::Int(_)
             | Literal::Float(_)
             | Literal::Version(_) => 0,
