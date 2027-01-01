@@ -34,6 +34,8 @@ pub(super) struct Shutdown<'a> {
     pub(super) telemetry: Telemetry,
     pub(super) bound: Duration,
     pub(super) drained_at: Arc<OnceLock<tokio::time::Instant>>,
+    /// The cap on change streams, when streams are on.
+    pub(super) streams: Option<Arc<Limiter>>,
     /// Set when a second signal arrived, also one that only cut the last stage and left the outcome of the run.
     pub(super) second_signal: &'a mut bool,
     /// [`super::Program::stopping`].
@@ -151,12 +153,17 @@ pub(super) async fn finish(
         telemetry,
         bound,
         drained_at,
+        streams,
         second_signal,
         stopping,
     } = shutdown;
     // before the signal task stops, so that no signal falls between it and what the program registers here
     if let Some(stopping) = stopping {
         stopping();
+    }
+    // an upgraded WebSocket is no longer a connection of its listener: its close frame is waited for here
+    if let (Some(streams), Some(at)) = (&streams, drained_at.get()) {
+        streams_closed(streams, bound.saturating_sub(at.elapsed()), hard.clone()).await;
     }
     // what the servers left of the timeout: the drain delay is not part of it
     let spent = drained_at
@@ -174,6 +181,21 @@ pub(super) async fn finish(
     .await;
     *second_signal = *watching.borrow();
     result
+}
+
+/// Waits for the open change streams to end, no longer than `left` and not past a second signal.
+async fn streams_closed(streams: &Limiter, left: Duration, mut hard: watch::Receiver<bool>) {
+    let second_signal = async {
+        let _ = hard.wait_for(|hard| *hard).await;
+    };
+    tokio::select! {
+        closed = tokio::time::timeout(left, streams.all_closed()) => {
+            if closed.is_err() {
+                tracing::warn!(open = streams.open(), "shutdown: change streams still open at the timeout");
+            }
+        }
+        () = second_signal => {}
+    }
 }
 
 /// The stages after the servers: `tasks` stops the exporter and the loops and says whether every loop ended by itself;

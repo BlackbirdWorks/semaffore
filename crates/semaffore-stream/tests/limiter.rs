@@ -714,6 +714,31 @@ mod rows {
 
     /// Without a delay the streams end together.
     #[rstest]
+    #[case::no_stream(0)]
+    #[case::one_stream(1)]
+    #[case::three_streams(3)]
+    fn all_closed(#[case] count: usize) {
+        use futures_util::FutureExt as _;
+
+        let limiter = Arc::new(Limiter::new(
+            Caps::default(),
+            Arc::new(ManualTicker::default()),
+            Box::new(|| 0.0),
+        ));
+        let slots: Vec<_> = (0..count)
+            .map(|_| limiter.acquire(Transport::Sse, Caller::Unscoped))
+            .collect();
+        let mut waiting = Box::pin(limiter.all_closed());
+        let mut seen = Vec::new();
+        for slot in slots {
+            seen.push(waiting.as_mut().now_or_never().is_some());
+            drop(slot);
+        }
+        assert_eq!(seen, vec![false; count], "open while a slot is taken");
+        assert_eq!(waiting.now_or_never(), Some(()));
+    }
+
+    #[rstest]
     #[case::end_all_ends_every_stream_at_once_and_refuses_new_ones(3)]
     #[case::no_stream_is_open(0)]
     fn end_all(#[case] count: usize) {

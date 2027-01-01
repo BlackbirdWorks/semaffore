@@ -85,13 +85,19 @@ impl Drop for Relay {
 }
 
 async fn relay(dir: &Path, name: &str) -> Relay {
+    relay_draining(dir, name, "2s").await
+}
+
+/// A relay whose drain delay is `delay`.
+async fn relay_draining(dir: &Path, name: &str, delay: &str) -> Relay {
     let port = free_port();
     let file = dir.join(format!("{name}.yaml"));
     std::fs::write(
         &file,
         include_str!("../fixtures/stream_reconnect_01.txt")
             .replacen("@_@", &dir.display().to_string(), 1)
-            .replace("@port@", &port.to_string()),
+            .replace("@port@", &port.to_string())
+            .replace("drainDelay: 2s", &format!("drainDelay: {delay}")),
     )
     .expect("written");
     let child = Command::new(env!("CARGO_BIN_EXE_semaffore"))
@@ -281,4 +287,40 @@ async fn the_clients_of_a_drained_relay_end_on_the_newest_state_of_another() {
         assert!(message(socket).await.is_text(), "the next change is told");
     }
     assert!(first.child.wait().expect("stopped").success());
+}
+
+/// With no drain delay the streams end as the listeners stop: the process still waits for their close frames.
+#[rstest]
+#[tokio::test]
+async fn a_connected_socket_is_told_1001_by_a_relay_that_stops_at_once() {
+    let dir = tempfile::tempdir().expect("a folder");
+    for folder in ["flags", "flagsets"] {
+        std::fs::create_dir(dir.path().join(folder)).expect("made");
+    }
+    write_flags(dir.path(), 1);
+    std::fs::write(
+        dir.path().join("flagsets/a.yaml"),
+        format!(
+            "name: a\napiKeys: [{}]\nflags:\n  - key: flags/main.yaml\n",
+            key()
+        ),
+    )
+    .expect("written");
+    let mut relay = relay_draining(dir.path(), "only", "0s").await;
+    let mut sockets = Vec::new();
+    for _ in 0..CLIENTS {
+        sockets.push(socket(&relay).await);
+    }
+    let closes: Vec<_> = sockets
+        .into_iter()
+        .map(|socket| tokio::spawn(closed_with(socket)))
+        .collect();
+
+    let pid = relay.child.id().to_string();
+    let sent = Command::new("kill").args(["-TERM", &pid]).status();
+    assert!(sent.expect("kill").success());
+    for close in closes {
+        assert_eq!(close.await.expect("read"), Some(1001));
+    }
+    assert!(relay.child.wait().expect("stopped").success());
 }

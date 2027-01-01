@@ -434,6 +434,7 @@ async fn run_logged(
         &TimerWaiter,
     );
     let gate = start_failure(failed_rx, signals.signalled);
+    let open_streams = state.settings.streams.clone();
     let outcome = tokio::select! {
         result = serve_listeners(listeners, state, signals.drained, &telemetry) => result,
         ended = first_start_end(gate, watchdog) => ended,
@@ -457,6 +458,7 @@ async fn run_logged(
             telemetry,
             bound: parts.shutdown_timeout,
             drained_at: Arc::<OnceLock<tokio::time::Instant>>::clone(&signals.drained_at),
+            streams: open_streams,
             second_signal: &mut program.second_signal,
             stopping: program.stopping.take(),
         },
