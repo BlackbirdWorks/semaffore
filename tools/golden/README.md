@@ -269,10 +269,11 @@ tool copied to `zz_golden/valkey_client`:
 
 ## Shared scenario files
 
-`live/scenario_copy` copies semaphore's scenario files and the OFREP document into `provider_tests/`, with the public
-test API key replaced by a placeholder, and writes `SOURCE.json` (the commit and the SHA-256 of each file). Usage, from
-`tools/golden/live`, with a clean checkout of semaphore at the commit to copy from:
+`toolkit golden copy` (`tools/golden/scenarios.yaml`) copies semaphore's scenario files and the OFREP document into
+`provider_tests/`, with the public test API key replaced by a placeholder, and writes `SOURCE.json` (the commit and the
+SHA-256 of each file). Usage, from the repository root, with a clean checkout of semaphore at the commit to copy from
+(`--check` compares the copies and writes nothing):
 
-    GOWORK=off go run ./scenario_copy <semaphore> ../../..
+    toolkit golden copy --config tools/golden/scenarios.yaml --source <semaphore>
 
 `cargo test -p semaffore --test provider_scenarios` checks the hashes: never edit a copy by hand.
