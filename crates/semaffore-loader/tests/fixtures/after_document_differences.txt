@@ -1,0 +1,25 @@
+# A flag set file with more text behind its first document (a second document, or text after `...`) is refused here;
+# the Go reader stops reading before the fault and takes the file.
+set refused directive only
+set refused end, block entry, held key
+set refused end, block mapping
+set refused end, bracket, line, word, bad
+set refused end, closing bracket
+set refused end, key and no colon
+set refused end, key, bad character
+set refused end, two openers, bad character
+set refused end, two quotes, bad character
+set refused end, version twice
+set refused end, word and quote, bad character
+set refused end, word, bad character
+set refused flow sequence, bad character
+set refused flow, block entry, held key
+set refused flow, plain scalar behind it
+set refused flow, value, held key
+set refused second bad alias
+set refused second bad alias later
+set refused second document, end, bad character
+set refused second document, version 1.2
+set refused second invalid mapping
+set refused start, item, bad character
+set refused start, opening bracket

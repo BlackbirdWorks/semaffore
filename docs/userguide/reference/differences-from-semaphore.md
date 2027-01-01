@@ -100,7 +100,12 @@ Semaffore reads these into typed fields too; a file that is JSON as a whole is r
 - A map key that is not text (`{1: a}`) is served as its text. An unsigned 64-bit integer is served.
 - Explicit tags (`!!int`, `!!set`, custom `!` tags) do not follow `yaml.v3`.
 - A null where a number or a list item is expected (`percentage: {a: ~}`, `scheduledRollout: [~]`) refuses the file.
-- A second document in a file refuses it.
+- A second document in a file refuses it, as does other text behind a `...` end marker, which Semaphore can leave unread.
+- Odd merge forms are read: `<<` twice in one mapping, `<<: ~`, `<<: *name` of a list. `<<` written as a value is text. Semaphore refuses these.
+- A `%YAML 1.0`, `%YAML 1.2` or unknown `%` directive is accepted in a flag file. Semaphore refuses the file.
+- A `#` with no space before it, right after a quoted text, `]` or `,`, refuses the file. Semaphore reads a comment there.
+- The characters NEL and U+2028 are text, not line breaks.
+- The escape `\/` in a double-quoted text and a `:` on the line after its quoted key in braces are accepted.
 - A syntax error is told at the line the reader gives, which can be where the unfinished part starts: a tab that indents line 2 is told as line 1, a list never closed as the line of its `[`. Semaphore often tells a later line. Segments files are the same.
 - Mappings and lists nested more than 64 deep are refused in YAML, more than 128 in JSON.
 - `semaffore check` tells a file that does not read in one line, with the line and column, and reads nothing that a refused flag set file names. For a file that reads it tells every broken rule, with the line where the flag or entry starts.
