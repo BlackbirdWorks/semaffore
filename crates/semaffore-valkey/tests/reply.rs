@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use semaffore_config::Connection;
 use semaffore_core::{
-    Attr, Awaited, CheckTally, Checked, Class, Command, Component, Due, Members, MetaFault,
+    Attr, Awaited, Check, CheckTally, Checked, Class, Command, Component, Due, Members, MetaFault,
     MetaRead, Parent, Reply, SegmentSetup, Segments, ServerStart, Settlement, Span, SpanEnd,
     SpanKind, Store, StoreError, SystemTicker, Trace, Tracer, UsageError, UsageRecord, UsageSink,
     run_check,
@@ -55,12 +55,14 @@ struct Script {
     looked_up: Arc<Mutex<Vec<String>>>,
     /// The node never answers a lookup, nor anything that comes after it on that connection.
     mute: bool,
+    /// The node answers nothing at all, on old connections and new ones.
+    dead: bool,
     /// The node never answers the write of the usage retentions note, nor anything after it on that connection.
     mute_note: bool,
     /// How many times the usage retentions note was written.
     notes: Arc<AtomicUsize>,
-    /// The connection is closed at `EXEC`: the answer of the transaction is lost.
-    drop_at_exec: bool,
+    /// The connection is closed at this command; at `EXEC` the answer of the transaction is lost.
+    hang_up_on: Option<&'static str>,
     /// The reply to `GET`.
     get: Option<String>,
     /// How many `GET`s arrived.
@@ -78,6 +80,8 @@ struct Script {
     slots_after: Option<String>,
     /// The command of this name is refused when it is queued in `MULTI`.
     refused_queued: Option<&'static str>,
+    /// A command that the server does not know, refused as it is queued.
+    unknown_queued: Option<&'static str>,
     /// The cursors the `SSCAN`s asked.
     cursors: Arc<Mutex<Vec<String>>>,
     /// The reply to the command of this name, as bytes.
@@ -260,7 +264,7 @@ fn queued_reply(script: &Script, name: &str, words: &[String]) -> Option<LostAns
 }
 
 fn lost_answer_reply(script: &Script, name: &str) -> Option<LostAnswer> {
-    if script.drop_at_exec && name == "EXEC" {
+    if script.hang_up_on == Some(name) {
         return Some(LostAnswer::Close);
     }
     if let Some((command, raw)) = &script.raw
@@ -339,6 +343,11 @@ fn hello(cluster: bool) -> String {
 
 /// The refusal of a command that is queued in `MULTI`, if the row has one for it.
 fn refused_when_queued(script: &Script, name: &str, lookup: bool) -> Option<String> {
+    if script.unknown_queued == Some(name) {
+        return Some(format!(
+            "-ERR unknown command '{name}', with args beginning with: 'server'\r\n"
+        ));
+    }
     if script.refused_queued == Some(name) {
         return Some(format!(
             "-NOPERM no permissions to run the '{name}' command\r\n"
@@ -450,6 +459,7 @@ async fn script_for(shared: &Shared, words: &[String], session: &mut Session) ->
         script.notes.fetch_add(1, Ordering::SeqCst);
         session.silent |= script.mute_note;
     }
+    session.silent |= script.dead;
     script
 }
 
@@ -678,10 +688,7 @@ async fn probe_unknown_command(
         raw: Some(("SMISMEMBER", reply.as_bytes().to_vec())),
         ..Script::default()
     });
-    assert_eq!(
-        store.probe().await,
-        semaffore_core::Check::Failed(class, command)
-    );
+    assert_eq!(store.probe().await, Check::Failed(class, command));
 }
 
 /// Where the scripted server puts its error reply.
@@ -1054,7 +1061,7 @@ fn one_use() -> [UsageRecord; 1] {
 async fn a_retentions_note_is_not_tried_while_the_store_does_not_answer() {
     let fake = Fake::start().await;
     let script = Script {
-        drop_at_exec: true,
+        hang_up_on: Some("EXEC"),
         ..Script::default()
     };
     fake.set(script.clone());
@@ -1063,7 +1070,7 @@ async fn a_retentions_note_is_not_tried_while_the_store_does_not_answer() {
     assert!(got.is_err(), "the transaction has no answer: {got:?}");
     assert_eq!(script.notes.load(Ordering::SeqCst), 0, "during the outage");
     fake.set(Script {
-        drop_at_exec: false,
+        hang_up_on: None,
         ..script.clone()
     });
     let noted = wait_until(Duration::from_millis(10), async || {
@@ -1251,7 +1258,7 @@ async fn a_lost_transaction_is_settled_by_the_reply_to_the_marker_read(
     let fake = Fake::start().await;
     let gets = Arc::new(AtomicUsize::new(0));
     fake.set(Script {
-        drop_at_exec: true,
+        hang_up_on: Some("EXEC"),
         get: Some(reply.to_owned()),
         gets: Arc::clone(&gets),
         ..Script::default()
@@ -1290,7 +1297,7 @@ async fn open_attempts(
 ) {
     let fake = Fake::start().await;
     fake.set(Script {
-        drop_at_exec: true,
+        hang_up_on: Some("EXEC"),
         get: Some(WRONG_TYPE.to_owned()),
         ..Script::default()
     });
@@ -2028,7 +2035,7 @@ async fn a_connection_opened_again_is_asked_who_answers_again() {
     let client = connected(store(fake.port, ", atomic: true").await).await;
     assert_eq!(client.members("k").await, Ok(Some(found(&["ada"]))));
     fake.set(Script {
-        drop_at_exec: true,
+        hang_up_on: Some("EXEC"),
         ..Script::default()
     });
     let commands = [Command::Exists {
@@ -2062,6 +2069,8 @@ struct Refusal {
     run: Option<&'static str>,
     multi: bool,
     queued: Option<&'static str>,
+    /// `queued` is refused as unknown to the server.
+    unknown: bool,
 }
 
 const NO: &str = "-NOPERM no\r\n";
@@ -2074,6 +2083,11 @@ const NO: &str = "-NOPERM no\r\n";
 #[case::info(Refusal { run: Some(NO), ..Refusal::default() }, 2, (["0", "0"].as_slice(), [false, false].as_slice(), 1))]
 #[case::info_in_a_transaction(
     Refusal { unnamed: true, queued: Some("INFO"), ..Refusal::default() },
+    2,
+    (["0", "0"].as_slice(), [true, false, false].as_slice(), 1)
+)]
+#[case::info_unknown_in_a_transaction(
+    Refusal { unnamed: true, unknown: true, ..Refusal::default() },
     2,
     (["0", "0"].as_slice(), [true, false, false].as_slice(), 1)
 )]
@@ -2109,6 +2123,7 @@ async fn a_refused_probe_command_is_no_failed_call(
         }),
         raw: case.multi.then(|| ("MULTI", NO_MULTI.as_bytes().to_vec())),
         refused_queued: case.queued,
+        unknown_queued: case.unknown.then_some("INFO"),
         // a refused `MULTI` uses up one page
         pages: queue(
             (0..pages)
@@ -2596,4 +2611,334 @@ fn slot_ranges(#[case] reply: ValkeyValue, #[case] port: Option<u16>) {
         .into_iter()
         .collect();
     assert_eq!(semaffore_valkey::slot_ranges(&reply), want);
+}
+
+/// The spans of the background work of a store that ended, each with what was set on it.
+#[derive(Debug, Default)]
+struct ClientSpans(Arc<Mutex<Vec<Ended>>>, Arc<Mutex<Vec<&'static str>>>);
+
+/// The name of a span and its attributes.
+type Ended = (&'static str, BTreeMap<&'static str, String>);
+
+impl ClientSpans {
+    /// The names of the spans begun so far.
+    fn started(&self) -> Vec<&'static str> {
+        self.1
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn ended(&self) -> Vec<Ended> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+
+struct ClientSpan {
+    ended: Ended,
+    into: Arc<Mutex<Vec<Ended>>>,
+}
+
+impl Drop for ClientSpan {
+    fn drop(&mut self) {
+        let mut into = self.into.lock().unwrap_or_else(PoisonError::into_inner);
+        into.push(self.ended.clone());
+    }
+}
+
+impl Span for ClientSpan {
+    fn finish(&mut self, _: SpanEnd) {}
+
+    fn trace(&self) -> Trace {
+        Trace::off()
+    }
+
+    fn set(&mut self, key: &'static str, value: Attr) {
+        let told = match value {
+            Attr::Str(text) => text,
+            Attr::Int(number) => number.to_string(),
+            _ => return,
+        };
+        self.ended.1.insert(key, told);
+    }
+
+    fn fail(&mut self, _: &str) {}
+
+    fn ok(&mut self) {}
+}
+
+impl Tracer for ClientSpans {
+    fn trusted_caller(&self) -> bool {
+        false
+    }
+
+    fn skips(&self, _: &str) -> bool {
+        false
+    }
+
+    fn server(&self, _: &ServerStart<'_>) -> Box<dyn Span> {
+        Box::new(NoSpan)
+    }
+
+    fn background(&self, _: Component, _: &str) -> Box<dyn Span> {
+        Box::new(NoSpan)
+    }
+
+    fn dial(&self, name: &'static str) -> Option<Box<dyn Span>> {
+        self.1
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(name);
+        Some(Box::new(ClientSpan {
+            ended: (name, BTreeMap::new()),
+            into: Arc::clone(&self.0),
+        }))
+    }
+}
+
+/// One failure with no reply says little, whatever `lookupTimeout` is: it counts by the time it waited, so the client
+/// is asked with `PING`, in a client span of its own, only once there were enough.
+#[rstest]
+#[tokio::test]
+async fn a_quick_transport_error_does_not_replace_a_cluster_client() {
+    let log = capture_logs();
+    let fake = Fake::start_as(true).await;
+    let slots = include_str!("fixtures/replies_06.txt")
+        .replace('\n', "\r\n")
+        .replacen("@_@", &(fake.port).to_string(), 1)
+        .replacen("@_@", &("0".repeat(40)), 1);
+    let unnamed = Script {
+        slots: Some(slots),
+        ..Script::default()
+    };
+    fake.set(unnamed.clone());
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("password");
+    std::fs::write(&file, semaffore_testhelpers::word_of("pass word")).unwrap();
+    let extra = format!(", {WORD_FIELD}: {{fromFile: \"{}\"}}", file.display());
+    let spans = Arc::new(ClientSpans::default());
+    let options = GlideOptions {
+        cluster: true,
+        dial_tracer: Some(semaffore_valkey::DialTracer(Arc::<ClientSpans>::clone(
+            &spans,
+        ))),
+        ..GlideOptions::default()
+    };
+    let client = connected(
+        store_at_with(
+            &[fake.port],
+            "lookupTimeout: 6s, timeouts: {io: 6s}",
+            &extra,
+            &options,
+        )
+        .await,
+    )
+    .await;
+    let dialled = spans.ended().len();
+    fake.set(Script {
+        hang_up_on: Some("SCARD"),
+        ..unnamed
+    });
+    let started = spans.started().len();
+    let fail = async || {
+        let told = Store::size(client.as_ref(), "s").await;
+        assert_eq!(told, Err(StoreError::Protocol));
+    };
+    fail().await;
+    // a call that is answered lets a task that the failure started begin
+    assert!(
+        client
+            .round_trip(&[Command::Exists {
+                key: "k".to_owned()
+            }])
+            .await
+            .is_ok()
+    );
+    assert_eq!(spans.started().split_off(started), [""; 0]);
+    // failures spread apart, until there are enough of them
+    for _ in 0..2 {
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_millis(1100)).await;
+        tokio::time::resume();
+        fail().await;
+    }
+    let pinged = wait_until(Duration::from_millis(10), async || {
+        spans.ended().len() > dialled
+    });
+    assert!(pinged.await, "{:?} {}", spans.ended(), log.text());
+    let (name, mut told) = spans.ended().split_off(dialled).remove(0);
+    // whether the connection that just broke answers in time is not the point here
+    told.remove("error.type");
+    let want = BTreeMap::from([
+        ("db.system", "valkey".to_owned()),
+        ("server.address", "127.0.0.1".to_owned()),
+        ("server.port", fake.port.to_string()),
+    ]);
+    assert_eq!((name, told), ("valkey.ping", want));
+}
+
+/// A node that is silent keeps the cluster client from being made again; the other nodes are then dialled one by one,
+/// as at the first connect.
+#[rstest]
+#[tokio::test]
+async fn a_cluster_client_is_made_again_node_by_node_past_a_silent_node() {
+    let log = capture_logs();
+    let first = Fake::start_as(true).await;
+    let second = Fake::start_as(true).await;
+    let healthy = Script {
+        slots: Some(split_slots(first.port, second.port, 8191)),
+        ..Script::default()
+    };
+    first.set(healthy.clone());
+    second.set(healthy.clone());
+    let options = GlideOptions {
+        cluster: true,
+        ..GlideOptions::default()
+    };
+    let client = connected(
+        store_at_with(
+            &[first.port, second.port],
+            "lookupTimeout: 1s, timeouts: {connect: 1s, io: 6s}",
+            "",
+            &options,
+        )
+        .await,
+    )
+    .await;
+    second.set(Script {
+        dead: true,
+        ..healthy
+    });
+    // a key of the silent node, sent by the cluster client; waited for past the five seconds that need no `PING`
+    assert!(slot_of("foo") > 8191);
+    let command = ["SET", "foo", "v"].map(str::to_owned).to_vec();
+    drop(client.transaction_by(&[command], None).await);
+    let made = wait_until(Duration::from_millis(10), async || {
+        log.lines_with("made again node by node") == 1
+    });
+    assert!(made.await, "{}", log.text());
+    // a lookup of the other node is answered
+    let commands = [Command::Exists {
+        key: "bar".to_owned(),
+    }];
+    assert_eq!(
+        client.round_trip(&commands).await,
+        Ok(vec![Ok(Reply::Exists(true))])
+    );
+}
+
+/// The password file of a mount that stopped answering: the read is given up at its bound, told with the path, and the
+/// connection goes on to fail the dial instead of waiting for ever.
+#[rstest]
+#[tokio::test]
+async fn a_password_file_that_is_never_read_is_given_up_at_the_bound() {
+    let log = capture_logs();
+    let fake = Fake::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("password");
+    let password = semaffore_testhelpers::word_of("pass word");
+    std::fs::write(&file, &password).unwrap();
+    let extra = format!(", {WORD_FIELD}: {{fromFile: \"{}\"}}", file.display());
+    let waiter = Arc::new(ManualWaiter::new());
+    let options = GlideOptions {
+        dial_when_used: true,
+        retry_waiter: Some(semaffore_valkey::RetryWaiter(Arc::<ManualWaiter>::clone(
+            &waiter,
+        ))),
+        ..GlideOptions::default()
+    };
+    let client = store_at_with(&[fake.port], "timeouts: {connect: 1m}", &extra, &options).await;
+    // a pipe with no writer: whoever opens it to read waits
+    std::fs::remove_file(&file).unwrap();
+    let made = std::process::Command::new("mkfifo").arg(&file).status();
+    assert!(made.unwrap().success());
+    let check = tokio::spawn(async move { client.ping().await });
+    let reading = wait_until(Duration::from_millis(10), async || {
+        waiter.delays().contains(&Duration::from_mins(1))
+    });
+    let reading = reading.await;
+    waiter.tick();
+    let told = wait_until(Duration::from_millis(10), async || {
+        log.lines_with("the password file was not read in time") > 0
+            && log.lines_with("password: the secret cannot be read or is empty") > 0
+    });
+    let told = reading && told.await;
+    // let the stuck read end, or the runtime waits for its thread
+    drop(std::fs::OpenOptions::new().write(true).open(&file));
+    assert!(told, "{}", log.text());
+    assert!(
+        log.lines_with(&file.display().to_string()) > 0,
+        "{}",
+        log.text()
+    );
+    assert_eq!(log.lines_with(&password), 0, "{}", log.text());
+    check.abort();
+}
+
+/// The login of the check is tried at every configured address: the one that refuses it names the cause, though the
+/// first does not get that far.
+#[rstest]
+#[tokio::test]
+async fn the_check_login_is_tried_at_every_address() {
+    let log = capture_logs();
+    let first = Fake::start_as(true).await;
+    let second = Fake::start_as(true).await;
+    let healthy = Script {
+        slots: Some(split_slots(first.port, first.port, 8191)),
+        ..Script::default()
+    };
+    first.set(healthy.clone());
+    second.set(healthy.clone());
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("password");
+    std::fs::write(&file, semaffore_testhelpers::word_of("pass word")).unwrap();
+    let extra = format!(", {WORD_FIELD}: {{fromFile: \"{}\"}}", file.display());
+    let options = GlideOptions {
+        cluster: true,
+        ..GlideOptions::default()
+    };
+    let client = connected(
+        store_at_with(
+            &[first.port, second.port],
+            "lookupTimeout: 1s, timeouts: {connect: 5s, io: 1s}",
+            &extra,
+            &options,
+        )
+        .await,
+    )
+    .await;
+    client.declare(&semaffore_core::ProbePlan::of(&[
+        semaffore_core::ProbeSegment {
+            name: "lookup".to_owned(),
+            layout: semaffore_config::Layout::Set,
+            key: "k".to_owned(),
+            missing: semaffore_config::MissingKey::NotMember,
+            snapshot: false,
+            hold: false,
+            version_key: None,
+            meta_key: None,
+        },
+    ]));
+    first.set(Script {
+        mute: true,
+        hang_up_on: Some("HELLO"),
+        ..healthy.clone()
+    });
+    second.set(Script {
+        raw: Some((
+            "HELLO",
+            b"-WRONGPASS invalid username-password pair\r\n".to_vec(),
+        )),
+        ..healthy
+    });
+    assert_eq!(client.probe().await, Check::Failed(Class::Auth, ""));
+    assert_eq!(
+        log.lines_with("the login check failed at every configured address"),
+        1,
+        "{}",
+        log.text()
+    );
 }

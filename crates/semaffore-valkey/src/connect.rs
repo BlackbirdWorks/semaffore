@@ -8,7 +8,7 @@ use glide::{
 use semaffore_config::{Secret, ValkeyConnection};
 use semaffore_core::{Lookup, PassTrace, SharedTracer, TimerWaiter, Waiter};
 use std::sync::atomic::{AtomicBool, AtomicU64};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 use thiserror::Error;
 use tokio::sync::OnceCell;
@@ -143,7 +143,7 @@ impl GlideOptions {
 /// # Examples
 ///
 /// ```
-/// use std::sync::Arc;
+/// use std::sync::{Arc, PoisonError};
 /// use semaffore_core::TimerWaiter;
 /// use semaffore_valkey::{GlideOptions, RetryWaiter};
 ///
@@ -227,7 +227,60 @@ pub(super) enum Login {
     File {
         user: Option<String>,
         secret: Secret,
+        file: Arc<SecretFile>,
     },
+}
+
+/// How the password file is read again: for at most `bound` of `waiter`, and never beside a read that is stuck.
+pub(super) struct SecretFile {
+    waiter: Arc<dyn Waiter>,
+    bound: Duration,
+    /// A read that ran past `bound`. It keeps its thread until the file answers, so no other starts before.
+    overdue: Mutex<Option<tokio::task::JoinHandle<Option<String>>>>,
+}
+
+impl SecretFile {
+    fn new(waiter: Arc<dyn Waiter>, bound: Duration) -> Arc<Self> {
+        Arc::new(Self {
+            waiter,
+            bound,
+            overdue: Mutex::new(None),
+        })
+    }
+
+    fn overdue(
+        &self,
+    ) -> std::sync::MutexGuard<'_, Option<tokio::task::JoinHandle<Option<String>>>> {
+        self.overdue.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The text of the file, `None` when it cannot be read or is not read in time.
+    async fn read(&self, secret: &Secret) -> Option<String> {
+        if self
+            .overdue()
+            .as_ref()
+            .is_some_and(|read| !read.is_finished())
+        {
+            return None;
+        }
+        let owned = secret.clone();
+        let mut reading = tokio::spawn(async move {
+            semaffore_core::resolve_secret_with(Some(&owned), |_| None)
+                .await
+                .ok()
+                .flatten()
+        });
+        tokio::select! {
+            biased;
+            read = &mut reading => read.ok().flatten(),
+            () = self.waiter.wait(self.bound) => {
+                let path = secret.from_file.as_deref().unwrap_or_default();
+                tracing::warn!(path, "the password file was not read in time");
+                *self.overdue() = Some(reading);
+                None
+            }
+        }
+    }
 }
 
 fn server_credentials(user: Option<&str>, password: String) -> ServerCredentials {
@@ -247,15 +300,12 @@ impl Login {
         match self {
             Self::Without => Ok(None),
             Self::Fixed(credentials) => Ok(Some(credentials.clone())),
-            Self::File { user, secret } => {
-                semaffore_core::resolve_secret_with(Some(secret), |_| None)
-                    .await
-                    .ok()
-                    .flatten()
-                    .filter(|password| !password.trim().is_empty())
-                    .map(|password| Some(server_credentials(user.as_deref(), password)))
-                    .ok_or_else(|| GlideError::Configuration(PASSWORD_UNREAD.to_owned()))
-            }
+            Self::File { user, secret, file } => file
+                .read(secret)
+                .await
+                .filter(|password| !password.trim().is_empty())
+                .map(|password| Some(server_credentials(user.as_deref(), password)))
+                .ok_or_else(|| GlideError::Configuration(PASSWORD_UNREAD.to_owned())),
         }
     }
 }
@@ -294,6 +344,15 @@ impl Link {
 
     pub(super) async fn standalone(self, lazy: bool) -> Result<GlideClient, GlideError> {
         let credentials = self.login.read().await?;
+        Box::pin(self.standalone_with(credentials, lazy)).await
+    }
+
+    /// [`Self::standalone`] with credentials that are already read.
+    pub(super) async fn standalone_with(
+        self,
+        credentials: Option<ServerCredentials>,
+        lazy: bool,
+    ) -> Result<GlideClient, GlideError> {
         match GlideClient::connect(self.standalone_config(lazy, credentials.clone())?).await {
             // the client looks for the primary with `INFO REPLICATION`, which the user may not run; semaphore asks
             // nothing of the kind, so the one address is trusted as given
@@ -394,7 +453,8 @@ impl ValkeyStore {
             .map_or(DEFAULT_CONNECT_TIMEOUT, semaffore_config::Duration::get);
         let tls = conn.tls.as_ref().filter(|t| t.enable);
         let roots = Self::roots(name, tls, options).await?;
-        let login = Self::login(name, conn, var).await?;
+        let file = SecretFile::new(options.waiter(), connect_timeout);
+        let login = Self::login(name, conn, var, file).await?;
         let dial = dial::Dial::of(&addresses, roots.clone(), connect_timeout);
         let link = Link {
             addresses,
@@ -621,6 +681,7 @@ impl ValkeyStore {
         name: &str,
         conn: &ValkeyConnection,
         var: &Lookup,
+        file: Arc<SecretFile>,
     ) -> Result<Login, ValkeyBuildError> {
         let Some(secret) = conn.password.as_ref() else {
             return Ok(Login::Without);
@@ -642,6 +703,7 @@ impl ValkeyStore {
         Ok(Login::File {
             user,
             secret: secret.clone(),
+            file,
         })
     }
 }
