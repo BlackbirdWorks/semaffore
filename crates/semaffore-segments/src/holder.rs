@@ -106,6 +106,7 @@ async fn hold_round(
 ///
 /// When `tracer` is set, a round starts one `segments hold refresh` root span for each binding (the segments of one
 /// segments file, which the flag sets that list the file share) that has due held sets on the round's connection.
+/// A round whose store does not answer ends at that call, so the bindings after it get no span in that round.
 pub async fn run_holder_traced(
     registry: Arc<Registry>,
     waiter: &dyn Waiter,
