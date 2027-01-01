@@ -98,6 +98,7 @@ Semaffore reads these into typed fields too; a file that is JSON as a whole is r
 - Explicit tags (`!!int`, `!!set`, custom `!` tags) do not follow `yaml.v3`.
 - A null where a number or a list item is expected (`percentage: {a: ~}`, `scheduledRollout: [~]`) refuses the file.
 - A second document in a file refuses it.
+- A syntax error is told at the line the reader gives, which can be where the unfinished part starts: a tab that indents line 2 is told as line 1, a list never closed as the line of its `[`. Semaphore often tells a later line. Segments files are the same.
 - A JSON file follows the JSON reader: the last of two equal keys in a free-form object wins.
 - Mappings and lists nested more than 64 deep are refused in YAML, more than 128 in JSON.
 - A flag set file that is `~` alone is refused as an empty file.

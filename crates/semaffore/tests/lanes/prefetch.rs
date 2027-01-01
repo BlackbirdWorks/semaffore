@@ -1174,13 +1174,14 @@ async fn a_file_that_ended_without_content_holds_its_set_no_more(#[case] case: F
 }
 
 /// semaphore `yamlProblem`: a flag set file that does not decode is told by its line and the kind of the problem, never
-/// by its text.
+/// by its text. The line is the reader's: for a text that does not parse, where the unfinished part starts, which for a
+/// tab that indents a line is the line above.
 #[rstest]
 #[case::an_unknown_field("name: x\npublic: true\nnope: 1\n", "line 3: unknown field")]
 #[case::a_wrong_type("name: x\npublic: true\nflags: 5\n", "line 3: wrong type")]
-#[case::a_tab_indent("name: x\n\tpublic: true\n", "line 2: syntax error")]
-#[case::an_open_list("name: x\npublic: true\nflags: [a\n", "line 4: syntax error")]
-#[case::a_key_without_a_value("name: x\npublic\nflags:\n  - key: a\n", "line 3: syntax error")]
+#[case::a_tab_indent("name: x\n\tpublic: true\n", "line 1: syntax error")]
+#[case::an_open_list("name: x\npublic: true\nflags: [a\n", "line 3: syntax error")]
+#[case::a_key_without_a_value("name: x\npublic\nflags:\n  - key: a\n", "line 2: syntax error")]
 #[case::a_repeated_key("name: x\nname: y\n", "line 2: syntax error")]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_flag_set_file_that_does_not_decode_is_told_by_its_kind(

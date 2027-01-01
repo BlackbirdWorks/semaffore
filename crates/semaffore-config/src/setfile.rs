@@ -150,6 +150,10 @@ struct KeySettings {
 /// The fault of `apiKeys` or `public` in a file that another fault stopped the reader of first, else `error`: such a
 /// file is never served, not from its last good content either.
 fn settings_fault(text: &str, error: ConfigError) -> ConfigError {
+    // a text that does not read at all says nothing of its keys, wherever the reader met them
+    if let Err(unread) = yaml::from_str::<Value>(text) {
+        return unread;
+    }
     if matches!(error, ConfigError::SetFileKeys { .. }) {
         return error;
     }
