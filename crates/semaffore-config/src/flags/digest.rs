@@ -92,47 +92,19 @@ fn entries<'a>(out: &mut Framed, held: impl ExactSizeIterator<Item = (&'a str, &
     out.count(held.len());
     for (name, value) in held {
         out.text(name);
-        free(out, value);
+        out.value(value);
     }
 }
 
 fn variations_of(out: &mut Framed, variations: &Variations) {
-    let Variations(held) = variations;
-    entries(out, held.iter().map(|(name, value)| (name.as_str(), value)));
+    entries(out, variations.iter());
 }
 
 fn metadata_of(out: &mut Framed, metadata: &Metadata) {
-    let Metadata(held) = metadata;
-    entries(out, held.iter().map(|(name, value)| (name.as_str(), value)));
-}
-
-/// A value of the user, in the order it was read.
-fn free(out: &mut Framed, value: &Value) {
-    match value {
-        Value::Null => out.tag(b'n'),
-        Value::Bool(value) => out.truth(*value),
-        Value::Number(number) => {
-            if let Some(value) = number.as_i64() {
-                out.signed(value.into());
-            } else if let Some(value) = number.as_u64() {
-                out.number(value);
-            } else {
-                out.option(number.as_f64(), Framed::float);
-            }
-        }
-        Value::String(value) => out.text(value),
-        Value::Array(items) => {
-            out.tag(b'[');
-            out.count(items.len());
-            for item in items {
-                free(out, item);
-            }
-        }
-        Value::Object(held) => {
-            out.tag(b'{');
-            entries(out, held.iter().map(|(name, value)| (name.as_str(), value)));
-        }
-    }
+    entries(
+        out,
+        metadata.iter().map(|(name, value)| (name.as_str(), value)),
+    );
 }
 
 fn rules(out: &mut Framed, held: &[Rule]) {

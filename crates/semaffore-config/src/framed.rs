@@ -95,6 +95,55 @@ impl Framed {
         }
     }
 
+    /// A JSON value, framed with its type tag, integers and floats distinguished, and object entries in iteration order.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_config::Framed;
+    /// use serde_json::json;
+    ///
+    /// let digest = |v: serde_json::Value| {
+    ///     let mut framed = Framed::new("val");
+    ///     framed.value(&v);
+    ///     framed.finish()
+    /// };
+    /// assert_ne!(digest(json!(1)), digest(json!(1.0)));
+    /// assert_ne!(digest(json!(null)), digest(json!(false)));
+    /// ```
+    pub fn value(&mut self, value: &serde_json::Value) {
+        use serde_json::Value;
+        match value {
+            Value::Null => self.tag(b'n'),
+            Value::Bool(flag) => self.truth(*flag),
+            Value::Number(number) => {
+                if let Some(whole) = number.as_i64() {
+                    self.signed(whole.into());
+                } else if let Some(whole) = number.as_u64() {
+                    self.number(whole);
+                } else {
+                    self.option(number.as_f64(), Self::float);
+                }
+            }
+            Value::String(text) => self.text(text),
+            Value::Array(items) => {
+                self.tag(b'[');
+                self.count(items.len());
+                for item in items {
+                    self.value(item);
+                }
+            }
+            Value::Object(held) => {
+                self.tag(b'{');
+                self.count(held.len());
+                for (name, member) in held {
+                    self.text(name);
+                    self.value(member);
+                }
+            }
+        }
+    }
+
     /// The digest of the parts.
     #[must_use]
     pub fn finish(self) -> [u8; 32] {

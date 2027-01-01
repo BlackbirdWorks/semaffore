@@ -1,15 +1,13 @@
 //! A flag made ready when it is loaded: what an evaluation answers with is converted and parsed once, so an answer
 //! borrows it.
 
-use std::hash::Hasher as _;
 use std::ops::Deref;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
-use fnv::FnvHasher;
-use semaffore_config::{Flag, ScheduledStep, gojson};
+use semaffore_config::{Flag, ScheduledStep};
 use semaffore_rules::SegmentTerm;
 
-use crate::engine::{Stage, Values, json_values, rule_requires_bucketing};
+use crate::engine::{Stage, rule_requires_bucketing};
 use crate::metadata::AnswerMetadata;
 use crate::queries::Queries;
 use crate::schedule;
@@ -41,30 +39,18 @@ const AHEAD: usize = 3;
 #[derive(Debug, Clone, PartialEq)]
 pub struct PreparedFlag {
     base: Arc<Stage>,
-    /// The dates of the scheduled steps, in order, each once.
-    dates: Arc<[i128]>,
-    /// The queries of this flag's rules, for the stages built later; empty without scheduled steps.
-    queries: Arc<Queries>,
+    /// The dates of the scheduled steps, in order, each once; `None` without scheduled steps.
+    dates: Option<Arc<[i128]>>,
+    /// The queries of this flag's rules, for the stages built later; `None` without scheduled steps.
+    queries: Option<Arc<Queries>>,
     /// The place in `dates` of the date of the first of `stages`.
     first: usize,
     stages: Box<[Arc<Stage>]>,
     requires_bucketing: bool,
     /// Every `segment()` term of the flag, scheduled steps included: a request does not collect them.
-    segment_terms: Arc<[SegmentTerm]>,
+    segment_terms: Option<Arc<[SegmentTerm]>>,
     /// Whether an evaluation compares a date: scheduled steps, experimentation or a progressive rollout.
     reads_date: bool,
-    /// Shared with the forms of the flag that hold later stages.
-    content_hash: ContentHash,
-}
-
-/// Made by the first call that asks for it, from the flag as loaded, so it says nothing that the flag does not.
-#[derive(Debug, Clone, Default)]
-struct ContentHash(Arc<OnceLock<Option<u64>>>);
-
-impl PartialEq for ContentHash {
-    fn eq(&self, _other: &Self) -> bool {
-        true
-    }
 }
 
 impl PreparedFlag {
@@ -75,20 +61,11 @@ impl PreparedFlag {
         let mut dates: Vec<i128> = dated_steps(&flag).map(|(date, _)| date).collect();
         dates.sort_unstable();
         dates.dedup();
-        let metadata: AnswerMetadata = flag
-            .metadata
-            .iter()
-            .flat_map(semaffore_config::Metadata::iter)
-            .filter_map(|(name, value)| Some((name.clone(), serde_json::to_value(value).ok()?)))
-            .collect();
-        let own_queries = if dates.is_empty() {
-            Queries::default()
-        } else {
-            queries.of_flag(&flag)
-        };
+        let metadata = AnswerMetadata::from_config(flag.metadata.as_ref());
+        let own_queries = (!dates.is_empty()).then(|| Arc::new(queries.of_flag(&flag)));
         let requires_bucketing = requires_bucketing(&flag);
-        let values = json_values(&flag);
-        let segment_terms = queries.segment_terms(&flag).into();
+        let terms = queries.segment_terms(&flag);
+        let segment_terms = (!terms.is_empty()).then(|| Arc::from(terms));
         let reads_date = !dates.is_empty()
             || flag.experimentation.is_some()
             || flag
@@ -97,21 +74,16 @@ impl PreparedFlag {
                 .flatten()
                 .chain(&flag.default_rule)
                 .any(|rule| rule.progressive_rollout.is_some());
+        let dates = (!dates.is_empty()).then(|| Arc::from(dates));
         let mut prepared = Self {
-            base: Arc::new(Stage::new(
-                Arc::new(flag),
-                queries,
-                Arc::new(metadata),
-                values,
-            )),
-            dates: dates.into(),
-            queries: Arc::new(own_queries),
+            base: Arc::new(Stage::new(flag, queries, metadata)),
+            dates,
+            queries: own_queries,
             first: 0,
             stages: Box::default(),
             requires_bucketing,
             segment_terms,
             reads_date,
-            content_hash: ContentHash::default(),
         };
         prepared.extend(now);
         prepared
@@ -141,12 +113,7 @@ impl PreparedFlag {
     /// ```
     #[must_use]
     pub fn content_hash(&self) -> Option<u64> {
-        *self.content_hash.0.get_or_init(|| {
-            let text = gojson::to_vec(self.flag()).ok()?;
-            let mut hasher = FnvHasher::default();
-            hasher.write(&text);
-            Some(hasher.finish())
-        })
+        self.base.content_hash()
     }
 
     /// The `segment()` terms of the flag, without repeats.
@@ -165,7 +132,7 @@ impl PreparedFlag {
     /// ```
     #[must_use]
     pub fn segment_terms(&self) -> &[SegmentTerm] {
-        &self.segment_terms
+        self.segment_terms.as_deref().unwrap_or(&[])
     }
 
     /// Whether any rule splits users.
@@ -203,15 +170,21 @@ impl PreparedFlag {
 
     /// The places in `dates` that are to be ready at `now`: the current date and [`AHEAD`] after it.
     fn window(&self, now: i128) -> (usize, usize) {
-        let due = self.dates.partition_point(|date| *date <= now);
+        let Some(dates) = self.dates.as_deref() else {
+            return (0, 0);
+        };
+        let due = dates.partition_point(|date| *date <= now);
         (
             due.saturating_sub(1),
-            self.dates.len().min(due.saturating_add(AHEAD)),
+            dates.len().min(due.saturating_add(AHEAD)),
         )
     }
 
     /// Build the stages of the window that are not held, each from the one before.
     fn extend(&mut self, now: i128) {
+        let (Some(dates), Some(queries)) = (self.dates.as_deref(), self.queries.as_deref()) else {
+            return;
+        };
         let (first, end) = self.window(now);
         let held = self.first.saturating_add(self.stages.len());
         if end <= held {
@@ -224,7 +197,7 @@ impl PreparedFlag {
                 loaded.scheduled_rollout = None;
                 (0, loaded)
             },
-            |last| (held, Flag::clone(&last.flag)),
+            |last| (held, last.flag.clone()),
         );
         let mut stages: Vec<Arc<Stage>> = self
             .stages
@@ -232,7 +205,7 @@ impl PreparedFlag {
             .skip(first.saturating_sub(self.first))
             .map(Arc::clone)
             .collect();
-        let Some(&start) = self.dates.get(from) else {
+        let Some(&start) = dates.get(from) else {
             return;
         };
         let mut steps: Vec<(i128, &ScheduledStep)> = dated_steps(&self.base.flag)
@@ -240,16 +213,15 @@ impl PreparedFlag {
             .collect();
         steps.sort_by_key(|(date, _)| *date);
         let mut steps = steps.into_iter().peekable();
-        for (at, date) in self.dates.iter().enumerate().take(end).skip(from) {
+        for (at, date) in dates.iter().enumerate().take(end).skip(from) {
             while let Some((_, step)) = steps.next_if(|(due, _)| due <= date) {
                 schedule::apply_step(&mut current, step);
             }
             if at >= first {
                 stages.push(Arc::new(Stage::new(
-                    Arc::new(current.clone()),
-                    &self.queries,
-                    Arc::clone(&self.base.metadata),
-                    json_values(&current),
+                    current.clone(),
+                    queries,
+                    self.base.metadata.clone(),
                 )));
             }
         }
@@ -264,7 +236,10 @@ impl PreparedFlag {
 
     /// The ready flag after the scheduled steps that are due at `now`; `None` when that stage is not held.
     pub(crate) fn at(&self, now: i128) -> Option<&Stage> {
-        let due = self.dates.partition_point(|date| *date <= now);
+        let Some(dates) = self.dates.as_deref() else {
+            return Some(&self.base);
+        };
+        let due = dates.partition_point(|date| *date <= now);
         let Some(current) = due.checked_sub(1) else {
             return Some(&self.base);
         };
@@ -274,14 +249,11 @@ impl PreparedFlag {
 
     /// The stage of one evaluation whose date has none ready: the due steps are applied now.
     pub(crate) fn stepped(&self, now: i128) -> Stage {
-        let flag = schedule::with_due_steps(self.flag(), now)
-            .map_or_else(|| Arc::clone(&self.base.flag), Arc::new);
-        Stage::new(
-            flag,
-            &self.queries,
-            Arc::clone(&self.base.metadata),
-            Values::OnDemand,
-        )
+        let flag =
+            schedule::with_due_steps(self.flag(), now).unwrap_or_else(|| self.flag().clone());
+        let empty = Queries::default();
+        let queries = self.queries.as_deref().unwrap_or(&empty);
+        Stage::new(flag, queries, self.base.metadata.clone())
     }
 
     pub(crate) fn metadata(&self) -> &AnswerMetadata {

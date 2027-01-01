@@ -1,6 +1,7 @@
 //! The bucketing hash and the percentage arithmetic (port of `evalcore/hash.go` and `flagdef/percentage_plan.go`).
 
 use num_traits::ToPrimitive;
+use semaffore_config::Variations;
 use std::collections::BTreeMap;
 
 const FNV_OFFSET: u32 = 2_166_136_261;
@@ -58,62 +59,85 @@ pub fn percentage_variation<'a>(
     flag_key: &str,
     bucketing_key: &str,
 ) -> Option<&'a str> {
-    PercentagePlan::new(percentages).serving(percentages, flag_key, bucketing_key)
+    let plan = PercentagePlan::new(percentages, None);
+    let place = plan.serving_place(flag_key, bucketing_key)?;
+    percentages.keys().rev().nth(place).map(String::as_str)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PercentageEntry {
+    start: u32,
+    end: u32,
+    name: Box<str>,
+    index: Option<usize>,
 }
 
 /// The buckets of a percentage rollout, summed and cut once (semaphore `flagdef/percentage_plan.go`). The places are
-/// those of the names walked last to first, as semaphore does.
+/// those of the names walked last to first, as semaphore does. Each entry stores the bucket range, variation name, and
+/// pre-resolved position in the flag's [`Variations`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PercentagePlan {
     modulus: u32,
-    /// The first bucket and the end of each share.
-    ranges: Box<[(u32, u32)]>,
+    entries: Box<[PercentageEntry]>,
     /// The place of the last name with a share above zero.
     last: Option<usize>,
 }
 
 impl PercentagePlan {
-    pub(crate) fn new(percentages: &BTreeMap<String, f64>) -> Self {
+    pub(crate) fn new(
+        percentages: &BTreeMap<String, f64>,
+        variations: Option<&Variations>,
+    ) -> Self {
         let mut sum = 0.0_f64;
         for pct in percentages.values().rev() {
             sum += pct;
         }
         let mut start = 0.0_f64;
         let mut last = None;
-        let ranges = percentages
-            .values()
+        let entries = percentages
+            .iter()
             .rev()
             .enumerate()
-            .map(|(place, pct)| {
+            .map(|(place, (name, pct))| {
                 let end = start + pct * MULTIPLIER;
                 let range = (trunc_u32(start), trunc_u32(end));
                 if *pct > 0.0 {
                     last = Some(place);
                 }
                 start = end;
-                range
+                let index = variations.and_then(|v| v.position(name));
+                PercentageEntry {
+                    start: range.0,
+                    end: range.1,
+                    name: name.as_str().into(),
+                    index,
+                }
             })
             .collect();
         Self {
             modulus: trunc_u32(sum * MULTIPLIER),
-            ranges,
+            entries,
             last,
         }
     }
 
-    /// The name served; `percentages` is the map the plan was made of.
-    pub(crate) fn serving<'a>(
+    fn serving_place(&self, flag_key: &str, bucketing_key: &str) -> Option<usize> {
+        let hash = hash(flag_key, bucketing_key, self.modulus);
+        self.entries
+            .iter()
+            .position(|entry| entry.start <= hash && entry.end > hash)
+            .or(self.last)
+    }
+
+    /// The variation name and pre-resolved position served for `(flag_key, bucketing_key)`.
+    pub(crate) fn serving(
         &self,
-        percentages: &'a BTreeMap<String, f64>,
         flag_key: &str,
         bucketing_key: &str,
-    ) -> Option<&'a str> {
-        let hash = hash(flag_key, bucketing_key, self.modulus);
-        let place = self
-            .ranges
-            .iter()
-            .position(|&(start, end)| start <= hash && end > hash)
-            .or(self.last)?;
-        percentages.keys().rev().nth(place).map(String::as_str)
+    ) -> Option<(&str, Option<usize>)> {
+        let place = self.serving_place(flag_key, bucketing_key)?;
+        self.entries
+            .get(place)
+            .map(|entry| (entry.name.as_ref(), entry.index))
     }
 }

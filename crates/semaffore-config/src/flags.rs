@@ -2,6 +2,8 @@
 //! know are ignored, as semaphore reports them without failing.
 
 use std::collections::{BTreeMap, HashMap};
+use std::fmt;
+use std::sync::Arc;
 
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
@@ -290,14 +292,16 @@ impl Flag {
     /// ```
     pub fn overlay_variations(&mut self, changed: &Variations) {
         let held = self.variations.take().unwrap_or_default();
-        let mut merged: BTreeMap<String, Value> = held.0.into_iter().collect();
-        merged.extend(changed.0.iter().cloned());
+        let mut merged: BTreeMap<String, Value> =
+            held.0.as_deref().into_iter().flatten().cloned().collect();
+        merged.extend(changed.0.as_deref().into_iter().flatten().cloned());
         self.variations = Some(merged.into());
     }
 }
 
-/// The variations of a flag or a step: variation values by name, in the order of the names. Held as one list of the
-/// size of its entries: a map takes room for eleven of them in each flag.
+/// The variations of a flag or a step: variation values by name, in the order of the names.
+///
+/// Held as one shared slice of the size of its entries; empty flags allocate nothing.
 ///
 /// # Examples
 ///
@@ -309,16 +313,53 @@ impl Flag {
 /// let variations = Variations::from(BTreeMap::from([("on".to_owned(), true.into())]));
 /// assert_eq!(variations.get("on").and_then(|value| value.as_bool()), Some(true));
 /// ```
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Default, PartialEq, Eq, Deserialize)]
 #[serde(from = "BTreeMap<String, Value>")]
-pub struct Variations(Box<[(String, Value)]>);
+pub struct Variations(Option<Arc<[(String, Value)]>>);
+
+impl Clone for Variations {
+    fn clone(&self) -> Self {
+        Self(self.0.as_ref().map(Arc::clone))
+    }
+}
+
+impl fmt::Debug for Variations {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("Variations")
+            .field(&self.0.as_deref().unwrap_or(&[]))
+            .finish()
+    }
+}
 
 impl Variations {
+    /// The slice of entries, empty when none are held.
+    fn entries(&self) -> &[(String, Value)] {
+        self.0.as_deref().unwrap_or(&[])
+    }
+
     /// The value of a variation.
     #[must_use]
     pub fn get(&self, name: &str) -> Option<&Value> {
         let at = self.position(name)?;
-        self.0.get(at).map(|(_, value)| value)
+        self.value_at(at)
+    }
+
+    /// The value at `index` in the order of [`Self::iter`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::collections::BTreeMap;
+    ///
+    /// use semaffore_config::Variations;
+    ///
+    /// let variations = Variations::from(BTreeMap::from([("b".to_owned(), 2.into()), ("a".to_owned(), 1.into())]));
+    /// assert_eq!(variations.value_at(0), Some(&1.into()));
+    /// assert_eq!(variations.value_at(2), None);
+    /// ```
+    #[must_use]
+    pub fn value_at(&self, index: usize) -> Option<&Value> {
+        self.entries().get(index).map(|(_, value)| value)
     }
 
     /// The place of a variation in the order of [`Self::iter`].
@@ -336,7 +377,7 @@ impl Variations {
     /// ```
     #[must_use]
     pub fn position(&self, name: &str) -> Option<usize> {
-        self.0
+        self.entries()
             .binary_search_by(|(held, _)| held.as_str().cmp(name))
             .ok()
     }
@@ -348,8 +389,10 @@ impl Variations {
     }
 
     /// Names and values, in the order of the names.
-    pub fn iter(&self) -> impl Iterator<Item = (&str, &Value)> {
-        self.0.iter().map(|(name, value)| (name.as_str(), value))
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = (&str, &Value)> {
+        self.entries()
+            .iter()
+            .map(|(name, value)| (name.as_str(), value))
     }
 
     /// The values, in the order of the names.
@@ -361,20 +404,20 @@ impl Variations {
     ///
     /// assert_eq!(Metadata::default().values().count(), 0);
     /// ```
-    pub fn values(&self) -> impl Iterator<Item = &Value> {
-        self.0.iter().map(|(_, value)| value)
+    pub fn values(&self) -> impl ExactSizeIterator<Item = &Value> {
+        self.entries().iter().map(|(_, value)| value)
     }
 
     /// How many variations there are.
     #[must_use]
-    pub const fn len(&self) -> usize {
-        self.0.len()
+    pub fn len(&self) -> usize {
+        self.entries().len()
     }
 
     /// Whether there is none.
     #[must_use]
-    pub const fn is_empty(&self) -> bool {
-        self.0.is_empty()
+    pub fn is_empty(&self) -> bool {
+        self.entries().is_empty()
     }
 }
 
@@ -385,8 +428,8 @@ impl From<BTreeMap<String, Value>> for Variations {
     }
 }
 
-/// The metadata of a flag or a step: user data by name, written as JSON in the order of the names. Held as one list, as
-/// [`Variations`] is.
+/// The metadata of a flag or a step: user data by name, written as JSON in the order of the names. Held as one shared
+/// slice, as [`Variations`] is.
 ///
 /// # Examples
 ///
@@ -400,11 +443,66 @@ impl From<BTreeMap<String, Value>> for Variations {
 /// assert_eq!(gojson::to_vec(&metadata)?, br#"{"team":"core"}"#);
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Default, PartialEq, Eq, Deserialize)]
 #[serde(from = "BTreeMap<String, Value>")]
-pub struct Metadata(Box<[(String, Value)]>);
+pub struct Metadata(Option<Arc<[(String, Value)]>>);
+
+impl Clone for Metadata {
+    fn clone(&self) -> Self {
+        Self(self.0.as_ref().map(Arc::clone))
+    }
+}
+
+impl fmt::Debug for Metadata {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("Metadata")
+            .field(&self.0.as_deref().unwrap_or(&[]))
+            .finish()
+    }
+}
 
 impl Metadata {
+    /// The slice of entries, empty when none are held.
+    fn entries(&self) -> &[(String, Value)] {
+        self.0.as_deref().unwrap_or(&[])
+    }
+
+    /// Whether there is no entry.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_config::Metadata;
+    ///
+    /// assert!(Metadata::default().is_empty());
+    /// ```
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.entries().is_empty()
+    }
+
+    /// The value of the entry `name`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::collections::BTreeMap;
+    ///
+    /// use semaffore_config::Metadata;
+    ///
+    /// let metadata = Metadata::from(BTreeMap::from([("team".to_owned(), "core".into())]));
+    /// assert_eq!(metadata.get("team"), Some(&"core".into()));
+    /// assert_eq!(metadata.get("owner"), None);
+    /// ```
+    #[must_use]
+    pub fn get(&self, name: &str) -> Option<&Value> {
+        let at = self
+            .entries()
+            .binary_search_by(|(held, _)| held.as_str().cmp(name))
+            .ok()?;
+        self.entries().get(at).map(|(_, value)| value)
+    }
+
     /// The entries, in the order of the names.
     ///
     /// # Examples
@@ -418,8 +516,8 @@ impl Metadata {
     /// let names: Vec<&String> = metadata.iter().map(|(name, _)| name).collect();
     /// assert_eq!(names, ["a", "b"]);
     /// ```
-    pub fn iter(&self) -> impl Iterator<Item = (&String, &Value)> {
-        self.0.iter().map(|(name, value)| (name, value))
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = (&String, &Value)> {
+        self.entries().iter().map(|(name, value)| (name, value))
     }
 
     /// The values, in the order of the names.
@@ -431,8 +529,8 @@ impl Metadata {
     ///
     /// assert_eq!(Metadata::default().values().count(), 0);
     /// ```
-    pub fn values(&self) -> impl Iterator<Item = &Value> {
-        self.0.iter().map(|(_, value)| value)
+    pub fn values(&self) -> impl ExactSizeIterator<Item = &Value> {
+        self.entries().iter().map(|(_, value)| value)
     }
 
     /// Set the entry `name`.
@@ -449,8 +547,14 @@ impl Metadata {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn insert(&mut self, name: String, value: Value) {
-        let mut entries: BTreeMap<String, Value> =
-            std::mem::take(&mut self.0).into_iter().collect();
+        let mut entries: BTreeMap<String, Value> = self
+            .0
+            .take()
+            .as_deref()
+            .into_iter()
+            .flatten()
+            .cloned()
+            .collect();
         entries.insert(name, value);
         *self = entries.into();
     }
@@ -462,13 +566,18 @@ impl From<BTreeMap<String, Value>> for Metadata {
     }
 }
 
-fn fitted_entries(map: BTreeMap<String, Value>) -> Box<[(String, Value)]> {
-    map.into_iter()
+fn fitted_entries(map: BTreeMap<String, Value>) -> Option<Arc<[(String, Value)]>> {
+    if map.is_empty() {
+        return None;
+    }
+    let entries: Arc<[(String, Value)]> = map
+        .into_iter()
         .map(|(name, mut value)| {
             fit(&mut value);
             (name, value)
         })
-        .collect()
+        .collect();
+    Some(entries)
 }
 
 /// Give back the room for more items that the reader left in `value`: it is held as long as the flag is served.
