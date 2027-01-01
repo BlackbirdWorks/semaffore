@@ -164,3 +164,25 @@ async fn post_ofrep_v1_evaluate_flags_key_again(#[case] key: &str, #[case] want:
         assert_eq!(ask_of(&registry, &path, USER).await, want);
     }
 }
+
+/// A value too long to be kept is answered the same each time, beside a short one of the same flag set.
+#[rstest]
+#[case::one_flag("/ofrep/v1/evaluate/flags/long", r#"{"key":"long","value":"#, r#","reason":"STATIC","variant":"on","metadata":{"gofeatureflag_cacheable":true,"semaphore_cacheable":true}}"#)]
+#[case::bulk(
+    "/ofrep/v1/evaluate/flags",
+    r#"{"flags":[{"key":"long","value":"#,
+    r#","reason":"STATIC","variant":"on"}]}"#
+)]
+#[tokio::test]
+async fn post_a_long_value_again(#[case] path: &str, #[case] before: &str, #[case] after: &str) {
+    let value = format!("\"{}\"", "a".repeat(4096));
+    let registry = Arc::new(Registry::default());
+    publish(
+        &registry,
+        &format!("long: {{variations: {{on: {value}}}, defaultRule: {{variation: on}}}}"),
+    );
+    let want = format!("{before}{value}{after}\n");
+    for _ in 0..3 {
+        assert_eq!(ask_of(&registry, path, USER).await, want);
+    }
+}

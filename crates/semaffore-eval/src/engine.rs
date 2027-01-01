@@ -8,6 +8,7 @@ use semaffore_rules::{EvalContext, Evaluated, Folds, Query, SegmentLookup, Segme
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 use std::hash::Hasher as _;
 use std::sync::{Arc, OnceLock};
 
@@ -387,7 +388,7 @@ struct PreparedRule {
     variation_index: Option<usize>,
     requires_bucketing: bool,
     dynamic: bool,
-    written: Box<[AnswerSlot]>,
+    written: Box<[Option<usize>]>,
 }
 
 /// The precomputed evaluation metadata for the default rule.
@@ -397,7 +398,7 @@ struct PreparedDefault {
     variation_index: Option<usize>,
     requires_bucketing: bool,
     dynamic: bool,
-    written: Box<[AnswerSlot]>,
+    written: Box<[Option<usize>]>,
 }
 
 /// The flag as it serves between two dates of its scheduled steps.
@@ -406,6 +407,8 @@ pub(crate) struct Stage {
     pub(crate) flag: Flag,
     rules: Box<[PreparedRule]>,
     default_rule: Option<PreparedDefault>,
+    /// The slots that the rules name by place: rules that give the same answer share one.
+    written: Box<[AnswerSlot]>,
     /// The one copy of the flag's metadata: steps do not change it.
     pub(crate) metadata: AnswerMetadata,
     /// The 64-bit FNV-1a hash of the JSON of the flag as loaded, computed on first use.
@@ -439,16 +442,56 @@ fn plan_of(
     Some(PercentagePlan::new(shares, variations))
 }
 
-/// A slot for each answer a rule can give: one, or one for each place of its percentage plan. A progressive rule has
-/// none: what it serves changes with the date.
-fn slots_of(rule: &Rule) -> Box<[AnswerSlot]> {
-    if rule.progressive_rollout.is_some() {
-        return Box::default();
+/// Most slots of one stage: with [`crate::LONGEST_HELD_TEXT`] it bounds what the answers of a flag can hold.
+const MOST_SLOTS: usize = 32;
+
+/// What two answers of the rules of a stage have to share for one slot to serve both: the variation and everything of
+/// the rule that reaches the bytes.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct Answered<'a> {
+    variant: &'a str,
+    rule_name: Option<&'a str>,
+    targeted: bool,
+    dynamic: bool,
+}
+
+/// The slots of a stage while its rules are prepared: the first [`MOST_SLOTS`] different answers have one.
+#[derive(Default)]
+struct SlotPlaces<'a>(BTreeMap<Answered<'a>, usize>);
+
+impl<'a> SlotPlaces<'a> {
+    fn place(&mut self, answered: Answered<'a>) -> Option<usize> {
+        let next = self.0.len();
+        match self.0.entry(answered) {
+            Entry::Occupied(held) => Some(*held.get()),
+            Entry::Vacant(free) => (next < MOST_SLOTS).then(|| *free.insert(next)),
+        }
     }
-    let places = rule.percentage.as_ref().map_or(0, BTreeMap::len).max(1);
-    std::iter::repeat_with(AnswerSlot::default)
-        .take(places)
-        .collect()
+
+    /// The slot of each answer a rule can give, by its place in the percentage plan (which walks the names last to
+    /// first). A disabled rule gives none, and a progressive rule keeps none: what it serves changes with the date.
+    fn of_rule(&mut self, rule: &'a Rule, targeted: bool) -> Box<[Option<usize>]> {
+        if rule.progressive_rollout.is_some() || rule.disable.unwrap_or(false) {
+            return Box::default();
+        }
+        let rule_name = rule
+            .name
+            .as_deref()
+            .filter(|name| targeted && !name.is_empty());
+        let dynamic = is_dynamic(rule);
+        let mut place = |variant: &'a str| {
+            self.place(Answered {
+                variant,
+                rule_name,
+                targeted,
+                dynamic,
+            })
+        };
+        match rule.percentage.as_ref().filter(|shares| !shares.is_empty()) {
+            Some(shares) => shares.keys().rev().map(|name| place(name)).collect(),
+            None => rule.variation.as_deref().map(place).into_iter().collect(),
+        }
+    }
 }
 
 fn condition_of(rule: &Rule, queries: &Queries) -> Condition {
@@ -469,13 +512,13 @@ impl Stage {
         metadata: AnswerMetadata,
         keeps: bool,
     ) -> Self {
-        let slots = |rule: &Rule| {
-            if keeps {
-                slots_of(rule)
-            } else {
-                Box::default()
-            }
-        };
+        let mut places = SlotPlaces::default();
+        // the default rule first: it answers most, so it is not the one to be left without a slot
+        let default_written = flag
+            .default_rule
+            .as_ref()
+            .filter(|_| keeps)
+            .map_or_else(Box::default, |rule| places.of_rule(rule, false));
         let variations = flag.variations();
         let rules = flag
             .targeting
@@ -490,7 +533,11 @@ impl Stage {
                     .and_then(|name| variations?.position(name)),
                 requires_bucketing: rule_requires_bucketing(rule),
                 dynamic: is_dynamic(rule),
-                written: slots(rule),
+                written: if keeps {
+                    places.of_rule(rule, true)
+                } else {
+                    Box::default()
+                },
             })
             .collect();
         let default_rule = flag.default_rule.as_ref().map(|rule| PreparedDefault {
@@ -501,9 +548,14 @@ impl Stage {
                 .and_then(|name| variations?.position(name)),
             requires_bucketing: rule_requires_bucketing(rule),
             dynamic: is_dynamic(rule),
-            written: slots(rule),
+            written: default_written,
         });
+        let written = std::iter::repeat_with(AnswerSlot::default)
+            .take(places.0.len())
+            .collect();
+        drop(places);
         Self {
+            written,
             rules,
             default_rule,
             metadata,
@@ -540,18 +592,12 @@ impl Stage {
             Some(at) => &self.prepared_rule(at)?.written,
             None => &self.default_rule.as_ref()?.written,
         };
-        slots.get(place)
+        self.written.get((*slots.get(place)?)?)
     }
 
-    /// How many answer slots this stage holds.
-    pub(crate) fn answer_slots(&self) -> usize {
-        let default_slots = self
-            .default_rule
-            .as_ref()
-            .map_or(0, |rule| rule.written.len());
-        self.rules.iter().fold(default_slots, |sum, rule| {
-            sum.saturating_add(rule.written.len())
-        })
+    /// The answer slots of this stage.
+    pub(crate) fn slots(&self) -> &[AnswerSlot] {
+        &self.written
     }
 
     /// The metadata of the flag.

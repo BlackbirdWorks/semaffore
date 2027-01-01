@@ -21,4 +21,4 @@ pub use prepared::PreparedFlag;
 pub use queries::Queries;
 pub use semaffore_rules::{Folds, SegmentStatus};
 pub use validate::{FindingKind, FlagFinding, every_flag_fault, validate_flag_file};
-pub use written::{AnswerForm, AnswerShape, AnswerSlot};
+pub use written::{AnswerForm, AnswerShape, AnswerSlot, LONGEST_HELD_TEXT};

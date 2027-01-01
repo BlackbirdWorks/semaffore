@@ -63,6 +63,10 @@ impl Held {
     }
 }
 
+/// The longest text a slot keeps, in bytes: a longer answer is written afresh each time, so that a large value is not
+/// held once more for every answer that serves it.
+pub const LONGEST_HELD_TEXT: usize = 1024;
+
 /// The written answers of a rule of a flag: one by the key of the flag, one as an item of a bulk answer.
 ///
 /// The first evaluation that asks for it makes it and it is dropped with the flag (a reload prepares new flags). It
@@ -117,7 +121,11 @@ impl AnswerSlot {
                 .map(|held| Cow::Borrowed(&*held.text));
         }
         let text = write();
-        let held = text.as_ref().map(|text| {
+        let short = text
+            .as_ref()
+            .filter(|text| text.get().len() <= LONGEST_HELD_TEXT);
+        // a slot that held nothing for a long text is set too, so that later answers are not written twice
+        let held = short.map(|text| {
             Box::new(Held {
                 key: shape.key.into(),
                 variant: shape.variant.into(),
@@ -132,6 +140,21 @@ impl AnswerSlot {
         // refused when another worker was first: this answer has its own text either way
         drop(slot.set(held));
         text.map(Cow::Owned)
+    }
+
+    /// The bytes of the texts this slot keeps.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// assert_eq!(semaffore_eval::AnswerSlot::default().held_text_bytes(), 0);
+    /// ```
+    #[must_use]
+    pub fn held_text_bytes(&self) -> usize {
+        [&self.single, &self.bulk]
+            .into_iter()
+            .filter_map(|slot| slot.get()?.as_deref())
+            .fold(0, |sum, held| sum.saturating_add(held.text.get().len()))
     }
 }
 

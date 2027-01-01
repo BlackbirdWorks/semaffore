@@ -1,9 +1,11 @@
-//! Which written answers a slot gives back.
+//! Which written answers a slot gives back, and which answers of a flag have one.
+
+#![cfg(test)]
 
 use rstest::rstest;
 use semaffore_eval::{
-    AnswerForm, AnswerShape, AnswerSlot, Context, EvalInputs, PreparedFlag, Queries, Reason,
-    SegmentStatus, evaluate,
+    AnswerForm, AnswerShape, AnswerSlot, Context, EvalInputs, LONGEST_HELD_TEXT, PreparedFlag,
+    Queries, Reason, SegmentStatus, evaluate,
 };
 use semaffore_rules::NoSegments;
 use semaffore_testhelpers::FixedClock;
@@ -59,6 +61,11 @@ fn wide(targeting: &str) -> PreparedFlag {
 
 const SPLIT: &str = "{query: 'key eq \"u\"', percentage: {v1: 50, v2: 50}}";
 const NAMED: &str = "{query: 'key eq \"u\"', variation: v3}";
+const TWICE: &str =
+    "{query: 'key eq \"u\"', variation: v3}, {query: 'key eq \"w\"', variation: v3}";
+const TWO_NAMES: &str = "{name: a, query: 'key eq \"u\"', variation: v3}, \
+    {name: b, query: 'key eq \"w\"', variation: v3}";
+const DISABLED: &str = "{disable: true, query: 'key eq \"u\"', variation: v3}";
 const PROGRESSIVE: &str = "{query: 'key eq \"u\"', progressiveRollout: {\
     initial: {variation: v4, date: 2020-01-01T00:00:00Z}, end: {variation: v5, date: 2021-01-01T00:00:00Z}}}";
 
@@ -66,6 +73,9 @@ const PROGRESSIVE: &str = "{query: 'key eq \"u\"', progressiveRollout: {\
 #[case::the_default_rule_alone("", 1)]
 #[case::a_split_of_two(SPLIT, 3)]
 #[case::one_variation(NAMED, 2)]
+#[case::two_rules_that_give_one_answer(TWICE, 2)]
+#[case::two_names_of_one_variation(TWO_NAMES, 3)]
+#[case::a_disabled_rule(DISABLED, 1)]
 #[case::a_progressive_rollout(PROGRESSIVE, 1)]
 fn answer_slots_of_the_rules(#[case] targeting: &str, #[case] want: usize) {
     assert_eq!(wide(targeting).answer_slots(), want);
@@ -99,4 +109,28 @@ fn a_text_written_while_another_is_written() {
         .map(|text| text.get().to_owned());
     assert_eq!(mine.as_deref(), Some("1"));
     assert_eq!(text_in(&slot, HELD, "3").as_deref(), Some("2"));
+}
+
+/// More different answers than a stage keeps slots for.
+#[test]
+fn answer_slots_of_many_named_rules() {
+    let rules = (0..50)
+        .map(|at| format!("{{name: r{at}, query: 'key eq \"u{at}\"', variation: v{at}}}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    assert_eq!(wide(&rules).answer_slots(), 32);
+}
+
+#[rstest]
+#[case::at_the_bound(LONGEST_HELD_TEXT, true)]
+#[case::over_the_bound(LONGEST_HELD_TEXT + 1, false)]
+fn a_text_by_its_length(#[case] length: usize, #[case] kept: bool) {
+    let slot = AnswerSlot::default();
+    let text = format!("\"{}\"", "a".repeat(length.saturating_sub(2)));
+    assert_eq!(text_in(&slot, HELD, &text).as_deref(), Some(text.as_str()));
+    assert_eq!(slot.held_text_bytes(), if kept { length } else { 0 });
+    assert_eq!(
+        text_in(&slot, HELD, "1").as_deref(),
+        kept.then_some(text.as_str())
+    );
 }
