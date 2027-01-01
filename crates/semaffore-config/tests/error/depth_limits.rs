@@ -41,7 +41,7 @@ impl Reader {
 
     /// Whether the document is read by the typed YAML reader, whose nesting bound is 64 levels.
     const fn is_typed(self) -> bool {
-        matches!(self, Self::Segments)
+        matches!(self, Self::Segments | Self::Bootstrap)
     }
 
     /// Whether the reader ignores an unknown key; the others refuse the file for the key itself.

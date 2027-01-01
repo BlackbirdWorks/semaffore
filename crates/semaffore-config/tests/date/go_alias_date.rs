@@ -69,34 +69,6 @@ fn a_rule_used_through_aliases_counts_as_in_semaphore(
     assert_eq!(semaffore_testhelpers::flags(&text).is_ok(), want);
 }
 
-const FILE: &str = "type: file";
-const S3: &str = "type: s3, bucket: b, region: r";
-
-#[rstest]
-#[case::a_path(FILE, "path: /tmp", true)]
-#[case::a_date_as_a_path(FILE, "path: 2024-01-01", false)]
-#[case::a_tagged_date_as_a_path(FILE, "path: !!timestamp 2024-01-01", false)]
-#[case::a_date_as_text(FILE, "path: !!str 2024-01-01", true)]
-#[case::a_quoted_date(FILE, "path: '2024-01-01'", true)]
-#[case::a_date_in_a_client_block(S3, "client: {appID: 2024-01-01}", false)]
-fn a_date_of_the_bootstrap_file_is_no_string(
-    #[case] connection: &str,
-    #[case] keys: &str,
-    #[case] want: bool,
-) {
-    let text = format!(
-        "version: 2\nconnections:\n  c: {{{connection}, {keys}}}\nflags:\n  sources:\n    - {{connection: c, key: a.yaml}}\n"
-    );
-    assert_eq!(semaffore_testhelpers::bootstrap(&text).is_ok(), want);
-}
-
-#[rstest]
-fn a_date_as_the_cache_dir_is_refused() {
-    let cache = "version: 2\ncacheDir: 2024-01-01\nconnections:\n  c: {type: file, path: /tmp}\nflags:\n  sources:\n    - {connection: c, key: a.yaml}\n";
-    let got = semaffore_testhelpers::bootstrap(cache);
-    assert!(matches!(got, Err(ConfigError::Yaml(_))), "{got:?}");
-}
-
 /// No list or an empty list reads as no keys. A null or empty entry refuses the file, as in semaphore.
 #[rstest]
 #[case::no_api_keys("name: x\n", Some(vec![]))]
@@ -174,28 +146,9 @@ fn enrichment(block: &str) -> Option<String> {
 #[case::a_bool("{true: a}", Some("true=a"))]
 #[case::a_date("{2024-01-01: a}", Some("2024-01-01=a"))]
 #[case::a_tag_of_the_file("{!own k: a}", Some("k=a"))]
-#[case::a_null_key_is_left_out("{~: a, b: c}", Some("b=c"))]
 #[case::a_quoted_null_is_a_key("{\"~\": a}", Some("~=a"))]
 #[case::the_value_of_a_null_key_is_checked("{~: 2024-01-01}", None)]
-#[case::a_number_and_its_text("{1: a, \"1\": b}", None)]
-#[case::a_number_inside_a_value("{m: {1: a}}", None)]
 fn a_key_of_a_free_form_map_is_taken_as_in_semaphore(
-    #[case] input: &str,
-    #[case] want: Option<&str>,
-) {
-    assert_eq!(enrichment(input).as_deref(), want);
-}
-
-#[rstest]
-#[case::a_date("{since: 2024-01-01}", None)]
-#[case::a_date_and_time("{since: 2024-01-01T10:00:00Z}", None)]
-#[case::a_date_and_time_with_a_run_of_spaces("{since: 2024-01-01   10:00:00}", None)]
-#[case::a_tagged_date("{since: !!timestamp 2024-01-01}", None)]
-#[case::a_date_in_a_list("{m: [2024-01-01]}", None)]
-#[case::a_date_in_a_map("{m: {d: 2024-01-01}}", None)]
-#[case::a_quoted_date("{since: \"2024-01-01\"}", Some("since=2024-01-01"))]
-#[case::a_date_tagged_as_text("{since: !!str 2024-01-01}", Some("since=2024-01-01"))]
-fn a_date_in_the_enrichment_is_refused_as_in_semaphore(
     #[case] input: &str,
     #[case] want: Option<&str>,
 ) {

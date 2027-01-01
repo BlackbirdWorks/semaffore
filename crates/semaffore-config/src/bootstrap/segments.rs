@@ -34,7 +34,8 @@ pub enum Normalize {
 
 /// The circuit breaker of the lookup segments (`breaker`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "camelCase")]
+// a segments file holds this block too, and it is strict there
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct BreakerSettings {
     /// `false` turns the breaker off; on when unset.

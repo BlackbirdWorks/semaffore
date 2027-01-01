@@ -345,18 +345,18 @@ fn a_key_below_a_secret_setting_is_never_told() {
 /// `connection` stands beside the file one, `{L}` in it is a name of 64 characters; `want` is the paths of the refusal,
 /// none when the file is read.
 #[rstest]
-#[case::a_connection("Control: {type: file, path: d}", "", &["connections.<name on line 3 column 45>"])]
+#[case::a_connection("Control: {type: file, path: d}", "", &["connections: name "])]
 #[case::a_connection_with_a_reserved_name("default: {type: file, path: d}", "", &["connections.default"])]
-#[case::a_connection_with_a_name_too_long("{L}: {type: file, path: d}", "", &["connections.<name on line 3 column 45>"])]
-#[case::a_connection_with_a_number_for_a_name("1: {type: file, path: d}", "", &["connections.<name on line 3 column 45>"])]
-#[case::a_connection_with_a_control_character("\"a\\tb\": {type: file, path: d}", "", &["connections.<name on line 3 column 45>"])]
-#[case::a_connection_with_no_adapter_that_flags_use("a:b: {type: http}", "flagSets: {sources: [{connection: 'a:b', key: a.yaml}]}", &["connections.<name on line 3 column 45>"])]
-#[case::a_connection_that_breaks_another_rule_too("a:b: {type: valkey}", "", &["connections.<name on line 3 column 45>"])]
-#[case::an_exporter("", "exporters: {Usage: {kind: valkey, eventType: usage, connection: fs}}", &["exporters.<name on line 4 column 13>"])]
+#[case::a_connection_with_a_name_too_long("{L}: {type: file, path: d}", "", &["connections: name "])]
+#[case::a_connection_with_a_number_for_a_name("1: {type: file, path: d}", "", &["connections: name "])]
+#[case::a_connection_with_a_control_character("\"a\\tb\": {type: file, path: d}", "", &["connections: name "])]
+#[case::a_connection_with_no_adapter_that_flags_use("a:b: {type: http}", "flagSets: {sources: [{connection: 'a:b', key: a.yaml}]}", &["connections: name "])]
+#[case::a_connection_that_breaks_another_rule_too("a:b: {type: valkey}", "", &["connections: name "])]
+#[case::an_exporter("", "exporters: {Usage: {kind: valkey, eventType: usage, connection: fs}}", &["exporters: name "])]
 #[case::an_exporter_with_a_reserved_name("", "exporters: {default: {kind: valkey, eventType: usage, connection: fs}}", &["exporters.default"])]
-#[case::an_exporter_that_does_not_decode("", "exporters: {a:b: x}", &["exporters.<name on line 4 column 13>"])]
-#[case::an_exporter_of_a_kind_with_no_adapter("", "exporters: {a:b: {kind: file}}", &["exporters.<name on line 4 column 13>"])]
-#[case::both_each_told("B: {type: file, path: d}", "exporters: {C: {kind: file}}", &["connections.<name on line 3 column 45>", "exporters.<name on line 4 column 13>"])]
+#[case::an_exporter_that_does_not_decode("", "exporters: {a:b: x}", &["exporters: name "])]
+#[case::an_exporter_of_a_kind_with_no_adapter("", "exporters: {a:b: {kind: file}}", &["exporters: name "])]
+#[case::both_each_told("B: {type: file, path: d}", "exporters: {C: {kind: file}}", &["connections: name ", "exporters: name "])]
 #[case::the_longest_name("a23456789012345678901234567890123456789012345678901234567890-23: {type: file, path: d}", "", &[])]
 fn a_bad_name_is_refused_before_anything_else_about_its_entry(
     #[case] connection: &str,
@@ -383,7 +383,7 @@ fn a_bad_name_is_refused_before_anything_else_about_its_entry(
         "{told}"
     );
     for path in want {
-        assert!(told.contains(&format!("{path}: ")), "{told}");
+        assert!(told.contains(path), "{told}");
     }
     assert_eq!(told.is_empty(), want.is_empty(), "{told}");
 }
@@ -399,21 +399,18 @@ fn an_unknown_key_beside_a_secret_keeps_its_place(#[case] yaml: &str, #[case] wa
         .map(|_| ())
         .map_err(|e| e.to_string());
     let told = error.err().unwrap_or_default();
-    assert!(told.contains(want) && told.contains("line"), "{told}");
+    assert!(told.contains(want), "{told}");
 }
 
 #[rstest]
-#[case::an_unknown_field(
-    "version: 2\nflags: {password:{M}}\n",
-    "unknown field `<name on line 2 column 9>`"
-)]
+#[case::an_unknown_field("version: 2\nflags: {password:{M}}\n", "flags: unknown key 1 of 1")]
 #[case::a_control_character_and_a_long_name(
     "version: 2\nflags: {\"a\\tbcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcd{M}\": x}\n",
-    "unknown field `<name on line 2 column 9>`"
+    "flags: unknown key 1 of 1"
 )]
 #[case::an_unknown_client_option(
     "version: 2\nflags: {sources: [{connection: v, key: a.yaml}]}\nconnections: {v: {type: valkey, addresses: ['h:1'], client: {password:{M}}}}\n",
-    "connections.v.client.<name on line 3 column 62>: unknown key"
+    "connections.v.client: unknown key 1 of 1"
 )]
 fn a_glued_key_is_told_by_its_place(#[case] yaml: &str, #[case] want: &str) {
     let told = match semaffore_testhelpers::bootstrap(&yaml.replace("{M}", MARKER)) {

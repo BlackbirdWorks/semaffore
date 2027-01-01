@@ -27,6 +27,8 @@ fn options() -> Options {
         legacy_octal_numbers: true,
         // an error never prints a line of the source: a line can hold a credential
         with_snippet: false,
+        // a free-form value holds `.inf` and `.nan` as null, which is what JSON makes of them
+        non_finite_float_policy: serde_saphyr::NonFiniteFloatPolicy::PassThrough,
         alias_limits: serde_saphyr::alias_limits! {
             max_total_replayed_events: MAX_REPLAYED_EVENTS,
         },

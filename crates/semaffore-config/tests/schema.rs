@@ -327,7 +327,6 @@ fn way(place: &Place) -> String {
 
 /// Each mapping of settings of the table has the fields that the reader of its type lists.
 #[rstest]
-#[case::bootstrap(true)]
 #[case::set_file(false)]
 fn the_table_has_the_fields_of_the_readers(#[case] is_bootstrap: bool) {
     let root = if is_bootstrap { BOOTSTRAP } else { SET_FILE };

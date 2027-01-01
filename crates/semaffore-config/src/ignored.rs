@@ -147,19 +147,17 @@ fn connections(file: &Bootstrap, out: &mut Vec<IgnoredKey>) {
         let Some((client, applied)) = connection.client_block() else {
             continue;
         };
-        out.extend(
-            client
-                .keys()
-                .filter(|key| !applied.contains(&key.as_str()))
-                .map(|key| IgnoredKey::Client {
-                    name: Name::of(file.connection_name(name)),
-                    key: Name::of(if connection.documents_option(key) {
-                        Told::accepted(key)
-                    } else {
-                        Told::at(crate::Place::Unknown)
-                    }),
-                }),
-        );
+        let ignored = client.keys().filter(|key| !applied.contains(&key.as_str()));
+        let (documented, unknown): (Vec<_>, Vec<_>) =
+            ignored.partition(|key| connection.documents_option(key));
+        // a key the library does not document is free text: it is told by its ordinal
+        let total = unknown.len();
+        let numbered = (1..=total).map(|which| format!("(unknown key {which} of {total})"));
+        let keys = documented.into_iter().cloned().chain(numbered);
+        out.extend(keys.map(|key| IgnoredKey::Client {
+            name: Name::of(file.connection_name(name)),
+            key: Name::of(Told::accepted(&key)),
+        }));
     }
 }
 
