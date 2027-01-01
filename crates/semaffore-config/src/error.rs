@@ -107,6 +107,14 @@ impl YamlError {
         self
     }
 
+    /// The same error, told below the mapping at `path`; an empty `path` changes nothing.
+    pub(crate) fn below(mut self, path: &str) -> Self {
+        if !path.is_empty() {
+            self.message = format!("{path}: {}", self.message);
+        }
+        self
+    }
+
     /// The kind of the fault.
     #[must_use]
     pub const fn fault(&self) -> YamlFault {

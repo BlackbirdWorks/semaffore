@@ -1,5 +1,8 @@
 //! The reading of the file and the checks that look at more than one block of it.
 
+use std::collections::BTreeMap;
+
+use serde::Deserialize;
 use serde_json::Value;
 
 use super::{
@@ -11,7 +14,7 @@ use crate::error::ConfigError;
 use crate::ignored::IgnoredKey;
 use crate::overrides::Overrides;
 use crate::rules::SourceEntry;
-use crate::{Told, UnknownKeys, yaml};
+use crate::{Place, Told, UnknownKeys, YamlFault, yaml};
 
 impl Bootstrap {
     /// Read and validate a bootstrap file, with the command line flags and variables applied over it (semaphore
@@ -135,7 +138,7 @@ impl Bootstrap {
     /// ```
     #[must_use]
     pub fn connection_name<'a>(&self, name: &'a str) -> Told<'a> {
-        Told::chosen(name, crate::Place::Unknown)
+        Told::chosen(name, Place::Unknown)
     }
 
     /// The name of an exporter of this file, as a text tells it.
@@ -150,7 +153,7 @@ impl Bootstrap {
     /// ```
     #[must_use]
     pub fn exporter_name<'a>(&self, name: &'a str) -> Told<'a> {
-        Told::chosen(name, crate::Place::Unknown)
+        Told::chosen(name, Place::Unknown)
     }
 
     /// Every URL setting of the checked file is held as the `url` library read it, never as the text of the file.
@@ -242,7 +245,7 @@ impl Bootstrap {
                 let name = if connection.is_empty() {
                     Told::accepted("")
                 } else {
-                    Told::at(crate::Place::Unknown)
+                    Told::at(Place::Unknown)
                 };
                 errs.push(ConfigError::invalid(
                     path,
@@ -447,10 +450,49 @@ fn place_of(text: Option<&str>) -> Option<&str> {
 
 /// The typed read of a file, the keys it does not know, and its values for the rules that look at what is written.
 fn read(text: &str) -> Result<(Bootstrap, UnknownKeys, Value), ConfigError> {
-    let (parsed, unknown) = yaml::from_str_noting::<Option<Bootstrap>>(text)?;
+    let (parsed, unknown) = yaml::from_str_noting::<Option<Bootstrap>>(text)
+        .map_err(|error| naming_connections(text, error))?;
     let parsed = parsed.ok_or_else(|| ConfigError::invalid("version", "version 2 required"))?;
     let tree = yaml::from_str::<Value>(text)?;
     Ok((parsed, unknown, tree))
+}
+
+/// The `connections` block alone.
+#[derive(Deserialize)]
+struct Connections {
+    #[serde(rename = "connections")]
+    _of: BTreeMap<String, Connection>,
+}
+
+/// A connection is read through its `type` tag, which loses the place of a key it refuses: the same error, with the
+/// connections that have such a key, when it is the connections block that holds it.
+fn naming_connections(text: &str, error: ConfigError) -> ConfigError {
+    let ConfigError::Yaml(refused) = error else {
+        return error;
+    };
+    // an exporter's refusal already holds its path
+    let pathless = refused.fault() == YamlFault::UnknownField && !refused.message().contains(':');
+    let in_connections = || {
+        matches!(
+            yaml::from_str::<Connections>(text),
+            Err(ConfigError::Yaml(alone)) if alone.location() == refused.location()
+        )
+    };
+    if !pathless || !in_connections() {
+        return ConfigError::Yaml(refused);
+    }
+    let tree = yaml::from_str::<Value>(text).unwrap_or_default();
+    let named: Vec<String> = IgnoredKey::get(&tree, "connections")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .filter(|(_, entry)| {
+            Connection::deserialize(*entry)
+                .is_err_and(|why| why.to_string().starts_with("unknown field"))
+        })
+        .map(|(name, _)| format!("connections.{}", Told::chosen(name, Place::Unknown)))
+        .collect();
+    ConfigError::Yaml(refused.below(&named.join(", ")))
 }
 
 fn no_flag_sources() -> ConfigError {
@@ -561,7 +603,7 @@ fn unusable_used(root: &Value) -> Vec<ConfigError> {
         .into_iter()
         .filter(|(name, _)| used.contains(&name.as_str()))
         .map(|(name, kind)| {
-            let name = Told::chosen(&name, crate::Place::Unknown);
+            let name = Told::chosen(&name, Place::Unknown);
             ConfigError::not_supported(format!("connections.{name}.type: {kind}"))
         })
         .collect()
