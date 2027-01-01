@@ -310,8 +310,31 @@ fn default_admin_key(file: &str, bootstrap: &Bootstrap) -> Option<Finding> {
         .then(|| admin_key_of(file, "default"))
 }
 
+/// What of a refused bootstrap file the files of the folders can be read by: the sources on a declared connection,
+/// without a `key` and with a prefix that stays below the folder.
+fn readable(part: &Bootstrap) -> Bootstrap {
+    let mut part = part.clone();
+    let connections = &part.connections;
+    let usable = |connection: &str, prefix: Option<&str>| {
+        let clean = prefix.is_none_or(|prefix| !prefix.starts_with('/') && !prefix.contains(".."));
+        clean && connections.contains_key(connection)
+    };
+    if let Some(sets) = &mut part.flag_sets {
+        sets.sources.retain(|source| {
+            let keyed = source.key.as_deref().is_some_and(|key| !key.is_empty());
+            !keyed && usable(&source.connection, source.prefix.as_deref())
+        });
+    }
+    if let Some(flags) = &mut part.flags {
+        for entries in [&mut flags.sources, &mut flags.segments] {
+            entries.retain(|entry| usable(&entry.connection, entry.prefix.as_deref()));
+        }
+    }
+    part
+}
+
 /// Everything to tell of a bootstrap file that the start refuses: its faults, and, of a file that reads, what else can
-/// be told of it without the files of the folders.
+/// be told of it and of the files of its folders.
 async fn refused_findings(
     text: &str,
     error: &ConfigError,
@@ -347,10 +370,7 @@ async fn refused_findings(
         found.extend(beside);
         found.extend(default_admin_key(&file, part));
     }
-    if arguments.folder.is_some() || !arguments.connection_folders.is_empty() {
-        let text = "not checked: the files of the folders: the bootstrap file is refused";
-        found.push(finding(Severity::Warning, &file, text.to_owned()));
-    }
+    refused_folders(&file, checked.part.as_ref(), arguments, &mut found).await;
     let twice = repeats_a_name(&arguments.connection_folders);
     if twice {
         found.push(finding(Severity::Problem, &file, TWICE.to_owned()));
@@ -358,6 +378,31 @@ async fn refused_findings(
     Answer {
         findings: found,
         wrong_arguments: twice,
+    }
+}
+
+/// What the files of the folders add to the findings of a refused bootstrap file.
+async fn refused_folders(
+    file: &str,
+    part: Option<&Bootstrap>,
+    arguments: &Arguments,
+    found: &mut Vec<Finding>,
+) {
+    let Some(part) = part.map(readable) else {
+        if arguments.folder.is_some() || !arguments.connection_folders.is_empty() {
+            let text = "not checked: the files of the folders: the bootstrap file is refused";
+            found.push(finding(Severity::Warning, file, text.to_owned()));
+        }
+        return;
+    };
+    match folders(&part, arguments) {
+        Ok(folders) if folders.is_empty() => {}
+        Ok(folders) => {
+            let mut told = folder_findings(file, &part, &folders).await;
+            told.retain(|one| !found.contains(one));
+            found.append(&mut told);
+        }
+        Err((severity, text)) => found.push(finding(severity, file, text)),
     }
 }
 

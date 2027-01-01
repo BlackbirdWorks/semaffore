@@ -43,7 +43,7 @@ fn aliased_connection_names() -> (String, Option<String>) {
     aliased_between_faulty_entries(),
     "the document is too deep or too large"
 )]
-#[case::connection_names(aliased_connection_names(), "the key is written twice")]
+#[case::connection_names(aliased_connection_names(), "a key is written twice")]
 fn check_ends_with_a_refusal_of_aliased_names(
     #[case] files: (String, Option<String>),
     #[case] refusal: &str,

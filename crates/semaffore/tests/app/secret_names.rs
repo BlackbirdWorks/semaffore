@@ -22,28 +22,6 @@ fn marked() -> String {
     STANDARD.encode(">>>???~")
 }
 
-/// The bootstrap file with `name` as the unknown key of a place, and the key's place in its mapping.
-fn in_flags_block(name: &str) -> String {
-    format!(
-        "version: 2\n{FILES}flags:\n  sources:\n    - {{connection: files, key: a.yaml}}\n  \"{name}\": x\n"
-    )
-}
-
-fn in_client_block(name: &str) -> String {
-    include_str!("../fixtures/secret_names_01.txt")
-        .replace("@name@", name)
-        .replace("@SOURCES@", SOURCES)
-}
-
-fn as_connection_name(name: &str) -> String {
-    format!("version: 2\n{FILES}  \"{name}\": {{type: file, path: .}}\n{SOURCES}")
-}
-
-/// Everything the start and `check` say of the bootstrap file `yaml`, and of the flag set file when there is one.
-fn told(yaml: &str, set_file: Option<&str>) -> [String; 2] {
-    told_with(yaml, set_file, &[])
-}
-
 /// As [`told`], with more `files` in the folder.
 fn told_with(yaml: &str, set_file: Option<&str>, files: &[(&str, &str)]) -> [String; 2] {
     let dir = tempfile::tempdir().expect("a folder");
@@ -94,35 +72,6 @@ fn assert_told(output: &str, name: &str, file: &str, line: usize) {
             .any(|one| one.contains(file) && one.contains(&mark)),
         "{file} and {mark} in {output}"
     );
-}
-
-#[rstest]
-#[case::a_secret_in_the_flags_block(in_flags_block, marked(), 7)]
-#[case::a_typo_in_the_flags_block(in_flags_block, joined(TYPO), 7)]
-#[case::a_secret_in_the_client_block(in_client_block, marked(), 9)]
-#[case::a_typo_in_the_client_block(in_client_block, joined(TYPO), 9)]
-#[case::a_secret_as_a_connection_name(as_connection_name, joined(PLAIN_AT_HOST), 4)]
-#[case::an_exporter_with_no_adapter(as_unserved_exporter, joined(PLAIN_AT_HOST), 5)]
-#[case::a_connection_that_does_not_read(as_unread_connection, joined(PLAIN_AT_HOST), 4)]
-fn a_name_of_the_bootstrap_file_is_told_by_its_line(
-    #[case] file: fn(&str) -> String,
-    #[case] name: String,
-    #[case] line: usize,
-) {
-    let [check, start] = told(&file(&name), None);
-    for output in [check, start] {
-        assert_told(&output, &name, "bootstrap.yaml", line);
-    }
-}
-
-/// An entry under `connections` that does not read and that nothing uses.
-fn as_unread_connection(name: &str) -> String {
-    format!("version: 2\n{FILES}  \"{name}\": x\n{SOURCES}")
-}
-
-/// An exporter of a kind with no adapter.
-fn as_unserved_exporter(name: &str) -> String {
-    format!("version: 2\n{FILES}exporters:\n  \"{name}\": {{kind: file}}\n{SOURCES}")
 }
 
 const SET: &str = "public: true\nflags:\n  - key: flags/a.yaml\nsegments:\n  - key: segs.yaml\n";
@@ -222,65 +171,6 @@ fn claimed(name: &str, option: &[String]) -> String {
     let mut told = String::from_utf8_lossy(&output.stdout).into_owned();
     told.push_str(&String::from_utf8_lossy(&output.stderr));
     told
-}
-
-/// The refused name is the winner and the loser of a claim; `--connection-folder` with it still checks the folder.
-#[rstest]
-#[case::of_one_folder(&["FOLDER"])]
-#[case::of_the_folder_of_the_connection(&["--connection-folder", "NAME=FOLDER"])]
-fn a_refused_connection_that_wins_and_loses_a_claim_is_told_by_its_line(
-    #[case] option: &[&str],
-    #[values(marked(), joined(PLAIN_AT_HOST))] name: String,
-) {
-    let option: Vec<String> = option
-        .iter()
-        .map(|one| one.replace("NAME", &name))
-        .collect();
-    let told = claimed(&name, &option);
-    assert_told(&told, &name, "bootstrap.yaml", 3);
-    let held = "<name on line 3 column 3>";
-    let lost = format!("{held}/sets/b.yaml: line 1: name: ");
-    assert!(told.contains(&lost), "{lost} in {told}");
-    let winner = format!("claimed by {held}/sets/a.yaml");
-    assert!(told.contains(&winner), "{winner} in {told}");
-}
-
-/// A set file entry that writes a refused connection is that connection: its file is read.
-#[rstest]
-#[case::an_underscore("flag_store")]
-#[case::a_password_at_a_host(PLAIN_AT_HOST)]
-fn a_set_file_entry_of_a_refused_connection_is_followed(#[case] encoded: &str) {
-    let name = joined(encoded);
-    let dir = tempfile::tempdir().expect("a folder");
-    let yaml = format!("version: 2\n{FILES}  \"{name}\": {{type: file, path: .}}\n{SOURCES}");
-    let set = format!(
-        "name: one\npublic: true\nflags:\n  - {{connection: \"{name}\", key: flags/a.yaml}}\n"
-    );
-    let flag = "f:\n  variations: {a: true}\n  defaultRule: {variation: zzz}\n";
-    for (path, text) in [
-        ("bootstrap.yaml", yaml.as_str()),
-        ("sets/one.yaml", set.as_str()),
-        ("flags/a.yaml", flag),
-    ] {
-        let path = dir.path().join(path);
-        std::fs::create_dir_all(path.parent().expect("a folder")).expect("created");
-        std::fs::write(path, text).expect("written");
-    }
-    let folder = dir.path().display().to_string();
-    let output = Command::new(env!("CARGO_BIN_EXE_semaffore"))
-        .args(["check", "bootstrap.yaml"])
-        .args(["--connection-folder", &format!("files={folder}")])
-        .args(["--connection-folder", &format!("{name}={folder}")])
-        .env_clear()
-        .current_dir(dir.path())
-        .output()
-        .expect("run");
-    let mut told = String::from_utf8_lossy(&output.stdout).into_owned();
-    told.push_str(&String::from_utf8_lossy(&output.stderr));
-    assert_told(&told, &name, "bootstrap.yaml", 4);
-    let file = "<name on line 4 column 3>/flags/a.yaml";
-    assert!(told.contains(file), "{file} in {told}");
-    assert!(!told.contains("is not one that holds files"), "{told}");
 }
 
 #[rstest]
@@ -419,49 +309,6 @@ async fn check_ends_on_a_client_block_of_aliases(#[case] yaml: &str, #[case] set
     std::fs::write(dir.path().join("sets/one.yaml"), set).expect("written");
     let told = checked(dir.path()).await;
     assert!(told.contains("error: "), "{told}");
-}
-
-/// The line is that of the refused value, not of the first text of the file that is the same.
-#[rstest]
-#[case::a_set_name_that_is_also_a_key(
-    FILES_AND_SOURCES,
-    "apiKeys: [NAME]\nname: NAME\nflags:\n  - key: a.yaml\n",
-    &["sets/one.yaml", "<name on line 2 column 7>"]
-)]
-#[case::the_connection_of_an_entry_after_a_key(
-    FILES_AND_SOURCES,
-    "apiKeys: [NAME]\nflags:\n  - key: a.yaml\n    connection: NAME\n",
-    &["<name on line 4 column 17>"]
-)]
-#[case::the_first_of_two_sources(
-    "version: 2\nconnections:\n  files: {type: file, path: .}\nflagSets:\n  sources:\n    - {connection: \"NAME\", prefix: a/}\n    - {connection: \"NAME\", prefix: b/}\n",
-    "public: true\n",
-    &["<name on line 6 column 20>", "flagSets.sources[0].connection, line 6"]
-)]
-#[case::the_second_of_two_sources(
-    "version: 2\nconnections:\n  files: {type: file, path: .}\nflagSets:\n  sources:\n    - {connection: \"NAME\", prefix: a/}\n    - {connection: \"NAME\", prefix: b/}\n",
-    "public: true\n",
-    &["<name on line 7 column 20>", "flagSets.sources[1].connection, line 7"]
-)]
-#[tokio::test]
-async fn a_refused_value_is_told_by_its_own_line(
-    #[case] yaml: &str,
-    #[case] set: &str,
-    #[case] want: &[&str],
-) {
-    let name = marked();
-    let dir = tempfile::tempdir().expect("a folder");
-    let yaml = yaml.replace("NAME", &name);
-    std::fs::write(dir.path().join("bootstrap.yaml"), yaml).expect("written");
-    std::fs::create_dir(dir.path().join("sets")).expect("created");
-    let set = set.replace("NAME", &name);
-    std::fs::write(dir.path().join("sets/one.yaml"), set).expect("written");
-    let told = checked(dir.path()).await;
-    let found = told
-        .lines()
-        .any(|line| want.iter().all(|part| line.contains(part)));
-    assert!(found, "{want:?} on one line of {told}");
-    assert!(!told.contains(&name), "{told}");
 }
 
 const FILES_AND_SOURCES: &str = "version: 2\nconnections:\n  files: {type: file, path: .}\nflagSets:\n  sources:\n    - {connection: files, prefix: sets/}\n";

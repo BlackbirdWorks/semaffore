@@ -15,12 +15,12 @@ files:
         - {name: api, address: nope, protocols: [h2c, h2], extra: 1}
 code: 1
 lines:
-- 'error: bootstrap.yaml: bootstrap file: server.listeners[0].address: invalid value: expected host:port such as :1031 (line 13)'
-- 'error: bootstrap.yaml: bootstrap file: yaml: server.listeners[0]: unknown field `<name on line 13 column 56>`, expected one of `tls`, `name`, `address`, `role`, `protocols`, `maxConnections` at line 13 column 56'
-- 'error: bootstrap.yaml: bootstrap file: yaml: server: unknown field `<name on line 9 column 3>`, expected one of `inProcessEvaluation`, `streams`, `ofrepEventStream`, `validateFlags`, `collector`, `unixSocketPath`, `unixSocketMode`, `listeners`, `shutdown`, `ops`, `evaluation`, `configSync`, `allowContextDateTime`, `versionHeader`, `hideBanner` at line 9 column 3'
-- 'error: bootstrap.yaml: server.configSync.minInterval: expected at least 1s (line 11)'
-- 'error: bootstrap.yaml: server.listeners[0].protocols[0]: h2c is HTTP/2 over cleartext: not with tls or h2 (use h2) (line 13)'
-- 'error: bootstrap.yaml: server.unixSocketPath: not supported by semaffore (line 10)'
-- 'warning: bootstrap.yaml: ignored: notifiers'
-- 'warning: bootstrap.yaml: not checked: server.listeners[0].address: the address is not bound'
-- 'warning: bootstrap: no flag set file was found under flagSets.sources'
+  - "error: bootstrap.yaml: bootstrap file: server: unknown key 1 of 2"
+  - "error: bootstrap.yaml: server.configSync.minInterval: expected at least 1s"
+  - "error: bootstrap.yaml: server.listeners[0].address: invalid value: expected host:port such as :1031"
+  - "error: bootstrap.yaml: server.listeners[0].protocols[0]: h2c is HTTP/2 over cleartext: not with tls or h2 (use h2)"
+  - "error: bootstrap.yaml: server.listeners[0]: unknown key 2 of 2"
+  - "error: bootstrap.yaml: server.unixSocketPath: not supported by semaffore"
+  - "warning: bootstrap.yaml: ignored: notifiers"
+  - "warning: bootstrap.yaml: not checked: server.listeners[0].address: the address is not bound"
+  - "warning: bootstrap: no flag set file was found under flagSets.sources"

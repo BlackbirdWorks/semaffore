@@ -61,7 +61,7 @@ fn check(yaml: &str) -> (bool, String) {
 // a name that breaks the rule is told before any part of the relay is built for the entry, so no start error holds it
 #[case::a_glued_exporter_name_is_told_by_its_place(
     "version: 2\nconnections:\n@flags_connection@flagsexporters: {password:zqmarkerqz: {kind: valkey, eventType: usage, connection: fs}}\n",
-    "exporters.<name on line 5 column 13>:",
+    "exporters: name 1 of 1:",
     Some("zqmarkerqz")
 )]
 fn a_refused_start_says_why_on_stderr(

@@ -240,7 +240,12 @@ impl Bootstrap {
     fn validate_references(&self, errs: &mut Vec<ConfigError>) {
         for (path, connection) in self.connection_refs() {
             if !self.connections.contains_key(connection) {
-                let name = self.connection_name(connection);
+                // a name no connection declares is never told: a secret can be written where it belongs
+                let name = if connection.is_empty() {
+                    Told::accepted("")
+                } else {
+                    Told::at(crate::Place::Unknown)
+                };
                 errs.push(ConfigError::invalid(
                     path,
                     format!("\"{name}\" is not a connection of the file"),

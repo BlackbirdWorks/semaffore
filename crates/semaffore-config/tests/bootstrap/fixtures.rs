@@ -72,7 +72,7 @@ fn a_full_semaphore_bootstrap_loads_and_names_what_is_ignored() {
 )]
 #[case::unknown_connection_ref(
     "version: 2\nflags:\n  sources:\n    - {connection: nope, key: a.yaml}\n",
-    "flags.sources[0].connection: \"nope\" is not a connection of the file"
+    "flags.sources[0].connection: \"<name not shown>\" is not a connection of the file"
 )]
 #[case::zero_duration("version: 2\nstartTimeout: 0s\n", "expected a positive duration")]
 #[case::secret_with_two_sources(

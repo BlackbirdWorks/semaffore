@@ -40,9 +40,6 @@ proptest! {
     }
 }
 
-const S3: &str =
-    "version: 2\nconnections:\n  s:\n    type: s3\n    bucket: b\n    region: eu-west-1\n";
-
 /// An element that was taken out of a list moves the ones after it up: each is still told by its own line.
 #[rstest]
 fn a_set_file_entry_after_one_taken_out_is_told_by_its_own_line() {

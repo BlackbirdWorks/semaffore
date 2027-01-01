@@ -170,7 +170,7 @@ async fn check_refuses_the_bootstrap_file_with_the_message_of_the_start(
     );
     if names_the_unknown_field {
         assert!(
-            ran.err.contains("unknown field `<name on line "),
+            ran.err.contains("top level: unknown key 1 of 1"),
             "{}",
             ran.err
         );

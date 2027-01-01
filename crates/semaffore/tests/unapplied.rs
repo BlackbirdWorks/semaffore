@@ -85,16 +85,9 @@ async fn a_key_that_is_not_implemented_loads_wires_and_is_named(
     check(&extra, want).await;
 }
 
-/// How the key that `written` starts is told, in the `client` block of the connection `s` of `input`.
-fn client_key_told(input: &str, written: &str) -> String {
-    let (before, _) = input.split_once(written).expect("written");
-    let line = before.matches('\n').count().saturating_add(1);
-    let column = before
-        .rsplit('\n')
-        .next()
-        .map_or(0, str::len)
-        .saturating_add(1);
-    format!("connections.s.client.<name on line {line} column {column}>")
+/// How the `which`th of `total` unknown keys of the `client` block of the connection `s` is told.
+fn client_key_told(which: usize, total: usize) -> String {
+    format!("connections.s.client.(unknown key {which} of {total})")
 }
 
 #[rstest]
@@ -121,8 +114,8 @@ async fn warn(#[case] keys: usize, #[case] totals: &str) {
     let lines: Vec<&str> = text.lines().filter(|l| l.contains(MESSAGE)).collect();
     assert_eq!(lines.len(), 1, "{text}");
     let line = lines[0];
-    let mut want: Vec<String> = (100..100_usize.saturating_add(keys))
-        .map(|n| client_key_told(&input, &format!("k{n}:")))
+    let mut want: Vec<String> = (1..=keys)
+        .map(|which| client_key_told(which, keys))
         .collect();
     want.sort_unstable();
     want.truncate(200);
@@ -159,11 +152,14 @@ fn with_head(rest: &str) -> String {
     with_head("  v: {type: valkey, sentinel: {addresses: [\"h:1\"], masterName: m}}\n"),
     "connections.v.sentinel"
 )]
-#[case::unknown_key(with_head("zzUnknown: 1\n"), "unknown field `<name on line ")]
-#[case::unknown_type(with_head("  z: {type: zz}\n"), "connections.z.type: invalid value")]
+#[case::unknown_key(with_head("zzUnknown: 1\n"), "top level: unknown key 1 of 1")]
+#[case::unknown_type(
+    with_head("  z: {type: zz}\n"),
+    "invalid value, expected one of file, s3, valkey"
+)]
 #[case::unknown_key_of_a_served_exporter(
     with_head("exporters: {u: {kind: valkey, zzUnknown: 1}}\n"),
-    "exporters.u: unknown field `<name on line "
+    "exporters.u: unknown field `<name not shown>`"
 )]
 #[case::wrong_type(with_head("flagSets: {maxObjects: many}\n"), "yaml")]
 #[case::invalid_value(

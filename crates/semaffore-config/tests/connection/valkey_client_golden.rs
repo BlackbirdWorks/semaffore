@@ -50,7 +50,7 @@ fn agrees(told: Option<&str>, go: &str) -> bool {
         return false;
     }
     // these two are refused in any block of YAML before the block is looked at
-    if told.contains("empty list entry") || told.contains("a key is not a string") {
+    if told.starts_with("yaml: invalid value, expected a string") {
         return true;
     }
     // semaphore's loader refuses it before the block is read, in other words than these

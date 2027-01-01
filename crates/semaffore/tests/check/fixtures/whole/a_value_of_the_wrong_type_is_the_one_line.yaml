@@ -1,0 +1,14 @@
+files:
+  bootstrap.yaml: |
+    version: 2
+    connections:
+      control: {type: file, path: .}
+      seg: {type: valkey, addresses: ['a:1'], db: $MARKER}
+    flagSets:
+      sources:
+        - {connection: control, prefix: flagsets/}
+        - {connection: nowhere, prefix: a/}
+code: 1
+lines:
+  - "error: bootstrap.yaml: bootstrap file: yaml: invalid value, expected i64 at line 4 column 3"
+  - "warning: bootstrap.yaml: not checked: the files of the folders: the bootstrap file is refused"

@@ -12,7 +12,7 @@ fn refused_file() -> RunError {
 #[rstest]
 #[case::a_yaml_error_names_the_file_and_the_position(
     refused_file(),
-    "bootstrap file: yaml: unknown field `<name on line 1 column 1>`, expected one of `connections`, `exporters`, `cacheDir`, `startTimeout`, `flags`, `flagSets`, `segments`, `server`, `observability`, `evaluation`, `auth`, `notifiers`, `version` at line 1 column 1"
+    "bootstrap file: yaml: missing field `version` at line 1 column 1"
 )]
 #[case::a_setting_the_relay_cannot_serve(
     RunError::Wire(WireError::NoRoot("one".to_owned())),
