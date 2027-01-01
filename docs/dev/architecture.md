@@ -315,7 +315,10 @@ server:
 ```
 
 - At the limit a new connection waits in the queue of the kernel and is served once another closes. It is not refused.
-- A TLS handshake has the smallest of the header, read and write timeouts, 10 seconds here, as in `net/http`.
+- A TLS handshake has the smaller of the header and write timeouts, 10 seconds here, as in `net/http`.
+- A silent connection is closed after 120 s: over HTTP/1.1 by hyper's `header_read_timeout` (it counts from the start
+  of the wait for a request, so it is the keep-alive idle limit too), over HTTP/2 and cleartext `h2c` by a read timeout
+  on the socket. A request body has 30 s from its first read, a handler 60 s on the `api` listener.
 - Nothing is closed to make room: a silent client holds its place until its timeout. Handshakes in progress have no
   count limit of their own.
 - A client that speaks no TLS to a TLS listener, plain HTTP included, is closed with no HTTP answer.
@@ -340,8 +343,10 @@ bulk answers hold `eventStreams` with a URL that carries the key of the caller. 
 open streams and the reconnect window; `/info` of the ops listener shows the counts under `streams`.
 
 - Each client has at most one waiting event, the newest. A client that takes no write for 10 s is closed.
-- A stream whose key was removed gets no further event. A write to it that waits is ended by the write timeout. An
-  HTTP/2 stream with no send window stays until the client opens one or the connection closes.
+- A stream whose key was removed gets no further event. A write to it that waits is ended by the write timeout. With
+  change streams configured on a listener, a client that grants no HTTP/2 send window is not cut by the per-stream
+  bound (that bound is off when streams are on); the connection is still bounded by the write-stall timeout only when
+  the socket takes no bytes, so such a listener should sit behind a load balancer.
 
 `GET /stream/v1/ws/flag/change` sends the names of the changed flags over a WebSocket, as semaphore does. It is off by
 default; `server.streams.websocket.enabled: true` adds the route. semaphore's deprecated `/ws/v1/flag/change` is not

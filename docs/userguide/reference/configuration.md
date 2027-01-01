@@ -305,7 +305,10 @@ throttling, a busy node) can read requests together with their resets. The conne
 waiting to be taken: as many as a client can have open. One more ends the connection with `GOAWAY`
 (`ENHANCE_YOUR_CALM`), and every request on it is cut. This is the bound against a flood of opened and reset streams.
 The log then has two `warn` lines: one names the limit, the other is `an HTTP/2 connection was ended with
-ENHANCE_YOUR_CALM, for too many reset streams or header frames`, with `in_flight_requests`.
+ENHANCE_YOUR_CALM, for too many reset streams or header frames`.
+
+A request head may be 1 MiB over HTTP/1.1 (and 4 KiB) with at most 500 header lines; over HTTP/2 the decoded header
+list may be 1 MiB, with no count of its own.
 
 ### Connections
 
@@ -313,14 +316,40 @@ Fixed, as in semaphore: a TLS handshake that is not done after 10 seconds is clo
 TCP keep-alive on (a probe after 15 seconds of silence, then one every 15 seconds; after 9 probes without an answer the
 connection is dropped).
 
+A connection that stays silent is closed after 120 seconds, with no status and no `GOAWAY`:
+
+- Over HTTP/1.1 this is the time to send a whole request head, counted from when the relay starts to wait for it. So it
+  bounds the silence after the accept or the handshake, a slow head, and the time between two requests.
+- Over HTTP/2, and in cleartext with `h2c`, it is the longest the client may send nothing. Any frame, a PING too,
+  starts it again. In cleartext with `h2c` this holds for HTTP/1.1 requests too.
+- With a change stream on, HTTP/2 connections are also pinged after 60 seconds of silence and closed when no answer
+  comes within 20 seconds; the answers keep the connection. A cleartext `h2c` listener with streams bounds only the
+  wait for the first byte: a client that sends part of the HTTP/2 preface and then nothing is not closed.
+
+Keep the idle timeout of a load balancer in front below 120 seconds.
+
+A request body of the evaluation and collector routes has 30 seconds from when it is first read. A late one is answered
+(400 for evaluation, 408 for the collector), and over HTTP/1.1 the connection closes.
+
+An answer that leaves some of the request body unread (an unknown path, a wrong content type) keeps the connection only
+when the rest can be taken at once; else the relay closes it, with no `Connection: close` header. A client still sending
+may see a reset instead of the answer.
+
 A write that makes no progress for the write timeout closes the connection: 60 seconds on the `api` listener, 10 seconds
 when a change stream is on; the `ops` listener has none. The time starts again whenever the client takes something, so a
 slow client that keeps reading is not cut, however long its answer takes. A handler that has not answered within 60
-seconds is dropped. An HTTP/2 answer whose client opens no send window is reset after 60 seconds; with a change stream
-on, no HTTP/2 answer is reset for that, and it is held as long as its connection.
+seconds is dropped. An HTTP/2 answer whose client opens no send window is reset after 60 seconds.
+
+With change streams on a listener, a client that grants no HTTP/2 send window is not cut by that per-stream bound, which
+is off when streams are on. The write timeout closes its connection only when the socket takes no bytes, so put such a
+listener behind a load balancer.
 
 A WebSocket connection counts against `maxConnections` until it is upgraded, and the shutdown of the listeners does not
-wait for it. The [stream limits](stream-limits.md) bound the open streams, and the shutdown closes them.
+wait for it. The [stream limits](stream-limits.md) bound the open streams. The shutdown closes them, and the process
+waits for their close frames within `server.shutdown.timeout`.
+
+At shutdown a connection that has sent no request yet is closed at once, or, before its TLS handshake is done and over
+HTTP/1.1 with no byte read, at the latest after `server.shutdown.timeout`.
 
 ### Requests and shutdown
 

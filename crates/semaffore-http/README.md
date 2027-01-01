@@ -53,6 +53,7 @@ flowchart TB
 - **Removed routes**: no `/v1/allflags`, deprecated `/ws/v1/flag/change`, Prometheus `/metrics`, admin API, or `pprof`.
 - **Collector backpressure & JSON depth**: returns `503` based on bounded read buffers (`maxInFlightSize` ignored) and rejects JSON nested deeper than ~125 levels (vs. 10,000 in Semaphore).
 - **Plain HTTP on a TLS port**: the connection is closed; semaphore answers `400`.
+- **Read limits**: a request head and an idle connection have 120 s, a request body 30 s from its first read; see [differences from semaphore](../../docs/userguide/reference/differences-from-semaphore.md).
 - **Listener cap & write timeout**: adds `maxConnections`; a write that makes no progress for 60 s (10 s with change streams) closes the connection, where semaphore bounds each answer as a whole. Without change streams an HTTP/2 stream with no send window is reset with `CANCEL`.
 - **WebSocket close**: as on Semaphore, the close frame `1001` or `1009` comes first, then the socket is held for at most 500 ms with the stream's place and registration already given up. After `1009` Semaffore holds without reading, and a write that waits when access ends is dropped at once (see [architecture](../../docs/dev/architecture.md)).
 - **Access log**: omits `remote_ip`, `host`, raw `request`, `user_agent`, and `request_id`; non-standard methods log as `_OTHER`.
