@@ -176,3 +176,23 @@ async fn health(#[case] down: bool, #[case] connection: &str, #[case] want: (boo
     segments.prefetch_traced(&[("l", "u")], &Trace::off()).await;
     assert_eq!(segments.health(connection), want);
 }
+
+// A snapshot set that was never loaded: not counted until a pass of the watcher fails to load it, then counted as
+// failing. `want` is as for `health`.
+#[rstest]
+#[case::nothing_tried(false, (false, 0, 0))]
+#[case::its_first_pass_failed(true, (true, 1, 1))]
+#[tokio::test]
+async fn health_before_the_first_load(#[case] passed: bool, #[case] want: (bool, usize, usize)) {
+    let store = Arc::new(MemoryStore::new());
+    store.set_down(true);
+    let mut segments = over(Arc::<MemoryStore>::clone(&store));
+    segments.add_snapshot("n", crate::snapshot("v"));
+    if passed {
+        let mut lines = PassLines::default();
+        segments
+            .watch_pass_lines("v", Due::ALL, None, &mut lines)
+            .await;
+    }
+    assert_eq!(segments.health("v"), want);
+}
