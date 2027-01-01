@@ -55,3 +55,18 @@ fn to_vec_sized(#[case] capacity: usize, #[case] want: Result<&str, ()>) {
     let got = got.map(|bytes| String::from_utf8(bytes).unwrap());
     assert_eq!(got.as_deref().map_err(|_| ()), want);
 }
+
+// numbers at the ends of the forms, whose text goes through a buffer of a fixed size; the wanted texts are Go's
+#[rstest]
+#[case::the_largest(f64::MAX, "1.7976931348623157e+308")]
+#[case::the_most_negative(f64::MIN, "-1.7976931348623157e+308")]
+#[case::the_smallest_subnormal(5e-324, "5e-324")]
+#[case::the_longest_with_an_exponent(-f64::MIN_POSITIVE, "-2.2250738585072014e-308")]
+#[case::negative_ten_to_the_21(-1e21, "-1e+21")]
+#[case::the_last_without_an_exponent(999_999_999_999_999_900_000.0, "999999999999999900000")]
+#[case::the_longest_small_without_an_exponent(-0.000_001_234_567_890_123_456_7, "-0.0000012345678901234567")]
+#[case::a_negative_exponent_of_three_digits(1e-100, "1e-100")]
+fn to_vec_of_a_float(#[case] value: f64, #[case] want: &str) {
+    let got = String::from_utf8(semaffore_config::gojson::to_vec(&value).unwrap()).unwrap();
+    assert_eq!(got, want);
+}

@@ -41,3 +41,28 @@ fn iter(#[case] entries: &[(&str, i64)], #[case] want: &[(&str, i64)]) {
         .collect();
     assert_eq!(got, want);
 }
+
+fn held_values(entries: &Value) -> AnswerMetadata {
+    entries.as_object().cloned().into_iter().flatten().collect()
+}
+
+// what is left out of an answer: a value that is not a scalar
+#[rstest]
+#[case::no_entry(json!({}), true)]
+#[case::scalars(json!({"a": true, "b": "text", "c": 1.5}), true)]
+#[case::a_list_among_scalars(json!({"a": 1, "b": [1]}), false)]
+#[case::an_object_among_scalars(json!({"a": 1, "b": {}}), false)]
+#[case::a_null_among_scalars(json!({"a": 1, "b": null}), false)]
+fn all_scalar(#[case] entries: Value, #[case] want: bool) {
+    assert_eq!(held_values(&entries).all_scalar(), want);
+}
+
+// what is left out of an answer that must not be cached: either spelling of the key
+#[rstest]
+#[case::no_entry(json!({}), false)]
+#[case::another_name(json!({"cacheable": true}), false)]
+#[case::the_key(json!({"a": 1, "semaphore_cacheable": true}), true)]
+#[case::the_legacy_key(json!({"a": 1, "gofeatureflag_cacheable": true}), true)]
+fn has_cacheable(#[case] entries: Value, #[case] want: bool) {
+    assert_eq!(held_values(&entries).has_cacheable(), want);
+}
