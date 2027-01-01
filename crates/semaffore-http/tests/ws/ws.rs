@@ -83,6 +83,8 @@ mod rows {
         /// Stops the listener.
         stop: tokio::sync::oneshot::Sender<()>,
         served: tokio::task::JoinHandle<std::io::Result<()>>,
+        /// What `/info` reads of the listener.
+        connections: Arc<Connections>,
         _feed: Arc<ChangeFeed>,
     }
 
@@ -137,7 +139,7 @@ mod rows {
             let limits = ListenLimits::api(false, DEFAULT_DRAIN).with_streams();
             let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
             let connections = Arc::new(Connections::new(NonZeroUsize::new(places)));
-            let listener = Counted::new(listener, connections);
+            let listener = Counted::new(listener, Arc::clone(&connections));
             let served = tokio::spawn(serve_any(listener, router(state), None, limits, async {
                 let _ = stopped.await;
             }));
@@ -148,6 +150,7 @@ mod rows {
                 address,
                 stop,
                 served,
+                connections,
                 _feed: feed,
             }
         }
@@ -285,6 +288,7 @@ mod rows {
         let mut head = [0_u8; 12];
         let early = tokio::time::timeout(Duration::from_secs(1), next.peek(&mut head)).await;
         assert!(early.is_err(), "served over the limit");
+        assert_eq!(rig.connections.open(), places, "sockets in `open`");
         drop(clients.pop());
         next.read_exact(&mut head)
             .await

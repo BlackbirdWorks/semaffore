@@ -8,7 +8,6 @@ use std::cell::Cell;
 use std::convert::Infallible;
 use std::future::{Future, poll_fn};
 use std::net::SocketAddr;
-use std::num::NonZeroUsize;
 use std::ops::ControlFlow;
 use std::pin::{Pin, pin};
 use std::sync::Arc;
@@ -84,11 +83,36 @@ tokio::task_local! {
     static STREAMED: Cell<Option<Streamed>>;
 }
 
-/// The place of a connection among the `maxConnections` of its listener, in the extensions of a request that may be
-/// upgraded: what takes the socket over holds it as long as the socket.
+/// A connection among the open ones of its listener, in the extensions of a request that may be upgraded: what takes
+/// the socket over holds it as long as the socket.
 #[derive(Debug, Clone)]
 pub(crate) struct Place {
-    _permit: Arc<OwnedSemaphorePermit>,
+    _open: Arc<Open>,
+}
+
+impl Place {
+    fn new(count: Arc<Connections>, permit: Option<OwnedSemaphorePermit>) -> Self {
+        count.open.fetch_add(1, Ordering::Relaxed);
+        Self {
+            _open: Arc::new(Open {
+                count,
+                _permit: permit,
+            }),
+        }
+    }
+}
+
+/// Counted as open until it is dropped; the count goes down before the place under `maxConnections` is given back.
+#[derive(Debug)]
+struct Open {
+    count: Arc<Connections>,
+    _permit: Option<OwnedSemaphorePermit>,
+}
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        self.count.open.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 /// Serve `service` in cleartext, or over TLS when `tls` is set, until `shutdown` resolves.
@@ -196,11 +220,6 @@ where
         .map(|max| Arc::new(Semaphore::new(max.get().min(Semaphore::MAX_PERMITS))));
     let mut shutdown = pin!(shutdown);
     loop {
-        // a task that has ended gave its place back before it is joined here
-        let most = count.max().map_or(usize::MAX, NonZeroUsize::get);
-        count
-            .open
-            .store(connections.len().min(most), Ordering::Relaxed);
         tokio::select! {
             () = &mut shutdown => break,
             accepted = accept_placed(&listener, places.as_ref()) => match accepted {
@@ -208,9 +227,7 @@ where
                     let (stream, peer) = received(stream, peer, &count);
                     let served = Served {
                         // given back when the connection is gone, and what took its socket over
-                        place: place.map(|permit| Place {
-                            _permit: Arc::new(permit),
-                        }),
+                        place: Place::new(Arc::clone(&count), place),
                         limits,
                         drained: drain.clone(),
                         accepted: Instant::now(),
@@ -228,7 +245,7 @@ where
     }
     drop(listener);
     drain.cancel();
-    close_all(&mut connections, &count, limits.drain).await;
+    close_all(&mut connections, limits.drain).await;
     Ok(())
 }
 
@@ -291,8 +308,8 @@ async fn refused_accept(
 }
 
 /// Wait `drain` for the connections to end on their own, then close what is left.
-async fn close_all(connections: &mut JoinSet<()>, count: &Connections, drain: Duration) {
-    let finished = tokio::time::timeout(drain, all_closed(connections, count)).await;
+async fn close_all(connections: &mut JoinSet<()>, drain: Duration) {
+    let finished = tokio::time::timeout(drain, all_closed(connections)).await;
     if finished.is_ok() {
         return;
     }
@@ -302,16 +319,12 @@ async fn close_all(connections: &mut JoinSet<()>, count: &Connections, drain: Du
         "the server was closed at the hard stop, connections still open were cut"
     );
     connections.abort_all();
-    all_closed(connections, count).await;
+    all_closed(connections).await;
 }
 
-/// Wait for the end of every connection, and keep the count of those that are left.
-async fn all_closed(connections: &mut JoinSet<()>, count: &Connections) {
-    loop {
-        count.open.store(connections.len(), Ordering::Relaxed);
-        let Some(joined) = connections.join_next().await else {
-            return;
-        };
+/// Wait for the end of every connection.
+async fn all_closed(connections: &mut JoinSet<()>) {
+    while let Some(joined) = connections.join_next().await {
         discard(joined);
     }
 }
@@ -524,8 +537,7 @@ struct Served {
     limits: ListenLimits,
     drained: CancellationToken,
     accepted: Instant,
-    /// The place of the connection; none on a listener without `maxConnections`.
-    place: Option<Place>,
+    place: Place,
 }
 
 impl Served {
@@ -599,7 +611,7 @@ where
         told.asked.store(true, Ordering::Relaxed);
         let stopping = told.stopping.load(Ordering::Relaxed);
         let h2 = request.version() == Version::HTTP_2;
-        describe(&mut request, peer, tls, place.as_ref());
+        describe(&mut request, peer, tls, &place);
         let request = request.map(axum::body::Body::new);
         async move {
             let call = async {
@@ -659,15 +671,8 @@ fn held(mut response: Response, bounded: bool) -> axum::http::Response<Held> {
 
 /// What the listener knows of the connection of `request`, in its extensions. One that asks for an upgrade also gets a
 /// share of the `place` of the connection.
-fn describe(
-    request: &mut hyper::Request<Incoming>,
-    peer: SocketAddr,
-    tls: bool,
-    place: Option<&Place>,
-) {
-    if request.headers().contains_key(header::UPGRADE)
-        && let Some(place) = place
-    {
+fn describe(request: &mut hyper::Request<Incoming>, peer: SocketAddr, tls: bool, place: &Place) {
+    if request.headers().contains_key(header::UPGRADE) {
         request.extensions_mut().insert(place.clone());
     }
     request.extensions_mut().insert(ConnectInfo(peer));

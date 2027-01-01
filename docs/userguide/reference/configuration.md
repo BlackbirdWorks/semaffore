@@ -350,8 +350,7 @@ ended within 60 seconds is reset, also while the client keeps reading or opens n
 time limit; it is reset when it has to end (the shutdown, or its key or flag set taken away) and its client has not
 let it end on its own. The `ops` listener has neither limit.
 
-A WebSocket connection counts against `maxConnections` until it ends; `open` in `/info` does not include upgraded
-ones. The shutdown of the listeners does not wait for them. The [stream limits](stream-limits.md) bound the open streams. The shutdown closes them, and the process
+A WebSocket connection counts against `maxConnections`, and in `open` of `/info`, until it ends. The shutdown of the listeners does not wait for them. The [stream limits](stream-limits.md) bound the open streams. The shutdown closes them, and the process
 waits for their close frames within `server.shutdown.timeout`.
 
 At shutdown a connection that has sent no request yet has until it is 5 seconds old to send one, which is answered with

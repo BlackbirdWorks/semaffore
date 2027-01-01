@@ -122,10 +122,10 @@ impl ListenLimits {
     }
 }
 
-/// The open connections of one listener and the most it takes. The accept loop writes the count, `/info` reads it.
+/// The open connections of one listener and the most it takes. Each connection counts itself, `/info` reads the count.
 ///
-/// A connection counts from the moment it is accepted, its TLS handshake included, until it is closed. At the limit the
-/// listener accepts none: a new one waits in the kernel queue until another closes.
+/// A connection counts from the moment it is accepted, its TLS handshake included, until it is closed; a WebSocket of
+/// the relay until it ends. At the limit the listener accepts none: a new one waits in the kernel queue until another closes.
 ///
 /// # Examples
 ///
