@@ -98,7 +98,8 @@ flowchart TB
 ## The tag of a bulk answer
 
 `"in-<hex>"` is a SHA-256, cut to 128 bits, over everything that reaches a byte of the answer (`semaffore-http/src/tag.rs`):
-the hash of the answering sources (`build.rs`) and `BULK_TAG_EPOCH` (raised for a dependency that changes an answer),
+one hash of the answering sources, `Cargo.lock`, `rust-toolchain.toml` and the release version (`build.rs`, so each
+release makes its own tags),
 the content digests of the flags and static segments asked for, the membership and status of every other segment term,
 the relay settings that reach the body, and the context as the client sent it (after the date strip and the reading of
 whole numbers, as semaphore does them). The digests are made when a state is built, never on a request, and there is no

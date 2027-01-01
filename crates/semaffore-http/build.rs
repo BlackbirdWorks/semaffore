@@ -1,5 +1,6 @@
-//! The marker of the behaviour of an answer: the SHA-256 over the sources that decide the bytes of a bulk answer. A tag
-//! holds it, so a release that changes one of them confirms no answer of the release before it.
+//! The marker of the behaviour of an answer: the SHA-256 over what decides the bytes of a bulk answer, which is the
+//! sources, the dependencies, the toolchain and the release. A tag holds it, so a release confirms no answer of the
+//! release before it.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -17,6 +18,9 @@ const SOURCES: [&str; 8] = [
     "src/sse.rs",
     "src/tag.rs",
 ];
+
+/// The dependencies and the compiler, which can change the bytes of an answer with no source changed.
+const BUILD_FILES: [&str; 2] = ["../../Cargo.lock", "../../rust-toolchain.toml"];
 
 fn main() -> std::io::Result<()> {
     let mut out = std::io::stdout();
@@ -36,20 +40,37 @@ fn main() -> std::io::Result<()> {
         collect(Path::new(source), source.to_owned(), &mut files)?;
     }
     files.sort_unstable();
+    for file in BUILD_FILES {
+        writeln!(out, "cargo::rerun-if-changed={file}")?;
+        files.push((file.to_owned(), PathBuf::from(file)));
+    }
     let mut hash = Sha256::new();
     for (name, path) in files {
         // a checkout on Windows may end its lines with CR LF
         let text = std::fs::read_to_string(path)?.replace("\r\n", "\n");
-        for part in [name.as_bytes(), text.as_bytes()] {
-            hash.update(u64::try_from(part.len()).unwrap_or(u64::MAX).to_be_bytes());
-            hash.update(part);
-        }
+        add(&mut hash, &name, &text);
     }
+    // the release version is not in `Cargo.toml`: the release build gives it in the environment
+    writeln!(out, "cargo::rerun-if-env-changed=SEMAFFORE_VERSION")?;
+    let version =
+        std::env::var("SEMAFFORE_VERSION").or_else(|_| std::env::var("CARGO_PKG_VERSION"));
+    add(
+        &mut hash,
+        "version",
+        &version.map_err(std::io::Error::other)?,
+    );
     write!(out, "cargo::rustc-env=SEMAFFORE_BEHAVIOUR=")?;
     for byte in hash.finalize() {
         write!(out, "{byte:02x}")?;
     }
     writeln!(out)
+}
+
+fn add(hash: &mut Sha256, name: &str, text: &str) {
+    for part in [name.as_bytes(), text.as_bytes()] {
+        hash.update(u64::try_from(part.len()).unwrap_or(u64::MAX).to_be_bytes());
+        hash.update(part);
+    }
 }
 
 /// The `.rs` files at or below `path`, each with its name relative to the repository, with `/` between its parts.
