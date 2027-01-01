@@ -3712,6 +3712,7 @@ dependencies = [
  "semaffore-core",
  "semaffore-eval",
  "semaffore-http",
+ "semaffore-rules",
  "semaffore-testhelpers",
  "serde_json",
  "tokio",

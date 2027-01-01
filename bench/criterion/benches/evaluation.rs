@@ -11,6 +11,7 @@ use criterion::Criterion;
 use semaffore_config::Layout;
 use semaffore_core::{Child, FlagSetState, SegmentSetup, SegmentsHandle, Store, default_key};
 use semaffore_eval::{Context, Queries};
+use semaffore_rules::{EvalContext, NoSegments, Query};
 use semaffore_testhelpers::{FixedClock, ManualTicker, MemoryStore, segments_file};
 use tokio::runtime::Runtime;
 
@@ -109,6 +110,43 @@ fn bulk_yaml() -> String {
     parts.concat()
 }
 
+/// `co` rules over values of 5 to 10 bytes: one miss, then one hit.
+const CO_SHORT: &str = r#"plan co "team" or country co "se""#;
+
+/// `co` rules over values of 100 to 500 bytes (user agent, URL, tag list): two misses, then one hit.
+const CO_LONG: &str = r#"ua co "firefox/" or url co "campaign=autumn" or tags co "beta-tester""#;
+
+/// The rules alone, without the flag around them: the substring search of `co`.
+fn substring_rules(c: &mut Criterion) -> Result<(), Box<dyn Error>> {
+    let url = format!(
+        "https://shop.example.com/catalog/{}?ref=mail&campaign=spring&session=abc",
+        "segment/".repeat(28)
+    );
+    let tags = format!("{}beta-tester", "alpha,gamma,delta,".repeat(27));
+    let long = serde_json::json!({
+        "ua": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        "url": url,
+        "tags": tags,
+    });
+    let short = serde_json::json!({"plan": "plan-pro", "country": "se-no"});
+    for (label, rule, attributes) in [
+        ("rule_co_short", CO_SHORT, &short),
+        ("rule_co_long", CO_LONG, &long),
+    ] {
+        let query = Query::parse(rule)?;
+        let attributes = attributes
+            .as_object()
+            .ok_or("the attributes are an object")?;
+        let ctx = EvalContext::new(attributes, "user-7", false);
+        c.bench_function(label, |b| {
+            b.iter(|| {
+                std::hint::black_box(&query).evaluate(std::hint::black_box(&ctx), &NoSegments)
+            });
+        });
+    }
+    Ok(())
+}
+
 fn benches(c: &mut Criterion) -> Result<(), Box<dyn Error>> {
     let runtime = Runtime::new()?;
     let clock = FixedClock::epoch();
@@ -135,7 +173,7 @@ fn benches(c: &mut Criterion) -> Result<(), Box<dyn Error>> {
             evaluate_many_in(&bulk_set, &all, &ctx, &clock, &mut span).await
         });
     });
-    Ok(())
+    substring_rules(c)
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
