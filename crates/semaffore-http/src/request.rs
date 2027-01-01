@@ -491,16 +491,21 @@ fn is_member(name: &str, member: &str) -> bool {
         .eq(member.bytes())
 }
 
+/// The shortest text that the SIMD check of UTF-8 is faster for than that of `std`.
+const SIMD_UTF8_BYTES: usize = 128;
+
 impl BodyError {
     /// Every invalid byte is one U+FFFD, as Go decodes a string (`utf8.DecodeRune` gives width 1 for an invalid byte),
     /// where `String::from_utf8_lossy` replaces a cut sequence by one.
     pub(crate) fn utf8_lossy_per_byte(bytes: &[u8]) -> Cow<'_, str> {
-        // checked once: a body that is text is borrowed as it is. Text outside ASCII takes several times as long to
-        // check without SIMD
-        if let Ok(text) = simdutf8::basic::from_utf8(bytes) {
+        // checked once: a body that is text is borrowed as it is. A long one takes several times as long to check
+        // without SIMD, a short one of ASCII takes longer with it
+        if bytes.len() >= SIMD_UTF8_BYTES
+            && let Ok(text) = simdutf8::basic::from_utf8(bytes)
+        {
             return Cow::Borrowed(text);
         }
-        // the check above does not say where it failed
+        // the SIMD check does not say where it failed
         let first = match std::str::from_utf8(bytes) {
             Ok(text) => return Cow::Borrowed(text),
             Err(first) => first,
