@@ -4,11 +4,11 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::common::{answer, connection, file_credentials, source_of};
-use opentelemetry::trace::{SpanKind, Status};
+use opentelemetry::trace::{SpanId, SpanKind, Status};
 use opentelemetry_sdk::trace::{InMemorySpanExporter, SpanData};
 use rstest::rstest;
 use semaffore_config::Sampler;
-use semaffore_core::{Component, PassTrace, SharedTracer, Source, SourceError, SpanEnd};
+use semaffore_core::{Awaited, Component, PassTrace, SharedTracer, Source, SourceError, SpanEnd};
 use semaffore_otel::{OtelTracer, Settings, Variables};
 use semaffore_s3::S3Source;
 use tokio::sync::Barrier;
@@ -262,5 +262,50 @@ async fn list_bounded(#[case] bound: usize, #[case] want: &[&str]) {
     assert_eq!(
         (keys, paged),
         (want.iter().map(|k| (*k).to_owned()).collect(), true)
+    );
+}
+
+/// The start-up check runs in no pass: its span is the root of a trace of its own, without `semaphore.work`.
+#[rstest]
+#[case::passed(200, Status::Ok)]
+#[case::refused(403, Status::error(""))]
+#[tokio::test]
+async fn check(#[case] answered: u16, #[case] status: Status) {
+    let exporter = InMemorySpanExporter::default();
+    let pass = PassTrace::default();
+    let shared: SharedTracer = tracer(&exporter);
+    let _followed = pass.follow(shared);
+    let store = source(&[(answered, "")]).await.with_pass_trace(pass);
+
+    let _told = store.check().await;
+
+    let spans = exporter.get_finished_spans().unwrap();
+    let told: Vec<_> = spans
+        .iter()
+        .map(|span| {
+            (
+                span.name.as_ref(),
+                span.span_kind.clone(),
+                span.parent_span_id == SpanId::INVALID,
+                span.status.clone(),
+                attributes(span),
+            )
+        })
+        .collect();
+    let attributes = [
+        ("rpc.method", "HeadBucket"),
+        ("rpc.service", "S3"),
+        ("rpc.system", "aws-api"),
+    ]
+    .map(|(k, v)| (k.to_owned(), v.to_owned()));
+    assert_eq!(
+        told,
+        [(
+            "S3.HeadBucket",
+            SpanKind::Client,
+            true,
+            status,
+            BTreeMap::from(attributes)
+        )]
     );
 }

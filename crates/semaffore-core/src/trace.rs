@@ -8,6 +8,7 @@ use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// The part of the relay that does background work (`semaphore.component`, Go `tracing.Component*`).
@@ -402,6 +403,17 @@ pub struct PassTrace {
     open: Arc<Mutex<OpenPasses>>,
     next: Arc<AtomicU64>,
     calls: crate::calls::Calls,
+    roots: Roots,
+}
+
+/// The tracer that [`PassTrace::follow`] was given, for the calls that no pass holds.
+#[derive(Clone, Default)]
+struct Roots(Arc<OnceLock<SharedTracer>>);
+
+impl std::fmt::Debug for Roots {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Roots").finish_non_exhaustive()
+    }
 }
 
 tokio::task_local! {
@@ -489,10 +501,27 @@ impl PassTrace {
             .map_or_else(Trace::off, |(_, _, trace)| trace.clone())
     }
 
+    /// A client span that is the root of a trace of its own, for a call that belongs to no pass: the start-up check of
+    /// a store (Go: the span of the SDK under a context with no span). Off until [`PassTrace::follow`] has a tracer.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_core::PassTrace;
+    ///
+    /// assert!(!PassTrace::default().root_client("S3.HeadBucket").is_on());
+    /// ```
+    #[must_use]
+    pub fn root_client(&self, name: &'static str) -> Child {
+        Child(self.roots.0.get().and_then(|tracer| tracer.dial(name)))
+    }
+
     /// `tracer` for the loader whose passes this value follows: the same spans, and the flag source root span is the
     /// one of [`PassTrace::current`] while it is open.
     #[must_use]
     pub fn follow(&self, tracer: SharedTracer) -> SharedTracer {
+        // one tracer for the life of the relay: every loader follows the same one
+        let _ = self.roots.0.set(Arc::clone(&tracer));
         Arc::new(Following {
             tracer,
             pass: self.clone(),
