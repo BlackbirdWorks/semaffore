@@ -471,6 +471,20 @@ async fn a_later_place_that_loads_first_gives_way_to_the_earlier_one() {
     let later = passes.borrow().saturating_add(6);
     rig.tick_until("more passes end", || *passes.borrow() >= later)
         .await;
-    assert_eq!(logs.lines_with(moved), 1);
+    let text = logs.text();
+    let told = |claim: &str| {
+        text.lines()
+            .filter(|line| line.contains(moved) && line.contains(claim))
+            .count()
+    };
+    // one line for each of the two claims of a public flag set: its name and its public flag key
+    assert_eq!(
+        (
+            logs.lines_with(moved),
+            told("name"),
+            told("public flag key")
+        ),
+        (2, 1, 1)
+    );
     rig.stopped().await;
 }
