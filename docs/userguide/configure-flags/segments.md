@@ -79,7 +79,7 @@ segments:
 ### Sizing the answer cache
 
 - `maxEntries` applies **per lookup segment** (for example, 12 lookup segments with the default `10000` allow up to `120000` cached answers).
-- Plan for about **100 bytes of memory per cached answer** (more for long IDs).
+- Plan for **a few hundred bytes of memory per cached answer** (more for long IDs).
 - Entries above the distinct IDs queried within `ttl` (`30s` default; `negativeTtl` `5s` for non-members) do not raise hit rate because entries expire — only increasing `ttl` or holding the whole set does.
 - **Whole sets (`hold: true`, default, `set` layout only)**: when a set has at most `maxEntries` members, Semaffore holds it in memory (about 100 bytes per member, refreshed every `min(negativeTtl, ttl/2)`, default `5s`, by each relay) and serves lookups without calling Valkey — except before the first background read, or between a version change or `ttl` of failed reads and the next good read.
 
