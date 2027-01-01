@@ -40,12 +40,9 @@ pub(super) struct Shutdown<'a> {
     pub(super) drained_at: Arc<OnceLock<tokio::time::Instant>>,
     /// The change streams, when streams are on.
     pub(super) streams: Option<OpenStreams>,
-    /// Set when a second signal arrived, also one that only cut the last stage and left the outcome of the run.
-    pub(super) second_signal: &'a mut bool,
-    /// [`super::Program::stopping`].
-    pub(super) stopping: Option<Box<dyn FnOnce() + Send>>,
-    /// The bound of the last stage, where the caller set one.
-    pub(super) telemetry_bound: Option<Duration>,
+    /// What the caller set for this end ([`super::Program::stopping`], [`super::Program::telemetry_bound`]) and where
+    /// it learns of a second signal, also one that only cut the last stage and left the outcome of the run.
+    pub(super) program: &'a mut super::Program,
 }
 
 /// The bound of the last stage, the stop of OpenTelemetry.
@@ -160,12 +157,10 @@ pub(super) async fn finish(
         bound,
         drained_at,
         streams,
-        second_signal,
-        stopping,
-        telemetry_bound,
+        program,
     } = shutdown;
     // before the signal task stops, so that no signal falls between it and what the program registers here
-    if let Some(stopping) = stopping {
+    if let Some(stopping) = program.stopping.take() {
         stopping();
     }
     // a run that ends with no drain, a failed start for one, has its streams still to end
@@ -183,6 +178,7 @@ pub(super) async fn finish(
     // what the servers left of the timeout: the drain delay is not part of it
     let remaining = bound.saturating_sub(stopped_at.elapsed());
     let watching = hard.clone();
+    let telemetry_bound = program.telemetry_bound;
     let result = end_run(
         outcome,
         ended.stop(remaining),
@@ -191,7 +187,7 @@ pub(super) async fn finish(
         signal_task,
     )
     .await;
-    *second_signal = watching.is_cancelled();
+    program.second_signal = watching.is_cancelled();
     stopped_for(result, &lost)
 }
 
