@@ -348,6 +348,13 @@ pub struct Program {
     /// Called once, when the servers are down and the run still listens for signals: what it registers hears every
     /// signal that the run no longer will. Not called when the run fails before it serves.
     pub stopping: Option<Box<dyn FnOnce() + Send>>,
+    /// The bound of the stop of OpenTelemetry, the last stage of a run that served; none for [`TELEMETRY_BOUND`]. The
+    /// other bounds of a stop, the watchdog among them, do not move with it.
+    ///
+    /// ```
+    /// assert!(semaffore::app::Program::default().telemetry_bound.is_none());
+    /// ```
+    pub telemetry_bound: Option<Duration>,
 }
 
 /// The bootstrap file, read and checked, with the log set up from it, and the signal that reloads it.
@@ -477,8 +484,7 @@ async fn run_logged(
             bound: parts.shutdown_timeout,
             drained_at: Arc::<OnceLock<tokio::time::Instant>>::clone(&signals.drained_at),
             streams: open_streams,
-            second_signal: &mut program.second_signal,
-            stopping: program.stopping.take(),
+            program,
         },
         (signals.hard.clone(), signals.lost),
         signals.task,

@@ -38,6 +38,7 @@ async fn run_announcing(#[case] allocator: Option<&'static str>, #[case] want: u
                     log: None,
                     second_signal: false,
                     stopping: None,
+                    telemetry_bound: None,
                 },
                 &file,
                 &overrides,
