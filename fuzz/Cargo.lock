@@ -3080,7 +3080,6 @@ dependencies = [
  "jiff",
  "pem",
  "percent-encoding",
- "pin-project-lite",
  "rcgen",
  "rustls",
  "semaffore-config",

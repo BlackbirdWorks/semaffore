@@ -38,7 +38,6 @@ tower-service = "0.3"
 tracing.workspace = true
 jiff = { workspace = true, features = ["serde"] }
 percent-encoding = "2"
-pin-project-lite = "0.2"
 base64.workspace = true
 dashmap.workspace = true
 # the error of a connection that hyper ended, to tell a client that sent too much (the version hyper uses)
