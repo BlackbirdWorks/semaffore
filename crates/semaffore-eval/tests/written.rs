@@ -1,7 +1,12 @@
 //! Which written answers a slot gives back.
 
 use rstest::rstest;
-use semaffore_eval::{AnswerForm, AnswerShape, AnswerSlot, Reason, SegmentStatus};
+use semaffore_eval::{
+    AnswerForm, AnswerShape, AnswerSlot, Context, EvalInputs, PreparedFlag, Queries, Reason,
+    SegmentStatus, evaluate,
+};
+use semaffore_rules::NoSegments;
+use semaffore_testhelpers::FixedClock;
 use serde_json::value::RawValue;
 
 const HELD: AnswerShape<'static> = AnswerShape {
@@ -32,4 +37,52 @@ fn a_slot_asked_after_the_first_write(#[case] asked: AnswerShape<'_>, #[case] wa
     let slot = AnswerSlot::default();
     assert_eq!(text_in(&slot, HELD, "1").as_deref(), Some("1"));
     assert_eq!(text_in(&slot, asked, "2").as_deref(), want);
+}
+
+/// A flag of 100 variations with `targeting` and a default rule of one variation.
+fn wide(targeting: &str) -> PreparedFlag {
+    let variations = (0..100)
+        .map(|at| format!("v{at}: {at}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let yaml = format!(
+        "f: {{variations: {{{variations}}}, targeting: [{targeting}], defaultRule: {{variation: v0}}}}"
+    );
+    let flag = semaffore_testhelpers::flags(&yaml)
+        .unwrap()
+        .0
+        .remove("f")
+        .unwrap();
+    let queries = Queries::for_flags([&flag]);
+    PreparedFlag::new_at(flag, &queries, i128::MIN)
+}
+
+const SPLIT: &str = "{query: 'key eq \"u\"', percentage: {v1: 50, v2: 50}}";
+const NAMED: &str = "{query: 'key eq \"u\"', variation: v3}";
+const PROGRESSIVE: &str = "{query: 'key eq \"u\"', progressiveRollout: {\
+    initial: {variation: v4, date: 2020-01-01T00:00:00Z}, end: {variation: v5, date: 2021-01-01T00:00:00Z}}}";
+
+#[rstest]
+#[case::the_default_rule_alone("", 1)]
+#[case::a_split_of_two(SPLIT, 3)]
+#[case::one_variation(NAMED, 2)]
+#[case::a_progressive_rollout(PROGRESSIVE, 1)]
+fn answer_slots_of_the_rules(#[case] targeting: &str, #[case] want: usize) {
+    assert_eq!(wide(targeting).answer_slots(), want);
+}
+
+#[rstest]
+#[case::a_split(SPLIT, "u", true)]
+#[case::one_variation(NAMED, "u", true)]
+#[case::the_default_rule(NAMED, "other", true)]
+#[case::a_progressive_rollout(PROGRESSIVE, "u", false)]
+fn an_answer_has_a_slot(#[case] targeting: &str, #[case] key: &str, #[case] want: bool) {
+    let flag = wide(targeting);
+    let clock = FixedClock(jiff::Timestamp::UNIX_EPOCH);
+    let ctx = Context {
+        key: key.to_owned(),
+        ..Context::default()
+    };
+    let outcome = evaluate(&flag, "f", &ctx, EvalInputs::new(&clock, &NoSegments));
+    assert_eq!(outcome.written.is_some(), want);
 }

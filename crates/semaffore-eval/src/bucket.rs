@@ -129,15 +129,15 @@ impl PercentagePlan {
             .or(self.last)
     }
 
-    /// The variation name and pre-resolved position served for `(flag_key, bucketing_key)`.
+    /// The variation name, its pre-resolved position and the place in the plan served for `(flag_key, bucketing_key)`.
     pub(crate) fn serving(
         &self,
         flag_key: &str,
         bucketing_key: &str,
-    ) -> Option<(&str, Option<usize>)> {
+    ) -> Option<(&str, Option<usize>, usize)> {
         let place = self.serving_place(flag_key, bucketing_key)?;
         self.entries
             .get(place)
-            .map(|entry| (entry.name.as_ref(), entry.index))
+            .map(|entry| (entry.name.as_ref(), entry.index, place))
     }
 }

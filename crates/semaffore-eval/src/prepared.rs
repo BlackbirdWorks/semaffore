@@ -76,7 +76,7 @@ impl PreparedFlag {
                 .any(|rule| rule.progressive_rollout.is_some());
         let dates = (!dates.is_empty()).then(|| Arc::from(dates));
         let mut prepared = Self {
-            base: Arc::new(Stage::new(flag, queries, metadata)),
+            base: Arc::new(Stage::new(flag, queries, metadata, true)),
             dates,
             queries: own_queries,
             first: 0,
@@ -114,6 +114,28 @@ impl PreparedFlag {
     #[must_use]
     pub fn content_hash(&self) -> Option<u64> {
         self.base.content_hash()
+    }
+
+    /// How many answer slots ([`crate::AnswerSlot`]) the ready stages of the flag hold: one for a rule that serves one
+    /// variation, one for each variation a percentage plan names, none for a progressive rollout.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_eval::{PreparedFlag, Queries};
+    ///
+    /// let flags = semaffore_testhelpers::flags("f: {variations: {a: 1, b: 2, c: 3}, defaultRule: {variation: a}}")?.0;
+    /// let flag = PreparedFlag::new_at(flags["f"].clone(), &Queries::default(), i128::MIN);
+    /// assert_eq!(flag.answer_slots(), 1);
+    /// # Ok::<(), semaffore_config::ConfigError>(())
+    /// ```
+    #[must_use]
+    pub fn answer_slots(&self) -> usize {
+        self.stages
+            .iter()
+            .fold(self.base.answer_slots(), |sum, stage| {
+                sum.saturating_add(stage.answer_slots())
+            })
     }
 
     /// The `segment()` terms of the flag, without repeats.
@@ -222,6 +244,7 @@ impl PreparedFlag {
                     current.clone(),
                     queries,
                     self.base.metadata.clone(),
+                    true,
                 )));
             }
         }
@@ -253,7 +276,7 @@ impl PreparedFlag {
             schedule::with_due_steps(self.flag(), now).unwrap_or_else(|| self.flag().clone());
         let empty = Queries::default();
         let queries = self.queries.as_deref().unwrap_or(&empty);
-        Stage::new(flag, queries, self.base.metadata.clone())
+        Stage::new(flag, queries, self.base.metadata.clone(), false)
     }
 
     pub(crate) fn metadata(&self) -> &AnswerMetadata {

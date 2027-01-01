@@ -439,17 +439,15 @@ fn plan_of(
     Some(PercentagePlan::new(shares, variations))
 }
 
-/// A slot for each answer a rule can give: one, or one for each variation of a rule that splits users.
-fn slots_of(rule: &Rule, variations: Option<&semaffore_config::Variations>) -> Box<[AnswerSlot]> {
-    let splits = rule.percentage.as_ref().is_some_and(|p| !p.is_empty())
-        || rule.progressive_rollout.is_some();
-    let count = if splits {
-        variations.map_or(0, semaffore_config::Variations::len)
-    } else {
-        1
-    };
+/// A slot for each answer a rule can give: one, or one for each place of its percentage plan. A progressive rule has
+/// none: what it serves changes with the date.
+fn slots_of(rule: &Rule) -> Box<[AnswerSlot]> {
+    if rule.progressive_rollout.is_some() {
+        return Box::default();
+    }
+    let places = rule.percentage.as_ref().map_or(0, BTreeMap::len).max(1);
     std::iter::repeat_with(AnswerSlot::default)
-        .take(count)
+        .take(places)
         .collect()
 }
 
@@ -464,7 +462,20 @@ fn condition_of(rule: &Rule, queries: &Queries) -> Condition {
 }
 
 impl Stage {
-    pub(crate) fn new(flag: Flag, queries: &Queries, metadata: AnswerMetadata) -> Self {
+    /// `keeps` is false for a stage built for one evaluation: it has no slot, so none is allocated.
+    pub(crate) fn new(
+        flag: Flag,
+        queries: &Queries,
+        metadata: AnswerMetadata,
+        keeps: bool,
+    ) -> Self {
+        let slots = |rule: &Rule| {
+            if keeps {
+                slots_of(rule)
+            } else {
+                Box::default()
+            }
+        };
         let variations = flag.variations();
         let rules = flag
             .targeting
@@ -479,7 +490,7 @@ impl Stage {
                     .and_then(|name| variations?.position(name)),
                 requires_bucketing: rule_requires_bucketing(rule),
                 dynamic: is_dynamic(rule),
-                written: slots_of(rule, variations),
+                written: slots(rule),
             })
             .collect();
         let default_rule = flag.default_rule.as_ref().map(|rule| PreparedDefault {
@@ -490,7 +501,7 @@ impl Stage {
                 .and_then(|name| variations?.position(name)),
             requires_bucketing: rule_requires_bucketing(rule),
             dynamic: is_dynamic(rule),
-            written: slots_of(rule, variations),
+            written: slots(rule),
         });
         Self {
             rules,
@@ -523,20 +534,24 @@ impl Stage {
             .map(Cow::Borrowed)
     }
 
-    /// The slot of the answer of a targeting rule, or of the default rule with no index.
-    fn slot(
-        &self,
-        rule_index: Option<usize>,
-        variation_index: Option<usize>,
-    ) -> Option<&AnswerSlot> {
+    /// The slot of the answer of a targeting rule, or of the default rule with no index, at `place` of its plan.
+    fn slot(&self, rule_index: Option<usize>, place: usize) -> Option<&AnswerSlot> {
         let slots = match rule_index {
             Some(at) => &self.prepared_rule(at)?.written,
             None => &self.default_rule.as_ref()?.written,
         };
-        match &**slots {
-            [only] => Some(only),
-            several => several.get(variation_index?),
-        }
+        slots.get(place)
+    }
+
+    /// How many answer slots this stage holds.
+    pub(crate) fn answer_slots(&self) -> usize {
+        let default_slots = self
+            .default_rule
+            .as_ref()
+            .map_or(0, |rule| rule.written.len());
+        self.rules.iter().fold(default_slots, |sum, rule| {
+            sum.saturating_add(rule.written.len())
+        })
     }
 
     /// The metadata of the flag.
@@ -768,14 +783,14 @@ fn rule_variation<'a>(
     flag_key: &str,
     key: &str,
     now: Option<i128>,
-) -> Option<(&'a str, Option<usize>)> {
+) -> Option<(&'a str, Option<usize>, usize)> {
     if rule.progressive_rollout.is_some() {
-        return progressive(rule, flag_key, key, now?).map(|name| (name, None));
+        return progressive(rule, flag_key, key, now?).map(|name| (name, None, 0));
     }
     if let Some(plan) = plan {
         return plan.serving(flag_key, key);
     }
-    rule.variation.as_deref().map(|name| (name, fixed_index))
+    rule.variation.as_deref().map(|name| (name, fixed_index, 0))
 }
 
 /// What an evaluation reads besides the flag and the context: the time and the segments.
@@ -977,6 +992,8 @@ fn experiment_over(flag: &Flag, now: Option<i128>) -> bool {
 struct Chosen<'a> {
     variation: &'a str,
     variation_index: Option<usize>,
+    /// The place in the percentage plan of the rule; 0 for a rule without one.
+    place: usize,
     reason: Reason,
     /// The targeting rule that answered; `None` for the default rule.
     rule_index: Option<usize>,
@@ -1013,7 +1030,7 @@ fn targeted<'a, 'c>(
         {
             continue;
         }
-        let Some((variation, variation_index)) = rule_variation(
+        let Some((variation, variation_index, place)) = rule_variation(
             (rule, prepared.plan.as_ref(), prepared.variation_index),
             flag_key,
             key,
@@ -1029,6 +1046,7 @@ fn targeted<'a, 'c>(
         return Ok(Some(Chosen {
             variation,
             variation_index,
+            place,
             reason,
             rule_index: Some(rule_index),
             cacheable: rule.progressive_rollout.is_none() && static_flag,
@@ -1052,7 +1070,7 @@ fn by_default<'a>(
     if key.is_empty() && prepared.requires_bucketing {
         return Err(Unservable);
     }
-    let Some((variation, variation_index)) = rule_variation(
+    let Some((variation, variation_index, place)) = rule_variation(
         (default, prepared.plan.as_ref(), prepared.variation_index),
         flag_key,
         key,
@@ -1070,6 +1088,7 @@ fn by_default<'a>(
     Ok(Chosen {
         variation,
         variation_index,
+        place,
         reason,
         rule_index: None,
         cacheable: default.progressive_rollout.is_none() && static_flag,
@@ -1098,7 +1117,7 @@ fn served<'a>(stage: &'a Stage, chosen: Chosen<'a>, tally: Tally) -> Outcome<'a>
             .map(Cow::Borrowed),
         track_events: flag.track_events.unwrap_or(true),
         version: flag.version.as_deref().map(Cow::Borrowed),
-        written: stage.slot(chosen.rule_index, chosen.variation_index),
+        written: stage.slot(chosen.rule_index, chosen.place),
     }
 }
 
