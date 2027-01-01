@@ -1,0 +1,14 @@
+c160_d1: {variations: {a: 0}, defaultRule: {variation: a}, zz: &m0 {k0: 1}}
+c160_d2: {variations: {a: 0}, defaultRule: {variation: a}, zz: &m1 {<<: [*m0, *m0], k1: 1}}
+c160_d3: {variations: {a: 0}, defaultRule: {variation: a}, zz: &m2 {<<: [*m1, *m1], k2: 1}}
+c160_d4: {variations: {a: 0}, defaultRule: {variation: a}, zz: &m3 {<<: [*m2, *m2], k3: 1}}
+c160_d5: {variations: {a: 0}, defaultRule: {variation: a}, zz: &m4 {<<: [*m3, *m3], k4: 1}}
+c160_d6: {variations: {a: 0}, defaultRule: {variation: a}, zz: &m5 {<<: [*m4, *m4], k5: 1}}
+c160_d7: {variations: {a: 0}, defaultRule: {variation: a}, zz: &m6 {<<: [*m5, *m5], k6: 1}}
+c160_d8: {variations: {a: 0}, defaultRule: {variation: a}, zz: &m7 {<<: [*m6, *m6], k7: 1}}
+c160_d9: {variations: {a: 0}, defaultRule: {variation: a}, zz: &m8 {<<: [*m7, *m7], k8: 1}}
+c160_d10: {variations: {a: 0}, defaultRule: {variation: a}, zz: &m9 {<<: [*m8, *m8], k9: 1}}
+c160_d11: {variations: {a: 0}, defaultRule: {variati﻿%Yc34_f	1on: a}, zz: &m10 {<<: [*m9, *m9], k10: 1}}
+c160_d12: {variations: {a: 0}, defaultRule: {variation: a}, zz: &m11 {<<: [*m10, *m10], k11: 1}}
+c160_d13: {variations: {a: 0}, defaultRule: {variation: a}, zz: &m12 {<<: [*m11, *m11], k12: 1}}
+c160_d14:

@@ -1,0 +1,64 @@
+# Flag files that this reader and the Go relay judge differently. A row that stops differing fails the test.
+# First word of a line: the line number in flag_file_rows.jsonl, or the name of a row of flag_file_faults.jsonl.
+# a `<<` written twice in one mapping, or a `<<` with a null or a list inside its list: read here, refused by Go
+11 merge
+12 merge
+19 merge
+21 merge
+# a date, `!!binary` or custom tag anchored under a key no field reads, used as a value through an alias: read here
+54 alias
+57 alias
+58 alias
+# a `%YAML 1.0`, `%YAML 1.2` or unknown `%` directive: read here, refused by Go
+90 directive
+92 directive
+94 directive
+163 directive
+166 directive
+171 directive
+173 directive
+# a `!!binary` or custom tag on a flag key: read here, refused by Go
+134 key tag
+135 key tag
+# nesting deeper than 64: refused here, also under a key no field reads
+151 depth
+152 depth
+153 depth
+# the escape `\/` in a double-quoted text: read here, refused by Go (#96)
+167 escape
+# a tag that holds `%00`: the tag is not followed (#96)
+169 tag
+170 tag
+# a `#` with no space before it after a value or a comma: refused here, a comment to Go
+174 comment
+175 comment
+176 comment
+177 comment
+# NEL and U+2028 are no line break here, as YAML 1.2 has it: they end no comment and are text in a block
+178 line break
+179 line break
+181 line break
+# a `:` that starts the line after its quoted key in braces: read here, refused by Go
+180 colon
+# `!!merge` on a key that is not `<<`: read here, refused by Go
+185 merge tag
+# explicit tags do not refuse a file, `!!binary` is read as its text
+tag-var
+meta-ts
+binary-meta
+binary-var
+# an unquoted date is the text written
+tag-var-ts
+ts-var
+# an unsigned 64-bit integer is served
+unsigned
+# `.inf` and `.nan` inside a list, an object or metadata are null
+meta-nan
+var-nested-inf
+var-nested-map-nan
+meta-nested
+# `<<` written as a value is the text `<<`
+merge-bare
+merge-bare-seq
+# `<<: *name` of an anchored list merges its mappings; Go takes a merge list only written in place
+alias-to-seq

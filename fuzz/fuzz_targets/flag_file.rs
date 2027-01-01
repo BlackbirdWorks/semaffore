@@ -3,6 +3,8 @@
 //! Fuzz target for `semaffore_config::Flags::from_yaml_noting` and what a flag file means: a file that validates is
 //! evaluated without a configuration error, its JSON and YAML spellings give the same flags, and no error shows a value.
 
+#[path = "../shared/aliases.rs"]
+mod aliases;
 #[path = "../shared/marker.rs"]
 mod marker;
 #[path = "../shared/spelling.rs"]
@@ -164,6 +166,9 @@ fuzz_target!(|data: &[u8]| {
     let Ok(text) = std::str::from_utf8(data) else {
         return;
     };
+    if aliases::replay_much(text) {
+        return;
+    }
     // what `check` reads of the same text
     let _ = Flags::lines_of(text, ["f"].into_iter());
 

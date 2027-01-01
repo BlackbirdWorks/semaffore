@@ -3,6 +3,7 @@
 #![cfg(test)]
 
 mod flag;
+mod flag_documents;
 mod flag_json;
 mod flag_sources;
 mod flag_variation_rows;
