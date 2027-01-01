@@ -283,6 +283,8 @@ struct Shards {
     stale: AtomicBool,
     loading: LoadGate,
     loaded: Mutex<Option<Instant>>,
+    /// Told of every new table: it forgets what it counted for the nodes that are gone.
+    revival: Arc<Recovery<semaffore_core::Command>>,
     waiter: Arc<dyn Waiter>,
 }
 
@@ -475,6 +477,33 @@ impl ValkeyStore {
     #[must_use]
     pub const fn reconnect_strategy(&self) -> Option<&BackoffStrategy> {
         self.reconnect.as_ref()
+    }
+
+    /// Does a served lookup still look into what the recovery of a lost connection noted, under its lock? False on a
+    /// store that answers, and again once each node a lookup failed at has served one or is gone.
+    ///
+    /// ```
+    /// use semaffore_config::{Bootstrap, Connection};
+    /// use semaffore_valkey::{GlideOptions, ValkeyStore};
+    ///
+    /// # #[tokio::main]
+    /// # async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// let bootstrap = Bootstrap::from_yaml_with(
+    ///     "version: 2\nconnections:\n  one: {type: file, path: .}\n  two: {type: valkey, addresses: [localhost:1]}\nflags: {sources: [{connection: one, key: a.yaml}]}\n",
+    ///     &Default::default(),
+    /// )?;
+    /// let Some(Connection::Valkey(connection)) = bootstrap.connections.get("two") else {
+    ///     return Err("no valkey connection".into());
+    /// };
+    /// let options = GlideOptions::default();
+    /// let store = ValkeyStore::connect_with("two", connection, &options, &|_| None).await?;
+    /// assert!(!store.recovery_noted());
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn recovery_noted(&self) -> bool {
+        self.revival.noted()
     }
 
     /// Is the connection a read-only endpoint (no primary at the address, served in the static way)?

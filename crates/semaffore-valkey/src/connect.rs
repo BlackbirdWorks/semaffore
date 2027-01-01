@@ -6,6 +6,7 @@ use glide::{
     GlideClusterClientConfiguration, GlideError, ReadFrom, ServerCredentials, TlsConfig,
 };
 use parking_lot::Mutex;
+use semaffore_breaker::Recovery;
 use semaffore_config::{Secret, ValkeyConnection};
 use semaffore_core::{Lookup, PassTrace, SharedTracer, TimerWaiter, Waiter};
 use std::sync::Arc;
@@ -630,11 +631,12 @@ impl ValkeyStore {
         let dialing = link.clone();
         let cluster_link = link.clone();
         let (client, read_only, link) = Self::placeholder(name, link, options.cluster).await?;
+        let revival = Arc::<Recovery<semaffore_core::Command>>::default();
         let endpoint = Arc::new(Endpoint {
             client: ArcSwap::from_pointee(client),
             read_only: AtomicBool::new(read_only),
             rebuild: tokio::sync::Mutex::new(()),
-            shards: Shards::new(options.waiter()),
+            shards: Shards::new(options.waiter(), Arc::clone(&revival)),
             stall: Arc::default(),
             node_remakes: std::sync::atomic::AtomicUsize::new(0),
         });
@@ -703,7 +705,7 @@ impl ValkeyStore {
             lookup_timeout,
             io_timeout,
             connect_timeout,
-            revival: Arc::default(),
+            revival,
             revive: Owned::default(),
             client_id_refused: AtomicBool::new(false),
             run_id_refused: AtomicBool::new(false),
