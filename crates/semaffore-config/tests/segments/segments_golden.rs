@@ -123,3 +123,32 @@ fn members_of_more_than_four_mebibytes_are_refused(
         ),
     }
 }
+
+/// The segments rows of the recorded readings of a document with something behind it (`tools/golden/after_document`).
+/// `differs` names the rows that this reader judges otherwise than the Go reader.
+#[rstest]
+#[case::after_document_rows(
+    include_str!("../fixtures/golden/after_document_rows.jsonl"),
+    &[]
+)]
+fn text_behind_the_first_segments_document_is_judged_as_listed(
+    #[case] text: &str,
+    #[case] differs: &[&str],
+) {
+    let mut count = 0_usize;
+    let mut differing = Vec::new();
+    for line in text.lines() {
+        let row: Value = serde_json::from_str(line).unwrap();
+        if row["reader"] != "seg" {
+            continue;
+        }
+        count = count.saturating_add(1);
+        let read = SegmentsDocument::from_yaml_noting(row["text"].as_str().unwrap());
+        if read.is_ok() != row["accept"].as_bool().unwrap() {
+            let taken = if read.is_ok() { "taken" } else { "refused" };
+            differing.push(format!("{taken} {}", row["name"].as_str().unwrap()));
+        }
+    }
+    assert_eq!(count, 41);
+    assert_eq!(differing, differs);
+}

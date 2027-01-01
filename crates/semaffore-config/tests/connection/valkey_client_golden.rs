@@ -51,8 +51,8 @@ fn agrees(told: Option<&str>, go: &str) -> bool {
     // a key that is no string is refused here by the reading of the document, before the block is looked at;
     // semaphore says so of the key, or, at the top of the block, calls it unknown
     if told.starts_with("yaml: invalid value, expected a string") {
-        let of_loader = go.starts_with("bootstrap: ")
-            && go.ends_with(": invalid value: expected a string key");
+        let of_loader =
+            go.starts_with("bootstrap: ") && go.ends_with(": invalid value: expected a string key");
         return of_loader || go.starts_with("valkey client: client.1: ");
     }
     let by_name = go.contains(": refused: ");

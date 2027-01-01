@@ -5,6 +5,7 @@
 mod flag;
 mod flag_documents;
 mod flag_json;
+mod flag_scalars;
 mod flag_sources;
 mod flag_variation_rows;
 mod flags;
