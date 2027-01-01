@@ -212,7 +212,7 @@ impl Lifeline<Command> for Reconnect {
     }
 
     fn probe_over(&self) -> Pending<'_, ()> {
-        Box::pin(tokio::time::sleep(self.lookup_timeout))
+        self.waiter.wait(self.lookup_timeout)
     }
 
     fn wait(&self, delay: Duration) -> Pending<'_, ()> {
@@ -220,7 +220,7 @@ impl Lifeline<Command> for Reconnect {
     }
 
     fn round_over(&self) -> Pending<'_, ()> {
-        Box::pin(tokio::time::sleep(self.bound))
+        self.waiter.wait(self.bound)
     }
 
     // the lookups go node by node: read the slots before the breakers probe (semaphore `loadShards`)
