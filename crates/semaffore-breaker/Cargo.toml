@@ -13,6 +13,10 @@ arc-swap.workspace = true
 # the combinators that race a probe against its time; no runtime and no I/O
 futures-util = { workspace = true, features = ["std"] }
 
+# the model checker, in a model build alone (`task loom`)
+[target.'cfg(loom)'.dependencies]
+loom.workspace = true
+
 [dev-dependencies]
 rstest.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "sync"] }

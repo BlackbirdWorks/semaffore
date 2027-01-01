@@ -12,15 +12,16 @@
 //! A count ages out: a node that is never looked up again (its slots moved away, or a replica is no longer chosen)
 //! would otherwise have every served lookup take the lock until the process ends.
 
-use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use futures_util::future::{Either, select};
 use futures_util::stream::{FuturesUnordered, Stream, StreamExt as _};
+
+use crate::sync::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Mutex};
 
 /// The lookups in a row that fail for a store that does not answer before a reconnect starts (semaphore
 /// `reviveAfterFailures`). A cluster needs one: the answers of the other nodes start a count again, and a breaker

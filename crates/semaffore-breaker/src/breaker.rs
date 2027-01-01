@@ -3,10 +3,10 @@
 //! given by the caller (an injected clock).
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use arc_swap::ArcSwap;
+use crate::sync::{ArcSwap, AtomicU64};
 
 /// Consecutive failed calls that open a breaker by default (semaphore `DefaultBreakerFailures`).
 const DEFAULT_FAILURES: u32 = 5;
