@@ -153,17 +153,7 @@ impl Segments {
     /// semaphore `applyMeta`, which joins them all (it bounds no number of names). None when none is failed.
     fn failed_meta_text(&self, connection: &str) -> Option<String> {
         let kind = self.stores.get(connection)?.kind();
-        let followed = self
-            .used_snapshots()
-            .filter(|(_, snap)| snap.spec.connection == connection && snap.spec.meta_key.is_some())
-            .map(|(name, _)| name)
-            .chain(
-                self.used_lookups()
-                    .filter(|(_, seg)| {
-                        seg.spec.connection == connection && seg.spec.meta_key.is_some()
-                    })
-                    .map(|(name, _)| name),
-            );
+        let followed = self.followed(connection);
         let table = self.meta.lock();
         let failed: BTreeMap<&String, &StoreError> = followed
             .filter_map(|name| Some((name, table.failed.get(name)?)))
@@ -570,7 +560,7 @@ impl Segments {
         match verdict {
             Verdict::StillOff => return false,
             Verdict::Denied => {
-                self.forget_denied(&mut table, segs);
+                self.forget_denied(&mut table, connection, segs);
                 return false;
             }
             Verdict::Read => {}
@@ -600,14 +590,34 @@ impl Segments {
         newly_bad
     }
 
-    /// Drop what was read of the metadata of a connection that refuses to give it.
-    pub(super) fn forget_denied(&self, table: &mut MetaTable, segs: &Keys) {
-        for (name, _) in segs {
+    /// Drop what was read of the metadata of a connection that refuses to give it: of every followed segment, not
+    /// only of those the refused call asked about (semaphore `disableMeta` starts its table over). The format of a
+    /// segment that was not asked about stays, as `disableMeta` keeps the unsupported ones.
+    pub(super) fn forget_denied(&self, table: &mut MetaTable, connection: &str, segs: &Keys) {
+        for name in self.followed(connection) {
             table.seen.remove(name);
             table.failed.remove(name);
             table.bad.remove(name);
+        }
+        for (name, _) in segs {
             table.unsupported.remove(name);
             self.set_unsupported(name, false);
         }
+    }
+
+    /// The segments of a connection that follow their metadata, of both groups.
+    fn followed<'a>(&'a self, connection: &'a str) -> impl Iterator<Item = &'a String> {
+        self.used_snapshots()
+            .filter(move |(_, snap)| {
+                snap.spec.connection == connection && snap.spec.meta_key.is_some()
+            })
+            .map(|(name, _)| name)
+            .chain(
+                self.used_lookups()
+                    .filter(move |(_, seg)| {
+                        seg.spec.connection == connection && seg.spec.meta_key.is_some()
+                    })
+                    .map(|(name, _)| name),
+            )
     }
 }
