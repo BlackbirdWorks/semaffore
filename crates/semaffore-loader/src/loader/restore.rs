@@ -180,7 +180,13 @@ impl Loader {
                     let held = self.sets.held(&record.name);
                     let objects = held.and_then(|e| e.last.objects().cloned());
                     let objects = objects.unwrap_or_default();
-                    entries.push(LaneEntry { objects, ..entry });
+                    // its flag files too: a lane started again before this one answered holds them
+                    let files = self.copies_of(&record.name);
+                    entries.push(LaneEntry {
+                        objects,
+                        files,
+                        ..entry
+                    });
                 }
                 LaneKey::Source(_) => {
                     self.unclaimed
@@ -282,6 +288,24 @@ impl Loader {
                 files,
                 objects: entry.objects,
             });
+        }
+    }
+
+    /// Give a lane that is started again the segment providers of what is served: a listing of segments files that
+    /// fails keeps them, as for the lane before.
+    pub(crate) fn take_providers(&mut self, served: &[(Arc<LaneEntry>, Option<jiff::Timestamp>)]) {
+        let states = served.iter().filter_map(|(entry, _)| {
+            let state = entry.state.as_ref()?;
+            Some((entry, state, state.segments.as_ref()?))
+        });
+        for (entry, state, handle) in states {
+            let provider = Provider {
+                files: None,
+                handle: handle.clone(),
+                keyed: !state.api_keys.is_empty(),
+            };
+            let key = FileKey::of(entry.file.as_ref());
+            self.sets.hold(&entry.name, key).segments = Some(provider);
         }
     }
 
@@ -565,7 +589,7 @@ impl Loader {
             let ids = rebuilt.segment_ids.clone();
             self.sets.hold(name, key.clone()).segment_ids = Some(ids);
             let provider = Provider {
-                files: rebuilt.segment_keys.clone(),
+                files: Some(rebuilt.segment_keys.clone()),
                 handle: handle.clone(),
                 keyed,
             };

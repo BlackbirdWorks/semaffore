@@ -352,10 +352,13 @@ impl Gather {
             self.status.degraded_at_bound();
         }
         let places = start_places(&slots);
-        let Some(read) = places.block_waiting.filter(|_| places.block_restored == 0) else {
+        let Some(read) = places.block_waiting else {
             return;
         };
-        slots.cut = Some(read);
+        // of a restored copy only the wait ends: `/info` names the block no longer
+        if places.block_restored == 0 {
+            slots.cut = Some(read);
+        }
         self.status.publish_start_places(start_places(&slots));
         // no pass ended and nothing is announced: the snapshot and `/info` alone change
         self.serve(&mut slots, None, None, |_, _, _| {});
