@@ -100,6 +100,7 @@ Semaffore reads these into typed fields too; a file that is JSON as a whole is r
 - A number spelling that only `yaml.v3` takes (`08`, `1__0`, `1_0e2`) is text.
 - `.inf`, `.nan` and a number past the range of a float (`1e400`) are null: a variation that is one is refused as a nil value, and one inside an object or list, or in metadata, is served as `null`.
 - A map key that is not text (`{1: a}`) is served as its text. An unsigned 64-bit integer is served.
+- In a variation or metadata, a very wide number in an unusual spelling differs: a `0x`, `0o` or `0b` number of 65 to 128 bits is served as a number (Semaphore serves its text), one of that width with a leading zero is read as octal (Semaphore reads it as decimal), and one past 128 bits written with `_` or a leading zero is served as text (Semaphore serves a float).
 - Explicit tags (`!!int`, `!!set`, custom `!` tags) do not follow `yaml.v3`.
 - A null where a number or a list item is expected (`percentage: {a: ~}`, `scheduledRollout: [~]`) refuses the file.
 - A second document in a file refuses it, as does other text behind a `...` end marker or behind a top-level `{...}` mapping, which Semaphore can leave unread.
