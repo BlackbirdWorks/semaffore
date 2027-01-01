@@ -1,12 +1,27 @@
 //! The body of an evaluation request is read as semaphore's `jsonkit.Unmarshal` reads it (rows of issue 77, made by
 //! `tools/golden/body`): member names that differ in case, repeated members, invalid UTF-8, lone surrogates.
 
+use std::sync::Arc;
+
 use rstest::rstest;
-use serde_json::Value;
+use semaffore_http::{BodyError, decode_eval_context};
+use serde_json::{Map, Value};
+
+/// The context the evaluation routes read from `body`, as one object: the key is its `targetingKey` again.
+fn decode_context(body: &[u8]) -> Result<Option<Map<String, Value>>, BodyError> {
+    let read = decode_eval_context(body, true, false, &Arc::default())?;
+    Ok(read.map(|(context, _)| {
+        let mut members = context.attributes;
+        if !context.key.is_empty() {
+            members.insert("targetingKey".to_owned(), Value::String(context.key));
+        }
+        members
+    }))
+}
 
 #[rstest]
 #[case::request_body_rows(include_str!("../fixtures/request_body_rows.json"))]
-fn decode_context(#[case] text: &str) {
+fn decode_eval_context_as_go_records(#[case] text: &str) {
     let rows: Vec<Value> = serde_json::from_str(text).unwrap();
     let mut failures = Vec::new();
     for row in &rows {
@@ -16,8 +31,7 @@ fn decode_context(#[case] text: &str) {
             .map(|at| u8::from_str_radix(hex.get(at..at.saturating_add(2)).unwrap(), 16).unwrap())
             .collect();
         let shown = String::from_utf8_lossy(&body);
-        let got = semaffore_http::decode_context(&body)
-            .map(|context| context.map_or(Value::Null, Value::Object));
+        let got = decode_context(&body).map(|context| context.map_or(Value::Null, Value::Object));
         if row["error"].as_bool().unwrap() {
             if got.is_ok() {
                 failures.push(format!("{shown}: Go refuses it, got {got:?}"));
@@ -39,16 +53,13 @@ fn decode_context(#[case] text: &str) {
 #[rstest]
 #[case::under_the_limit(120, true)]
 #[case::over_the_limit(130, false)]
-fn decode_context_nesting(#[case] depth: usize, #[case] read: bool) {
+fn decode_eval_context_nesting(#[case] depth: usize, #[case] read: bool) {
     let body = format!(
         r#"{{"context":{}1{}}}"#,
         r#"{"a":"#.repeat(depth),
         "}".repeat(depth)
     );
-    assert_eq!(
-        semaffore_http::decode_context(body.as_bytes()).is_ok(),
-        read
-    );
+    assert_eq!(decode_context(body.as_bytes()).is_ok(), read);
 }
 
 fn deep() -> Vec<u8> {

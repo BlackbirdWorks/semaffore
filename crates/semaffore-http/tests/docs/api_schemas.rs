@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use crate::schema::{assert_matches, document};
 use rstest::rstest;
 use semaffore_core::ClientEvent;
-use semaffore_http::{Admission, decode_context, decode_events, decode_flag_list};
+use semaffore_http::{Admission, decode_eval_context, decode_events, decode_flag_list};
 use serde_json::{Value, json};
 
 /// The members that the schema `name` names, under `pointer` in it.
@@ -30,10 +30,19 @@ fn keys(value: &Value) -> BTreeSet<String> {
 fn the_evaluation_request_schema_is_what_the_decoder_reads() {
     let body = json!({"context": {"targetingKey": "user", "plan": "free"}});
 
-    let context = decode_context(body.to_string().as_bytes()).expect("a request");
+    let (context, _) = decode_eval_context(
+        body.to_string().as_bytes(),
+        false,
+        false,
+        &std::sync::Arc::default(),
+    )
+    .expect("a request")
+    .expect("a context");
 
     assert_matches("evaluationRequest", &body);
-    assert_eq!(context.map(Value::Object), Some(body["context"].clone()));
+    let mut read = context.attributes;
+    read.insert("targetingKey".to_owned(), Value::String(context.key));
+    assert_eq!(Value::Object(read), body["context"]);
     assert_eq!(members("evaluationRequest", "/properties"), keys(&body));
     assert_eq!(
         members("EvaluationContext", "/properties"),

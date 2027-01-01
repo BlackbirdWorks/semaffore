@@ -3,6 +3,7 @@
 //! the configuration parameters of a query. A crash found by a run becomes a row of `REGRESSIONS`.
 
 use std::fmt::Write as _;
+use std::sync::Arc;
 use std::time::Duration;
 
 use proptest::prelude::{
@@ -11,7 +12,7 @@ use proptest::prelude::{
 };
 use rstest::rstest;
 use semaffore_http::Target;
-use semaffore_http::decode_context;
+use semaffore_http::decode_eval_context;
 use semaffore_testhelpers::gofuzz;
 use serde_json::{Map, Value, json};
 
@@ -26,17 +27,30 @@ fn in_time<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
     gofuzz::bounded(LIMIT, STACK, work).unwrap()
 }
 
+/// The context the evaluation routes read from `body`, as one object: the key is its `targetingKey` again.
+fn decode_context(body: &[u8]) -> Result<Option<Map<String, Value>>, ()> {
+    let read = decode_eval_context(body, true, false, &Arc::default()).map_err(|_| ())?;
+    Ok(read.map(|(context, _)| {
+        let mut members = context.attributes;
+        if !context.key.is_empty() {
+            members.insert("targetingKey".to_owned(), Value::String(context.key));
+        }
+        members
+    }))
+}
+
 /// Decode `body` on a bounded thread; the answer is a context or the one error class.
 fn decode(body: Vec<u8>) -> Result<Option<Map<String, Value>>, ()> {
-    in_time(move || decode_context(&body).map_err(|_| ()))
+    in_time(move || decode_context(&body))
 }
 
 fn json_value() -> impl Strategy<Value = Value> {
     let leaf = prop_oneof![
         Just(Value::Null),
         any::<bool>().prop_map(Value::from),
-        any::<i64>().prop_map(Value::from),
-        (-1e9f64..1e9).prop_map(Value::from),
+        // numbers that are read back as written: integers a float holds, and fractions (`request_numbers` has the rest)
+        (-(1_i64 << 53)..=(1_i64 << 53)).prop_map(Value::from),
+        (-1_000_000_000_i32..1_000_000_000).prop_map(|whole| Value::from(f64::from(whole) + 0.5)),
         "\\PC{0,16}".prop_map(Value::from),
         "[\u{0}-\u{1f}\"\\\\/]{0,6}".prop_map(Value::from),
     ];

@@ -278,7 +278,7 @@ async fn read_eval_context(
         return Ok(None);
     }
     // a body `null` decodes to an empty request in Go: the context is missing, which is not a bad body
-    crate::request::decode_eval_context(
+    crate::decode_eval_context(
         &bytes,
         settings.allow_context_date_time,
         read_flag_list,

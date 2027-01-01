@@ -58,7 +58,7 @@ pub use listen::{
 pub use ofrep::{evaluate_bulk, evaluate_one};
 pub use otel_info::{OpenTelemetryInfo, SignalInfo};
 pub use request::{
-    BodyError, EvaluationContext, EvaluationRequest, FlagConfigurationRequest, decode_context,
+    BodyError, EvaluationContext, EvaluationRequest, FlagConfigurationRequest, decode_eval_context,
     decode_flag_list,
 };
 pub use server::{

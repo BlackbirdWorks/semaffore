@@ -30,15 +30,6 @@ const EXACT_UINT_LIMIT: u64 = 1_u64 << 53;
 #[error("the request body is not a JSON request")]
 pub struct BodyError;
 
-/// The evaluation context of a request body: `None` when the body is `null`, has no context or has a `null` one.
-///
-/// # Errors
-/// [`BodyError`] when the body is not JSON, is not an object or `null`, has a context that is not an object or
-/// `null`, or repeats a member with a value of another kind than the one before.
-pub fn decode_context(body: &[u8]) -> Result<Option<Map<String, Value>>, BodyError> {
-    decode(body, Top)
-}
-
 /// The flags a flag configuration request lists (`{"flags":["a"]}`); empty when the body is `null`, has no list or has
 /// a `null` one, which asks for every flag. A repeated list replaces the one before.
 ///
@@ -57,19 +48,39 @@ pub fn decode_flag_list(body: &[u8]) -> Result<Vec<String>, BodyError> {
     decode(body, FlagList)
 }
 
-/// The evaluation context of a request body, decoded and normalized in one pass:
-/// `targetingKey` is captured directly without inserting and removing it from `attributes`, numbers are normalized
-/// during deserialization, and `semaphore`/`gofeatureflag` presence is tracked so callers skip lookups when absent.
+/// The evaluation context of a request body and the flags it lists, as the evaluation routes read them: `None` when the
+/// body is `null`, has no context or has a `null` one.
+///
+/// `targetingKey` is the key of the context and is not among its attributes (the key is empty when it is no text).
+/// Numbers are read as Go reads them: a whole one is an integer, down to 16 levels. The flags are the `flagList` of the
+/// `semaphore` (or `gofeatureflag`) member and are read only with `read_flag_list`; without `allow_date` the
+/// `currentDateTime` of that member is dropped. `enrichment` is what the relay adds to every context.
 ///
 /// # Errors
-/// [`BodyError`] as in [`decode_context`].
-pub(crate) fn decode_eval_context(
+/// [`BodyError`] when the body is not JSON, is not an object or `null`, has a context that is not an object or
+/// `null`, or repeats a member with a value of another kind than the one before.
+///
+/// # Examples
+///
+/// ```
+/// use std::sync::Arc;
+///
+/// use semaffore_http::{BodyError, decode_eval_context};
+///
+/// let body = br#"{"context":{"targetingKey":"user","age":3.0}}"#;
+/// let (context, wanted) = decode_eval_context(body, false, false, &Arc::default())?.ok_or(BodyError)?;
+/// assert_eq!(context.key, "user");
+/// assert_eq!(context.attributes.get("age").and_then(serde_json::Value::as_i64), Some(3));
+/// assert!(wanted.is_empty());
+/// # Ok::<(), BodyError>(())
+/// ```
+pub fn decode_eval_context(
     body: &[u8],
     allow_date: bool,
     read_flag_list: bool,
     enrichment: &Arc<Map<String, Value>>,
 ) -> Result<Option<(Context, BTreeSet<String>)>, BodyError> {
-    let slots = decode(body, EvalTop)?;
+    let slots = decode(body, Top)?;
     let Some(mut slots) = slots else {
         return Ok(None);
     };
@@ -202,10 +213,10 @@ impl ContextSlots {
     }
 }
 
-/// Reads the top-level `{"context": ...}` directly into [`ContextSlots`].
-struct EvalTop;
+/// The body: an object or `null`. Reads `{"context": ...}` directly into [`ContextSlots`].
+struct Top;
 
-impl<'de> Visitor<'de> for EvalTop {
+impl<'de> Visitor<'de> for Top {
     type Value = Option<ContextSlots>;
 
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -223,15 +234,15 @@ impl<'de> Visitor<'de> for EvalTop {
                 access.next_value::<IgnoredAny>()?;
                 continue;
             }
-            access.next_value_seed(MergeEvalContext(&mut slots))?;
+            access.next_value_seed(MergeContext(&mut slots))?;
         }
         Ok(slots.present.then_some(slots))
     }
 }
 
-struct MergeEvalContext<'a>(&'a mut ContextSlots);
+struct MergeContext<'a>(&'a mut ContextSlots);
 
-impl<'de> DeserializeSeed<'de> for MergeEvalContext<'_> {
+impl<'de> DeserializeSeed<'de> for MergeContext<'_> {
     type Value = ();
 
     fn deserialize<D: de::Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
@@ -239,7 +250,7 @@ impl<'de> DeserializeSeed<'de> for MergeEvalContext<'_> {
     }
 }
 
-impl<'de> Visitor<'de> for MergeEvalContext<'_> {
+impl<'de> Visitor<'de> for MergeContext<'_> {
     type Value = ();
 
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -255,7 +266,7 @@ impl<'de> Visitor<'de> for MergeEvalContext<'_> {
         self.0.present = true;
         while let Some(BorrowedKey(name)) = access.next_key::<BorrowedKey<'de>>()? {
             if name == "targetingKey" {
-                access.next_value_seed(MergeNorm::new(&mut self.0.targeting_key, 0))?;
+                access.next_value_seed(Merge::new(&mut self.0.targeting_key, 0))?;
             } else {
                 if matches!(name.as_ref(), "semaphore" | "gofeatureflag") {
                     self.0.has_reserved = true;
@@ -265,24 +276,26 @@ impl<'de> Visitor<'de> for MergeEvalContext<'_> {
                     .attributes
                     .entry(name.into_owned())
                     .or_insert(Value::Null);
-                access.next_value_seed(MergeNorm::new(slot, 0))?;
+                access.next_value_seed(Merge::new(slot, 0))?;
             }
         }
         Ok(())
     }
 }
 
-/// Like [`Merge`], normalizing numbers at `depth` in the same pass as decoding.
-struct MergeNorm<'a> {
+/// Reads a JSON value into a slot that may hold one already, as v2 reads into the `any` of a map that has the member,
+/// normalizing numbers at `depth` in the same pass.
+struct Merge<'a> {
     slot: &'a mut Value,
     depth: u8,
 }
 
-impl<'a> MergeNorm<'a> {
+impl<'a> Merge<'a> {
     const fn new(slot: &'a mut Value, depth: u8) -> Self {
         Self { slot, depth }
     }
 
+    /// `null` takes any kind, otherwise the new value must be of the kind that is there.
     fn put<E: de::Error>(self, value: Value) -> Result<(), E> {
         if self.slot.is_null()
             || std::mem::discriminant(self.slot) == std::mem::discriminant(&value)
@@ -294,7 +307,7 @@ impl<'a> MergeNorm<'a> {
     }
 }
 
-impl<'de> DeserializeSeed<'de> for MergeNorm<'_> {
+impl<'de> DeserializeSeed<'de> for Merge<'_> {
     type Value = ();
 
     fn deserialize<D: de::Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
@@ -302,7 +315,7 @@ impl<'de> DeserializeSeed<'de> for MergeNorm<'_> {
     }
 }
 
-impl<'de> Visitor<'de> for MergeNorm<'_> {
+impl<'de> Visitor<'de> for Merge<'_> {
     type Value = ();
 
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -350,7 +363,7 @@ impl<'de> Visitor<'de> for MergeNorm<'_> {
         loop {
             let mut item = Value::Null;
             if access
-                .next_element_seed(MergeNorm::new(&mut item, next_depth))?
+                .next_element_seed(Merge::new(&mut item, next_depth))?
                 .is_none()
             {
                 break;
@@ -372,7 +385,7 @@ impl<'de> Visitor<'de> for MergeNorm<'_> {
         let next_depth = self.depth.saturating_add(1);
         while let Some(BorrowedKey(name)) = access.next_key::<BorrowedKey<'de>>()? {
             let slot = members.entry(name.into_owned()).or_insert(Value::Null);
-            access.next_value_seed(MergeNorm::new(slot, next_depth))?;
+            access.next_value_seed(Merge::new(slot, next_depth))?;
         }
         Ok(())
     }
@@ -400,7 +413,7 @@ fn unicode_escape(text: &[u8]) -> Option<u32> {
 
 /// The shape of the body of an OFREP evaluation request, for the `OpenAPI` document.
 ///
-/// The relay reads the body with [`decode_context`], which also takes what this type does not say (other spellings of
+/// The relay reads the body with [`decode_eval_context`], which also takes what this type does not say (other spellings of
 /// a name, `null`); a test holds the two together.
 ///
 /// # Examples
@@ -455,39 +468,6 @@ pub struct FlagConfigurationRequest {
     pub flags: Option<Vec<Option<String>>>,
 }
 
-/// The body: an object or `null`.
-struct Top;
-
-impl<'de> Visitor<'de> for Top {
-    type Value = Option<Map<String, Value>>;
-
-    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("an object or null")
-    }
-
-    fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
-        Ok(None)
-    }
-
-    fn visit_map<A: MapAccess<'de>>(self, mut access: A) -> Result<Self::Value, A::Error> {
-        let mut context = Value::Null;
-        while let Some(BorrowedKey(name)) = access.next_key::<BorrowedKey<'de>>()? {
-            if !is_member(&name, "context") {
-                access.next_value::<IgnoredAny>()?;
-                continue;
-            }
-            access.next_value_seed(Merge(&mut context))?;
-            if !matches!(context, Value::Null | Value::Object(_)) {
-                return Err(de::Error::custom("the context is not an object"));
-            }
-        }
-        Ok(match context {
-            Value::Object(map) => Some(map),
-            _ => None,
-        })
-    }
-}
-
 /// The body of a flag configuration request: an object or `null`.
 struct FlagList;
 
@@ -527,94 +507,6 @@ fn is_member(name: &str, member: &str) -> bool {
         .filter(|b| !matches!(b, b'_' | b'-'))
         .map(|b| b.to_ascii_lowercase())
         .eq(member.bytes())
-}
-
-/// Reads a JSON value into a slot that may hold one already, as v2 reads into the `any` of a map that has the member.
-struct Merge<'a>(&'a mut Value);
-
-impl Merge<'_> {
-    /// `null` takes any kind, otherwise the new value must be of the kind that is there.
-    fn put<E: de::Error>(self, value: Value) -> Result<(), E> {
-        if self.0.is_null() || std::mem::discriminant(self.0) == std::mem::discriminant(&value) {
-            *self.0 = value;
-            return Ok(());
-        }
-        Err(E::custom("a repeated member has another kind of value"))
-    }
-}
-
-impl<'de> DeserializeSeed<'de> for Merge<'_> {
-    type Value = ();
-
-    fn deserialize<D: de::Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
-        deserializer.deserialize_any(self)
-    }
-}
-
-impl<'de> Visitor<'de> for Merge<'_> {
-    type Value = ();
-
-    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("any JSON value")
-    }
-
-    fn visit_unit<E: de::Error>(self) -> Result<(), E> {
-        *self.0 = Value::Null;
-        Ok(())
-    }
-
-    fn visit_bool<E: de::Error>(self, v: bool) -> Result<(), E> {
-        self.put(Value::Bool(v))
-    }
-
-    fn visit_i64<E: de::Error>(self, v: i64) -> Result<(), E> {
-        self.put(Value::Number(Number::from(v)))
-    }
-
-    fn visit_u64<E: de::Error>(self, v: u64) -> Result<(), E> {
-        self.put(Value::Number(Number::from(v)))
-    }
-
-    fn visit_f64<E: de::Error>(self, v: f64) -> Result<(), E> {
-        let number = Number::from_f64(v).ok_or_else(|| E::custom("number out of range"))?;
-        self.put(Value::Number(number))
-    }
-
-    fn visit_str<E: de::Error>(self, v: &str) -> Result<(), E> {
-        self.put(Value::String(v.to_owned()))
-    }
-
-    fn visit_string<E: de::Error>(self, v: String) -> Result<(), E> {
-        self.put(Value::String(v))
-    }
-
-    fn visit_seq<A: SeqAccess<'de>>(self, mut access: A) -> Result<(), A::Error> {
-        let mut items = Vec::new();
-        loop {
-            let mut item = Value::Null;
-            if access.next_element_seed(Merge(&mut item))?.is_none() {
-                break;
-            }
-            items.push(item);
-        }
-        self.put(Value::Array(items))
-    }
-
-    fn visit_map<A: MapAccess<'de>>(self, mut access: A) -> Result<(), A::Error> {
-        if self.0.is_null() {
-            *self.0 = Value::Object(Map::new());
-        }
-        let Value::Object(members) = self.0 else {
-            return Err(de::Error::custom(
-                "a repeated member has another kind of value",
-            ));
-        };
-        while let Some(name) = access.next_key::<String>()? {
-            let slot = members.entry(name).or_insert(Value::Null);
-            access.next_value_seed(Merge(slot))?;
-        }
-        Ok(())
-    }
 }
 
 impl BodyError {
