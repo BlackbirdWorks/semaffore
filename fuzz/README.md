@@ -79,11 +79,13 @@ byte `0xFF` is padded to a byte limit of a rule, or one past it.
 
 The library does not run inside the fuzz process. Its answers for every seed of `jsonlogic_differential` are in
 `crates/semaffore-rules/tests/fixtures/jsonlogic_fuzz_rows.jsonl`, which a test of `semaffore-rules` replays. New cases are
-compared by a script that needs `cargo` and Go:
+compared by a command that needs `cargo`, Go and `toolkit`:
 
 ```shell
-tools/golden/differential.sh            # the seeds and what fuzz/kept holds
-tools/golden/differential.sh --record   # record the rows of the seeds again, after the seeds changed
+# the seeds and what fuzz/kept holds
+toolkit golden drift --config tools/golden/differential.yaml --only differential
+# record the rows of the seeds again, after the seeds changed
+toolkit golden refresh --config tools/golden/differential.yaml --only record
 ```
 
 Known differences are listed in `crates/semaffore-testhelpers/src/rulecase/differential.rs` (`KNOWN`), each with a row
