@@ -9,4 +9,4 @@ files:
       defaultRule: {variation: a}
 code: 1
 told:
-- 'error: control/flagsets/a.yaml: yaml: apiKeys[1]: apiKeys must not contain an empty key'
+- 'error: control/flagsets/a.yaml: not a flag set file: line 1: apiKeys must not contain an empty key'

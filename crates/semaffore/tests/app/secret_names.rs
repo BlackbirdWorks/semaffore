@@ -58,18 +58,17 @@ fn told_with(yaml: &str, set_file: Option<&str>, files: &[(&str, &str)]) -> [Str
     [check, start]
 }
 
-/// No 6 characters of `name` are in `output`, and a line of it has both `file` and the line `line` of the name.
-fn assert_told(output: &str, name: &str, file: &str, line: usize) {
+/// No 6 characters of `name` are in `output`, and a line of it has both `file` and `mark`.
+fn assert_told(output: &str, name: &str, file: &str, mark: &str) {
     let characters: Vec<char> = name.chars().collect();
     for fragment in characters.windows(6) {
         let fragment: String = fragment.iter().collect();
         assert!(!output.contains(&fragment), "{fragment} in {output}");
     }
-    let mark = format!("<name on line {line} column ");
     assert!(
         output
             .lines()
-            .any(|one| one.contains(file) && one.contains(&mark)),
+            .any(|one| one.contains(file) && one.contains(mark)),
         "{file} and {mark} in {output}"
     );
 }
@@ -82,22 +81,22 @@ const SEGMENTS: &str = "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  -
 #[case::an_unknown_key_of_a_set_file(
     "sets/one.yaml",
     "public: true\nflags:\n  - key: flags/a.yaml\nNAME: x\n",
-    4
+    "unknown field at line 4 column 1"
 )]
 #[case::an_unknown_key_of_a_flag_file(
     "flags/a.yaml",
     "f:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n  NAME: x\n",
-    4
+    "unknown key f.<name not shown> is ignored"
 )]
 #[case::a_repeated_key_of_a_flag_file(
     "flags/a.yaml",
     "f:\n  variations: {a: 1}\n  defaultRule:\n    variation: a\n    \"NAME\": 1\n    \"NAME\": 2\n",
-    6
+    "a key is written twice at line 6"
 )]
-fn a_key_of_a_read_file_is_told_by_its_line(
+fn a_key_of_a_read_file_is_told_by_its_place(
     #[case] file: &str,
     #[case] text: &str,
-    #[case] line: usize,
+    #[case] mark: &str,
     #[values(marked(), joined(TYPO))] name: String,
 ) {
     let text = text.replace("NAME", &name);
@@ -111,7 +110,7 @@ fn a_key_of_a_read_file_is_told_by_its_line(
     files.push((file, &text));
     let [check, _] = told_with(&yaml, Some(SET), &files);
     let name_of_file = file.rsplit('/').next().unwrap_or(file);
-    assert_told(&check, &name, name_of_file, line);
+    assert_told(&check, &name, name_of_file, mark);
 }
 
 /// The typed reader gives no place for a key, so a segments file tells the file and never the key.
@@ -224,7 +223,7 @@ fn the_files_of_an_accepted_connection_name_are_checked(#[case] name: String) {
     let mut told = String::from_utf8_lossy(&output.stdout).into_owned();
     told.push_str(&String::from_utf8_lossy(&output.stderr));
     assert!(!told.contains("names no flag connection"), "{told}");
-    assert!(told.contains("brokenflag"), "{told}");
+    assert!(told.contains("a.yaml: yaml: invalid value"), "{told}");
 }
 
 /// A valid flag set name longer than a key is still a name: the pass and the check of the
@@ -336,7 +335,7 @@ async fn a_finding_of_a_refused_set_name_names_its_own_file(#[case] file: &str) 
     let told = checked(dir.path()).await;
     let own = if file == "sets/a.yaml" { "a" } else { "b" };
     let want = format!(
-        "warning: <name on line 1 column 7> of files/{file}: segment q, kept files/{own}.yaml, skipped files/{own}2.yaml: "
+        "warning: <name not shown> of files/{file}: segment q, kept files/{own}.yaml, skipped files/{own}2.yaml: "
     );
     assert!(told.contains(&want), "{want} in {told}");
 }

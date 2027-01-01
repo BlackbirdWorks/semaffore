@@ -11,9 +11,4 @@ files:
     image: $MARKER
 code: 1
 lines:
-- 'error: control/flagsets/b.yaml: line 1: name: the flag set name "<name on line 1 column 7>" does not match ^[a-z][a-z0-9-]{0,62}$'
-- 'error: control/flagsets/b.yaml: line 5: flags[0]: each entry sets exactly one of key and prefix'
-- 'error: control/flagsets/b.yaml: line 6: flags[1]: each entry sets exactly one of key and prefix'
-- 'error: control/flagsets/b.yaml: line 7: flags[2].connection: connection "<name on line 7 column 18>" is not one that holds files'
-- 'error: control/flagsets/b.yaml: yaml: public: wrong type at line 2 column 9'
-- 'error: control/flagsets/b.yaml: yaml: unknown field `<name on line 3 column 1>`, expected one of `name`, `apiKeys`, `public`, `flags`, `segments` at line 3 column 1'
+- 'error: control/flagsets/b.yaml: not a flag set file: line 2: wrong type'

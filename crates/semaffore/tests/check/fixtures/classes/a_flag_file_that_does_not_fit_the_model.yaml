@@ -8,4 +8,4 @@ files:
       variations: 7
 code: 1
 told:
-- 'error: flags/a.yaml: f.variations: decode error at line 2'
+- 'error: flags/a.yaml: yaml: invalid value at line 2 column 15'

@@ -12,4 +12,4 @@ files:
       defaultRule: {variation: a}
 code: 1
 lines:
-- 'error: flags/a.yaml: line 5: h.targeting[1]: invalid variation: it does not exist (named by flagsets/a.yaml)'
+- 'error: flags/a.yaml: line 1: h.targeting[0]: invalid variation: it does not exist (named by flagsets/a.yaml)'

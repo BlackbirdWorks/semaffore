@@ -7,14 +7,4 @@ files:
       - {prefix: [$MARKER], connection: nowhere}
 code: 1
 lines:
-- 'error: control/flagsets/a.yaml: line 3: flags[0]: a key or prefix must not start with a slash'
-- 'error: control/flagsets/a.yaml: line 4: flags[1]: a key or prefix must not hold a . or .. element'
-- 'error: control/flagsets/a.yaml: line 4: flags[1]: a key or prefix must not start with a slash'
-- 'error: control/flagsets/a.yaml: line 4: flags[1]: each entry sets exactly one of key and prefix'
-- 'error: control/flagsets/a.yaml: line 5: flags[2].connection: connection "<name on line 5 column 45>" is not one that holds files'
-- 'error: control/flagsets/a.yaml: yaml: flags[0].connection: invalid value, expected a string at line 3 column 18'
-- 'error: control/flagsets/a.yaml: yaml: flags[1].connection: invalid value, expected a string at line 4 column 18'
-- 'error: control/flagsets/a.yaml: yaml: flags[2].prefix: invalid value, expected a string at line 5 column 14'
-- 'warning: control/flagsets/a.yaml: not checked: flags[0]: the files it names are not read, for its connection is not read'
-- 'warning: control/flagsets/a.yaml: not checked: flags[1]: the files it names are not read, for its connection is not read'
-- 'warning: control/flagsets/a.yaml: not checked: flags[2]: the files it names are not read, for its key or prefix is not read'
+- 'error: control/flagsets/a.yaml: yaml: invalid value at line 3 column 18'

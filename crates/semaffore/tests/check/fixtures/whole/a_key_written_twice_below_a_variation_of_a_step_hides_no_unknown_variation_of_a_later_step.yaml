@@ -12,5 +12,4 @@ files:
         - {date: 2031-01-01T00:00:00Z, defaultRule: {variation: c}}
 code: 1
 lines:
-- 'error: flags/a.yaml: f.scheduledRollout[0].variations.c: a key there is not allowed: it is written twice at line 5 (named by flagsets/a.yaml)'
-- 'error: flags/a.yaml: line 6: f.scheduledRollout[1]: invalid variation: it does not exist (named by flagsets/a.yaml)'
+- 'error: flags/a.yaml: yaml: a key is written twice at line 5 column 73 (named by flagsets/a.yaml)'

@@ -1,7 +1,7 @@
 //! The flag file (port of `flagspec.Flags` and `flagspec.Flag`). The reader is forward compatible: keys it does not
 //! know are ignored, as semaphore reports them without failing.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
@@ -531,13 +531,20 @@ impl Flags {
     /// ```
     #[must_use]
     pub fn lines_of<'a>(text: &str, flags: impl Iterator<Item = &'a str>) -> Vec<Option<usize>> {
-        type Lines = BTreeMap<String, serde_saphyr::Spanned<IgnoredAny>>;
-        let lines = yaml::from_str::<Option<Lines>>(text)
+        // the line of the key, where the flag's definition starts
+        type Definitions = HashMap<serde_saphyr::Spanned<String>, IgnoredAny>;
+        let lines: BTreeMap<String, Option<usize>> = yaml::from_str::<Option<Definitions>>(text)
             .ok()
             .flatten()
-            .unwrap_or_default();
+            .unwrap_or_default()
+            .into_keys()
+            .map(|key| {
+                let line = yaml::line_of(&key);
+                (key.value, line)
+            })
+            .collect();
         flags
-            .map(|flag| lines.get(flag).and_then(yaml::line_of))
+            .map(|flag| lines.get(flag).copied().flatten())
             .collect()
     }
 }

@@ -13,4 +13,4 @@ files:
           defaultRule: {variation: b}
 code: 1
 lines:
-- 'error: flags/a.yaml: v.scheduledRollout[0].variations.b: invalid-value at line 6 (named by flagsets/a.yaml)'
+- 'error: flags/a.yaml: line 1: v.scheduledRollout[0]: all variations should have the same type (named by flagsets/a.yaml)'

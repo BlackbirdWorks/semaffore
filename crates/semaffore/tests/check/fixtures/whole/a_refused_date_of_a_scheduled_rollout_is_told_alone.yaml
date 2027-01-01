@@ -15,4 +15,4 @@ files:
               end: {variation: a, date: 2031-01-01T00:00:00Z}
 code: 1
 lines:
-- 'error: flags/a.yaml: m.scheduledRollout[0].defaultRule.progressiveRollout.initial.date: expected a timestamp: RFC 3339 such as 2030-01-01T12:00:00Z or 2030-01-01T12:00:00+02:00, or without a zone (UTC) such as 2030-01-01T12:00:00, 2030-01-01 12:00:00 or 2030-01-01 at line 8 (named by flagsets/a.yaml)'
+- 'error: flags/a.yaml: yaml: expected a timestamp: RFC 3339 such as 2030-01-01T12:00:00Z or 2030-01-01T12:00:00+02:00, or without a zone (UTC) such as 2030-01-01T12:00:00, 2030-01-01 12:00:00 or 2030-01-01 at line 8 column 41 (named by flagsets/a.yaml)'

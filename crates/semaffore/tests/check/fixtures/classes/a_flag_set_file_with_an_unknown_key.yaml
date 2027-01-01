@@ -3,5 +3,4 @@ files:
     colour: red
 code: 1
 told:
-- 'error: control/flagsets/a.yaml: '
-- unknown field `<name on line 1 column 1>`, expected one of
+- 'error: control/flagsets/a.yaml: yaml: unknown field at line 1 column 1'

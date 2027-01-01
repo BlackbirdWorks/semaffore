@@ -154,7 +154,7 @@ fn check_reads_no_file_of_a_prefix_of_a_refused_set_file_that_is_over_the_bound(
     write_file(
         dir.path(),
         "flagsets/a.yaml",
-        "apiKeys: []\ncolour: red\nflags:\n  - prefix: more\n",
+        "apiKeys: []\nname: Bad\nflags:\n  - prefix: more\n",
     );
     for at in 0..=1000 {
         write_file(dir.path(), &format!("more/{at}.yaml"), "f: 7\n");

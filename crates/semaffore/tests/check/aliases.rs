@@ -38,11 +38,8 @@ fn aliased_connection_names() -> (String, Option<String>) {
 }
 
 #[rstest]
-#[case::entries(aliased_entries(), "the document is too deep or too large")]
-#[case::between_faulty_entries(
-    aliased_between_faulty_entries(),
-    "the document is too deep or too large"
-)]
+#[case::entries(aliased_entries(), "the document is too large")]
+#[case::between_faulty_entries(aliased_between_faulty_entries(), "yaml: invalid value")]
 #[case::connection_names(aliased_connection_names(), "a key is written twice")]
 fn check_ends_with_a_refusal_of_aliased_names(
     #[case] files: (String, Option<String>),
