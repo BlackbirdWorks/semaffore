@@ -94,7 +94,7 @@ It times every other request of the main listener, also the ones that traces sam
 | `semaffore.flagsource.requests.refused` | counter | `{request}` | `semaphore.flagsource.connection` | Requests not made because `maxRequestsPerSecond` of the connection was reached. A steady rise means the limit is too low for your flag files. | A connection has a request limit |
 | `semaffore.configsync.checks.running` | gauge | `{check}` | | Checks for a newer configuration that clients asked for and that run now. Staying high means reads of the flag source are slow. | Always |
 | `semaffore.loader.documents.parsed` | counter | `{document}` | | Fetched documents parsed. A steady rise with no changes to your files means they are read again and again. | Always |
-| `semaffore.loader.queries.parsed` | counter | `{query}` | | Distinct rule queries of each flag file parsed, added up. A query that another file already has is counted again, though it is not parsed anew. | Always |
+| `semaffore.loader.queries.parsed` | counter | `{query}` | | Distinct rule queries of each flag file parsed, added up. A query that another file already has is counted again, though it is not parsed anew. A query that does not parse is counted once for each rule that has it. | Always |
 | `semaffore.loader.flag_merges` | counter | `{merge}` | | Times the flag files of a flag set were put together again. | Always |
 | `semaffore.loader.set_files.held` | gauge | `{file}` | | Flag set files held in memory. | Always |
 | `semaffore.loader.segment_providers.held` | gauge | `{flagset}` | | Flag sets with segments set up. | Always |
