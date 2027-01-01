@@ -102,7 +102,10 @@ async fn hold_round(
 /// Each set is read when it is due, and each connection has its own round (semaphore polls each binding apart), so a
 /// store that does not answer delays no other connection; its round ends at that call. Cancelling `stop` drops the
 /// rounds that run. A step that fails is retried at the next due time; the failure is logged once until a round reads all it
-/// asks, with no names or ids. A `segments hold refresh` root span is started per connection with due held sets when `tracer` is set.
+/// asks, with no names or ids.
+///
+/// When `tracer` is set, a round starts one `segments hold refresh` root span for each binding (the segments of one
+/// segments file, which the flag sets that list the file share) that has due held sets on the round's connection.
 pub async fn run_holder_traced(
     registry: Arc<Registry>,
     waiter: &dyn Waiter,
