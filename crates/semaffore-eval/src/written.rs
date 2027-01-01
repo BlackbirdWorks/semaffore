@@ -158,7 +158,8 @@ impl AnswerSlot {
     }
 }
 
-/// A slot is a memory of what was written: two outcomes that differ in it alone are the same answer.
+/// All slots are equal: what one holds is a memory of what was written, no part of a value that has it. An outcome
+/// with a slot still differs from one without.
 impl PartialEq for AnswerSlot {
     fn eq(&self, _: &Self) -> bool {
         true
