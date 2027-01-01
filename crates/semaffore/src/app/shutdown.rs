@@ -44,6 +44,8 @@ pub(super) struct Shutdown<'a> {
     pub(super) second_signal: &'a mut bool,
     /// [`super::Program::stopping`].
     pub(super) stopping: Option<Box<dyn FnOnce() + Send>>,
+    /// The bound of the last stage, where the caller set one.
+    pub(super) telemetry_bound: Option<Duration>,
 }
 
 /// The bound of the last stage, the stop of OpenTelemetry.
@@ -160,6 +162,7 @@ pub(super) async fn finish(
         streams,
         second_signal,
         stopping,
+        telemetry_bound,
     } = shutdown;
     // before the signal task stops, so that no signal falls between it and what the program registers here
     if let Some(stopping) = stopping {
@@ -183,7 +186,7 @@ pub(super) async fn finish(
     let result = end_run(
         outcome,
         ended.stop(remaining),
-        |bound| telemetry.shutdown(bound),
+        |bound| telemetry.shutdown(telemetry_bound.unwrap_or(bound)),
         hard,
         signal_task,
     )

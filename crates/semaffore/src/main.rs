@@ -93,6 +93,7 @@ fn run() -> ExitCode {
         stopping: Some(Box::new(move || {
             let _ = listening.send(LastWait::listen());
         })),
+        telemetry_bound: None,
     };
     let result = runtime.block_on(Box::pin(app::run_announcing(
         &mut program,
