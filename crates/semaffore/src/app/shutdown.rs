@@ -165,16 +165,20 @@ pub(super) async fn finish(
     if let Some(stopping) = stopping {
         stopping();
     }
+    // a run that ends with no drain, a failed start for one, has its streams still to end
+    let stopped_at = *drained_at.get_or_init(|| {
+        if let Some((limiter, _)) = &streams {
+            limiter.end_all();
+        }
+        tokio::time::Instant::now()
+    });
     // an upgraded WebSocket is no longer a connection of its listener: its close frame is waited for here
-    if let (Some((limiter, sockets)), Some(at)) = (&streams, drained_at.get()) {
-        let left = bound.saturating_sub(at.elapsed());
+    if let Some((limiter, sockets)) = &streams {
+        let left = bound.saturating_sub(stopped_at.elapsed());
         streams_closed(limiter, sockets.as_deref(), left, hard.clone()).await;
     }
     // what the servers left of the timeout: the drain delay is not part of it
-    let spent = drained_at
-        .get()
-        .map_or(Duration::ZERO, tokio::time::Instant::elapsed);
-    let remaining = bound.saturating_sub(spent);
+    let remaining = bound.saturating_sub(stopped_at.elapsed());
     let watching = hard.clone();
     let result = end_run(
         outcome,
