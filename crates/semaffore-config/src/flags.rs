@@ -11,7 +11,6 @@ use crate::date::UtcTime;
 use crate::error::ConfigError;
 use crate::{UnknownKeys, yaml};
 mod digest;
-mod free;
 mod json;
 
 /// What a rule does when its query fails.
@@ -311,7 +310,7 @@ impl Flag {
 /// assert_eq!(variations.get("on").and_then(|value| value.as_bool()), Some(true));
 /// ```
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(from = "free::Entries")]
+#[serde(from = "BTreeMap<String, Value>")]
 pub struct Variations(Box<[(String, Value)]>);
 
 impl Variations {
@@ -379,12 +378,6 @@ impl Variations {
     }
 }
 
-impl From<free::Entries> for Variations {
-    fn from(read: free::Entries) -> Self {
-        read.0.into()
-    }
-}
-
 impl From<BTreeMap<String, Value>> for Variations {
     fn from(map: BTreeMap<String, Value>) -> Self {
         // the order and the unique names of the map are what `get` searches by
@@ -408,7 +401,7 @@ impl From<BTreeMap<String, Value>> for Variations {
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(from = "free::Entries")]
+#[serde(from = "BTreeMap<String, Value>")]
 pub struct Metadata(Box<[(String, Value)]>);
 
 impl Metadata {
@@ -460,12 +453,6 @@ impl Metadata {
             std::mem::take(&mut self.0).into_iter().collect();
         entries.insert(name, value);
         *self = entries.into();
-    }
-}
-
-impl From<free::Entries> for Metadata {
-    fn from(read: free::Entries) -> Self {
-        read.0.into()
     }
 }
 
