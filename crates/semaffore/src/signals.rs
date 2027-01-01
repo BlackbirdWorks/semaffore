@@ -64,7 +64,9 @@ pub struct Signals {
 ///
 /// A panic in a step of the drain is logged and the task goes on with the next step: the shutdown still happens and a
 /// later signal is still heard. A source that panics is logged and not asked again; before the first signal that
-/// starts the same shutdown and cancels [`Signals::lost`]. Signals that could not be registered are never heard.
+/// starts the same shutdown and cancels [`Signals::lost`]. After the first signal the shutdown is already under way and
+/// each of its stages has a time limit, so the result is not changed: a `warn` line says that a second signal can no
+/// longer be heard, and so none can cut the shutdown short. Signals that could not be registered are never heard.
 ///
 /// # Examples
 ///
@@ -163,13 +165,14 @@ async fn first_of<S: StopSignals>(source: &mut Option<S>, lost: &CancellationTok
     lost.cancel();
 }
 
-/// The next stop signal; never for a source that panicked, which is dropped and not asked again.
+/// The stop signal after the first; never for a source that panicked, which is dropped and not asked again.
 async fn next_of<S: StopSignals>(source: &mut Option<S>) {
-    if let Some(signals) = source
-        && guarded(TASK, signals.next()).await.is_some()
-    {
-        return;
+    if let Some(signals) = source {
+        if guarded(TASK, signals.next()).await.is_some() {
+            return;
+        }
+        *source = None;
+        tracing::warn!("shutdown: a second signal can no longer be heard, the stop goes on");
     }
-    *source = None;
     std::future::pending::<()>().await;
 }

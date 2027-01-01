@@ -23,6 +23,10 @@ fn refused_file() -> RunError {
     "the start failed: connection v"
 )]
 #[case::a_second_signal(RunError::HardStop, "shutdown: stopped hard by a second signal")]
+#[case::the_signals_are_lost(
+    RunError::SignalsLost,
+    "shutdown: the source of stop signals was lost"
+)]
 fn report(#[case] error: RunError, #[case] want: &str) {
     assert_eq!(error.report(), want);
 }

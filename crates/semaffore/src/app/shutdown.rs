@@ -149,7 +149,7 @@ pub async fn last_lines_written(
 pub(super) async fn finish(
     outcome: Result<(), RunError>,
     shutdown: Shutdown<'_>,
-    hard: CancellationToken,
+    (hard, lost): (CancellationToken, CancellationToken),
     signal_task: JoinHandle<()>,
 ) -> Result<(), RunError> {
     let Shutdown {
@@ -189,7 +189,7 @@ pub(super) async fn finish(
     )
     .await;
     *second_signal = watching.is_cancelled();
-    result
+    stopped_for(result, &lost)
 }
 
 /// Waits for the open change streams to end, and for the WebSocket clients to have had the time to read their close
@@ -279,8 +279,11 @@ pub async fn end_run<T: Future<Output = ()>>(
     outcome
 }
 
-/// What a run that ended with `outcome` returns: one stopped because the source of its stop signals was `lost` fails
-/// as a hard stop, however clean the shutdown was; an error it already had stays.
+/// What a run that ended with `outcome` returns.
+///
+/// One stopped because the source of its stop signals was `lost` fails, however clean the shutdown was; an error it
+/// already had, [`RunError::TasksNotStopped`] for one, stays. It is asked after [`end_run`], so that a lost source
+/// changes nothing of the stages.
 ///
 /// ```
 /// use semaffore::app::{RunError, stopped_for};
@@ -289,17 +292,19 @@ pub async fn end_run<T: Future<Output = ()>>(
 /// let lost = CancellationToken::new();
 /// assert!(stopped_for(Ok(()), &lost).is_ok());
 /// lost.cancel();
-/// assert!(matches!(stopped_for(Ok(()), &lost), Err(RunError::HardStop)));
+/// assert!(matches!(stopped_for(Ok(()), &lost), Err(RunError::SignalsLost)));
+/// let late = stopped_for(Err(RunError::TasksNotStopped), &lost);
+/// assert!(matches!(late, Err(RunError::TasksNotStopped)));
 /// ```
 ///
 /// # Errors
-/// [`RunError::HardStop`] when `lost` is cancelled and `outcome` was clean, else `outcome`.
+/// [`RunError::SignalsLost`] when `lost` is cancelled and `outcome` was clean, else `outcome`.
 pub fn stopped_for(
     outcome: Result<(), RunError>,
     lost: &CancellationToken,
 ) -> Result<(), RunError> {
     if lost.is_cancelled() {
-        return outcome.and(Err(RunError::HardStop));
+        return outcome.and(Err(RunError::SignalsLost));
     }
     outcome
 }

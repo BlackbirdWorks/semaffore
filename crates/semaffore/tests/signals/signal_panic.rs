@@ -6,10 +6,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rstest::rstest;
-use semaffore::app::{RunError, stopped_for};
+use semaffore::app::{RunError, end_run, stopped_for};
 use semaffore::signals::{Drain, StopSignals, spawn_signals};
 use semaffore_core::{BoxFuture, Readiness, Status, TimerWaiter, Waiter};
-use semaffore_testhelpers::{capture_logs, test_timeout};
+use semaffore_testhelpers::{capture_logs, test_timeout, within_test_timeout};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
@@ -42,6 +42,16 @@ impl StopSignals for PanickingSource {
     }
 }
 
+/// One signal, then a panic; true once the signal was given.
+struct OnceThenPanics(bool);
+
+impl StopSignals for OnceThenPanics {
+    fn next(&mut self) -> BoxFuture<'_, ()> {
+        let given = std::mem::replace(&mut self.0, true);
+        Box::pin(async move { assert!(!given, "the signal source double panics") })
+    }
+}
+
 async fn told(what: &str, flag: &CancellationToken) {
     let told = tokio::time::timeout(test_timeout(), flag.cancelled())
         .await
@@ -51,8 +61,9 @@ async fn told(what: &str, flag: &CancellationToken) {
 
 mod spawn_signals {
     use super::{
-        Arc, Drain, Duration, PanickingSource, PanickingWaiter, Readiness, RunError, Sent, Status,
-        TimerWaiter, capture_logs, mpsc, rstest, spawn_signals, stopped_for, told,
+        Arc, Drain, Duration, OnceThenPanics, PanickingSource, PanickingWaiter, Readiness,
+        RunError, Sent, Status, TimerWaiter, capture_logs, end_run, mpsc, rstest, spawn_signals,
+        stopped_for, told, within_test_timeout,
     };
 
     #[rstest]
@@ -74,8 +85,41 @@ mod spawn_signals {
         told("the drain ends", &heard.drained).await;
         assert!(!heard.hard.is_cancelled());
         let got = stopped_for(Ok(()), &heard.lost);
-        assert!(matches!(got, Err(RunError::HardStop)), "{got:?}");
+        assert!(matches!(got, Err(RunError::SignalsLost)), "{got:?}");
+        assert_eq!(
+            got.map_err(|error| error.to_string()),
+            Err("shutdown: the source of stop signals was lost".to_owned())
+        );
         heard.task.abort();
+    }
+
+    #[rstest]
+    #[tokio::test(start_paused = true)]
+    async fn a_source_that_panics_after_the_first_signal_ends_the_run_with_success() {
+        let log = capture_logs();
+        let heard = spawn_signals(
+            Ok(OnceThenPanics(false)),
+            Drain {
+                status: Arc::new(Status::new()),
+                limiter: None,
+                delay: Duration::from_secs(5),
+                waiter: Arc::new(TimerWaiter),
+            },
+        );
+        told("the first signal", &heard.signalled).await;
+        told("the drain ends", &heard.drained).await;
+        assert!(!heard.hard.is_cancelled());
+        let ended = end_run(
+            stopped_for(Ok(()), &heard.lost),
+            async { true },
+            |_| async {},
+            heard.hard.clone(),
+            heard.task,
+        );
+        let got = within_test_timeout("the run ends", ended).await;
+        assert!(matches!(got, Ok(Ok(()))), "{got:?}");
+        assert_eq!(log.lines_with("a second signal can no longer be heard"), 1);
+        assert_eq!(log.lines_with("the stop signals can no longer be heard"), 0);
     }
 
     /// A task that is gone can hear no signal, so what waits for one goes on; no second signal came.
