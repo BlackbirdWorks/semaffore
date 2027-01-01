@@ -25,7 +25,7 @@ const OTHER_CRATES: [&str; 11] = [
 ];
 
 /// The sources of this crate that decide no byte of a bulk answer.
-const OTHER_SOURCES: [&str; 29] = [
+const OTHER_SOURCES: [&str; 28] = [
     "src/access.rs",
     "src/auth.rs",
     "src/cleanpath.rs",
@@ -44,7 +44,6 @@ const OTHER_SOURCES: [&str; 29] = [
     "src/listen/keepalive.rs",
     "src/listen/limits.rs",
     "src/otel_info.rs",
-    "src/request.rs",
     "src/server.rs",
     "src/server/cors.rs",
     "src/server/from_bootstrap.rs",
