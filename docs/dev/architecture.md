@@ -318,12 +318,18 @@ server:
 - A TLS handshake has the smaller of the header and write timeouts, 10 seconds here, as in `net/http`.
 - A silent connection is closed after 120 s: over HTTP/1.1 by hyper's `header_read_timeout` (it counts from the start
   of the wait for a request, so it is the keep-alive idle limit too), over HTTP/2 and cleartext `h2c` by a read timeout
-  on the socket. A request body has 30 s from its first read, a handler 60 s on the `api` listener.
+  on the socket, which a cleartext `h2c` listener with change streams does not have. A request body has 30 s from its
+  first read, a handler 60 s on the `api` listener.
+- An HTTP/2 or cleartext `h2c` connection that has had no request 120 s after it was accepted is told to go with
+  `GOAWAY` and dropped 1 s later, whatever frames the client sends. After the first request there is no limit on the
+  time without one.
+- On the `api` listener an HTTP/2 stream has 60 s to end, also while the client keeps reading; a change stream has no
+  limit. The `ops` listener has none.
 - Nothing is closed to make room: a silent client holds its place until its timeout. Handshakes in progress have no
   count limit of their own.
 - A client that speaks no TLS to a TLS listener, plain HTTP included, is closed with no HTTP answer.
 - A write to the socket that makes no progress for the write timeout (60 s, 10 s with change streams, none on the ops
-  listener) closes the connection; a slow reader that keeps reading is not cut.
+  listener) closes the connection; over HTTP/1.1 a slow reader that keeps reading is not cut.
 - A connection upgraded to a WebSocket no longer counts: it belongs to its handler, and the stop of the listener does not
   wait for it. The stream limits bound the open ones.
 - An idle kept-alive connection and a TLS handshake in progress count too. A proxy in front holds many connections by
@@ -343,10 +349,9 @@ bulk answers hold `eventStreams` with a URL that carries the key of the caller. 
 open streams and the reconnect window; `/info` of the ops listener shows the counts under `streams`.
 
 - Each client has at most one waiting event, the newest. A client that takes no write for 10 s is closed.
-- A stream whose key was removed gets no further event. A write to it that waits is ended by the write timeout. With
-  change streams configured on a listener, a client that grants no HTTP/2 send window is not cut by the per-stream
-  bound (that bound is off when streams are on); the connection is still bounded by the write-stall timeout only when
-  the socket takes no bytes, so such a listener should sit behind a load balancer.
+- A stream whose key was removed gets no further event. A write to it that waits is ended by the write timeout. An
+  HTTP/2 change stream has no time limit of its own: one whose client grants no send window stays until the socket takes
+  no bytes for the write timeout or the connection closes, so such a listener should sit behind a load balancer.
 
 `GET /stream/v1/ws/flag/change` sends the names of the changed flags over a WebSocket, as semaphore does. It is off by
 default; `server.streams.websocket.enabled: true` adds the route. semaphore's deprecated `/ws/v1/flag/change` is not
@@ -641,9 +646,9 @@ lines to 1 s.
   unchanged files; semaphore keeps it.
 - The write limit of semaphore is a total for each answer. Here it bounds a write that makes no progress, so a slow
   client that keeps reading is not cut.
-- Without change streams an HTTP/2 answer whose client opens no send window is reset after 60 s with `CANCEL`, where
-  semaphore sends `INTERNAL_ERROR`. With change streams on no HTTP/2 stream has a time limit; semaphore resets it. A
-  handler that is still running gets `INTERNAL_ERROR`, as in semaphore.
+- An HTTP/2 answer that has not ended after 60 s, for want of a send window too, is reset with `CANCEL`, where
+  semaphore sends `INTERNAL_ERROR`. A change stream has no time limit; semaphore resets one whose client opens no send
+  window. A handler that is still running gets `INTERNAL_ERROR`, as in semaphore.
 - On SIGHUP, a removed API key of the `flags` block is refused at once, also while a store hangs; an added one gets the
   content held when the next pass of the block that ends delivers, as in semaphore. With no key in common between the
   old and the new list, the new keys apply at once. An earlier SIGHUP that changed `flags.sources` or `flags.segments`
