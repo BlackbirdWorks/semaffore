@@ -18,6 +18,17 @@ use std::time::Duration;
 impl Segments {
     /// What the segments of a connection follow, and how often. Every snapshot segment counts: with a
     /// declared key its interval, otherwise the default (`bindObject`).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use semaffore_core::{Plan, Segments, SystemTicker};
+    ///
+    /// let segments = Segments::new(Arc::new(SystemTicker::start()), 256);
+    /// // no segment, nothing to follow
+    /// assert_eq!(segments.watch_plan("audiences"), Plan::default());
+    /// ```
     #[must_use]
     pub fn watch_plan(&self, connection: &str) -> Plan {
         let snapshots = self
@@ -45,6 +56,16 @@ impl Segments {
     }
 
     /// The connections these segments poll.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use semaffore_core::{Segments, SystemTicker};
+    ///
+    /// let segments = Segments::new(Arc::new(SystemTicker::start()), 256);
+    /// assert!(segments.meta_connections().is_empty());
+    /// ```
     #[must_use]
     pub fn meta_connections(&self) -> Vec<String> {
         let mut names: Vec<String> = self
@@ -65,6 +86,18 @@ impl Segments {
     /// (`snapNext` and `lookupNext` start at 0); after a read the group is due an interval later. The due times are
     /// absolute and live with the segments: a reload that keeps the segments moves nothing. A snapshot that never
     /// loaded is tried again after a second (`nextWake`). An idle tick does no heap work.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use semaffore_core::{Due, Segments, SystemTicker};
+    ///
+    /// let segments = Segments::new(Arc::new(SystemTicker::start()), 256);
+    /// let now = std::time::Duration::ZERO;
+    /// let due = segments.watch_due("audiences", now, &mut |limit| limit);
+    /// assert_eq!(due, Due { snapshots: false, lookups: false });
+    /// ```
     #[must_use]
     pub fn watch_due(
         &self,
@@ -126,6 +159,17 @@ impl Segments {
 
     /// The checks of the store that are asked at this tick: not before the first poll is due (semaphore
     /// `firstPollSpread`), and then once a second for each check, however many flag sets share it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use semaffore_core::{Segments, SystemTicker};
+    ///
+    /// let segments = Segments::new(Arc::new(SystemTicker::start()), 256);
+    /// let now = std::time::Duration::ZERO;
+    /// assert!(segments.watch_probe("audiences", now).is_empty());
+    /// ```
     #[must_use]
     pub fn watch_probe(&self, connection: &str, now: Duration) -> Vec<StoreCheck> {
         let first_poll_due = || {
@@ -252,6 +296,18 @@ impl Segments {
 
     /// The first read of the metadata of the segment writer, as the provider does at load (`probeMeta`): the metadata
     /// only, no version key. Returns how many segments could not be read.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use semaffore_core::{Segments, SystemTicker};
+    ///
+    /// let segments = Segments::new(Arc::new(SystemTicker::start()), 256);
+    /// # tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {
+    /// assert_eq!(segments.follow_meta().await, 0);
+    /// # });
+    /// ```
     pub async fn follow_meta(&self) -> usize {
         if self.units.is_empty() {
             return self.follow_own_meta().await.0;
@@ -367,6 +423,18 @@ impl Segments {
 
     /// Makes the groups of this binding due that share with a due one of `leads` what that one reads now, so that it
     /// is read once for both and their intervals run together from then on (semaphore `joinShared`).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use semaffore_core::{Due, Segments, SystemTicker};
+    ///
+    /// let segments = Segments::new(Arc::new(SystemTicker::start()), 256);
+    /// // no other binding to share a read with
+    /// let due = segments.join_shared("audiences", Due::ALL, std::iter::empty());
+    /// assert_eq!(due, Due::ALL);
+    /// ```
     pub fn join_shared<'a>(
         &self,
         connection: &str,

@@ -144,6 +144,16 @@ impl Segments {
     }
 
     /// The connections with a held set that is due, each with the time its longest waiting set became due.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use semaffore_core::{Segments, SystemTicker};
+    ///
+    /// let segments = Segments::new(Arc::new(SystemTicker::start()), 256);
+    /// assert!(segments.held_due().is_empty());
+    /// ```
     #[must_use]
     pub fn held_due(&self) -> Vec<(&str, Duration)> {
         let now = self.clock.elapsed();
@@ -159,6 +169,20 @@ impl Segments {
 
     /// Read the due held sets of one connection, the one that waits longest first. The round ends at the first call
     /// the store does not answer: the sets after it stay due, and are read before it in a later round.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use semaffore_core::{Segments, SystemTicker};
+    ///
+    /// let segments = Segments::new(Arc::new(SystemTicker::start()), 256);
+    /// # tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {
+    /// // (sets that could not be read, store did not answer, failure is news)
+    /// let read = segments.refresh_held_of("audiences", None).await;
+    /// assert_eq!(read, (0, false, false));
+    /// # });
+    /// ```
     pub async fn refresh_held_of(
         &self,
         connection: &str,
