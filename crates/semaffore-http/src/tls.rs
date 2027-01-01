@@ -19,13 +19,14 @@ use std::time::Duration;
 
 use arc_swap::ArcSwap;
 use jiff::{SignedDuration, Timestamp};
-use rustls::crypto::aws_lc_rs::{Ticketer, default_provider};
+use rustls::crypto::aws_lc_rs::{Ticketer, cipher_suite, default_provider, kx_group};
+use rustls::crypto::{CryptoProvider, SupportedKxGroup};
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::server::{ClientHello, NoServerSessionStorage, ResolvesServerCert};
 use rustls::sign::CertifiedKey;
 use rustls::version::{TLS12, TLS13};
-use rustls::{ServerConfig, SupportedProtocolVersion};
+use rustls::{ServerConfig, SupportedCipherSuite, SupportedProtocolVersion};
 use semaffore_config::{Secret, Tls, is_dns_name, shown_name};
 use semaffore_core::{Lookup, Waiter, decode_base64, guarded, pause};
 use semaffore_eval::Clock;
@@ -371,6 +372,58 @@ impl CertRegistry {
     }
 }
 
+/// Whether this machine has the instructions that make AES-GCM the faster choice (`hasAESGCMHardwareSupport`).
+fn has_aes_gcm_hardware() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    return std::arch::is_x86_feature_detected!("aes")
+        && std::arch::is_x86_feature_detected!("pclmulqdq")
+        && std::arch::is_x86_feature_detected!("sse4.1")
+        && std::arch::is_x86_feature_detected!("ssse3");
+    #[cfg(target_arch = "aarch64")]
+    return std::arch::is_aarch64_feature_detected!("aes")
+        && std::arch::is_aarch64_feature_detected!("pmull");
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    return false;
+}
+
+/// The preference order of Go's `crypto/tls` on a machine with AES instructions, of the suites the provider has. It
+/// lacks the ECDHE CBC suites that Go also offers for TLS 1.2.
+const AES_FIRST: &[SupportedCipherSuite] = &[
+    cipher_suite::TLS13_AES_128_GCM_SHA256,
+    cipher_suite::TLS13_AES_256_GCM_SHA384,
+    cipher_suite::TLS13_CHACHA20_POLY1305_SHA256,
+    cipher_suite::TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
+    cipher_suite::TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+    cipher_suite::TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
+    cipher_suite::TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
+    cipher_suite::TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
+    cipher_suite::TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
+];
+
+/// The same on a machine without them.
+const CHACHA_FIRST: &[SupportedCipherSuite] = &[
+    cipher_suite::TLS13_CHACHA20_POLY1305_SHA256,
+    cipher_suite::TLS13_AES_128_GCM_SHA256,
+    cipher_suite::TLS13_AES_256_GCM_SHA384,
+    cipher_suite::TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
+    cipher_suite::TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
+    cipher_suite::TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
+    cipher_suite::TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+    cipher_suite::TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
+    cipher_suite::TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
+];
+
+/// The key exchange groups of Go that the provider has (it lacks P-521), in Go's order. rustls ranks them itself: a
+/// post-quantum hybrid first, then P-384, then the others in the client's order.
+const KEY_EXCHANGE: [&dyn SupportedKxGroup; 6] = [
+    kx_group::X25519MLKEM768,
+    kx_group::SECP256R1MLKEM768,
+    kx_group::SECP384R1MLKEM1024,
+    kx_group::X25519,
+    kx_group::SECP256R1,
+    kx_group::SECP384R1,
+];
+
 /// The rustls way to change a certificate under a running listener: the configuration asks at each handshake.
 struct Resolver(Arc<ArcSwap<CertifiedKey>>);
 
@@ -507,9 +560,9 @@ impl Identity {
         }
     }
 
-    /// The configuration of the listener: the suites, key exchange groups and preference order of the crypto
-    /// provider's defaults, the lowest version, the protocols of ALPN and the certificate that is current at each
-    /// handshake.
+    /// The configuration of the listener: the server's preference order of suites, by the AES instructions of this
+    /// machine, the key exchange groups, the lowest version, the protocols of ALPN and the certificate that is current
+    /// at each handshake.
     ///
     /// # Errors
     /// [`TlsError::Config`] when the crypto provider refuses the protocol versions or gives no ticket key.
@@ -519,11 +572,22 @@ impl Identity {
         } else {
             &[&TLS13, &TLS12]
         };
-        let mut config = ServerConfig::builder_with_provider(Arc::new(default_provider()))
+        let suites = if has_aes_gcm_hardware() {
+            AES_FIRST
+        } else {
+            CHACHA_FIRST
+        };
+        let provider = CryptoProvider {
+            cipher_suites: suites.to_vec(),
+            kx_groups: KEY_EXCHANGE.to_vec(),
+            ..default_provider()
+        };
+        let mut config = ServerConfig::builder_with_provider(Arc::new(provider))
             .with_protocol_versions(versions)
             .map_err(TlsError::Config)?
             .with_no_client_auth()
             .with_cert_resolver(Arc::new(Resolver(Arc::clone(&self.current))));
+        config.ignore_client_order = true;
         // stateless tickets: the client holds the session, so no number of clients pushes one out. The ticketer is
         // of the listener, so a reload of the certificate keeps its keys
         config.ticketer = Ticketer::new().map_err(TlsError::Config)?;

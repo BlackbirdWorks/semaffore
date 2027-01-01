@@ -1269,6 +1269,75 @@ mod rows {
         }
     }
 
+    /// What the listener asks of the processor before it prefers AES.
+    fn aes_instructions() -> bool {
+        #[cfg(target_arch = "x86_64")]
+        return std::arch::is_x86_feature_detected!("aes")
+            && std::arch::is_x86_feature_detected!("pclmulqdq")
+            && std::arch::is_x86_feature_detected!("sse4.1")
+            && std::arch::is_x86_feature_detected!("ssse3");
+        #[cfg(target_arch = "aarch64")]
+        return std::arch::is_aarch64_feature_detected!("aes")
+            && std::arch::is_aarch64_feature_detected!("pmull");
+        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+        return false;
+    }
+
+    const AES_FIRST_13: &[SupportedCipherSuite] = &[
+        cipher_suite::TLS13_AES_256_GCM_SHA384,
+        cipher_suite::TLS13_CHACHA20_POLY1305_SHA256,
+        cipher_suite::TLS13_AES_128_GCM_SHA256,
+    ];
+    const AES_FIRST_12: &[SupportedCipherSuite] = &[
+        cipher_suite::TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
+        cipher_suite::TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
+        cipher_suite::TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
+    ];
+    const AES_13: CipherSuite = CipherSuite::TLS13_AES_128_GCM_SHA256;
+    const CHACHA_13: CipherSuite = CipherSuite::TLS13_CHACHA20_POLY1305_SHA256;
+    const AES_12: CipherSuite = CipherSuite::TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256;
+    const CHACHA_12: CipherSuite = CipherSuite::TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256;
+
+    /// One offer of a client and what the listener picks for it on an x86-64 or arm64 machine with AES instructions:
+    /// the server's order of suites, as Go's, and the group as rustls ranks it (P-384 over X25519 and P-256, with a
+    /// second hello when the client sent no share for it).
+    #[rstest]
+    #[case::tls13_aes_256_first_p384_over_x25519(&TLS13, AES_FIRST_13, &[kx_group::X25519, kx_group::SECP256R1, kx_group::SECP384R1], (AES_13, NamedGroup::secp384r1, HandshakeKind::FullWithHelloRetryRequest))]
+    #[case::tls13_the_share_is_for_p384_no_retry(&TLS13, AES_FIRST_13, &[kx_group::SECP384R1, kx_group::X25519], (AES_13, NamedGroup::secp384r1, HandshakeKind::Full))]
+    #[case::tls13_p384_over_p256(&TLS13, AES_FIRST_13, &[kx_group::SECP256R1, kx_group::X25519, kx_group::SECP384R1], (AES_13, NamedGroup::secp384r1, HandshakeKind::FullWithHelloRetryRequest))]
+    #[case::tls13_p384_alone(&TLS13, AES_FIRST_13, &[kx_group::SECP384R1], (AES_13, NamedGroup::secp384r1, HandshakeKind::Full))]
+    #[case::tls13_a_hybrid_comes_first(&TLS13, AES_FIRST_13, &[kx_group::X25519, kx_group::SECP256R1MLKEM768], (AES_13, NamedGroup::secp256r1MLKEM768, HandshakeKind::Full))]
+    #[case::tls13_x25519mlkem768(&TLS13, AES_FIRST_13, &[kx_group::X25519MLKEM768, kx_group::X25519], (AES_13, NamedGroup::X25519MLKEM768, HandshakeKind::Full))]
+    #[case::tls12_aes_256_first_p384_over_x25519(&TLS12, AES_FIRST_12, &[kx_group::X25519, kx_group::SECP384R1], (AES_12, NamedGroup::secp384r1, HandshakeKind::Full))]
+    #[case::tls12_p384_alone(&TLS12, AES_FIRST_12, &[kx_group::SECP384R1], (AES_12, NamedGroup::secp384r1, HandshakeKind::Full))]
+    #[tokio::test]
+    async fn a_handshake_negotiates_the_preference_of_the_server(
+        #[case] version: &'static SupportedProtocolVersion,
+        #[case] suites: &[SupportedCipherSuite],
+        #[case] groups: &[&'static dyn SupportedKxGroup],
+        #[case] want: (CipherSuite, NamedGroup, HandshakeKind),
+    ) {
+        let pki = pki();
+        let running = started(pki.files.source(), false).await;
+        let client = offering(
+            &pki.authority.pem,
+            version,
+            suites.to_vec(),
+            groups.to_vec(),
+        );
+        let got = negotiated(running.address, client).await;
+        let (suite, group, kind) = want;
+        // without AES instructions the listener puts ChaCha20 first
+        let suite = match suite {
+            AES_13 if !aes_instructions() => CHACHA_13,
+            AES_12 if !aes_instructions() => CHACHA_12,
+            suite => suite,
+        };
+        let want = Negotiated { suite, group, kind };
+        assert_eq!(got, want);
+        running.stop().await;
+    }
+
     /// A client that offers one suite of the provider is served with it; one that offers them all is served with one
     /// of them. Which one is preferred is the library's choice.
     #[rstest]
