@@ -1,4 +1,4 @@
-//! The bodies of a request and of its answer under their limits, and the counts of the requests of a connection.
+//! The request body under its read limit, the body of the answer, and the counts of the requests of a connection.
 
 use std::pin::Pin;
 use std::sync::Arc;
