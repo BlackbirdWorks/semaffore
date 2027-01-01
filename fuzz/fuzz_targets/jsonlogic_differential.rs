@@ -2,7 +2,7 @@
 
 //! Fuzz target for JSON Logic rules against the library semaphore uses. Coverage guides which rules are made. The
 //! library does not run here: a case that has a recorded answer must give it, every other one must hold the limits.
-//! `tools/golden/differential.sh` records the answers for the cases a run kept and compares them.
+//! `tools/golden/differential.yaml` records the answers for the cases a run kept and compares them.
 
 use std::collections::HashMap;
 use std::sync::LazyLock;

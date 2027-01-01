@@ -1,9 +1,7 @@
 # The PGO training workload, as `toolkit rust pgo` runs it (train, profile, check, ship, measure and build).
-# bench/compare/train.py holds the request mix; it needs docker and the aws CLI.
-env:
-  PYTHONDONTWRITEBYTECODE: "1"
+# `toolkit bench train` holds the request mix; it needs docker and the aws CLI.
 prepare:
   - [cargo, build, --release, --locked, -p, loadgen]
-run: [python3, bench/compare/train.py, "{work}", "{binary}", "{target_dir}/release/loadgen"]
+run: [toolkit, bench, train, "{work}", "{binary}", "{target_dir}/release/loadgen"]
 # the lines `measure` reports
 rows: req/s

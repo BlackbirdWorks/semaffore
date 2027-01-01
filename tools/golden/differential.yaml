@@ -1,17 +1,22 @@
-# Not wired in yet (toolkit v0.3.0): until then tools/golden/differential.sh is what CI runs.
-# Differential of the rules engine and the library of semaphore on the fuzz inputs.
-# Check: toolkit golden drift --only differential. Record: toolkit golden refresh --only record.
+# Differential of the rules engine and the library of semaphore on the inputs of the fuzz target jsonlogic_differential.
+# Needs cargo and Go; the answers come from tools/golden/jsonlogic, at the semaphore version that module pins.
+# Compare the checked-in corpus and fuzz/kept/jsonlogic_differential:
+#   toolkit golden drift --config tools/golden/differential.yaml --only differential
+# Record the checked-in corpus again (after it changed):
+#   toolkit golden refresh --config tools/golden/differential.yaml --only record
 env: [GOWORK=off]
 commands:
   - name: differential
     steps:
-      - {"run": ["cargo", "test", "--locked", "-p", "semaffore-rules", "--test", "jsonlogic_differential", "fuzz_inputs_answer_as_the_library"], "env": ["SEMAFFORE_FUZZ_CORPUS={root}/fuzz/corpus/jsonlogic_differential", "SEMAFFORE_FUZZ_INPUTS={out}/inputs.jsonl"]}
+      # a run without kept inputs has no such folder, and the test reads every folder it is given
+      - {"run": ["mkdir", "-p", "{root}/fuzz/kept/jsonlogic_differential"]}
+      - {"run": ["cargo", "test", "--locked", "-p", "semaffore-rules", "--test", "jsonlogic", "differential::fuzz_inputs_answer_as_the_library"], "env": ["SEMAFFORE_FUZZ_CORPUS={root}/fuzz/corpus/jsonlogic_differential:{root}/fuzz/kept/jsonlogic_differential", "SEMAFFORE_FUZZ_INPUTS={out}/inputs.jsonl"]}
       - {"run": ["go", "run", "."], "dir": "tools/golden/jsonlogic", "stdin": "{out}/inputs.jsonl", "stdout": "{out}/jsonlogic_fuzz_rows.jsonl"}
-      - {"run": ["cargo", "test", "--locked", "-p", "semaffore-rules", "--test", "jsonlogic_differential", "fuzz_inputs_answer_as_the_library"], "env": ["SEMAFFORE_FUZZ_CORPUS={root}/fuzz/corpus/jsonlogic_differential", "SEMAFFORE_FUZZ_ROWS={out}/jsonlogic_fuzz_rows.jsonl"]}
+      - {"run": ["cargo", "test", "--locked", "-p", "semaffore-rules", "--test", "jsonlogic", "differential::fuzz_inputs_answer_as_the_library"], "env": ["SEMAFFORE_FUZZ_CORPUS={root}/fuzz/corpus/jsonlogic_differential:{root}/fuzz/kept/jsonlogic_differential", "SEMAFFORE_FUZZ_ROWS={out}/jsonlogic_fuzz_rows.jsonl"]}
   - name: record
     steps:
-      - {"run": ["cargo", "test", "--locked", "-p", "semaffore-rules", "--test", "jsonlogic_differential", "fuzz_inputs_answer_as_the_library"], "env": ["SEMAFFORE_FUZZ_CORPUS={root}/fuzz/corpus/jsonlogic_differential", "SEMAFFORE_FUZZ_INPUTS={out}/inputs.jsonl"]}
+      - {"run": ["cargo", "test", "--locked", "-p", "semaffore-rules", "--test", "jsonlogic", "differential::fuzz_inputs_answer_as_the_library"], "env": ["SEMAFFORE_FUZZ_CORPUS={root}/fuzz/corpus/jsonlogic_differential", "SEMAFFORE_FUZZ_INPUTS={out}/inputs.jsonl"]}
       - {"run": ["go", "run", "."], "dir": "tools/golden/jsonlogic", "stdin": "{out}/inputs.jsonl", "stdout": "{out}/jsonlogic_fuzz_rows.jsonl"}
-      - {"run": ["cargo", "test", "--locked", "-p", "semaffore-rules", "--test", "jsonlogic_differential", "fuzz_inputs_answer_as_the_library"], "env": ["SEMAFFORE_FUZZ_CORPUS={root}/fuzz/corpus/jsonlogic_differential", "SEMAFFORE_FUZZ_ROWS={out}/jsonlogic_fuzz_rows.jsonl"]}
+      - {"run": ["cargo", "test", "--locked", "-p", "semaffore-rules", "--test", "jsonlogic", "differential::fuzz_inputs_answer_as_the_library"], "env": ["SEMAFFORE_FUZZ_CORPUS={root}/fuzz/corpus/jsonlogic_differential", "SEMAFFORE_FUZZ_ROWS={out}/jsonlogic_fuzz_rows.jsonl"]}
     outputs:
       - {"path": "crates/semaffore-rules/tests/fixtures/jsonlogic_fuzz_rows.jsonl"}

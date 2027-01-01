@@ -242,8 +242,14 @@ jobs:
         with:
           go-version-file: tools/golden/data_contract/go.mod
           cache-dependency-path: tools/golden/*/go.sum
+      - name: Install toolkit
+        uses: BlackbirdWorks/toolkit/actions/setup@d4fee7ed9ea09d4e47a0f6ae90217ce846c06b0214781ca65d26ad86035d4b51 # v0.3.1
+        with:
+          version: ${{ env.TOOLKIT_VERSION }}
+          checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
+          require-checksum: "true"
       - name: Record the rows at semaphore main and compare
-        run: tools/golden/drift.sh main
+        run: toolkit golden drift --config tools/golden/golden.yaml --ref main
 
   # One issue, "Nightly checks failed", is opened or updated when a job above fails. Only this job may write issues.
   notify:
