@@ -129,7 +129,7 @@ dependencies = [
  "fastrand",
  "hex",
  "http",
- "sha1 0.10.7",
+ "sha1",
  "time",
  "tokio",
  "tracing",
@@ -512,7 +512,7 @@ dependencies = [
  "percent-encoding",
  "pin-project-lite",
  "serde_core",
- "sha1 0.10.7",
+ "sha1",
  "sync_wrapper",
  "tokio",
  "tokio-tungstenite",
@@ -2855,7 +2855,7 @@ name = "semaffore-breaker"
 version = "0.1.0"
 dependencies = [
  "arc-swap",
- "futures",
+ "futures-util",
 ]
 
 [[package]]
@@ -2883,6 +2883,7 @@ name = "semaffore-core"
 version = "0.1.0"
 dependencies = [
  "arc-swap",
+ "aws-lc-rs",
  "base64 0.23.1",
  "dashmap",
  "fnv",
@@ -2898,8 +2899,6 @@ dependencies = [
  "semaffore-rules",
  "serde",
  "serde_json",
- "sha1 0.11.0",
- "sha2",
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
@@ -2996,6 +2995,7 @@ name = "semaffore-loader"
 version = "0.1.0"
 dependencies = [
  "arc-swap",
+ "aws-lc-rs",
  "dashmap",
  "futures-util",
  "jiff",
@@ -3004,8 +3004,6 @@ dependencies = [
  "semaffore-eval",
  "semaffore-rules",
  "serde_json",
- "sha1 0.11.0",
- "sha2",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -3069,6 +3067,7 @@ name = "semaffore-testhelpers"
 version = "0.1.0"
 dependencies = [
  "arbitrary",
+ "aws-lc-rs",
  "axum",
  "base64 0.23.1",
  "jiff",
@@ -3082,7 +3081,6 @@ dependencies = [
  "semaffore-usage",
  "serde",
  "serde_json",
- "sha2",
  "syn 3.0.10",
  "thiserror 2.0.21",
  "tokio",
@@ -3109,9 +3107,9 @@ name = "semaffore-valkey"
 version = "0.1.0"
 dependencies = [
  "arc-swap",
- "base64 0.23.1",
- "futures",
+ "futures-util",
  "jiff",
+ "pem",
  "rustls",
  "rustls-native-certs",
  "rustls-webpki",
@@ -3191,17 +3189,6 @@ dependencies = [
  "cfg-if",
  "cpufeatures 0.2.17",
  "digest 0.10.7",
-]
-
-[[package]]
-name = "sha1"
-version = "0.11.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aacc4cc499359472b4abe1bf11d0b12e688af9a805fa5e3016f9a386dc2d0214"
-dependencies = [
- "cfg-if",
- "cpufeatures 0.3.2",
- "digest 0.11.3",
 ]
 
 [[package]]
@@ -3775,7 +3762,7 @@ dependencies = [
  "httparse",
  "log",
  "rand 0.9.5",
- "sha1 0.10.7",
+ "sha1",
  "thiserror 2.0.21",
 ]
 
