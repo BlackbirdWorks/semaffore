@@ -12,7 +12,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use semaffore_config::ApiKey;
-use semaffore_core::{Readiness, ReloadedPlaces, SetRecord, SetSource};
+use semaffore_core::{DefaultSet, Readiness, ReloadedPlaces, SetRecord, SetSource, SnapshotCache};
 use semaffore_testhelpers::{FixedClock, capture_logs, test_timeout};
 use tokio::sync::watch;
 
@@ -373,13 +373,24 @@ async fn a_restarted_lane_holds_a_flag_set_until_it_reads_or_misses_its_file() {
 
 /// What the relay saves of a source that it read.
 async fn saved_records() -> Vec<Arc<SetRecord>> {
+    saved_from(&Double::new(SET, ONE), &[0], None).await
+}
+
+/// What the relay saves of what it read through `double`.
+async fn saved_from(
+    double: &Arc<Double>,
+    which: &[usize],
+    block: Option<DefaultSet>,
+) -> Vec<Arc<SetRecord>> {
     let records = watch::Sender::default();
     let cache = Saved {
         names: watch::Sender::new(Vec::new()),
         records: records.clone(),
         restores: Vec::new(),
     };
-    let rig = Rig::start_cached(&[Double::new(SET, ONE)], &[0], Some(cache));
+    let cache: Box<dyn SnapshotCache> = Box::new(cache);
+    let rig = Rig::start_from(&[Arc::clone(double)], which, Some(cache), block);
+    rig.status.bootstrapped();
     rig.passes(1).await;
     let mut saved = records.subscribe();
     let found = tokio::time::timeout(
@@ -670,5 +681,51 @@ async fn a_segments_listing_that_fails_keeps_only_the_segments(#[case] ended: bo
         rig.passes(2).await;
     }
     assert_eq!((rig.flags_of_x(), rig.segmented("x")), (Some(2), true));
+    rig.stopped().await;
+}
+
+/// A restored `flags` block keeps each of its flag files, for a lane that is started again before it answered once as
+/// for one that never ended: a file that cannot be read takes nothing from the others.
+#[rstest]
+#[case::the_lane_that_never_ended(false)]
+#[case::the_lane_that_was_started_again(true)]
+#[tokio::test]
+async fn a_restored_block_keeps_each_flag_file(#[case] ended: bool) {
+    let flag = |key: &str| {
+        format!("{key}:\n  variations: {{a: 1}}\n  defaultRule: {{name: d, variation: a}}\n")
+    };
+    let double = Double::new(SET, ONE);
+    double.put("setblock/f.yaml", ONE);
+    double.put("setblock/g.yaml", &flag("bee"));
+    let cache = Saved {
+        names: watch::Sender::new(Vec::new()),
+        records: watch::Sender::default(),
+        restores: saved_from(&double, &[], Some(block_of_one_file())).await,
+    };
+    double.put("setblock/f.yaml", &(flag("one") + &flag("wasp")));
+    // two flags, so that the count tells a read of it from its restored copy
+    double.put("setblock/g.yaml", &(flag("bee") + &flag("cat")));
+    *double.unreadable.lock() = vec!["setblock/g.yaml"];
+    if ended {
+        double.ends.store(2, Ordering::SeqCst);
+    }
+    let cache: Box<dyn SnapshotCache> = Box::new(cache);
+    let rig = Rig::start_from(
+        &[Arc::clone(&double)],
+        &[],
+        Some(cache),
+        Some(block_of_one_file()),
+    );
+    rig.status.bootstrapped();
+    if ended {
+        // the restart is waited for, and no lane runs
+        rig.waited(1).await;
+        rig.live(0).await;
+        rig.restart(&double);
+        rig.passes(2).await;
+    } else {
+        rig.passes(1).await;
+    }
+    assert_eq!(rig.serves("default"), Some(3));
     rig.stopped().await;
 }

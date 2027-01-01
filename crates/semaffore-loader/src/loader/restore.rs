@@ -180,7 +180,13 @@ impl Loader {
                     let held = self.sets.held(&record.name);
                     let objects = held.and_then(|e| e.last.objects().cloned());
                     let objects = objects.unwrap_or_default();
-                    entries.push(LaneEntry { objects, ..entry });
+                    // its flag files too: a lane started again before this one answered holds them
+                    let files = self.copies_of(&record.name);
+                    entries.push(LaneEntry {
+                        objects,
+                        files,
+                        ..entry
+                    });
                 }
                 LaneKey::Source(_) => {
                     self.unclaimed
