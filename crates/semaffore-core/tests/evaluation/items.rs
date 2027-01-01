@@ -104,6 +104,29 @@ async fn evaluate_entry_in(
     );
 }
 
+// The counts of the connection after the same flag was evaluated twice: an id that is looked up is counted once, also
+// when it was not in the memory of the relay.
+#[rstest]
+#[tokio::test]
+async fn a_lookup_of_one_flag_is_counted_once() {
+    let set = set(Segment::Lookup);
+    let entry = set.flags.get_key_value("asks").unwrap();
+    for _ in 0..2 {
+        let _ = semaffore_core::evaluate_entry_in(
+            &set,
+            (entry.0, entry.1),
+            &user("ann"),
+            &FixedClock::epoch(),
+            &mut Child::default(),
+        )
+        .await;
+    }
+    let held = set.segments.iter().map(|handle| handle.0.as_ref());
+    let counts = semaffore_core::connection_counts(held);
+    let got = counts.get("v").map(|v| (v.lookups, v.cache_hits));
+    assert_eq!(got, Some((2, 1)));
+}
+
 // `names`: the keys asked, all for none.
 #[rstest]
 #[case::all(&[], 2)]

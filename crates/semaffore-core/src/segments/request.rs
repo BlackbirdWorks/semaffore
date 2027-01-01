@@ -482,7 +482,11 @@ impl Segments {
                 let state = resolve(seg.spec.on_error, SegmentState::Unknown);
                 out.answers.insert(name, raw, after_call(state, true));
             }
-            Err(miss) => return Some(miss),
+            // counted here and not in `cached_or_miss`: the fast path of one term asks it first, and comes here on a miss
+            Err(miss) => {
+                seg.state.count_lookup(false);
+                return Some(miss);
+            }
         }
         None
     }
@@ -682,7 +686,6 @@ impl Segments {
             seg.state.count_lookup(true);
             return Ok(Settled::Cached(state));
         }
-        seg.state.count_lookup(false);
         Err(Miss {
             segment: name.to_owned(),
             raw,
