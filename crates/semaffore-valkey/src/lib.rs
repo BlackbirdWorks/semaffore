@@ -140,6 +140,17 @@ impl Owned {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(task);
     }
 
+    /// Cancels the task and keeps it, for [`Self::end`] to wait for.
+    fn cancel(&self) {
+        let task = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(task) = task.as_ref() {
+            task.abort();
+        }
+    }
+
     /// Wait for the task to end by itself. It stays owned while waited for: a wait that is dropped detaches nothing.
     async fn finish(&self) {
         std::future::poll_fn(|context| self.poll_finished(context)).await;
@@ -320,19 +331,26 @@ impl Endpoint {
         failed: Option<&Arc<Client>>,
         lazy: bool,
     ) -> bool {
-        // read before the lock: a secret mount that stalls must not hold the other callers of `rebuild`
-        let Ok(credentials) = link.login.read().await else {
-            return false;
+        let moved = || {
+            failed.map_or_else(
+                || self.read_only.load(Ordering::Relaxed),
+                |failed| !Arc::ptr_eq(failed, &self.client.load_full()),
+            )
         };
-        let _one = self.rebuild.lock().await;
-        let moved = failed.map_or_else(
-            || self.read_only.load(Ordering::Relaxed),
-            |failed| !Arc::ptr_eq(failed, &self.client.load_full()),
-        );
-        if moved {
-            // another request, or the late look, made it while this one waited
+        // another request, or the late look, already made it: nothing to read
+        if moved() {
             return self.read_only.load(Ordering::Relaxed);
         }
+        // read before the lock: a secret mount that stalls must not hold the other callers of `rebuild`
+        let credentials = link.login.read().await;
+        let _one = self.rebuild.lock().await;
+        if moved() {
+            // it was made while this one waited: a failed read of the password changes nothing of that
+            return self.read_only.load(Ordering::Relaxed);
+        }
+        let Ok(credentials) = credentials else {
+            return false;
+        };
         let again = Link {
             read_only_endpoint: true,
             ..link.clone()
@@ -393,6 +411,8 @@ impl ValkeyStore {
             owned.end().await;
         }
         self.endpoint.shards.close().await;
+        // last: every task above may have started a read of the password file
+        self.cluster_link.login.end_read().await;
     }
 }
 

@@ -25,6 +25,7 @@ use super::parsing::parse_flags;
 use super::parsing::parse_set_told;
 use super::problems::ProblemKind;
 use super::problems::invalid;
+use super::served::BLOCK_LABEL;
 use super::set_file::CachedSetFile;
 use super::set_file::Refused;
 use super::slow;
@@ -262,6 +263,10 @@ impl Loader {
 
     /// [`Self::serves_from`] for the flag set file of this label.
     pub(super) fn serves_label(&self, file: &str) -> bool {
+        // the `flags` block is first in precedence: it loses no claim
+        if file == BLOCK_LABEL {
+            return self.pass.block_served;
+        }
         self.pass
             .served_from
             .iter()

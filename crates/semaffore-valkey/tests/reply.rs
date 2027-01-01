@@ -2942,3 +2942,77 @@ async fn the_check_login_is_tried_at_every_address() {
         log.text()
     );
 }
+
+/// The connector drops its try at the connect timeout, before the read of the password is given up: the tries after it
+/// share that one read. The pool of blocking threads has room for one stuck read and no more.
+#[rstest]
+fn a_caller_dropped_before_the_bound_starts_no_second_read_of_the_password() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(2)
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let log = capture_logs();
+        let fake = Fake::start().await;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("password");
+        let word = semaffore_testhelpers::word_of("pass word");
+        std::fs::write(&file, &word).unwrap();
+        let extra = format!(", {WORD_FIELD}: {{fromFile: \"{}\"}}", file.display());
+        let waiter = Arc::new(ManualWaiter::new());
+        let options = GlideOptions {
+            dial_when_used: true,
+            retry_waiter: Some(semaffore_valkey::RetryWaiter(Arc::<ManualWaiter>::clone(
+                &waiter,
+            ))),
+            ..GlideOptions::default()
+        };
+        // one client and no look for a cluster: a try that is dropped goes straight to its pause
+        let keys = "forceSingleClient: true, timeouts: {connect: 100ms}";
+        let client = store_at_with(&[fake.port], keys, &extra, &options).await;
+        std::fs::remove_file(&file).unwrap();
+        let made = std::process::Command::new("mkfifo").arg(&file).status();
+        assert!(made.unwrap().success());
+        let asking = Arc::clone(&client);
+        let check = tokio::spawn(async move { asking.ping().await });
+        // a second try of the connection: the first was dropped while its read was under way
+        let pauses = || {
+            let retry = Duration::from_secs(1);
+            waiter.delays().iter().filter(|&&d| d == retry).count()
+        };
+        let again = wait_until(Duration::from_millis(200), async || {
+            if pauses() == 1 {
+                waiter.tick();
+            }
+            pauses() >= 2
+        })
+        .await;
+        let free = tokio::time::timeout(
+            semaffore_testhelpers::test_timeout(),
+            tokio::task::spawn_blocking(|| ()),
+        )
+        .await
+        .is_ok();
+        // the stuck read ends with nothing; the file that took its place is read by the next try
+        let end = std::fs::OpenOptions::new().write(true).open(&file);
+        std::fs::remove_file(&file).unwrap();
+        std::fs::write(&file, &word).unwrap();
+        drop(end);
+        let up = wait_until(Duration::from_millis(200), async || {
+            waiter.tick();
+            client.ping().await
+        })
+        .await;
+        check.abort();
+        assert!(again && free, "a second read was started: {}", log.text());
+        assert!(up, "{}", log.text());
+        assert_eq!(
+            log.lines_with("the password file was not read in time"),
+            1,
+            "{}",
+            log.text()
+        );
+        assert_eq!(log.lines_with(&word), 0, "{}", log.text());
+    });
+}

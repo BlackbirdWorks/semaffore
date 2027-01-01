@@ -1589,10 +1589,11 @@ mod rows {
             let answer = client.get(url(running.address, "/ping")).send().await;
             assert_eq!(answer.expect("answer").status(), reqwest::StatusCode::OK);
         };
+        // held from before the connection: a slow machine adds nothing to the age of the handshake
+        let held = hold_clock();
         let silent = TcpStream::connect(running.address).await.expect("connect");
         // accepted after the silent one, whose time therefore runs
         served().await;
-        let held = hold_clock();
         tokio::time::advance(Duration::from_secs(seconds)).await;
         // the listener has had its turn since
         served().await;
