@@ -8,6 +8,7 @@ use super::{
 };
 use rstest::rstest;
 use semaffore_testhelpers::word_of;
+use tokio_util::sync::CancellationToken;
 
 /// The passes over which saves are counted.
 const PASSES: u64 = 20;
@@ -50,7 +51,7 @@ struct Running {
     status: Arc<Status>,
     waiter: Arc<ManualWaiter>,
     reload: watch::Sender<ReloadedPlaces>,
-    stop: watch::Sender<bool>,
+    stop: CancellationToken,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -69,7 +70,8 @@ impl Running {
         let (loader, _) = loader(files, cache, default_key, &registry, &status);
         let loader = change(loader);
         let (reload, changed) = watch::channel(ReloadedPlaces::default());
-        let (stop, stopped) = watch::channel(false);
+        let stop = CancellationToken::new();
+        let stopped = stop.clone();
         let waiter = Arc::new(ManualWaiter::new());
         let waits: (Arc<dyn Waiter>, Arc<dyn Waiter>) = (
             Arc::<ManualWaiter>::clone(&waiter),
@@ -106,7 +108,7 @@ impl Running {
     }
 
     async fn stopped(self) {
-        self.stop.send_replace(true);
+        self.stop.cancel();
         let joined = tokio::time::timeout(test_timeout(), self.task).await;
         assert!(matches!(joined, Ok(Ok(()))), "the loop is joined");
     }
@@ -236,7 +238,7 @@ async fn a_reload_during_a_save_is_followed_after_its_sender_is_gone(
     reload.send_replace(reloaded(Some(&second)));
     drop(reload);
     if stopped_during_save {
-        stop.send_replace(true);
+        stop.cancel();
     }
     open.send_replace(true);
     let want = Some(vec![second]);
@@ -249,7 +251,7 @@ async fn a_reload_during_a_save_is_followed_after_its_sender_is_gone(
         })
         .await;
         assert!(followed, "the removed key stays in the copy");
-        stop.send_replace(true);
+        stop.cancel();
     }
     let joined = tokio::time::timeout(test_timeout(), task).await;
     assert!(matches!(joined, Ok(Ok(()))), "the writer ends");
@@ -295,7 +297,8 @@ async fn a_save_that_keeps_failing_is_tried_less_often_than_the_passes(
         saves: Arc::clone(&saves),
         over_limit,
     }));
-    let (stop, stopped) = watch::channel(false);
+    let stop = CancellationToken::new();
+    let stopped = stop.clone();
     let waiter = Arc::new(ManualWaiter::new());
     let waits: (Arc<dyn Waiter>, Arc<dyn Waiter>) = (
         Arc::<ManualWaiter>::clone(&waiter),
@@ -321,7 +324,7 @@ async fn a_save_that_keeps_failing_is_tried_less_often_than_the_passes(
     assert!(passed, "{} passes", *seen.borrow());
     let tried = saves.load(Ordering::SeqCst);
     assert!((1..=most).contains(&tried), "{tried} saves");
-    stop.send_replace(true);
+    stop.cancel();
     let joined = tokio::time::timeout(test_timeout(), task).await;
     assert!(matches!(joined, Ok(Ok(()))), "joined");
     assert!(
@@ -392,7 +395,8 @@ async fn a_copy_that_holds_a_removed_key_is_saved_at_every_pass(
         saves: Arc::clone(&saves),
         failing: Arc::clone(&failing),
     }));
-    let (stop, stopped) = watch::channel(false);
+    let stop = CancellationToken::new();
+    let stopped = stop.clone();
     let waiter = Arc::new(ManualWaiter::new());
     let waits: (Arc<dyn Waiter>, Arc<dyn Waiter>) = (
         Arc::<ManualWaiter>::clone(&waiter),
@@ -432,7 +436,7 @@ async fn a_copy_that_holds_a_removed_key_is_saved_at_every_pass(
     assert!(until(&|| *seen.borrow() >= first.saturating_add(PASSES)).await);
     let more = u64::try_from(saves.load(Ordering::SeqCst).saturating_sub(tried)).unwrap();
     assert!(range.contains(&more), "{more} saves");
-    stop.send_replace(true);
+    stop.cancel();
     let joined = tokio::time::timeout(test_timeout(), task).await;
     assert!(matches!(joined, Ok(Ok(()))), "joined");
 }

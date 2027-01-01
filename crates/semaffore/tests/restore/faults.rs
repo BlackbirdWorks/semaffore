@@ -7,6 +7,7 @@ use super::{
 };
 use rstest::rstest;
 use semaffore_testhelpers::Bomb;
+use tokio_util::sync::CancellationToken;
 
 /// A cache directory that is refused is not in use: `/info` does not show it, and nothing is counted as a failed save.
 #[rstest]
@@ -22,7 +23,8 @@ async fn a_refused_cache_directory_is_not_shown_as_in_use() {
         &file,
         Arc::new(FixedClock(jiff::Timestamp::UNIX_EPOCH)),
     )));
-    let (stop, stopped) = watch::channel(false);
+    let stop = CancellationToken::new();
+    let stopped = stop.clone();
     let waiter = Arc::new(ManualWaiter::new());
     let waits: (Arc<dyn Waiter>, Arc<dyn Waiter>) = (Arc::<ManualWaiter>::clone(&waiter), waiter);
     let task = tokio::spawn(run_lanes(
@@ -41,7 +43,7 @@ async fn a_refused_cache_directory_is_not_shown_as_in_use() {
         .await
         .is_ok_and(|waited| waited.is_ok());
     assert!(looked, "no pass");
-    stop.send_replace(true);
+    stop.cancel();
     let joined = tokio::time::timeout(test_timeout(), task).await;
     assert!(matches!(joined, Ok(Ok(()))), "the run ends");
     let state = status.cache_state();
@@ -150,7 +152,8 @@ async fn a_copy_that_panics_does_not_end_the_lanes(
         bomb,
         saves: Arc::clone(&saves),
     }));
-    let (stop, stopped) = watch::channel(false);
+    let stop = CancellationToken::new();
+    let stopped = stop.clone();
     let schedule = Arc::new(ManualWaiter::new());
     let waits: (Arc<dyn Waiter>, Arc<dyn Waiter>) = (
         Arc::<ManualWaiter>::clone(&schedule),
@@ -188,7 +191,7 @@ async fn a_copy_that_panics_does_not_end_the_lanes(
     })
     .await;
     assert!(served.is_ok(), "the lanes go on");
-    stop.send_replace(true);
+    stop.cancel();
     let joined = tokio::time::timeout(test_timeout(), task).await;
     assert!(matches!(joined, Ok(Ok(()))), "joined");
     assert_eq!(*saves.borrow() == 0, restore, "saves");
@@ -220,7 +223,8 @@ async fn a_restore_that_panics_leaves_the_copy_as_it_is() {
     let (registry, status) = (Arc::new(Registry::default()), Arc::new(Status::new()));
     let (loader, _) = loader(&files, &cache, "", &registry, &status);
     let loader = loader.with_cache(Box::new(PanicsOnRestore(cache.clone())));
-    let (stop, stopped) = watch::channel(false);
+    let stop = CancellationToken::new();
+    let stopped = stop.clone();
     let waiter = Arc::new(ManualWaiter::new());
     let waits: (Arc<dyn Waiter>, Arc<dyn Waiter>) = (Arc::<ManualWaiter>::clone(&waiter), waiter);
     let task = tokio::spawn(run_lanes(
@@ -238,7 +242,7 @@ async fn a_restore_that_panics_leaves_the_copy_as_it_is() {
         .await
         .is_ok_and(|waited| waited.is_ok());
     assert!(looked, "no pass");
-    stop.send_replace(true);
+    stop.cancel();
     let joined = tokio::time::timeout(test_timeout(), task).await;
     assert!(matches!(joined, Ok(Ok(()))), "the run ends");
     let saved: Vec<String> = cache.0.lock().iter().map(|set| set.name.clone()).collect();
@@ -266,7 +270,8 @@ async fn a_restored_stand_in_does_not_make_an_unlistable_place_read_its_files() 
         .insert("one/a.yaml".to_owned(), "apiKeys: [".to_owned());
     let (registry, status) = (Arc::new(Registry::default()), Arc::new(Status::new()));
     let (loader, _) = loader(&files, &cache, "", &registry, &status);
-    let (stop, stopped) = watch::channel(false);
+    let stop = CancellationToken::new();
+    let stopped = stop.clone();
     let schedule = Arc::new(ManualWaiter::new());
     let waits: (Arc<dyn Waiter>, Arc<dyn Waiter>) = (
         Arc::<ManualWaiter>::clone(&schedule),
@@ -317,7 +322,7 @@ async fn a_restored_stand_in_does_not_make_an_unlistable_place_read_its_files() 
         passed(next).await;
     }
     assert_eq!(served(), ["a:1", "c:2"], "listed again");
-    stop.send_replace(true);
+    stop.cancel();
     let joined = tokio::time::timeout(test_timeout(), task).await;
     assert!(matches!(joined, Ok(Ok(()))), "the loop is joined");
 }
@@ -367,7 +372,8 @@ async fn a_build_that_is_not_served_keeps_the_saved_copy_of_a_restored_flag_set(
     let (registry, status) = (Arc::new(Registry::default()), Arc::new(Status::new()));
     let (loader, places) = loader(&files, &cache, "", &registry, &status);
     let places = u64::try_from(places).unwrap_or_default();
-    let (stop, stopped) = watch::channel(false);
+    let stop = CancellationToken::new();
+    let stopped = stop.clone();
     let schedule = Arc::new(ManualWaiter::new());
     let waits: (Arc<dyn Waiter>, Arc<dyn Waiter>) = (
         Arc::<ManualWaiter>::clone(&schedule),
@@ -409,7 +415,7 @@ async fn a_build_that_is_not_served_keeps_the_saved_copy_of_a_restored_flag_set(
         assert!(looked, "no further pass");
     }
     assert_eq!(flags(), [1], "the listing fails");
-    stop.send_replace(true);
+    stop.cancel();
     let joined = tokio::time::timeout(test_timeout(), task).await;
     assert!(matches!(joined, Ok(Ok(()))), "the loop is joined");
 }

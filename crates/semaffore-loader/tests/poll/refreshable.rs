@@ -2,12 +2,12 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use tokio_util::sync::CancellationToken;
 
 use rstest::rstest;
 use semaffore_core::{Registry, SetSource, Source, Spread, Status};
 use semaffore_loader::{Loader, LoaderConfig, PollSettings, Polling};
 use semaffore_testhelpers::{ManualWaiter, ScriptedSource, test_timeout};
-use tokio::sync::watch;
 
 /// A loader of the place `sets/` of the connection `c`.
 fn loader(files: Arc<dyn Source>) -> Loader {
@@ -36,7 +36,8 @@ fn loader(files: Arc<dyn Source>) -> Loader {
 async fn run_refreshable(#[case] ticks: u64, #[case] want: u64) {
     let files = Arc::new(ScriptedSource::default());
     let waiter = Arc::new(ManualWaiter::new());
-    let (stop, stopped) = watch::channel(false);
+    let stop = CancellationToken::new();
+    let stopped = stop.clone();
     let polling = Polling {
         loader: loader(Arc::<ScriptedSource>::clone(&files)),
         settings: PollSettings::default(),
@@ -51,7 +52,7 @@ async fn run_refreshable(#[case] ticks: u64, #[case] want: u64) {
         }
         assert!(files.listed(1).await, "pass {passes}");
     }
-    stop.send(true).unwrap();
+    stop.cancel();
     tokio::time::timeout(test_timeout(), task)
         .await
         .expect("the stop ends the passes")

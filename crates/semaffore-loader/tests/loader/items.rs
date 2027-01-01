@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
+use tokio_util::sync::CancellationToken;
 
 use rstest::rstest;
 use semaffore_core::{
@@ -408,12 +409,13 @@ async fn run_until(
         waits: (waits, Arc::new(Waits::default())),
         spread: Spread::new(1),
     };
-    let (stop, stopped) = watch::channel(false);
+    let stop = CancellationToken::new();
+    let stopped = stop.clone();
     let task = tokio::spawn(semaffore_loader::run_lanes(
         loader, schedule, stopped, None, None,
     ));
     assert!(wait_until(Duration::from_millis(1), async || done()).await);
-    stop.send(true)?;
+    stop.cancel();
     within_test_timeout("the lanes", task).await??;
     Ok(())
 }

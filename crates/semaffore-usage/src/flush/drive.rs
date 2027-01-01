@@ -22,8 +22,8 @@ use std::sync::atomic::AtomicI64;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
-use tokio::sync::watch;
 use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 
 impl Flusher {
@@ -267,21 +267,21 @@ impl Flusher {
         self.settings.drain_timeout
     }
 
-    /// Flush on every tick of `waiter` until `stop` turns true, then once more inside `drainTimeout`.
+    /// Flush on every tick of `waiter` until `stop` is cancelled, then once more inside `drainTimeout`.
     ///
     /// Between two ticks, an exporter for which the drain of another one leaves `maxEventInMemory` records waiting
     /// sends what it has queued at once, without draining the ledger (Go `triggerFlushes`).
-    pub async fn run(&self, waiter: &dyn Waiter, mut stop: watch::Receiver<bool>) {
+    pub async fn run(&self, waiter: &dyn Waiter, stop: CancellationToken) {
         let _ledger = KeepLedger(self);
         // a stop is a state: one asked before this run, seen or not, goes straight to the last flush
         // held over the early flushes, which do not move the next tick
         let mut tick = waiter.wait(self.settings.interval);
-        while !*stop.borrow() {
+        while !stop.is_cancelled() {
             tokio::select! {
                 // a stop first: an early flush taken beside it has the whole flush timeout, and the drain window
                 // could cut the task before its last flush
                 biased;
-                _ = stop.changed() => break,
+                () = stop.cancelled() => break,
                 () = &mut tick => {
                     self.flush(waiter).await;
                     tick = waiter.wait(self.settings.interval);

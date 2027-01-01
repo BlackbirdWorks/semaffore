@@ -35,6 +35,7 @@ tracing.workspace = true
 emulator = []
 
 [dev-dependencies]
+tokio-util.workspace = true
 # the recorded documents of the data contract deserialize timestamps
 jiff = { workspace = true, features = ["serde"] }
 rcgen.workspace = true

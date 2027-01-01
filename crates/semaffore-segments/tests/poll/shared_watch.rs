@@ -20,7 +20,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::time::Duration;
-use tokio::sync::watch;
+use tokio_util::sync::CancellationToken;
 
 const SET: &str = "semaphore:segment:{s}";
 const META: &str = "semaphore:segment:{s}:meta";
@@ -171,7 +171,7 @@ async fn ask(segments: &Segments, id: &str) -> (SegmentState, SegmentStatus) {
 struct Run {
     waiter: Arc<ManualWaiter>,
     passes: Arc<Passes>,
-    stop: watch::Sender<bool>,
+    stop: CancellationToken,
     task: tokio::task::JoinHandle<()>,
     /// The time of the relay, which moves with the ticks.
     clock: Arc<ManualTicker>,
@@ -186,7 +186,8 @@ impl Run {
     async fn spread(rig: &Rig, spread: Duration) -> Self {
         let waiter = Arc::new(ManualWaiter::new());
         let passes = Arc::new(Passes::default());
-        let (stop, stopped) = watch::channel(false);
+        let stop = CancellationToken::new();
+        let stopped = stop.clone();
         let task = {
             let (registry, waiter, hook) = (
                 Arc::clone(&rig.registry),
@@ -243,7 +244,7 @@ impl Run {
     }
 
     async fn end(self) {
-        let _ = self.stop.send(true);
+        self.stop.cancel();
         self.task.await.unwrap();
     }
 }

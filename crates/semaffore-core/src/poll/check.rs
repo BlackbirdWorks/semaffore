@@ -3,10 +3,10 @@
 use std::ops::ControlFlow;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio_util::sync::CancellationToken;
 
 use futures_util::StreamExt;
 use futures_util::stream::FuturesUnordered;
-use tokio::sync::watch;
 
 use super::Waiter;
 use crate::{source::BoxFuture, state::Status};
@@ -410,7 +410,7 @@ fn target_of(waits: &[(String, Arc<dyn Awaited>)], name: &str) -> Target {
 /// use semaffore_core::{CheckTally, TimerWaiter, wait_for_connections};
 ///
 /// # tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
-/// let (_stop, stopped) = tokio::sync::watch::channel(false);
+/// let stopped = tokio_util::sync::CancellationToken::new();
 /// let tally = CheckTally::new(0);
 /// let waited =
 ///     wait_for_connections(&[], Duration::from_secs(1), &TimerWaiter, stopped, &tally).await;
@@ -421,7 +421,7 @@ pub async fn wait_for_connections(
     waits: &[(String, Arc<dyn Awaited>)],
     limit: Duration,
     waiter: &dyn Waiter,
-    mut stop: watch::Receiver<bool>,
+    stop: CancellationToken,
     tally: &CheckTally,
 ) -> Result<(), StartFailed> {
     let mut running = FuturesUnordered::new();
@@ -433,7 +433,7 @@ pub async fn wait_for_connections(
         });
     }
     while !running.is_empty() {
-        if *stop.borrow() {
+        if stop.is_cancelled() {
             return Ok(());
         }
         tokio::select! {
@@ -449,7 +449,7 @@ pub async fn wait_for_connections(
                     });
                 }
             }
-            _ = stop.changed() => return Ok(()),
+            () = stop.cancelled() => return Ok(()),
         }
     }
     Ok(())
@@ -553,7 +553,6 @@ impl Awaited for DialOnly<'_> {
 ///
 /// use semaffore_core::{Awaited, Check, Checked, CheckTally, Target, TimerWaiter, run_check};
 /// use semaffore_core::BoxFuture;
-/// use tokio::sync::watch;
 ///
 /// struct Up;
 ///
@@ -578,7 +577,7 @@ impl Awaited for DialOnly<'_> {
 ///     store: &Up,
 ///     bound: Duration::from_secs(5),
 /// };
-/// let (_stopper, stop) = watch::channel(false);
+/// let stop = tokio_util::sync::CancellationToken::new();
 /// run_check(checked, &TimerWaiter, stop, &CheckTally::new(1)).await;
 /// # });
 /// ```
@@ -598,7 +597,7 @@ pub struct Checked<'a> {
 async fn wait_for_late_use(
     checked: &Checked<'_>,
     waiter: &dyn Waiter,
-    stop: &mut watch::Receiver<bool>,
+    stop: &CancellationToken,
     (tally, began): (&CheckTally, tokio::time::Instant),
 ) -> ControlFlow<()> {
     let Checked {
@@ -612,7 +611,7 @@ async fn wait_for_late_use(
         let dial = DialOnly(store);
         let verdict = tokio::select! {
             verdict = run_bounded(&dial, bound, false, waiter) => verdict,
-            _ = stop.changed() => return ControlFlow::Break(()),
+            () = stop.cancelled() => return ControlFlow::Break(()),
         };
         tally.record(log_verdict(
             name,
@@ -638,7 +637,7 @@ async fn wait_for_late_use(
     // a use that comes after the bound is still checked and told
     tokio::select! {
         () = later => ControlFlow::Continue(()),
-        _ = stop.changed() => ControlFlow::Break(()),
+        () = stop.cancelled() => ControlFlow::Break(()),
     }
 }
 
@@ -655,7 +654,7 @@ async fn wait_for_late_use(
 pub async fn run_check(
     checked: Checked<'_>,
     waiter: &dyn Waiter,
-    mut stop: watch::Receiver<bool>,
+    stop: CancellationToken,
     tally: &CheckTally,
 ) {
     let Checked {
@@ -667,10 +666,10 @@ pub async fn run_check(
         biased;
         () = store.used() => true,
         () = waiter.wait(bound) => false,
-        _ = stop.changed() => return,
+        () = stop.cancelled() => return,
     };
     if !used
-        && wait_for_late_use(&checked, waiter, &mut stop, (tally, began))
+        && wait_for_late_use(&checked, waiter, &stop, (tally, began))
             .await
             .is_break()
     {
@@ -680,7 +679,7 @@ pub async fn run_check(
     let began = tokio::time::Instant::now();
     let verdict = tokio::select! {
         verdict = run_bounded(store, bound, false, waiter) => verdict,
-        _ = stop.changed() => return,
+        () = stop.cancelled() => return,
     };
     let outcome = log_verdict(name, &store.target(), &verdict, began.elapsed());
     // counted above already when the use came after the bound

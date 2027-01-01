@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
+use tokio_util::sync::CancellationToken;
 
 use semaffore_core::{
     DefaultSet, ObjectRecord, Readiness, ReloadedPlaces, SetRecord, SetSource, SourceError, Status,
@@ -337,7 +338,7 @@ async fn a_restore_slower_than_the_start_bound_does_not_fail_the_start() {
     assert!(restoring, "no restore");
 
     let waiter = ManualWaiter::new();
-    let (_stop, signal) = watch::channel(false);
+    let signal = CancellationToken::new();
     let mut watchdog = std::pin::pin!(semaffore::app::start_watchdog(
         Arc::clone(&rig.status),
         signal,
@@ -470,7 +471,7 @@ async fn a_place_added_by_a_reload_has_the_read_bound() {
 async fn the_start_deadline_passes_after_a_start_that_ended_in_time() {
     let status = Arc::new(Status::new());
     let waiter = Arc::new(ManualWaiter::new());
-    let (_stop, signal) = watch::channel(false);
+    let signal = CancellationToken::new();
     let watchdog = tokio::spawn({
         let (status, waiter) = (Arc::clone(&status), Arc::clone(&waiter));
         async move {

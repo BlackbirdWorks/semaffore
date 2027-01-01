@@ -1,11 +1,12 @@
 //! Restored segment providers and the segments of a restored flag set.
 
 use semaffore_testhelpers::within_test_timeout;
+use tokio_util::sync::CancellationToken;
 
 use super::{
     Arc, Break, Bucket, Cache, ManualWaiter, PollSettings, Registry, Schedule, SegmentConflict,
     SegmentState, SegmentsHandle, SourceError, Spread, Status, Trace, Waiter, capture_logs, loader,
-    look, put, run, run_lanes, seen, source, watch,
+    look, put, run, run_lanes, seen, source,
 };
 use rstest::rstest;
 use semaffore_rules::SegmentLookup as _;
@@ -47,7 +48,8 @@ async fn restart_providers(
     files.held.send_replace(true);
     let mut listed = files.listed.subscribe();
     listed.mark_unchanged();
-    let (stop, stopped) = watch::channel(false);
+    let stop = CancellationToken::new();
+    let stopped = stop.clone();
     let waiter = Arc::new(ManualWaiter::new());
     let waits: (Arc<dyn Waiter>, Arc<dyn Waiter>) = (Arc::<ManualWaiter>::clone(&waiter), waiter);
     let task = tokio::spawn(run_lanes(
@@ -79,7 +81,7 @@ async fn restart_providers(
     .is_ok();
     assert!(looked, "not every place was looked at");
     let serving = provider(&registry);
-    stop.send_replace(true);
+    stop.cancel();
     let joined = within_test_timeout("the loop ends", task).await.unwrap();
     assert!(joined.is_ok(), "the loop is joined");
     (restored, serving)

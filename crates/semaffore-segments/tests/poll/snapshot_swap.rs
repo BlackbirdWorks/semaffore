@@ -3,6 +3,7 @@
 use semaffore_testhelpers::segment_stats;
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use tokio_util::sync::CancellationToken;
 
 use parking_lot::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -23,7 +24,6 @@ use semaffore_testhelpers::{
     ManualTicker, ManualWaiter, MemoryStore, Passes, watch_pass, within_test_timeout,
 };
 use tokio::runtime::Runtime;
-use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 async fn states_of(segments: &Segments) -> [SegmentState; 2] {
@@ -182,7 +182,7 @@ struct HeldPull {
     registry: Arc<Registry>,
     waiter: Arc<ManualWaiter>,
     passes: Arc<Passes>,
-    stop: watch::Sender<bool>,
+    stop: CancellationToken,
     watcher: JoinHandle<()>,
     open: mpsc::Sender<()>,
     occupied: JoinHandle<Result<(), mpsc::RecvError>>,
@@ -277,8 +277,9 @@ fn start_watcher(
     registry: &Arc<Registry>,
     waiter: &Arc<ManualWaiter>,
     passes: &Arc<Passes>,
-) -> (watch::Sender<bool>, JoinHandle<()>) {
-    let (stop, stopped) = watch::channel(false);
+) -> (CancellationToken, JoinHandle<()>) {
+    let stop = CancellationToken::new();
+    let stopped = stop.clone();
     let meta = MetaWatch {
         connection: "a".to_owned(),
         registry: Arc::clone(registry),
@@ -332,7 +333,7 @@ fn a_set_forgotten_while_it_is_compared_is_not_installed(
         assert_eq!(state_of_alice(&again).await, Unknown);
         assert_eq!(again.refresh().await, 0);
         assert_eq!(state_of_alice(&again).await, read_anew);
-        held.stop.send(true).unwrap();
+        held.stop.cancel();
         held.watcher.await.unwrap();
     });
 }
@@ -367,7 +368,7 @@ fn a_first_load_forgotten_while_it_is_compared_is_read_anew(
 
         assert_eq!((failed, state_of_alice(&again).await), (0, want));
         assert_eq!(segment_stats(&again).snapshot_sets, 1);
-        held.stop.send(true).unwrap();
+        held.stop.cancel();
         held.watcher.await.unwrap();
     });
 }
@@ -387,6 +388,6 @@ async fn a_replaced_snapshot_is_not_kept_by_the_watcher() {
         .store(semaffore_testhelpers::snapshot_of(Vec::new()));
 
     assert_eq!(replaced.strong_count(), 0);
-    held.stop.send(true).unwrap();
+    held.stop.cancel();
     held.watcher.await.unwrap();
 }

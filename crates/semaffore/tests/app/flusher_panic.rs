@@ -4,6 +4,7 @@
 use parking_lot::Mutex;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use tokio_util::sync::CancellationToken;
 
 use jiff::Timestamp;
 use rstest::rstest;
@@ -14,7 +15,6 @@ use semaffore_core::{
 use semaffore_http::config_info;
 use semaffore_testhelpers::{ManualWaiter, MemoryUsageSink, capture_logs, test_timeout};
 use semaffore_usage::{FlushSettings, Flusher, UsageLedger};
-use tokio::sync::watch;
 
 /// What `/info` says of the exporters.
 fn info(status: &Status) -> serde_json::Value {
@@ -59,8 +59,9 @@ async fn until(what: &str, mut done: impl FnMut() -> bool) {
 mod spawn_flusher {
     use super::{
         Arc, FlushSettings, Flusher, ManualWaiter, MemoryUsageSink, Status, Stores, Timestamp,
-        UsageLedger, Waiter, capture_logs, exporter, info, rstest, spawn_flusher, until, watch,
+        UsageLedger, Waiter, capture_logs, exporter, info, rstest, spawn_flusher, until,
     };
+    use tokio_util::sync::CancellationToken;
 
     /// The rows run on the one thread of the test runtime, so the captured log sees the spawned tasks.
     #[rstest]
@@ -85,7 +86,8 @@ mod spawn_flusher {
         status.set_adapters(Stores::default(), vec![Arc::<Flusher>::clone(&flusher)]);
         let waiter = Arc::new(ManualWaiter::new());
         let ticking: Arc<dyn Waiter> = Arc::<ManualWaiter>::clone(&waiter);
-        let (stop, stopped) = watch::channel(false);
+        let stop = CancellationToken::new();
+        let stopped = stop.clone();
         let flags = ledger.retain("s", ["a", "b"].into_iter());
         flags.count("a", 100);
         let watched = spawn_flusher(Arc::clone(&flusher), ticking, stopped);
@@ -119,7 +121,7 @@ mod spawn_flusher {
             "the counts in hand at the panic are dropped, not sent again"
         );
         assert_eq!(log.lines_with("background task panicked"), 1, "told once");
-        stop.send_replace(true);
+        stop.cancel();
         assert!(watched.await.is_ok());
         assert_eq!(flusher.state().state, "stopped");
     }
@@ -182,7 +184,8 @@ async fn a_stop_around_a_panic_still_drains_what_is_owed(#[case] in_the_pause: b
     );
     let waiter = Arc::new(ManualWaiter::new());
     let ticking: Arc<dyn Waiter> = Arc::<ManualWaiter>::clone(&waiter);
-    let (stop, stopped) = watch::channel(false);
+    let stop = CancellationToken::new();
+    let stopped = stop.clone();
     let flags = ledger.retain("s", std::iter::once("a"));
     flags.count("a", 100);
     let watched = spawn_flusher(Arc::clone(&flusher), ticking, stopped);
@@ -191,7 +194,7 @@ async fn a_stop_around_a_panic_still_drains_what_is_owed(#[case] in_the_pause: b
         waiter.tick();
         until("the flusher pauses", || waiter.waits() >= 2).await;
     }
-    stop.send_replace(true);
+    stop.cancel();
     until("the flusher ends", || watched.is_finished()).await;
     assert_eq!(
         (sink.written.lock().clone(), flusher.owed_count()),

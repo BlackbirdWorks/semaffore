@@ -151,6 +151,7 @@ mod from_bootstrap {
 mod with_cache {
     use std::sync::Arc;
     use std::time::Duration;
+    use tokio_util::sync::CancellationToken;
 
     use super::bootstrap_at;
     use rstest::rstest;
@@ -158,7 +159,6 @@ mod with_cache {
     use semaffore_core::{Registry, Spread, Status, TimerWaiter, Waiter};
     use semaffore_loader::{Loader, Schedule, run_lanes};
     use semaffore_testhelpers::{test_timeout, wait_until, write_file};
-    use tokio::sync::watch;
 
     fn files_in(dir: &std::path::Path) -> usize {
         std::fs::read_dir(dir).unwrap().count()
@@ -186,7 +186,8 @@ mod with_cache {
         let loader = Loader::new(parts.loader, parts.sources, registry, Arc::clone(&status));
         let dir = named.then(|| cache.path().display().to_string());
         let loader = wire::with_cache(loader, dir);
-        let (stop, stopped) = watch::channel(false);
+        let stop = CancellationToken::new();
+        let stopped = stop.clone();
         let waiter: Arc<dyn Waiter> = Arc::new(TimerWaiter);
         let schedule = Schedule {
             settings: parts.poll,
@@ -207,7 +208,7 @@ mod with_cache {
             });
             assert!(saved.await, "nothing was saved");
         }
-        stop.send_replace(true);
+        stop.cancel();
         tokio::time::timeout(test_timeout(), running)
             .await
             .unwrap()

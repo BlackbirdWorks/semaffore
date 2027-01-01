@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
+use tokio_util::sync::CancellationToken;
 
 use rstest::rstest;
 use semaffore_core::{
@@ -17,7 +18,6 @@ use semaffore_loader::{
     Loader, LoaderConfig, Places, PollSettings, Polling, RefreshError, run_refreshable,
 };
 use semaffore_testhelpers::{ManualTicker, ManualWaiter, SpanStatuses};
-use tokio::sync::watch;
 
 const FLAG: &str = semaffore_testhelpers::fixtures::SINGLE_FLAG;
 const BEFORE: &str = "name: a\napiKeys: [before]\nflags: [{key: good.yaml}]\n";
@@ -176,7 +176,7 @@ struct Waits {
     registry: Arc<Registry>,
     status: Arc<Status>,
     seen: Mutex<Seen>,
-    stop: watch::Sender<bool>,
+    stop: CancellationToken,
 }
 
 impl Waiter for Waits {
@@ -200,7 +200,7 @@ impl Waiter for Waits {
         self.store.held.store(false, Ordering::SeqCst);
         Box::pin(async move {
             if at >= 4 {
-                self.stop.send_replace(true);
+                self.stop.cancel();
                 std::future::pending::<()>().await;
             }
         })
@@ -269,7 +269,8 @@ async fn run(
         normalize: Normalize::None,
     })
     .with_tracer(Arc::new(statuses.clone()));
-    let (stop, stopped) = watch::channel(false);
+    let stop = CancellationToken::new();
+    let stopped = stop.clone();
     let waits = Arc::new(Waits {
         store,
         registry,

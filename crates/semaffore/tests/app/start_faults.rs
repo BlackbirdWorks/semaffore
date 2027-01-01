@@ -5,6 +5,7 @@ use parking_lot::Mutex;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
+use tokio_util::sync::CancellationToken;
 
 use rstest::rstest;
 use semaffore::app::{RunError, start_watchdog};
@@ -17,7 +18,6 @@ use semaffore_core::{
 use semaffore_loader::{Loader, LoaderConfig, PollSettings, Schedule, run_lanes};
 use semaffore_testhelpers::word_of;
 use semaffore_testhelpers::{ManualTicker, capture_logs};
-use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
@@ -214,8 +214,8 @@ struct Relay {
     status: Arc<Status>,
     began: Instant,
     watchdog: JoinHandle<Result<(), RunError>>,
-    _stop: watch::Sender<bool>,
-    _signal: watch::Sender<bool>,
+    _stop: CancellationToken,
+    _signal: CancellationToken,
 }
 
 impl Relay {
@@ -296,8 +296,10 @@ impl Relay {
         if let Some(used) = used {
             loader = loader.with_start_clock(Arc::new(Used(Monotonic::start(), used)));
         }
-        let (stop, stopped) = watch::channel(false);
-        let (signal, signalled) = watch::channel(false);
+        let stop = CancellationToken::new();
+        let stopped = stop.clone();
+        let signal = CancellationToken::new();
+        let signalled = signal.clone();
         let began = Instant::now();
         let watched = Arc::clone(&status);
         let watchdog =

@@ -24,6 +24,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
+use tokio_util::sync::CancellationToken;
 
 use semaffore_config::{ApiKey, Entry};
 use semaffore_core::{
@@ -291,7 +292,8 @@ fn loader(
 async fn look(files: &Arc<Bucket>, cache: &Cache, default_key: &str) -> Looked {
     let (registry, status) = (Arc::new(Registry::default()), Arc::new(Status::new()));
     let (loader, places) = loader(files, cache, default_key, &registry, &status);
-    let (stop, stopped) = watch::channel(false);
+    let stop = CancellationToken::new();
+    let stopped = stop.clone();
     let waiter = Arc::new(ManualWaiter::new());
     let waits: (Arc<dyn Waiter>, Arc<dyn Waiter>) = (Arc::<ManualWaiter>::clone(&waiter), waiter);
     let task = tokio::spawn(run_lanes(
@@ -333,7 +335,7 @@ async fn look(files: &Arc<Bucket>, cache: &Cache, default_key: &str) -> Looked {
         .map(|set| format!("{}:{}", set.name, set.flags.len()))
         .collect();
     served.sort();
-    stop.send_replace(true);
+    stop.cancel();
     let joined = tokio::time::timeout(test_timeout(), task).await;
     assert!(matches!(joined, Ok(Ok(()))), "the loop is joined");
     let mut saved: Vec<String> = cache.0.lock().iter().map(|set| set.name.clone()).collect();
@@ -455,7 +457,7 @@ struct Restarted {
     registry: Arc<Registry>,
     schedule: Arc<ManualWaiter>,
     places: u64,
-    stop: watch::Sender<bool>,
+    stop: CancellationToken,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -464,7 +466,8 @@ impl Restarted {
         let (registry, status) = (Arc::new(Registry::default()), Arc::new(Status::new()));
         let (loader, places) = loader(files, cache, "", &registry, &status);
         let places = u64::try_from(places).unwrap_or_default();
-        let (stop, stopped) = watch::channel(false);
+        let stop = CancellationToken::new();
+        let stopped = stop.clone();
         let schedule = Arc::new(ManualWaiter::new());
         let waits: (Arc<dyn Waiter>, Arc<dyn Waiter>) = (
             Arc::<ManualWaiter>::clone(&schedule),
@@ -506,7 +509,7 @@ impl Restarted {
     }
 
     async fn stopped(self) {
-        self.stop.send_replace(true);
+        self.stop.cancel();
         let joined = tokio::time::timeout(test_timeout(), self.task).await;
         assert!(matches!(joined, Ok(Ok(()))), "the loop is joined");
     }

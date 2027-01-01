@@ -105,6 +105,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::watch;
+use tokio_util::sync::CancellationToken;
 
 const NO_SOURCE: &str = "needs at least one source";
 
@@ -491,7 +492,7 @@ type ReadSegments = (
 );
 
 impl RebuiltSets {
-    pub(crate) fn until(give_up: watch::Receiver<bool>) -> Self {
+    pub(crate) fn until(give_up: CancellationToken) -> Self {
         Self {
             built: HashMap::new(),
             documents: HashMap::new(),

@@ -14,6 +14,7 @@ use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 use std::time::Duration;
+use tokio_util::sync::CancellationToken;
 
 use semaffore_config::Connection;
 use semaffore_core::{
@@ -1168,7 +1169,8 @@ async fn the_flush_at_shutdown_waits_for_the_retentions_note() {
         Arc::new(sink),
         FlushSettings::default(),
     );
-    let (_stop, stopped) = tokio::sync::watch::channel(true);
+    let stopped = CancellationToken::new();
+    stopped.cancel();
     flusher.run(&ManualWaiter::new(), stopped).await;
     assert_eq!(script.notes.load(Ordering::SeqCst), 1);
     assert_eq!(
@@ -2342,7 +2344,8 @@ async fn an_exporter_only_connection_is_dialled_and_told(
     };
     let client = store_at_with(&[fake.port], QUICK_DIAL, &extra, &options).await;
     let tally = CheckTally::new(1);
-    let (stopper, stop) = tokio::sync::watch::channel(false);
+    let stopper = CancellationToken::new();
+    let stop = stopper.clone();
     let checked = Checked {
         name: "v",
         store: client.as_ref(),
@@ -2356,7 +2359,7 @@ async fn an_exporter_only_connection_is_dialled_and_told(
             log.lines_with("connections checked") == 1
         });
         assert!(told.await, "{}", log.text());
-        stopper.send_replace(true);
+        stopper.cancel();
     };
     let ran = async { tokio::join!(run_check(checked, &clock, stop, &tally), driven) };
     tokio::time::timeout(semaffore_testhelpers::test_timeout(), ran)

@@ -3,9 +3,9 @@
 use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
+use tokio_util::sync::CancellationToken;
 
 use futures_util::FutureExt;
-use tokio::sync::watch;
 
 use crate::served::{Resting, bindings, connection_down};
 use semaffore_core::{BoxFuture, PassLines, Registry, Segments, Snapshot, StoreCheck, Waiter};
@@ -96,7 +96,7 @@ impl std::fmt::Debug for MetaWatch {
     }
 }
 
-/// Read what the segments of one connection follow, off the flag pass, until `stop` turns true.
+/// Read what the segments of one connection follow, off the flag pass, until `stop` is cancelled.
 ///
 /// Port of semaphore `segmentruntime` `RunVersions`: the loop wakes at a constant tick (100 ms); time is the sum
 /// of the ticks it waited (so a test that drives the [`Waiter`] drives the reads, and the time goes on while a read
@@ -115,7 +115,7 @@ pub async fn run_meta_watch(
     watch: MetaWatch,
     waiter: &dyn Waiter,
     mut jitter: impl FnMut(Duration) -> Duration,
-    mut stop: watch::Receiver<bool>,
+    stop: CancellationToken,
 ) {
     let mut now = Duration::ZERO;
     let mut running: Option<Running> = None;
@@ -129,7 +129,7 @@ pub async fn run_meta_watch(
                 tick = waiter.wait(META_TICK);
                 false
             }
-            _ = stop.changed() => false,
+            () = stop.cancelled() => false,
             () = async {
                 match running.as_mut() {
                     Some(pass) => pass.work.as_mut().await,
@@ -137,7 +137,7 @@ pub async fn run_meta_watch(
                 }
             } => true,
         };
-        if *stop.borrow() {
+        if stop.is_cancelled() {
             // dropping the pass ends a read that hangs
             return;
         }

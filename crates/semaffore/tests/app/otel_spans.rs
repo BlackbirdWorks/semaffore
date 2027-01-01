@@ -10,6 +10,7 @@ use semaffore_testhelpers::watch_pass;
 use semaffore_testhelpers::word_of;
 use semaffore_testhelpers::{ScriptedSource, ScriptedStore, StoreCall};
 use std::sync::Arc;
+use tokio_util::sync::CancellationToken;
 
 use axum::Router;
 use axum::body::Body;
@@ -588,7 +589,8 @@ async fn run_one_meta_pass(registry: Arc<Registry>, tracer: SharedTracer) {
 
     let waiter = Arc::new(ManualWaiter::new());
     let passes = Arc::new(Passes::default());
-    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let stop = CancellationToken::new();
+    let stopped = stop.clone();
     let task = {
         let waiter = Arc::clone(&waiter);
         let hook = passes.hook();
@@ -615,7 +617,7 @@ async fn run_one_meta_pass(registry: Arc<Registry>, tracer: SharedTracer) {
         tokio::task::yield_now().await;
     }
     passes.idle().await;
-    let _ = stop.send(true);
+    stop.cancel();
     assert!(matches!(task.await, Ok(())));
 }
 
@@ -939,7 +941,8 @@ async fn a_pass_abandoned_at_its_bound_is_a_failed_pass() {
     )));
     let (schedule, bound) = (Arc::new(ManualWaiter::new()), Arc::new(ManualWaiter::new()));
     let waits: (Arc<dyn Waiter>, Arc<dyn Waiter>) = (schedule, Arc::<ManualWaiter>::clone(&bound));
-    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let stop = CancellationToken::new();
+    let stopped = stop.clone();
     let lanes = tokio::spawn(semaffore_loader::run_lanes(
         loader,
         semaffore_loader::Schedule {
@@ -965,7 +968,7 @@ async fn a_pass_abandoned_at_its_bound_is_a_failed_pass() {
     let poll = ended().unwrap();
     assert_eq!(poll.status, Status::error("failed"));
     assert_eq!(seg_attrs(&poll)["semaphore.flagsource.result"], "failed");
-    stop.send(true).unwrap();
+    stop.cancel();
     bound.tick();
     lanes.await.unwrap();
 }
@@ -1145,7 +1148,8 @@ async fn a_check_links_its_request_and_the_pass_links_the_check(
         &places_wait,
     ));
     let loader = loader.with_place_map(places.map());
-    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let stop = CancellationToken::new();
+    let stopped = stop.clone();
     let task = tokio::spawn(run_refreshable(
         Polling {
             loader,
@@ -1177,7 +1181,7 @@ async fn a_check_links_its_request_and_the_pass_links_the_check(
     assert!(check.check_for("a", &["a".to_owned()], Some(request)).await);
     let asked = async || spans("flagsource poll").len() > before;
     assert!(wait_until(every, asked).await);
-    let _ = stop.send(true);
+    stop.cancel();
     assert!(matches!(task.await, Ok(())));
 
     let checks = spans("configsync check");
@@ -1237,7 +1241,8 @@ async fn a_scheduled_pass_does_not_take_the_link_of_a_check_that_waits_for_its_t
         &places_wait,
     ));
     let loader = loader.with_place_map(places.map());
-    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let stop = CancellationToken::new();
+    let stopped = stop.clone();
     let task = tokio::spawn(run_refreshable(
         Polling {
             loader,
@@ -1281,7 +1286,7 @@ async fn a_scheduled_pass_does_not_take_the_link_of_a_check_that_waits_for_its_t
     turns.tick();
     assert!(matches!(second.await, Ok(true)));
     assert!(polled(4).await);
-    let _ = stop.send(true);
+    stop.cancel();
     assert!(matches!(task.await, Ok(())));
 
     let checks = spans("configsync check");

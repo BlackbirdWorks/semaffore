@@ -21,6 +21,7 @@ use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
+use tokio_util::sync::{CancellationToken, DropGuard};
 
 use futures_util::{FutureExt, stream::FuturesUnordered};
 use tokio::sync::{Notify, mpsc, oneshot, watch};
@@ -74,7 +75,7 @@ struct Tools {
     gather: Arc<Gather>,
     env: Arc<Env>,
     out: mpsc::Sender<Sent>,
-    stop: watch::Receiver<bool>,
+    stop: CancellationToken,
     /// A change of the source list asks every place that stays for a pass.
     wake: Arc<Notify>,
     /// What a reload made of the flag set `default`: only the lane of that flag set is told.
@@ -94,11 +95,6 @@ enum Ended {
     Stopped,
 }
 
-/// Resolves when the stop is told (also when its sender is gone).
-async fn halted(stop: &mut watch::Receiver<bool>) {
-    let _ = stop.wait_for(|stopped| *stopped).await;
-}
-
 fn gate_of(lane: &Loader, env: &Env) -> Option<Refresher> {
     lane.lane_place()
         .and_then(|place| env.places.as_ref().and_then(|places| places.get(place)))
@@ -106,7 +102,7 @@ fn gate_of(lane: &Loader, env: &Env) -> Option<Refresher> {
 
 /// One pass of a lane, bounded. A panic of the pass is a failed pass (Go `lane.guardedPass`): the loader stays with the
 /// lane, so the flag sets it served stay served.
-async fn bounded_pass(lane: &mut Loader, tools: &mut Tools) -> Ended {
+async fn bounded_pass(lane: &mut Loader, tools: &Tools) -> Ended {
     let limit = tools.env.settings.pass_timeout();
     let abandoned = AtomicBool::new(false);
     let bound = tools.env.bound.wait(limit);
@@ -130,7 +126,7 @@ async fn bounded_pass(lane: &mut Loader, tools: &mut Tools) -> Ended {
             tracing::warn!("a flag source pass was abandoned at its bound; the previous state stays");
             Ended::Failed
         }
-        () = halted(&mut tools.stop) => Ended::Stopped,
+        () = tools.stop.cancelled() => Ended::Stopped,
     }
 }
 
@@ -227,7 +223,7 @@ fn failed_answer(key: &LaneKey, held: Option<LaneOut>) -> LaneOut {
 }
 
 /// Send `out` and wait for the merge.
-async fn send_out(key: LaneKey, out: LaneOut, failed: bool, tools: &mut Tools) -> Merge {
+async fn send_out(key: LaneKey, out: LaneOut, failed: bool, tools: &Tools) -> Merge {
     let (merged, wait) = oneshot::channel();
     let sent = Sent {
         key,
@@ -237,11 +233,11 @@ async fn send_out(key: LaneKey, out: LaneOut, failed: bool, tools: &mut Tools) -
     };
     tokio::select! {
         sent = tools.out.send(sent) => { if sent.is_err() { return Merge::Stopped; } }
-        () = halted(&mut tools.stop) => return Merge::Stopped,
+        () = tools.stop.cancelled() => return Merge::Stopped,
     }
     tokio::select! {
         answer = wait => answer.map_or(Merge::Lost, |merged| Merge::Done(merged.map(Box::new))),
-        () = halted(&mut tools.stop) => Merge::Stopped,
+        () = tools.stop.cancelled() => Merge::Stopped,
     }
 }
 
@@ -345,7 +341,7 @@ async fn run_lane(mut lane: Loader, mut tools: Tools, mut spread: Spread) {
         let waiter = Arc::clone(&tools.env.waiter);
         tokio::select! {
             () = pause("flag source lane", waiter.as_ref(), interval) => {}
-            () = halted(&mut tools.stop) => return,
+            () = tools.stop.cancelled() => return,
         }
     }
 }
@@ -460,7 +456,7 @@ async fn lane_rounds(lane: &mut Loader, tools: &mut Tools, spread: &mut Spread) 
                     sleep = waiter.wait(due.saturating_duration_since(tokio::time::Instant::now()));
                 }
                 () = tools.wake.notified() => break,
-                () = halted(&mut tools.stop) => return,
+                () = tools.stop.cancelled() => return,
             }
         }
     }
@@ -468,7 +464,9 @@ async fn lane_rounds(lane: &mut Loader, tools: &mut Tools, spread: &mut Spread) 
 
 /// A lane that runs, as the supervisor knows it.
 struct Entry {
-    stop: watch::Sender<bool>,
+    stop: CancellationToken,
+    /// An entry that is dropped stops its lane too.
+    _stop_on_drop: DropGuard,
     /// None while the task of the lane ended and its restart waits.
     task: Option<(Id, AbortHandle)>,
     /// How often the task of this place ended without being told to.
@@ -506,14 +504,14 @@ impl Supervisor {
     /// Spawn the task of `lane`; `answered` says that the merge holds an answer of its place already.
     fn spawned(&mut self, lane: Loader, answered: bool) -> Entry {
         let gate = gate_of(&lane, &self.env);
-        let (stop, stopped) = watch::channel(false);
+        let stop = CancellationToken::new();
         let (key, place) = (lane.lane_key().cloned(), lane.lane_place());
         let wake = Arc::new(Notify::new());
         let (definition, defined) = watch::channel(None);
         let tools = Tools {
             env: Arc::clone(&self.env),
             out: self.out.clone(),
-            stop: stopped,
+            stop: stop.clone(),
             wake: Arc::clone(&wake),
             definition: defined,
             gather: Arc::clone(&self.gather),
@@ -524,6 +522,7 @@ impl Supervisor {
         let abort = self.set.spawn(run_lane(lane, tools, spread));
         self.count.started.fetch_add(1, Ordering::SeqCst);
         Entry {
+            _stop_on_drop: stop.clone().drop_guard(),
             stop,
             task: Some((abort.id(), abort)),
             ends: 0,
@@ -781,7 +780,7 @@ impl Supervisor {
         }
         let mut pending = Vec::new();
         for entry in &gone {
-            entry.stop.send_replace(true);
+            entry.stop.cancel();
             pending.extend(entry.task.clone());
         }
         self.join(pending).await;
@@ -828,7 +827,7 @@ impl Supervisor {
     async fn finish(&mut self) {
         let mut pending = Vec::new();
         for entry in std::mem::take(&mut self.running) {
-            entry.stop.send_replace(true);
+            entry.stop.cancel();
             pending.extend(entry.task);
         }
         self.join(pending).await;

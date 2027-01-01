@@ -9,7 +9,6 @@ use rstest::rstest;
 use semaffore::app::{RunError, start_watchdog};
 use semaffore_core::Status;
 use semaffore_testhelpers::ManualWaiter;
-use tokio::sync::watch;
 
 const DEADLINE: Duration = Duration::from_secs(30);
 
@@ -26,8 +25,9 @@ enum Step {
 mod start_watchdog {
     use super::{
         Arc, Context, DEADLINE, ManualWaiter, Poll, RunError, Status, Step, Waker, pin, rstest,
-        start_watchdog, watch,
+        start_watchdog,
     };
+    use tokio_util::sync::CancellationToken;
 
     #[rstest]
     #[case::no_pass(&[Step::Deadline], true)]
@@ -42,7 +42,8 @@ mod start_watchdog {
     ) {
         let status = Arc::new(Status::new());
         let waiter = ManualWaiter::new();
-        let (stop, signal) = watch::channel(false);
+        let stop = CancellationToken::new();
+        let signal = stop.clone();
         let mut watchdog = pin!(start_watchdog(
             Arc::clone(&status),
             signal,
@@ -57,7 +58,7 @@ mod start_watchdog {
                 Step::Pass(unread) => status.pass_done(unread, false, false),
                 Step::Deadline => waiter.tick(),
                 Step::Stop => {
-                    stop.send_replace(true);
+                    stop.cancel();
                 }
             }
         }

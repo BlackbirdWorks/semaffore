@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::time::Duration;
+use tokio_util::sync::CancellationToken;
 
 use semaffore_core::{
     MetaRead, Registry, SdkMeta, SegmentSetup, Segments, SegmentsHandle, SharedTracer, Store,
@@ -21,7 +22,6 @@ use semaffore_segments::run_holder_traced;
 use semaffore_testhelpers::{
     ManualTicker, ManualWaiter, MemoryStore, SpanStatuses, capture_logs, wait_until,
 };
-use tokio::sync::watch;
 
 async fn ask(segments: &Segments, id: &str) -> SegmentState {
     let got = segments.prefetch_traced(&[("s", id)], &Trace::off()).await;
@@ -244,7 +244,8 @@ async fn a_store_that_never_answers_delays_no_other_connection_and_stop_ends_the
     let clock = Arc::new(ManualTicker::default());
     let registry = two_connections([("a", &silent), ("b", &healthy)], &clock);
     let waiter = Arc::new(ManualWaiter::new());
-    let (stop, stopped) = watch::channel(false);
+    let stop = CancellationToken::new();
+    let stopped = stop.clone();
     let task = tokio::spawn({
         let waiter = Arc::clone(&waiter);
         async move { run_holder_traced(registry, waiter.as_ref(), stopped, None).await }
@@ -261,7 +262,7 @@ async fn a_store_that_never_answers_delays_no_other_connection_and_stop_ends_the
     })
     .await;
     assert_eq!(silent.set_reads(), 1, "one round of a connection at a time");
-    stop.send_replace(true);
+    stop.cancel();
     until("stop ends the holder", || task.is_finished()).await;
     task.await.expect("the holder exits without a panic");
 }
@@ -357,7 +358,8 @@ async fn the_holder_tells_a_failure_once_until_it_reads_again() {
     let registry = two_connections([("a", &store), ("b", &store_of(&[]))], &clock);
     store.set_wrong_type(true);
     let waiter = Arc::new(ManualWaiter::new());
-    let (stop, stopped) = watch::channel(false);
+    let stop = CancellationToken::new();
+    let stopped = stop.clone();
     let task = tokio::spawn({
         let waiter = Arc::clone(&waiter);
         async move { run_holder_traced(registry, waiter.as_ref(), stopped, None).await }
@@ -380,7 +382,7 @@ async fn the_holder_tells_a_failure_once_until_it_reads_again() {
         log.lines_with("held segment sets could not be read") >= 2
     })
     .await;
-    stop.send_replace(true);
+    stop.cancel();
     task.await.expect("the holder ends");
     assert_eq!(log.lines_with("held segment sets could not be read"), 2);
 }

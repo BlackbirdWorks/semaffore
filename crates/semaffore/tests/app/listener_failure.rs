@@ -4,11 +4,11 @@
 use parking_lot::Mutex;
 use std::io;
 use std::sync::Arc;
+use tokio_util::sync::CancellationToken;
 
 use rstest::rstest;
 use semaffore::app::{RunError, join_listeners};
 use semaffore_testhelpers::capture_logs;
-use tokio::sync::watch;
 
 fn failure(role: &'static str) -> RunError {
     RunError::Listen {
@@ -19,24 +19,23 @@ fn failure(role: &'static str) -> RunError {
 }
 
 /// A listener that serves until it is told to halt, and records that it drained.
-async fn serves(
-    mut halted: watch::Receiver<bool>,
-    drained: Arc<Mutex<bool>>,
-) -> Result<(), RunError> {
-    let _ = halted.wait_for(|stop| *stop).await;
+async fn serves(halted: CancellationToken, drained: Arc<Mutex<bool>>) -> Result<(), RunError> {
+    halted.cancelled().await;
     *drained.lock() = true;
     Ok(())
 }
 
 mod join_listeners {
-    use super::{Arc, Mutex, failure, join_listeners, rstest, serves, watch};
+    use super::{Arc, Mutex, failure, join_listeners, rstest, serves};
+    use tokio_util::sync::CancellationToken;
 
     #[rstest]
     #[case::main("main")]
     #[case::ops("ops")]
     #[tokio::test]
     async fn a_failing_listener_drains_the_other_and_names_itself(#[case] failing: &'static str) {
-        let (halt, halted) = watch::channel(false);
+        let halt = CancellationToken::new();
+        let halted = halt.clone();
         let drained = Arc::new(Mutex::new(false));
         let other = serves(halted, Arc::clone(&drained));
         let result = if failing == "main" {
@@ -58,7 +57,7 @@ mod join_listeners {
 async fn a_second_failure_is_logged_and_the_first_is_returned() {
     // not a subscriber of this thread only: another test can then leave the line of the failure disabled
     let logged = capture_logs();
-    let (halt, _halted) = watch::channel(false);
+    let halt = CancellationToken::new();
     let result = join_listeners(
         async { Err(failure("main")) },
         async {
@@ -78,7 +77,7 @@ async fn a_second_failure_is_logged_and_the_first_is_returned() {
 #[rstest]
 #[tokio::test]
 async fn clean_ends_stay_clean() {
-    let (halt, _halted) = watch::channel(false);
+    let halt = CancellationToken::new();
     let result = join_listeners(async { Ok(()) }, async { Ok(()) }, &halt).await;
     assert!(matches!(result, Ok(())));
 }

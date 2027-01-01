@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::time::Duration;
+use tokio_util::sync::CancellationToken;
 
 use semaffore_core::{
     BoxFuture, CallBound, ConnStates, DefaultSet, Elapsed, IncompleteSource, LaneCount,
@@ -484,7 +485,7 @@ pub(crate) struct Rig {
     pub(crate) status: Arc<Status>,
     pub(crate) schedule: Arc<ManualWaiter>,
     pub(crate) bound: Arc<ManualWaiter>,
-    pub(crate) stop: watch::Sender<bool>,
+    pub(crate) stop: CancellationToken,
     pub(crate) task: JoinHandle<()>,
     pub(crate) places: Arc<Places>,
     pub(crate) count: LaneCount,
@@ -674,7 +675,8 @@ impl Rig {
         if let Some(timeout) = start {
             loader = loader.with_start_timeout(timeout);
         }
-        let (stop, stopped) = watch::channel(false);
+        let stop = CancellationToken::new();
+        let stopped = stop.clone();
         let count = status.lanes().clone();
         let task = tokio::spawn({
             let counted = count.clone();
@@ -778,7 +780,7 @@ impl Rig {
     }
 
     pub(crate) async fn stopped(self) {
-        self.stop.send_replace(true);
+        self.stop.cancel();
         let joined = tokio::time::timeout(test_timeout(), self.task).await;
         assert!(
             matches!(joined, Ok(Ok(()))),
@@ -1015,7 +1017,7 @@ pub(crate) fn block_of_one_file() -> DefaultSet {
 /// Start the watchdog of the start bound over `status` and let the bound fall. Returns whether it ended the start.
 pub(crate) fn start_bound_falls(status: &Arc<Status>) -> bool {
     let waiter = ManualWaiter::new();
-    let (_stop, signal) = watch::channel(false);
+    let signal = CancellationToken::new();
     let mut watchdog = std::pin::pin!(semaffore::app::start_watchdog(
         Arc::clone(status),
         signal,

@@ -373,7 +373,7 @@ async fn shutdown_returns_when_a_lane_is_stuck_on_a_blocked_thread() {
     let rig = Rig::start(&[Arc::clone(&a), Arc::clone(&b)]);
     a.parked().await;
     b.listed(1).await;
-    rig.stop.send_replace(true);
+    rig.stop.cancel();
     // ticks are not lost: the waits of the stop (the bound, then the second bound) take them whenever they ask
     let returned = tokio::time::timeout(test_timeout(), async {
         while !rig.task.is_finished() {
@@ -425,7 +425,7 @@ async fn shutdown_joins_a_lane_whose_thread_is_freed_after_the_stop() {
     let rig = Rig::start(&[Arc::clone(&a), Arc::clone(&b)]);
     a.parked().await;
     b.listed(1).await;
-    rig.stop.send_replace(true);
+    rig.stop.cancel();
     a.let_go();
     let joined = tokio::time::timeout(test_timeout(), rig.task).await;
     assert!(matches!(joined, Ok(Ok(()))), "run_lanes returns");
@@ -534,7 +534,7 @@ async fn a_changed_source_list_replaces_the_lanes_of_the_places_that_changed() {
             case.name
         );
     }
-    let _ = rig.stop.send(true);
+    rig.stop.cancel();
     assert!(rig.task.await.is_ok());
 }
 

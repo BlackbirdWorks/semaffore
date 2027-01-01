@@ -5,6 +5,7 @@ use parking_lot::Mutex;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::Duration;
+use tokio_util::sync::CancellationToken;
 
 use jiff::Timestamp;
 use rstest::rstest;
@@ -565,7 +566,8 @@ async fn a_hung_question_at_shutdown_leaves_the_healthy_flag_sets_the_drain_wind
     count(&ledger, "a", 1);
     flusher.flush(&TimerWaiter).await;
     count(&ledger, "b", 2);
-    let (_stop, stopped) = tokio::sync::watch::channel(true);
+    let stopped = CancellationToken::new();
+    stopped.cancel();
     flusher.run(&TimerWaiter, stopped).await;
     assert_eq!(*sink.applied.lock(), vec!["b"]);
     assert_eq!(

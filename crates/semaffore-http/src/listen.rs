@@ -15,6 +15,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::Poll;
 use std::time::Duration;
+use tokio_util::sync::CancellationToken;
 
 use axum::extract::{ConnectInfo, Request};
 use axum::http::{HeaderValue, StatusCode, Version, header};
@@ -27,7 +28,7 @@ use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::server::conn::auto::{Builder, Connection, UpgradeableConnection};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::task::{JoinError, JoinSet};
 use tokio::time::Instant;
 use tokio_io_timeout::TimeoutStream;
@@ -185,7 +186,9 @@ where
         listener,
         connections: count,
     } = counted;
-    let (drain, drained) = watch::channel(false);
+    let drain = CancellationToken::new();
+    // a listener that is dropped is stopped too: its connections are told
+    let _drain_on_drop = drain.clone().drop_guard();
     let mut connections = JoinSet::new();
     // one permit for each connection the listener may hold open; none without a limit
     let places = count
@@ -209,7 +212,7 @@ where
                             _permit: Arc::new(permit),
                         }),
                         limits,
-                        drained: drained.clone(),
+                        drained: drain.clone(),
                         accepted: Instant::now(),
                     };
                     connections.spawn(connection(stream, peer, service.clone(), entry.clone(), served));
@@ -224,7 +227,7 @@ where
         }
     }
     drop(listener);
-    let _ = drain.send(true);
+    drain.cancel();
     close_all(&mut connections, &count, limits.drain).await;
     Ok(())
 }
@@ -339,7 +342,7 @@ async fn connection<S>(
     peer: SocketAddr,
     service: S,
     entry: Option<Arc<Entry>>,
-    mut served: Served,
+    served: Served,
 ) where
     S: Service<Request, Response = Response, Error = Infallible> + Clone + Send + 'static,
     S::Future: Send,
@@ -369,7 +372,7 @@ async fn connection<S>(
             let old_at = served.old_at();
             let accepted = tokio::select! {
                 accepted = entry.accept(stream) => accepted,
-                () = old_at_the_stop(&mut served.drained, old_at) => None,
+                () = old_at_the_stop(&served.drained, old_at) => None,
             };
             let Some(mut tls) = accepted else {
                 return;
@@ -393,8 +396,8 @@ async fn connection<S>(
 
 /// Resolves once the listener stops and the connection is no longer new: one that has not started HTTP by then is
 /// closed.
-async fn old_at_the_stop(drained: &mut watch::Receiver<bool>, old_at: Instant) {
-    stopped(drained).await;
+async fn old_at_the_stop(drained: &CancellationToken, old_at: Instant) {
+    drained.cancelled().await;
     tokio::time::sleep_until(old_at).await;
 }
 
@@ -519,7 +522,7 @@ struct Conn<I> {
 /// What every accepted connection of a listener shares.
 struct Served {
     limits: ListenLimits,
-    drained: watch::Receiver<bool>,
+    drained: CancellationToken,
     accepted: Instant,
     /// The place of the connection; none on a listener without `maxConnections`.
     place: Option<Place>,
@@ -547,7 +550,7 @@ struct Told {
 
 /// The stop of the listener, as one connection takes it.
 struct Stop {
-    drained: watch::Receiver<bool>,
+    drained: CancellationToken,
     told: Arc<Told>,
     /// When the connection is no longer new; the accept for one that speaks HTTP/2 over TLS, which `net/http` never
     /// counts as new.
@@ -688,14 +691,14 @@ fn say_close(response: &mut Response, stopping: bool) {
 /// more. A new connection that has sent none is asked only after its first, or closed once it is no longer new, as
 /// `closeIdleConns` of `net/http`. One that has sent none by [`Stop::first_by`] is asked to go, and dropped once its
 /// time to end is over.
-async fn drive<C, E>(mut connection: Pin<&mut C>, shut: impl Fn(Pin<&mut C>), mut stop: Stop)
+async fn drive<C, E>(mut connection: Pin<&mut C>, shut: impl Fn(Pin<&mut C>), stop: Stop)
 where
     C: Future<Output = Result<(), E>>,
     E: Into<ConnectionError>,
 {
     let ended = tokio::select! {
         ended = connection.as_mut() => ended,
-        () = stopped(&mut stop.drained) => {
+        () = stop.drained.cancelled() => {
             if let Some(ended) = first_request(connection.as_mut(), &stop).await {
                 ended
             } else {
@@ -752,11 +755,6 @@ async fn first_request<C: Future>(mut connection: Pin<&mut C>, stop: &Stop) -> O
         old.as_mut().poll(cx).map(|()| None)
     })
     .await
-}
-
-/// Resolves once the listener stops; one that is gone has stopped too.
-async fn stopped(drained: &mut watch::Receiver<bool>) {
-    let _ = drained.wait_for(|done| *done).await;
 }
 
 type ConnectionError = Box<dyn std::error::Error + Send + Sync>;

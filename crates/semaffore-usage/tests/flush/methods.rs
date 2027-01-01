@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 use std::time::Duration;
+use tokio_util::sync::CancellationToken;
 
 use jiff::Timestamp;
 use rstest::rstest;
@@ -10,7 +11,6 @@ use semaffore_testhelpers::{
     FixedClock, ManualWaiter, MemoryUsageSink, count, test_timeout, wait_until,
 };
 use semaffore_usage::{FLAGS_PER_CHUNK, FlushSettings, Flusher, RetrySettings, UsageLedger};
-use tokio::sync::watch;
 
 /// A flusher on a sink that answers its writes as scripted and takes them after that.
 fn scripted(script: &[UsageError]) -> (Arc<UsageLedger>, Flusher) {
@@ -259,7 +259,8 @@ async fn run(#[case] ticks: u64, #[case] want: (u64, i64)) {
         FlushSettings::default(),
     ));
     let waiter = Arc::new(ManualWaiter::new());
-    let (stop, stopped) = watch::channel(false);
+    let stop = CancellationToken::new();
+    let stopped = stop.clone();
     let task = tokio::spawn({
         let (flusher, waiter) = (Arc::clone(&flusher), Arc::clone(&waiter));
         async move { flusher.run(&*waiter, stopped).await }
@@ -274,7 +275,7 @@ async fn run(#[case] ticks: u64, #[case] want: (u64, i64)) {
         assert!(ran, "the tick flushes");
     }
     used(&ledger, "s", "a", 1);
-    stop.send(true).unwrap();
+    stop.cancel();
     tokio::time::timeout(test_timeout(), task)
         .await
         .expect("the stop ends the run")

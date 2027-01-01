@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
+use tokio_util::sync::CancellationToken;
 
 use semaffore::app::{
     Held, RunError, TELEMETRY_BOUND, cut_by_hard_stop, end_run, spawn_flusher, stop_tasks,
@@ -18,7 +19,7 @@ use semaffore_core::{
 };
 use semaffore_testhelpers::{ManualTicker, ManualWaiter, MemoryUsageSink};
 use semaffore_usage::{FlushSettings, Flusher, UsageLedger};
-use tokio::sync::{Notify, Semaphore, watch};
+use tokio::sync::{Notify, Semaphore};
 
 const BOUND: Duration = Duration::from_millis(200);
 
@@ -108,7 +109,8 @@ async fn a_flusher_stuck_in_a_store_call_is_aborted_at_the_bound_and_does_not_ru
     ));
     let waiter = Arc::new(ManualWaiter::new());
     let ticking: Arc<dyn Waiter> = Arc::<ManualWaiter>::clone(&waiter);
-    let (stop, stopped) = watch::channel(false);
+    let stop = CancellationToken::new();
+    let stopped = stop.clone();
     let task = spawn_flusher(flusher, ticking, stopped);
     waiter.tick();
     stuck.inside.notified().await;
@@ -116,7 +118,7 @@ async fn a_flusher_stuck_in_a_store_call_is_aborted_at_the_bound_and_does_not_ru
         !stuck.gone.load(Ordering::SeqCst),
         "the call is still held open"
     );
-    let _ = stop.send(true);
+    stop.cancel();
     assert!(!joined(task).await, "the bound cut the task");
     // the flusher and the call it held are dropped by now, not left to run: nothing of it moves again
     assert!(
@@ -170,15 +172,17 @@ async fn a_second_signal_ends_the_exporter_window(stuck: Stuck, counted: Arc<Usa
     ));
     let waiter = Arc::new(ManualWaiter::new());
     let ticking: Arc<dyn Waiter> = Arc::<ManualWaiter>::clone(&waiter);
-    let (stop, stopped) = watch::channel(false);
-    let (hard, mut hard_rx) = watch::channel(false);
+    let stop = CancellationToken::new();
+    let stopped = stop.clone();
+    let hard = CancellationToken::new();
+    let hard_rx = hard.clone();
     let task = spawn_flusher(Arc::clone(&flusher), ticking, stopped);
     waiter.tick();
     stuck.inside.notified().await;
-    let _ = stop.send(true);
+    stop.cancel();
     let window = cut_by_hard_stop(
         stop_tasks(vec![(task, flusher)], Vec::new(), Held::default(), bound),
-        &mut hard_rx,
+        &hard_rx,
     );
     tokio::pin!(window);
     // the window is open: nothing ends it but the second signal
@@ -187,7 +191,7 @@ async fn a_second_signal_ends_the_exporter_window(stuck: Stuck, counted: Arc<Usa
         matches!(timed_out, Err(tokio::time::error::Elapsed { .. })),
         "the window ended by itself: {timed_out:?}"
     );
-    let _ = hard.send(true);
+    hard.cancel();
     let ended = tokio::time::timeout(Duration::from_secs(20), window)
         .await
         .expect("the second signal did not end the window");
@@ -218,9 +222,10 @@ fn stopping_flusher(
             ..FlushSettings::default()
         },
     ));
-    let (stop, stopped) = watch::channel(false);
+    let stop = CancellationToken::new();
+    let stopped = stop.clone();
     let task = spawn_flusher(Arc::clone(&flusher), Arc::new(ManualWaiter::new()), stopped);
-    let _ = stop.send(true);
+    stop.cancel();
     (task, flusher)
 }
 
@@ -306,8 +311,9 @@ mod stop_tasks {
     }
 }
 
-fn hard_stop_pair() -> (watch::Sender<bool>, watch::Receiver<bool>) {
-    watch::channel(false)
+fn hard_stop_pair() -> (CancellationToken, CancellationToken) {
+    let hard = CancellationToken::new();
+    (hard.clone(), hard)
 }
 
 /// The last stage has a bound of its own, whatever the shutdown timeout is (Go `stopTelemetryBound`).
@@ -362,7 +368,7 @@ mod end_run {
             matches!(timed_out, Err(tokio::time::error::Elapsed { .. })),
             "the held stage ended by itself: {timed_out:?}"
         );
-        let _ = hard.send(true);
+        hard.cancel();
         let result = run.await;
         assert!(matches!(result, Err(RunError::HardStop)), "{result:?}");
     }
@@ -602,8 +608,10 @@ mod cut_by_hard_stop {
     #[case::the_hard_stop_came_before_the_stage_ended(true, true, None)]
     #[case::a_stage_that_never_ends_is_cut(true, false, None)]
     fn table(#[case] stopped: bool, #[case] ends: bool, #[case] want: Option<u32>) {
-        let (hard, mut hard_rx) = hard_stop_pair();
-        hard.send_replace(stopped);
+        let (hard, hard_rx) = hard_stop_pair();
+        if stopped {
+            hard.cancel();
+        }
         let stage = async {
             if !ends {
                 std::future::pending::<()>().await;
@@ -611,7 +619,7 @@ mod cut_by_hard_stop {
             7
         };
         // every row is decided at the first poll
-        let got = cut_by_hard_stop(stage, &mut hard_rx).now_or_never();
+        let got = cut_by_hard_stop(stage, &hard_rx).now_or_never();
         assert_eq!(got, Some(want), "the stage is neither done nor cut at once");
     }
 }

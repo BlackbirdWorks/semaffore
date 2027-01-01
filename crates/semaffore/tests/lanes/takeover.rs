@@ -57,7 +57,7 @@ async fn a_source_list_followed_around_the_stop(#[case] case: SourceListCase) {
     let answer = tokio::time::timeout(test_timeout(), check).await;
     assert!(matches!(answer, Ok(Ok(Ok(())))), "{answer:?}");
     if case.stop_meanwhile {
-        rig.stop.send_replace(true);
+        rig.stop.cancel();
         // the lane of `c` cannot end while its listing is held in its drop, so the removal is still being followed:
         // the writer goes on, and each change published after the stop is saved. Two of them, because a writer
         // that ended at the stop could still make one last save.

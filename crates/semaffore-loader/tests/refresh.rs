@@ -8,6 +8,7 @@ use semaffore_testhelpers::end_place;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
+use tokio_util::sync::CancellationToken;
 
 use semaffore_core::{Elapsed, Waiter};
 use semaffore_loader::{RefreshError, Refresher};
@@ -828,7 +829,7 @@ struct LoopRig {
     clock: Arc<ManualTicker>,
     interval_waiter: Arc<ManualWaiter>,
     schedule_waiter: Arc<ManualWaiter>,
-    stop: tokio::sync::watch::Sender<bool>,
+    stop: CancellationToken,
     task: JoinHandle<()>,
 }
 
@@ -874,7 +875,8 @@ fn start_loop(
         status,
     )
     .with_place_map(places.map());
-    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let stop = CancellationToken::new();
+    let stopped = stop.clone();
     let places_for_loop = Arc::clone(&places);
     let settings = semaffore_loader::PollSettings {
         interval: poll_interval,
@@ -928,7 +930,7 @@ fn start_paused_loop(
     schedule_port: Arc<dyn Waiter>,
 ) -> (
     Arc<semaffore_loader::Places>,
-    tokio::sync::watch::Sender<bool>,
+    CancellationToken,
     JoinHandle<()>,
 ) {
     let registry = Arc::new(semaffore_core::Registry::default());
@@ -960,7 +962,8 @@ fn start_paused_loop(
     ));
     let loader = semaffore_loader::Loader::new(loader_cfg, source_map, registry, status)
         .with_place_map(places.map());
-    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let stop = CancellationToken::new();
+    let stopped = stop.clone();
     let places_for_loop = Arc::clone(&places);
     let settings = semaffore_loader::PollSettings {
         interval: SECOND,
@@ -1098,12 +1101,12 @@ async fn interval_wait_ends_on_stop_in_run_refreshable(#[case] case: IntervalWai
             rig.clock.advance(Duration::from_millis(100));
             let parked = ask(&rig.places, &["a"]);
             until(async || rig.interval_waiter.waits() >= 1).await;
-            let _ = rig.stop.send(true);
+            rig.stop.cancel();
             let res = await_join(parked, "interval wait caller").await;
             assert_eq!(res, Some(Err(RefreshError::Stopped)));
         }
         WaitMode::ParkedOnSchedule => {
-            let _ = rig.stop.send(true);
+            rig.stop.cancel();
         }
     }
     await_join(rig.task, "run_refreshable").await;
@@ -1200,7 +1203,7 @@ async fn place_map_ownership_across_multiple_places(
             assert_eq!(rig.sources[1].lists(), b0.saturating_add(1));
         }
     }
-    let _ = rig.stop.send(true);
+    rig.stop.cancel();
     await_join(rig.task, "run_refreshable").await;
 }
 
@@ -1265,7 +1268,7 @@ async fn steady_asks_for_place_a_every_100ms_do_not_starve_place_b(
         "place b was polled about once a second: {}",
         src_b.lists()
     );
-    let _ = stop.send(true);
+    stop.cancel();
     await_join(task, "run_refreshable").await;
 }
 
@@ -1306,7 +1309,7 @@ async fn asked_passes_do_not_push_the_scheduled_deadline_later(
             "wait {wait_idx} did not shrink: {delays:?}"
         );
     }
-    let _ = stop.send(true);
+    stop.cancel();
     await_join(task, "run_refreshable").await;
 }
 

@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
+use tokio_util::sync::CancellationToken;
 
 use rstest::rstest;
 use semaffore_core::{
@@ -94,7 +95,8 @@ fn loader(sources: &[(&str, &Arc<ScriptedSource>)]) -> Loader {
 async fn a_lane_reads_again_after_a_panic_outside_a_pass() {
     let source = Arc::new(ScriptedSource::default());
     let schedule = Arc::new(PanicsFirst::default());
-    let (stop, stopped) = watch::channel(false);
+    let stop = CancellationToken::new();
+    let stopped = stop.clone();
     let waits: (Arc<dyn Waiter>, Arc<dyn Waiter>) = (
         Arc::<PanicsFirst>::clone(&schedule),
         Arc::new(ManualWaiter::new()),
@@ -114,7 +116,7 @@ async fn a_lane_reads_again_after_a_panic_outside_a_pass() {
     until("the lane pauses", || schedule.inner.waits() >= 1).await;
     schedule.inner.tick();
     until("the lane reads again", || source.lists() >= 2).await;
-    stop.send_replace(true);
+    stop.cancel();
     assert!(matches!(
         tokio::time::timeout(test_timeout(), lanes).await,
         Ok(Ok(()))
@@ -129,7 +131,8 @@ async fn the_supervisor_follows_again_after_a_panic() {
         Arc::new(ScriptedSource::default()),
     );
     let (places, changed) = watch::channel(ReloadedPlaces::default());
-    let (stop, stopped) = watch::channel(false);
+    let stop = CancellationToken::new();
+    let stopped = stop.clone();
     let waits: (Arc<dyn Waiter>, Arc<dyn Waiter>) = (
         Arc::new(ManualWaiter::new()),
         Arc::new(PanicsAtJoin::default()),
@@ -151,7 +154,7 @@ async fn the_supervisor_follows_again_after_a_panic() {
         default_set: None,
     });
     until("the new place is read", || b.lists() >= 1).await;
-    stop.send_replace(true);
+    stop.cancel();
     assert!(matches!(
         tokio::time::timeout(test_timeout(), lanes).await,
         Ok(Ok(()))
@@ -222,7 +225,8 @@ async fn the_holder_looks_again_after_a_panic() {
     let registry = segmented(Arc::<PanicTicker>::clone(&clock));
     clock.0.store(true, Ordering::SeqCst);
     let waiter = Arc::new(ManualWaiter::new());
-    let (stop, stopped) = watch::channel(false);
+    let stop = CancellationToken::new();
+    let stopped = stop.clone();
     let held = Arc::clone(&waiter);
     let task = tokio::spawn(async move {
         run_holder_traced(registry, held.as_ref(), stopped, None).await;
@@ -231,7 +235,7 @@ async fn the_holder_looks_again_after_a_panic() {
     waiter.tick();
     until("the holder does its next round", || waiter.waits() >= 2).await;
     assert!(!task.is_finished());
-    stop.send_replace(true);
+    stop.cancel();
     assert!(task.await.is_ok());
 }
 
@@ -241,7 +245,8 @@ async fn the_watcher_starts_a_pass_again_after_a_panic() {
     let registry = segmented(Arc::new(PanicTicker::default()));
     let waiter = Arc::new(ManualWaiter::new());
     let passes = Arc::new(AtomicU64::new(0));
-    let (stop, stopped) = watch::channel(false);
+    let stop = CancellationToken::new();
+    let stopped = stop.clone();
     let seen = Arc::clone(&passes);
     let hook = Arc::new(move |starts: bool| {
         if starts {
@@ -274,7 +279,7 @@ async fn the_watcher_starts_a_pass_again_after_a_panic() {
     })
     .await;
     assert!(!task.is_finished(), "the watcher goes on");
-    stop.send_replace(true);
+    stop.cancel();
     assert!(task.await.is_ok());
 }
 
@@ -312,7 +317,7 @@ struct Checked {
     source: Arc<ScriptedSource>,
     schedule: Arc<ManualWaiter>,
     places: Arc<Places>,
-    stop: watch::Sender<bool>,
+    stop: CancellationToken,
     lanes: tokio::task::JoinHandle<()>,
 }
 
@@ -323,7 +328,8 @@ impl Checked {
         let elapsed: Arc<dyn Elapsed> = Arc::new(Monotonic::start());
         let never: Arc<dyn Waiter> = Arc::new(ManualWaiter::new());
         let places = Arc::new(Places::new(1, Duration::ZERO, &elapsed, &never));
-        let (stop, stopped) = watch::channel(false);
+        let stop = CancellationToken::new();
+        let stopped = stop.clone();
         let waits: (Arc<dyn Waiter>, Arc<dyn Waiter>) =
             (Arc::<ManualWaiter>::clone(&schedule), bound);
         let lanes = tokio::spawn(run_lanes(
@@ -362,7 +368,7 @@ impl Checked {
     }
 
     async fn end(self) {
-        self.stop.send_replace(true);
+        self.stop.cancel();
         assert!(matches!(
             tokio::time::timeout(test_timeout(), self.lanes).await,
             Ok(Ok(()))
@@ -439,7 +445,8 @@ async fn a_set_that_panics_every_round_does_not_stop_the_sets_after_it() {
         good.looks.load(Ordering::SeqCst),
     );
     let waiter = Arc::new(ManualWaiter::new());
-    let (stop, stopped) = watch::channel(false);
+    let stop = CancellationToken::new();
+    let stopped = stop.clone();
     let held = Arc::clone(&waiter);
     let task = tokio::spawn(async move {
         run_holder_traced(registry, held.as_ref(), stopped, None).await;
@@ -460,7 +467,7 @@ async fn a_set_that_panics_every_round_does_not_stop_the_sets_after_it() {
         (4, 1, 1),
         "the set after is read each round; the one that panicked is left alone for a while"
     );
-    stop.send_replace(true);
+    stop.cancel();
     assert!(task.await.is_ok());
 }
 
@@ -470,7 +477,8 @@ async fn a_set_that_panics_every_round_does_not_stop_the_sets_after_it() {
 async fn a_panic_of_the_join_at_the_stop_does_not_unwind_the_poll_loop() {
     let log = capture_logs();
     let source = Arc::new(ScriptedSource::default());
-    let (stop, stopped) = watch::channel(false);
+    let stop = CancellationToken::new();
+    let stopped = stop.clone();
     let waits: (Arc<dyn Waiter>, Arc<dyn Waiter>) = (
         Arc::new(ManualWaiter::new()),
         Arc::new(PanicsAtJoin::default()),
@@ -487,7 +495,7 @@ async fn a_panic_of_the_join_at_the_stop_does_not_unwind_the_poll_loop() {
         None,
     ));
     until("the lane reads", || source.lists() >= 1).await;
-    stop.send_replace(true);
+    stop.cancel();
     assert!(matches!(
         tokio::time::timeout(test_timeout(), lanes).await,
         Ok(Ok(()))

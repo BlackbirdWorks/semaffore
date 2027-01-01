@@ -3,9 +3,10 @@
 use super::{
     Arc, Break, Bucket, Cache, FLAG, Failure, ManualWaiter, Ordering, PANICS, PollSettings,
     Readiness, Registry, Schedule, SourceError, Spread, Status, Waiter, answers, as_it_is, down,
-    loader, look, put, run, run_lanes, seen, source, strings, test_timeout, unparsable, watch,
+    loader, look, put, run, run_lanes, seen, source, strings, test_timeout, unparsable,
 };
 use rstest::rstest;
+use tokio_util::sync::CancellationToken;
 
 fn two_claim(files: &Bucket) {
     for set in ["one/a.yaml", "two/b.yaml"] {
@@ -227,7 +228,8 @@ async fn info_lists_the_files_of_what_is_served(#[case] start: Break, #[case] ch
     start(&files);
     let (registry, status) = (Arc::new(Registry::default()), Arc::new(Status::new()));
     let (loader, _) = loader(&files, &cache, "", &registry, &status);
-    let (stop, stopped) = watch::channel(false);
+    let stop = CancellationToken::new();
+    let stopped = stop.clone();
     let waiter = Arc::new(ManualWaiter::new());
     let waits: (Arc<dyn Waiter>, Arc<dyn Waiter>) = (
         Arc::<ManualWaiter>::clone(&waiter),
@@ -267,7 +269,7 @@ async fn info_lists_the_files_of_what_is_served(#[case] start: Break, #[case] ch
     }
     assert_eq!(listed.first(), listed.get(1));
     assert_eq!(listed.first().map(Vec::len), Some(2));
-    stop.send_replace(true);
+    stop.cancel();
     let joined = tokio::time::timeout(test_timeout(), task).await;
     assert!(matches!(joined, Ok(Ok(()))), "the loop is joined");
 }
@@ -323,7 +325,8 @@ async fn a_restore_does_not_wait_for_a_silent_segment_store(#[case] stop_first: 
     let reads = files.store.set_reads();
     let (registry, status) = (Arc::new(Registry::default()), Arc::new(Status::new()));
     let (loader, _) = loader(&files, &cache, "", &registry, &status);
-    let (stop, stopped) = watch::channel(false);
+    let stop = CancellationToken::new();
+    let stopped = stop.clone();
     let bound = Arc::new(ManualWaiter::new());
     let waits: (Arc<dyn Waiter>, Arc<dyn Waiter>) = (
         Arc::new(ManualWaiter::new()),
@@ -357,7 +360,7 @@ async fn a_restore_does_not_wait_for_a_silent_segment_store(#[case] stop_first: 
         .await;
         assert!(served.is_ok(), "the restored set is served");
     }
-    stop.send_replace(true);
+    stop.cancel();
     let joined = tokio::time::timeout(test_timeout(), task).await;
     assert!(matches!(joined, Ok(Ok(()))), "the run ends");
     let saved: Vec<String> = cache.0.lock().iter().map(|set| set.name.clone()).collect();

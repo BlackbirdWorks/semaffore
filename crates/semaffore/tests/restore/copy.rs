@@ -4,10 +4,11 @@ use super::{
     Arc, BTreeMap, Break, Bucket, Cache, FLAG, KEY_AAA, KEY_BBB, Loader, LoaderConfig,
     ManualWaiter, PANICS, PollSettings, ROOT, Readiness, Registry, Schedule, SetSource, Source,
     SourceError, Spread, Status, Waiter, empty, loader, look, not_listed, put, refused, run,
-    run_lanes, source, strings, test_timeout, unparsable, watch,
+    run_lanes, source, strings, test_timeout, unparsable,
 };
 use rstest::rstest;
 use semaffore_testhelpers::word_of;
+use tokio_util::sync::CancellationToken;
 
 fn broken_block(files: &Bucket) {
     put(files, "d/g.yaml", "f: [");
@@ -125,16 +126,15 @@ async fn the_copy_of_the_flags_block_is_not_restored_under_other_sources(
     }
 }
 
-/// A save that failed is tried again. A sender that is dropped without sending `true` is a stop too (semaphore: a
-/// context that ends).
+/// A save that failed is tried again. A drop guard that is dropped is a stop too (semaphore: a context that ends).
 #[rstest]
-#[case::true_is_sent(false, |stop: watch::Sender<bool>| { stop.send_replace(true); }, &["a"])]
-#[case::the_sender_is_dropped(false, drop, &["a"])]
-#[case::two_flag_sets(true, |stop: watch::Sender<bool>| { stop.send_replace(true); }, &["a", "b"])]
+#[case::true_is_sent(false, |stop: CancellationToken| { stop.cancel(); }, &["a"])]
+#[case::the_sender_is_dropped(false, |stop: CancellationToken| drop(stop.drop_guard()), &["a"])]
+#[case::two_flag_sets(true, |stop: CancellationToken| { stop.cancel(); }, &["a", "b"])]
 #[tokio::test]
 async fn the_run_ends_and_writes_the_copy_however_the_stop_arrives(
     #[case] both: bool,
-    #[case] stop_by: fn(watch::Sender<bool>),
+    #[case] stop_by: fn(CancellationToken),
     #[case] want: &[&str],
 ) {
     let (files, cache) = source(both);
@@ -142,7 +142,8 @@ async fn the_run_ends_and_writes_the_copy_however_the_stop_arrives(
     cache.1.send_replace(1);
     let (registry, status) = (Arc::new(Registry::default()), Arc::new(Status::new()));
     let (loader, places) = loader(&files, &cache, "", &registry, &status);
-    let (stop, stopped) = watch::channel(false);
+    let stop = CancellationToken::new();
+    let stopped = stop.clone();
     let waiter = Arc::new(ManualWaiter::new());
     let waits: (Arc<dyn Waiter>, Arc<dyn Waiter>) = (Arc::<ManualWaiter>::clone(&waiter), waiter);
     let task = tokio::spawn(run_lanes(
@@ -209,7 +210,8 @@ async fn a_source_that_cannot_be_listed_keeps_what_it_published_and_reads_nothin
         Arc::clone(&registry),
         Arc::clone(&status),
     );
-    let (stop, stopped) = watch::channel(false);
+    let stop = CancellationToken::new();
+    let stopped = stop.clone();
     let waiter = Arc::new(ManualWaiter::new());
     let waits: (Arc<dyn Waiter>, Arc<dyn Waiter>) = (
         Arc::<ManualWaiter>::clone(&waiter),
@@ -281,7 +283,7 @@ async fn a_source_that_cannot_be_listed_keeps_what_it_published_and_reads_nothin
         assert_eq!(served, step.want, "{}", step.name);
         assert_eq!(status.readiness(), step.readiness, "{}", step.name);
     }
-    stop.send_replace(true);
+    stop.cancel();
     let joined = tokio::time::timeout(test_timeout(), task).await;
     assert!(matches!(joined, Ok(Ok(()))), "the loop is joined");
 }
