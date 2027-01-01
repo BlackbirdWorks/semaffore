@@ -133,6 +133,7 @@ async fn a_flag_source_that_never_answers_fails_the_start_at_the_timeout() {
 #[rstest]
 #[tokio::test]
 async fn a_failed_start_of_an_embedded_run_ends_the_websockets_it_took() {
+    install_logs();
     let port = semaffore_testhelpers::free_port();
     let dir = tempfile::tempdir().unwrap();
     for folder in ["flags", "flagsets"] {
