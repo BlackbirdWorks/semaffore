@@ -180,7 +180,7 @@ share on a Valkey server:
   compared with the relay's.
 
 `crates/semaffore-valkey/tests/fixtures/golden/contract/v1/` holds copies of semaphore's own contract vectors
-(`sdk/v1/segments/testdata/contract/v1`: `ids`, `keys`, `meta`, `usage`), replayed by the same test; `drift.sh` compares them.
+(`sdk/v1/segments/testdata/contract/v1`: `ids`, `keys`, `meta`, `usage`), replayed by the same test; `golden drift` compares them.
 - `usage.jsonl`: counts and the commands of the Go usage exporter, the retentions note first. `INSTANCE` stands for the
   random name of an exporter.
 
@@ -205,24 +205,26 @@ the test lists each row that it judges unlike semaphore under a named reason.
 
 ## Drift
 
-`differential.sh` compares the engine with the library on the inputs of the fuzz target `jsonlogic_differential`, and
-with `--record` writes `crates/semaffore-rules/tests/fixtures/jsonlogic_fuzz_rows.jsonl` again (see `fuzz/README.md`).
+`toolkit golden drift --config differential.yaml --only differential` compares the engine with the library on the inputs
+of the fuzz target `jsonlogic_differential`, and `toolkit golden refresh --config differential.yaml --only record` writes
+`crates/semaffore-rules/tests/fixtures/jsonlogic_fuzz_rows.jsonl` again (see `fuzz/README.md`).
 
-`drift.sh [version]` records every row that a tool of this directory makes, and compares the copied answers of
-semaphore, at another semaphore version (`main` when left out); the nightly workflow runs it. It needs Go and Python 3,
-and fetches the version from GitHub (`SEMAPHORE_REPO` names another repository). `drift.sh --record` writes what differs
-into the tree. When it finds a difference: look at the change in semaphore, move the pin of the tool, record the rows,
-and change this relay to match.
+`toolkit golden drift --config tools/golden/golden.yaml`, run from the repository root, records every row that a tool of
+this directory makes, and compares the copied answers of semaphore, at the version in `semaphore.pin` or at the one of
+`--ref`; the nightly workflow runs it with `--ref main`. It needs Go, `cargo` and `toolkit`, and fetches the version from
+GitHub. `toolkit golden refresh` with the same config writes what differs into the tree. When it finds a difference: look
+at the change in semaphore, move the pin of the tool, record the rows, and change this relay to match.
 
-`manifest.txt` names every file under `crates/*/tests` that is no Rust source: the recorder of the directory that
-records it from semaphore, or why it is written by hand. `manifest.py` fails on a file that no line names, on a line
-that matches no file, and, at the end of `drift.sh`, on a recorded file that was not compared. Answers of semaphore that
-are written into Rust sources are not files of this kind and are not covered.
+`manifest.yaml` names every file under `crates/*/tests` that is no Rust source: the recorder of the directory that
+records it from semaphore, or why it is written by hand. `toolkit golden manifest` fails on a file that no entry names,
+on an entry that matches no file, and, at the end of `golden drift`, on a recorded file that was not compared. Answers of
+semaphore that are written into Rust sources are not files of this kind and are not covered.
 
 `semaphore.pin` is the semaphore commit at which the recorded files are what the recorders give. The pull request job
-`vectors` runs `drift.sh` at that commit, so a vector that was edited by hand (but for the fields named at the end of
-this file), or a recorder that no longer runs, fails there; the nightly job runs it at `main`, so a change of semaphore shows there. To move the pin: record at the new
-commit (`drift.sh --record <commit>`), change this relay to match, and write the commit into `semaphore.pin`.
+`vectors` runs `golden drift` at that commit, so a vector that was edited by hand (but for the fields named at the end of
+this file), or a recorder that no longer runs, fails there; the nightly job runs it at `main`, so a change of semaphore
+shows there. To move the pin: record at the new commit (`golden refresh --ref <commit>`), change this relay to match, and
+write the commit into `semaphore.pin`.
 
 `jsonlogic/rows.go` records `go_evaluate_rows.json` and `jsonlogic_rows.json`, `collector/record_test.go` records
 `collector_rows.jsonl` from the bodies that semaphore keeps, `info_model` records `info_model.json` (in
@@ -253,7 +255,7 @@ vector fails the `vectors` steps of the CI job `build`, except in what the recor
   and `digest` values of `snapshot.json`.
 - In the files above and in the rows of `flag_rows/` and `after_document/`: layout that reads the same (spacing, the
   order of JSON members).
-- In every file: a line that starts `{"semaphore":`, which `drift.sh` does not compare.
+- In every file: a line that starts `{"semaphore":`, which `golden drift` does not compare.
 
 The inputs of a row that a recorder reads from the recorded file (flag texts, request states) are cases, not answers: an
 edited one is recorded as a new case and fails only if its answer differs.

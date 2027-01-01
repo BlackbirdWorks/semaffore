@@ -398,8 +398,14 @@ jobs:
         env:
           GOWORK: "off"
         run: go vet ./... && go test -race ./...
+      - name: Install toolkit
+        uses: BlackbirdWorks/toolkit/actions/setup@d4fee7ed9ea09d4e47a0f6ae90217ce846c06b0214781ca65d26ad86035d4b51 # v0.3.1
+        with:
+          version: ${{ env.TOOLKIT_VERSION }}
+          checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
+          require-checksum: "true"
       - name: vectors - record at the pinned semaphore commit and compare
-        run: tools/golden/drift.sh "$(cat tools/golden/semaphore.pin)"
+        run: toolkit golden drift --config tools/golden/golden.yaml
       - name: Install the pinned toolchain
         run: rustup toolchain install --target x86_64-unknown-linux-gnu
       - name: Cache cargo

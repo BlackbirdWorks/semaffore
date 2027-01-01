@@ -1,5 +1,5 @@
-# toolkit golden manifest | drift | refresh (toolkit v0.3.0). Paths are relative to the repository root.
-# Not wired in yet: until then tools/golden/drift.sh is what CI runs.
+# toolkit golden manifest | drift | refresh. Paths are relative to the repository root. Records every vector that comes
+# from semaphore again and compares it with the tree: at semaphore.pin, or at another version with --ref.
 manifest: tools/golden/manifest.yaml
 recorders: tools/golden
 files:

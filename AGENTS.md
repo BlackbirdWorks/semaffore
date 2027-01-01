@@ -198,7 +198,7 @@ reason.
 `sdk_data.rs` runs the same two relays over segments that the Go SDK writes (`tools/sdkwriter`, a released semaphore
 version). The keys, commands and metadata that the SDK and the relays share are recorded from semaphore's code by
 `tools/golden/data_contract` and replayed by `semaffore-valkey/tests/valkey_store/data_contract.rs`: record the rows again, never edit
-them. The nightly job `drift` compares them with semaphore `main` (`tools/golden/drift.sh`).
+them. The nightly job `drift` compares them with semaphore `main` (`toolkit golden drift --config tools/golden/golden.yaml --ref main`).
 
 ## Benchmarks
 
