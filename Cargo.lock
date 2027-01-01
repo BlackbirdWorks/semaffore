@@ -3700,7 +3700,6 @@ dependencies = [
  "serde_json",
  "strsim",
  "thiserror 2.0.21",
- "unicode-general-category",
  "url",
  "yaml_serde",
 ]

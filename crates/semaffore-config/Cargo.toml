@@ -25,7 +25,6 @@ url.workspace = true
 http.workspace = true
 thiserror.workspace = true
 # which characters of a name are format characters; already in the lock file
-unicode-general-category = "1.1"
 serde_json = { workspace = true, features = ["raw_value"] }
 # the nearest names of an unknown key
 strsim = "0.11"

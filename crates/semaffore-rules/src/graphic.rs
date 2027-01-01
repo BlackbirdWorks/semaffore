@@ -29,6 +29,26 @@ pub fn is_printed(c: char) -> bool {
     c == ' ' || PRINTED.contains(category(c))
 }
 
+/// A format character or a line or paragraph separator: one that changes a line of text and shows nothing itself.
+///
+/// # Examples
+///
+/// ```
+/// use semaffore_rules::is_unseen_format;
+///
+/// assert!(is_unseen_format('\u{202e}') && is_unseen_format('\u{2028}'));
+/// assert!(!is_unseen_format('\u{301}') && !is_unseen_format('\u{a0}'));
+/// ```
+#[must_use]
+pub fn is_unseen_format(c: char) -> bool {
+    matches!(
+        category(c),
+        GeneralCategory::Format
+            | GeneralCategory::LineSeparator
+            | GeneralCategory::ParagraphSeparator
+    )
+}
+
 /// The text between double quotes with the escapes of Go's `%q`.
 ///
 /// ```

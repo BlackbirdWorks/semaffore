@@ -70,7 +70,6 @@ pub use setfile::{Entry, FlagSet, FlagSetDocument, SetFile, SoundEntry, UnreadEn
 pub use spanattr::{SpanHeaderError, check_header_name, check_span_header};
 pub use streaming::{Collector, InProcess, Streams, normal_origin};
 pub use told::{Name, Place, Told};
-use unicode_general_category::{GeneralCategory, get_general_category};
 pub use weborigin::{OriginError, PublicUrl, web_origin};
 
 /// Refuse a JSON or TOML object key; only `.yaml` and `.yml` are read.
@@ -109,13 +108,7 @@ pub fn printable(text: &str) -> String {
 
 fn escaped(c: char) -> impl Iterator<Item = char> {
     let control = c.is_control().then(|| c.escape_debug());
-    let unseen = matches!(
-        get_general_category(c),
-        GeneralCategory::Format
-            | GeneralCategory::LineSeparator
-            | GeneralCategory::ParagraphSeparator
-    )
-    .then(|| c.escape_unicode());
+    let unseen = semaffore_rules::is_unseen_format(c).then(|| c.escape_unicode());
     let plain = (control.is_none() && unseen.is_none()).then_some(c);
     plain
         .into_iter()
