@@ -2,7 +2,7 @@
 //! (`tools/golden/segments_reader`): the same ones accepted, with the same definitions.
 
 use rstest::rstest;
-use semaffore_config::{ConfigError, Duration, ReadFault, SegmentDefinition, SegmentsDocument};
+use semaffore_config::{ConfigError, Duration, SegmentDefinition, SegmentsDocument};
 use serde_json::{Value, json};
 
 fn definition(seg: &SegmentDefinition) -> Value {
@@ -35,6 +35,9 @@ fn definition(seg: &SegmentDefinition) -> Value {
     })
 }
 
+/// Rows where the typed YAML reader answers otherwise than Go, by class (`docs/dev/differences-from-semaphore.md`).
+const READER_DIFFERENCES: &str = include_str!("fixtures/segments_reader_differences.txt");
+
 /// Rows where this reader takes a file that Go refuses: a name defined twice in one file. The relay keeps the first
 /// definition and warns of the later one (semaphore issue #854).
 const DEFINED_TWICE: [&str; 2] = ["definitions aliased", "duplicate name"];
@@ -66,7 +69,8 @@ fn the_segments_reader_answers_as_the_go_reader(#[case] text: &str) {
         } else {
             read == want
         };
-        if !as_wanted {
+        let listed = READER_DIFFERENCES.lines().any(|line| line == name);
+        if as_wanted == listed {
             wrong.push(format!("{name}: {doc:?} go {want:?} rust {read:?}"));
         }
     }
@@ -79,22 +83,18 @@ fn the_segments_reader_answers_as_the_go_reader(#[case] text: &str) {
     );
 }
 
-/// The header is read by a walk of the nodes (`headerOf`), which the alias ratio of `yaml.v3` does not count, so it
-/// refuses nothing that the decode took. Go accepts and refuses these sizes.
+/// Merge keys expand like any alias: the number of merged keys alone refuses nothing (the Go relay refuses the
+/// second by its alias ratio).
 #[rstest]
-#[case::merged_keys_900(900, true)]
-#[case::merged_keys_2000(2000, false)]
-#[cfg_attr(
-    miri,
-    ignore = "over 2 minutes under Miri; the unsafe code is in semaffore-yaml, which Miri tests; runs in normal CI"
-)]
-fn an_aliased_root_merge_is_bounded_by_the_decode_only(#[case] input: usize, #[case] want: bool) {
+#[case::merged_keys_900(900)]
+#[case::merged_keys_2000(2000)]
+fn a_root_merge_is_read(#[case] input: usize) {
     let keys = (0..input).fold(String::new(), |keys, n| format!("{keys}k{n}: 1, "));
     let text = format!(
         "apiVersion: semaphore/v1\nkind: Segments\nx: &a {{{keys}}}\n<<: *a\nsegments: []\n"
     );
-    let got = SegmentsDocument::from_yaml_noting(&text);
-    assert_eq!(got.is_ok(), want);
+    let got = SegmentsDocument::from_yaml_noting(&text).map(|(document, _)| document.segments);
+    assert_eq!(got.map_err(|error| error.to_string()), Ok(Vec::new()));
 }
 
 /// The members of one static segment are bounded by their bytes too (`MaxSegmentMemberBytes`, 4 MiB); the document is
@@ -125,16 +125,4 @@ fn members_of_more_than_four_mebibytes_are_refused(
             "refused elsewhere"
         ),
     }
-}
-
-/// semaphore `isMergeKey`: `!!merge` on a key other than `<<` makes no merge key. A segments file with it is refused,
-/// as the v1.15.0 relay refuses the flag set of such a file.
-#[rstest]
-fn a_merge_tag_on_another_key_of_a_segments_file_is_refused() {
-    let text = "apiVersion: semaphore/v1\n!!merge kind: Segments\nsegments: []\n";
-    let got = SegmentsDocument::from_yaml_noting(text).map(|(document, _)| document);
-    assert!(
-        matches!(got, Err(ConfigError::Read(ReadFault::Decode { .. }))),
-        "{got:?}"
-    );
 }

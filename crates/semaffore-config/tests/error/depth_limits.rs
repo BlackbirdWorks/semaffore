@@ -39,6 +39,11 @@ impl Reader {
         }
     }
 
+    /// Whether the document is read by the typed YAML reader, whose nesting bound is 64 levels.
+    const fn is_typed(self) -> bool {
+        matches!(self, Self::Segments)
+    }
+
     /// Whether the reader ignores an unknown key; the others refuse the file for the key itself.
     const fn is_lenient(self) -> bool {
         matches!(self, Self::Flags | Self::Segments | Self::FlagSets)
@@ -48,7 +53,7 @@ impl Reader {
 /// `Segments` and `Flags` word the refusal as semaphore does for their files, the others name the reason.
 fn refused_for_depth(reader: Reader, error: &ConfigError) -> bool {
     match reader {
-        Reader::Segments => matches!(error, ConfigError::Read(_)),
+        Reader::Segments => error.to_string().contains("nested too deeply"),
         Reader::Flags | Reader::FlagSets | Reader::SetFile | Reader::Bootstrap => {
             error.to_string().contains(TOO_DEEP)
         }
@@ -77,7 +82,7 @@ fn flow_nesting_is_bounded_at_ten_thousand_levels(
 ) {
     let value = format!("{}{}", "[".repeat(levels), "]".repeat(levels));
     let read = reader.read(&reader.with_unknown(&value));
-    if !within {
+    if !within || reader.is_typed() {
         let error = read.expect_err("too deep a document is refused");
         assert!(refused_for_depth(reader, &error), "{error}");
     } else if reader.is_lenient() {

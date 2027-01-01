@@ -6,9 +6,9 @@ use serde::de::IntoDeserializer as _;
 use serde::{Deserialize, Serialize};
 
 use crate::bootstrap::BreakerSettings;
-use crate::error::{ConfigError, ReadFault};
+use crate::error::ConfigError;
 use crate::scalar::Duration;
-use crate::{Header, MEMBER, UnknownKeys};
+use crate::{Header, MAX_FAULTS, UnknownKeys, yaml};
 
 const API_VERSION: &str = "semaphore/v1";
 const MAX_MEMBERS: usize = 100_000;
@@ -130,7 +130,7 @@ pub struct SegmentDefinition {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub connection: Option<String>,
     /// Members of a static segment.
-    #[serde(default, deserialize_with = "members")]
+    #[serde(default)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub members: Option<Vec<String>>,
     /// Mode.
@@ -229,35 +229,29 @@ impl SegmentsDocument {
     /// let (document, unknown) = SegmentsDocument::from_yaml_noting(text)?;
     /// assert_eq!(document.segments[0].name, "beta");
     /// assert_eq!(unknown.count(), 1);
-    /// assert_eq!(unknown.paths(), ["segments[0].<name on line 4 column 32>"]);
+    /// assert_eq!(unknown.paths(), ["segments[0].<name not shown>"]);
     /// # Ok::<(), semaffore_config::ConfigError>(())
     /// ```
     pub fn from_yaml_noting(text: &str) -> Result<(Self, UnknownKeys), ConfigError> {
-        let (doc, unknown, header) = Self::read(text)?;
-        require_header(&header)?;
+        let (doc, unknown) = Self::read(text)?;
+        require_header(&doc.header())?;
         doc.validate()?;
         Ok((doc, unknown))
     }
 
-    /// One reading of the text for the typed fields, the merge keys and the unknown keys, as the flag files are read:
-    /// what no field asks for is never decoded, so it cannot refuse the file. A text without a document is one without
-    /// a header.
-    fn read(text: &str) -> Result<(Self, UnknownKeys, Header), ConfigError> {
-        let (doc, unknown, header) = Self::read_document(text).map_err(|error| match error {
-            // the reasons of the tree are worded for flag variations; semaphore tells a decode error
-            ConfigError::Invalid { .. } => ConfigError::Read(ReadFault::Decode { line: None }),
-            other @ (ConfigError::Yaml(_)
-            | ConfigError::Read(_)
-            | ConfigError::NotSupported { .. }
-            | ConfigError::SetFileKeys { .. }
-            | ConfigError::Many(_)) => other,
-        })?;
+    /// A text without a document is one without a header.
+    fn read(text: &str) -> Result<(Self, UnknownKeys), ConfigError> {
+        let (doc, unknown) = yaml::from_str_noting::<Option<Self>>(text)?;
         let empty = Self {
             api_version: None,
             kind: None,
             segments: Vec::new(),
         };
-        Ok((doc.unwrap_or(empty), unknown, header))
+        Ok((doc.unwrap_or(empty), unknown))
+    }
+
+    fn header(&self) -> Header {
+        [self.api_version.clone(), self.kind.clone()]
     }
 
     fn validate(&self) -> Result<(), ConfigError> {
@@ -336,8 +330,7 @@ impl Broken {
 }
 
 impl SegmentsDocument {
-    /// A file names its kind and version (`flagspec.UnmarshalSegments`). The text as written counts, so a `!!binary`
-    /// header is refused.
+    /// A file names its kind and version (`flagspec.UnmarshalSegments`).
     pub(crate) fn header_faults(
         [api_version, kind]: &Header,
     ) -> impl Iterator<Item = ConfigError> + use<> {
@@ -378,38 +371,6 @@ fn definitions<'de, D: serde::Deserializer<'de>>(
         Option::<Vec<Option<SegmentDefinition>>>::deserialize(deserializer)?
             .map_or_default(|items| items.into_iter().flatten().collect()),
     )
-}
-
-/// A member is a string and nothing else (`flagspec.MemberList`): a null, a number or a date is refused, not turned
-/// into text.
-struct Member(String);
-
-impl<'de> Deserialize<'de> for Member {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct Strict;
-        impl<'de> serde::de::Visitor<'de> for Strict {
-            type Value = Member;
-
-            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("a string")
-            }
-
-            fn visit_newtype_struct<D: serde::Deserializer<'de>>(
-                self,
-                inner: D,
-            ) -> Result<Member, D::Error> {
-                String::deserialize(inner).map(Member)
-            }
-        }
-        deserializer.deserialize_newtype_struct(MEMBER, Strict)
-    }
-}
-
-fn members<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Option<Vec<String>>, D::Error> {
-    Ok(Option::<Vec<Member>>::deserialize(deserializer)?
-        .map(|items| items.into_iter().map(|member| member.0).collect()))
 }
 
 fn valid_name(name: &str) -> bool {
@@ -555,5 +516,109 @@ fn validate_version(broken: &mut Broken, path: &str, version: &SegmentVersion) {
                 broken.add(here, "must be between 100ms and 24h");
             }
         }
+    }
+}
+
+/// A segments file as `check` reads it: each definition with its line.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Located {
+    api_version: Option<String>,
+    kind: Option<String>,
+    segments: Option<Vec<Option<serde_saphyr::Spanned<SegmentDefinition>>>>,
+}
+
+/// The definitions of a file that reads, each with its place in the list and its line.
+fn located(
+    list: Option<Vec<Option<serde_saphyr::Spanned<SegmentDefinition>>>>,
+) -> impl Iterator<Item = (usize, Option<usize>, SegmentDefinition)> {
+    let items = list.into_iter().flatten().enumerate();
+    items.filter_map(|(index, item)| {
+        let item = item?;
+        let line = usize::try_from(item.referenced.line()).ok();
+        Some((index, line.filter(|line| *line > 0), item.value))
+    })
+}
+
+/// The broken rules of one definition as lines, and how many more there are.
+fn fault_lines(
+    (index, line, definition): (usize, Option<usize>, SegmentDefinition),
+) -> impl Iterator<Item = String> {
+    let (broken, more) = definition.faults(index);
+    let rest =
+        (more > 0).then(|| format!("segments[{index}]: {more} more broken rules are not told"));
+    let told = broken.into_iter().map(move |error| {
+        line.map_or_else(|| error.to_string(), |line| format!("line {line}: {error}"))
+    });
+    told.chain(rest)
+}
+
+/// At most [`MAX_FAULTS`] lines, then how many more there are.
+fn bounded(mut lines: Vec<String>) -> Vec<String> {
+    let more = lines.len().saturating_sub(MAX_FAULTS);
+    // one definition over its own bound ends with the count of its rest, which stays
+    if more > 1 {
+        lines.truncate(MAX_FAULTS);
+        lines.push(format!("{more} more faults are not told"));
+    }
+    lines
+}
+
+impl SegmentsDocument {
+    /// The faults of a segments file: the first parse or type error, with its line and column, or every broken rule of
+    /// a file that reads, each with the line of its definition. Never a value.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_config::SegmentsDocument;
+    ///
+    /// let text = "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: B, members: [u]}\n  - {name: b}\n";
+    /// assert_eq!(SegmentsDocument::read_faults(text).len(), 2);
+    /// ```
+    #[must_use]
+    pub fn read_faults(text: &str) -> Vec<String> {
+        let read = match yaml::from_str::<Option<Located>>(text) {
+            Ok(read) => read,
+            Err(error) => return vec![error.to_string()],
+        };
+        let (header, list) = read.map_or_else(Default::default, |read| {
+            ([read.api_version, read.kind], read.segments)
+        });
+        let lines = Self::header_faults(&header)
+            .map(|error| error.to_string())
+            .chain(located(list).flat_map(fault_lines));
+        bounded(lines.collect())
+    }
+
+    /// The definitions of a file that reads, broken rules or not: each with its place in the list and its line. A file
+    /// with a parse or type error gives none.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_config::SegmentsDocument;
+    ///
+    /// let text = "segments:\n  - {name: B, connection: main}\n  - ~\n";
+    /// assert_eq!(SegmentsDocument::sound_definitions(text).len(), 1);
+    /// ```
+    #[must_use]
+    pub fn sound_definitions(text: &str) -> Vec<(usize, Option<usize>, SegmentDefinition)> {
+        let read = yaml::from_str::<Option<Located>>(text).ok().flatten();
+        read.map_or_else(Vec::new, |read| located(read.segments).collect())
+    }
+
+    /// The unknown keys of a segments file that reads and breaks a rule. A file with a parse or type error gives none.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_config::SegmentsDocument;
+    ///
+    /// assert_eq!(SegmentsDocument::unknown_of("segments:\n  - {name: B, extra: 1}\n").count(), 1);
+    /// ```
+    #[must_use]
+    pub fn unknown_of(text: &str) -> UnknownKeys {
+        Self::read(text).map_or_else(|_| UnknownKeys::default(), |(_, unknown)| unknown)
     }
 }

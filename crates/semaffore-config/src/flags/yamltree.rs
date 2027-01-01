@@ -44,6 +44,7 @@ mod json;
 
 use super::events::{Event, Fault, ScalarStyle, read_ahead};
 use crate::error::{ConfigError, ReadFault};
+use crate::unknown::{MAX_CHECKED_PATHS, MAX_UNKNOWN_PATH_BYTES, UnknownKeys};
 use crate::{Place, schema};
 pub(super) use json::is_json;
 
@@ -382,13 +383,9 @@ pub(super) struct Tree {
     copied: Cell<usize>,
     /// The bound of `copied`.
     max_copied: usize,
-    /// The nodes are walked, not decoded: nothing counts.
-    walking: Cell<bool>,
     /// Set while a value is only looked at for its keys (see [`AnyKeys`]).
     any_keys: Cell<bool>,
     notes: RefCell<Notes>,
-    /// A mapping or list tagged `!!null` is read as what it holds, not as a null.
-    tagged_null_collections_kept: bool,
     /// The bootstrap file is stricter than `yaml.v3`: semaphore's loader takes no merge key, no empty list entry and no
     /// fraction for an integer, and a null is not the zero of a number or a flag.
     bootstrap: bool,
@@ -466,47 +463,9 @@ enum Named<'a> {
     Index(usize),
 }
 
-/// How many paths of unknown keys one document keeps, and how long a path is (semaphore:
-/// `flagruntime.MaxUnknownFieldPaths`, `MaxUnknownFieldPathBytes`).
-const MAX_UNKNOWN_PATHS: usize = 10;
-/// How many of them a check is told: the bound of its other lists.
-const MAX_CHECKED_PATHS: usize = 2 * MAX_UNKNOWN_PATHS;
-const MAX_UNKNOWN_PATH_BYTES: usize = 128;
-
 /// What was read of a text that does not decode, and where in the file each element of a list stands that another one
 /// was taken out before ([`written_places`](crate::rules::written_places)).
 pub(super) type Partial<T> = (T, BTreeMap<String, Vec<usize>>);
-
-/// The keys of a document that no field knows: how many, and the first paths of them. Never a value.
-///
-/// Returned by [`Flags::from_yaml_noting`](super::Flags::from_yaml_noting), which has an example.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct UnknownKeys {
-    count: usize,
-    paths: Vec<String>,
-}
-
-impl UnknownKeys {
-    /// The number of unknown keys, those without a kept path included.
-    #[must_use]
-    pub const fn count(&self) -> usize {
-        self.count
-    }
-
-    /// The first ten paths as `flag.rule[0].key`, in the order of semaphore's reader (the keys of each mapping sorted,
-    /// a list in order). A path is at most 128 bytes, and its control characters are spaces.
-    #[must_use]
-    pub fn paths(&self) -> &[String] {
-        let logged = self.paths.len().min(MAX_UNKNOWN_PATHS);
-        self.paths.get(..logged).unwrap_or_default()
-    }
-
-    /// The first twenty such paths, for a check.
-    #[must_use]
-    pub fn checked_paths(&self) -> &[String] {
-        &self.paths
-    }
-}
 
 /// Add `piece` to a path, control characters as spaces (`sanitizeUnknownFieldPath`). `false` when the path is full: it
 /// is cut at a character boundary.

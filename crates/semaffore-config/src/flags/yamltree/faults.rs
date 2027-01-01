@@ -683,11 +683,6 @@ pub(in crate::flags) struct Ignored {
 }
 
 impl Ignored {
-    /// A key of the file itself that no reader has.
-    pub(in crate::flags) fn add_key(&mut self, name: String) {
-        self.add([PathStep::Key(name)]);
-    }
-
     pub(super) fn add(&mut self, path: impl IntoIterator<Item = PathStep>) {
         let mut at = self;
         for step in path {

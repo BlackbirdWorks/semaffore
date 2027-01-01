@@ -18,9 +18,4 @@ files:
       - {<<: [*b], name: d}
 code: 1
 lines:
-- 'error: flags/s.yaml: line 4: segments[0].connection: the connection cannot serve this definition'
-- 'error: flags/s.yaml: line 4: segments[1].connection: the connection cannot serve this definition'
-- 'error: flags/s.yaml: line 4: segments[2].connection: the connection cannot serve this definition'
-- 'error: flags/s.yaml: segments[0].mode: decode error at line 4 (named by flagsets/a.yaml)'
-- 'error: flags/s.yaml: segments[1].mode: decode error at line 4 (named by flagsets/a.yaml)'
-- 'error: flags/s.yaml: segments[2].mode: decode error at line 4 (named by flagsets/a.yaml)'
+- 'error: flags/s.yaml: yaml: invalid value, expected one of snapshot, lookup at line 4 column 39 (named by flagsets/a.yaml)'

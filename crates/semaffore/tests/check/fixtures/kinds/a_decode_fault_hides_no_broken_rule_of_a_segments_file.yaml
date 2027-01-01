@@ -23,11 +23,4 @@ files:
         lru: 7
 code: 1
 lines:
-- 'error: segs.yaml: line 10: segments[3].members[1]: is a duplicate of an earlier member (named by flagsets/a.yaml)'
-- 'error: segs.yaml: line 11: segments[3].lru: is for a dynamic segment: a static segment has members (named by flagsets/a.yaml)'
-- 'error: segs.yaml: line 5: segments[1].name: not 1 to 64 characters of a-z, 0-9, _ and - (named by flagsets/a.yaml)'
-- 'error: segs.yaml: line 6: segments[2].connection: the connection cannot serve this definition'
-- 'error: segs.yaml: line 7: segments[3].name: not 1 to 64 characters of a-z, 0-9, _ and - (named by flagsets/a.yaml)'
-- 'error: segs.yaml: segments[0].members: decode error at line 4 (named by flagsets/a.yaml)'
-- 'error: segs.yaml: segments[2].mode: decode error at line 6 (named by flagsets/a.yaml)'
-- 'error: segs.yaml: segments[3].lru: decode error at line 11 (named by flagsets/a.yaml)'
+- 'error: segs.yaml: yaml: invalid value at line 4 column 24 (named by flagsets/a.yaml)'

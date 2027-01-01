@@ -52,6 +52,8 @@ jiff = { version = "1", default-features = false, features = ["std"] }
 serde = { version = "1", features = ["derive"] }
 yaml_serde = "0.10"
 serde-saphyr = { version = "=3.2.0", default-features = false, features = ["deserialize"] }
+# names the keys of a document that no field of the typed model takes
+serde_ignored = "0.1"
 # the parser events of a flag file keep tag, style and text of each scalar, which yaml_serde drops: variation values
 # resolve as yaml.v3 resolves them (semaphore). The libyaml port of the YAML organisation (yaml.v3 is a port of libyaml
 # too); it has the C API, so only `semaffore-yaml` uses it

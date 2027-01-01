@@ -4,7 +4,8 @@ use serde::de::DeserializeOwned;
 use serde_saphyr::budget::BudgetBreach;
 use serde_saphyr::{Error, Options};
 
-use crate::{ConfigError, Place, YamlError, YamlFault};
+use crate::unknown::MAX_UNKNOWN_PATH_BYTES;
+use crate::{ConfigError, Place, Told, UnknownKeys, YamlError, YamlFault};
 
 /// The most parser events of one document: a flag file of 100,000 flags has about 5 million.
 const MAX_EVENTS: usize = 20_000_000;
@@ -64,6 +65,57 @@ fn options() -> Options {
 pub fn from_str<T: DeserializeOwned>(text: &str) -> Result<T, ConfigError> {
     serde_saphyr::from_str_with_options(text, options())
         .map_err(|error| ConfigError::Yaml(refusal(&error)))
+}
+
+/// [`from_str`], and the keys that no field of `T` takes, each told by the path to its mapping and never by its name.
+pub(crate) fn from_str_noting<T: DeserializeOwned>(
+    text: &str,
+) -> Result<(T, UnknownKeys), ConfigError> {
+    let mut unknown = UnknownKeys::default();
+    let read = serde_saphyr::with_deserializer_from_str_with_options(text, options(), |reader| {
+        serde_ignored::deserialize(reader, |path| unknown.note(|| unknown_path(&path)))
+    })
+    .map_err(|error| ConfigError::Yaml(refusal(&error)))?;
+    Ok((read, unknown))
+}
+
+/// `segments[0].<name not shown>`: the key itself can be a credential written in the wrong place.
+fn unknown_path(path: &serde_ignored::Path<'_>) -> String {
+    let serde_ignored::Path::Map { parent, .. } = path else {
+        return Told::at(Place::Unknown).to_string();
+    };
+    let mut text = capped(&path_text(parent));
+    if !text.is_empty() {
+        text.push('.');
+    }
+    text + &Told::at(Place::Unknown).to_string()
+}
+
+fn path_text(path: &serde_ignored::Path<'_>) -> String {
+    match path {
+        serde_ignored::Path::Root => String::new(),
+        serde_ignored::Path::Seq { parent, index } => format!("{}[{index}]", path_text(parent)),
+        serde_ignored::Path::Map { parent, key } => {
+            let above = path_text(parent);
+            let dot = if above.is_empty() { "" } else { "." };
+            format!("{above}{dot}{key}")
+        }
+        serde_ignored::Path::Some { parent }
+        | serde_ignored::Path::NewtypeStruct { parent }
+        | serde_ignored::Path::NewtypeVariant { parent } => path_text(parent),
+    }
+}
+
+/// At most 128 bytes, control characters as spaces.
+fn capped(path: &str) -> String {
+    let mut text = String::new();
+    for c in path.chars().map(|c| if c.is_control() { ' ' } else { c }) {
+        if text.len().saturating_add(c.len_utf8()) > MAX_UNKNOWN_PATH_BYTES {
+            break;
+        }
+        text.push(c);
+    }
+    text
 }
 
 /// The library's error in words of our own: its messages quote the document.

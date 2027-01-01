@@ -1,0 +1,90 @@
+# explicit tags
+bad int unknown
+field connection 1/50
+field key 5/40
+field key 5/42
+field key 5/50
+field members 2/47
+field members 2/70
+field members 2/71
+field members 2/78
+field name 0/40
+field name 0/42
+field name 0/50
+field unknown 19/41
+field unknown 19/43
+field unknown 19/44
+field unknown 19/48
+field unknown 19/50
+field unknown 19/53
+inner version.key 1/40
+inner version.key 1/42
+inner version.key 1/50
+inner version.value 0/40
+inner version.value 0/42
+inner version.value 0/50
+item 8
+item beside 8
+null tagged top
+str tagged top
+top apiVersion 61
+top kind 61
+top segments 47
+top segments 59
+# byte order marks and raw characters that are not printable
+bom before segments
+json del in member
+json value raw c1 80
+json value raw c1 9f
+json value raw fffe
+json value raw ffff
+two boms
+# a number, boolean or date in a string field is read as text; number spellings in a value nothing reads
+field members 2/62
+field members 2/63
+field members 2/64
+field members 2/65
+json huge number
+json number member
+json value number +1
+json value number -0
+json value number -0.0
+json value number -1e999
+json value number -9223372036854775809
+json value number .5
+json value number 0.1
+json value number 01
+json value number 0x10
+json value number 1
+json value number 1.
+json value number 1.0
+json value number 1.5e-3
+json value number 100000000000000000000
+json value number 18446744073709551615
+json value number 18446744073709551616
+json value number 1E+3
+json value number 1e-999
+json value number 1e21
+json value number 1e3
+json value number 1e308
+json value number 1e999
+json value number 9223372036854775807
+json value number 9223372036854775808
+json value true
+# an alias inside its own anchor, in a value nothing reads
+field unknown 19/59
+# lone surrogate escapes
+json lone surrogate
+json value escape lone low
+json value escape swapped
+# document markers and directives
+leading end
+yaml 1.2
+# U+0085, U+2028 and U+2029 are not line breaks (YAML 1.2)
+ls
+nel
+ps
+# a key written twice in a value nothing reads
+nested duplicate unknown
+# a key that is no text
+number key

@@ -140,19 +140,9 @@ const SEGMENTS: &str = "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  -
     "f:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n  NAME: x\n",
     4
 )]
-#[case::an_unknown_key_of_a_segments_file(
-    "segs.yaml",
-    "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: q}\nNAME: x\n",
-    5
-)]
 #[case::a_repeated_key_of_a_flag_file(
     "flags/a.yaml",
     "f:\n  variations: {a: 1}\n  defaultRule:\n    variation: a\n    \"NAME\": 1\n    \"NAME\": 2\n",
-    6
-)]
-#[case::a_repeated_key_of_a_segments_file(
-    "segs.yaml",
-    "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - name: q\n    \"NAME\": 1\n    \"NAME\": 2\n",
     6
 )]
 fn a_key_of_a_read_file_is_told_by_its_line(
@@ -173,6 +163,36 @@ fn a_key_of_a_read_file_is_told_by_its_line(
     let [check, _] = told_with(&yaml, Some(SET), &files);
     let name_of_file = file.rsplit('/').next().unwrap_or(file);
     assert_told(&check, &name, name_of_file, line);
+}
+
+/// The typed reader gives no place for a key, so a segments file tells the file and never the key.
+#[rstest]
+#[case::an_unknown_key("segments:\n  - {name: q}\nNAME: x\n", "unknown key <name not shown>")]
+#[case::a_repeated_key(
+    "segments:\n  - name: q\n    \"NAME\": 1\n    \"NAME\": 2\n",
+    "a key is written twice at line 6"
+)]
+fn a_key_of_a_segments_file_is_not_told(
+    #[case] body: &str,
+    #[case] want: &str,
+    #[values(marked(), joined(TYPO))] name: String,
+) {
+    let text = format!("apiVersion: semaphore/v1\nkind: Segments\n{body}").replace("NAME", &name);
+    let yaml = format!("version: 2\n{FILES}{SOURCES}");
+    let files = [
+        ("flags/a.yaml", FLAG),
+        ("sets/one.yaml", SET),
+        ("segs.yaml", text.as_str()),
+    ];
+    let [check, _] = told_with(&yaml, Some(SET), &files);
+    let characters: Vec<char> = name.chars().collect();
+    let leaked = characters
+        .windows(6)
+        .any(|fragment| check.contains(&fragment.iter().collect::<String>()));
+    let told = check
+        .lines()
+        .any(|line| line.contains("segs.yaml") && line.contains(want));
+    assert_eq!((leaked, told), (false, true), "{check}");
 }
 
 /// What `check` says of a folder of two flag set files of the refused connection `name` that claim one flag set.

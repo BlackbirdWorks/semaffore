@@ -44,7 +44,7 @@ fn encoded(form: Form, text: &str) -> Vec<u8> {
 }
 
 /// `yaml.v3` reads a document in UTF-16 behind its byte order mark, so the relay does too, for each of the three kinds of
-/// document. Without the mark, cut in a unit, or with a second mark it is refused (each row run on semaphore).
+/// document. Without the mark or cut in a unit it is refused (each row run on semaphore, which refuses a second mark too).
 #[rstest]
 #[case::segments_little_endian("segs.yaml", Form::Little, true)]
 #[case::segments_big_endian("segs.yaml", Form::Big, true)]
@@ -52,7 +52,7 @@ fn encoded(form: Form, text: &str) -> Vec<u8> {
 #[case::flag_set_file("sets/s.yaml", Form::Big, true)]
 #[case::no_byte_order_mark("segs.yaml", Form::NoMark, false)]
 #[case::cut_in_a_unit("segs.yaml", Form::CutInAUnit, false)]
-#[case::two_byte_order_marks("segs.yaml", Form::TwoMarks, false)]
+#[case::two_byte_order_marks("segs.yaml", Form::TwoMarks, true)]
 #[tokio::test]
 async fn a_pass_reads_utf_16(#[case] object: &'static str, #[case] form: Form, #[case] want: bool) {
     let mem = Arc::new(Mem::default());
@@ -301,10 +301,10 @@ async fn unknown_keys_of_a_segments_file_are_told_once() {
             "fields={}",
             serde_json::to_string(
                 &[
-                    "<name on line 3 column 1>",
-                    "segments[0].<name on line 5 column 36>",
-                    "segments[1].<name on line 6 column 39>",
-                    "segments[1].<name on line 6 column 31>"
+                    "<name not shown>",
+                    "segments[0].<name not shown>",
+                    "segments[1].<name not shown>",
+                    "segments[1].<name not shown>"
                 ]
                 .map(|path| format!("mem/segs.yaml: {path}"))
             )

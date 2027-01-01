@@ -16,6 +16,4 @@ files:
       - {name: Beta, connection: main, mode: sometimes, layout: keys, onError: maybe}
 code: 1
 told:
-- 'segments[0].mode: decode error at line 4'
-- 'segments[0].onError: decode error at line 4'
-- 'segments[0].name: not 1 to 64'
+- 'segs.yaml: yaml: invalid value, expected one of snapshot, lookup at line 4'

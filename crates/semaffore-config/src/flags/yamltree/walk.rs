@@ -143,10 +143,8 @@ impl Tree {
             aliased: Cell::new(0),
             copied: Cell::new(0),
             max_copied: MAX_ALIASED_BYTES,
-            walking: Cell::new(false),
             any_keys: Cell::new(false),
             notes: RefCell::default(),
-            tagged_null_collections_kept: false,
             bootstrap: false,
             schema: None,
             skipped: BTreeSet::new(),
@@ -510,14 +508,14 @@ impl Tree {
     /// The unknown keys met while reading.
     pub(in crate::flags) fn unknown_keys(&self) -> UnknownKeys {
         let notes = self.notes.borrow();
-        UnknownKeys {
-            count: notes.count,
-            paths: notes
+        UnknownKeys::new(
+            notes.count,
+            notes
                 .first
                 .iter()
                 .map(|path| self.path_text(path))
                 .collect(),
-        }
+        )
     }
 
     /// The deserializer of the root, or `None` for a file without a document.
@@ -529,45 +527,6 @@ impl Tree {
             top: Values::Plain,
             aliased: false,
             passed: None,
-        })
-    }
-
-    pub(in crate::flags) const fn keep_tagged_null_collections(&mut self) {
-        self.tagged_null_collections_kept = true;
-    }
-
-    /// Put `mark` back where the text that was parsed had `stand_in` in its place.
-    pub(in crate::flags) fn restore(&mut self, stand_in: &str, mark: &str) {
-        for node in &mut self.nodes {
-            if let Node::Scalar(scalar) = node
-                && scalar.text.contains(stand_in)
-            {
-                scalar.text = scalar.text.replace(stand_in, mark);
-            }
-        }
-    }
-
-    /// The texts of the scalars `keys` of the root mapping as written, merge keys expanded (`headerOf`). semaphore
-    /// walks the nodes for them and decodes nothing, so this walk is not held to the alias ratio: call it only after
-    /// the typed read, which has bounded what the root expands to.
-    pub(in crate::flags) fn written_at_root<const N: usize>(
-        &self,
-        keys: [&str; N],
-    ) -> [Option<String>; N] {
-        let Some(root) = self.root else {
-            return keys.map(|_| None);
-        };
-        self.walking.set(true);
-        let entries = self
-            .entries(root, Keys::Strings, 0, false)
-            .unwrap_or_default();
-        self.walking.set(false);
-        keys.map(|key| {
-            let (_, value, ..) = entries.iter().find(|entry| entry.0 == key)?;
-            match self.nodes.get(self.target(*value)) {
-                Some(Node::Scalar(scalar)) => Some(scalar.text.clone()),
-                Some(Node::Open | Node::Seq(..) | Node::Map(..) | Node::Alias(_)) | None => None,
-            }
         })
     }
 
@@ -586,9 +545,6 @@ impl Tree {
     /// One decode of a node, as `decoder.unmarshal` of `yaml.v3` counts it: a node reached through an alias (or a merge)
     /// also counts as alias-driven, and a document whose alias-driven share is too large is refused.
     pub(super) fn step(&self, aliased: bool) -> Result<(), ReadError> {
-        if self.walking.get() {
-            return Ok(());
-        }
         let decodes = self.decodes.get().saturating_add(1);
         self.decodes.set(decodes);
         if !aliased {
@@ -608,9 +564,6 @@ impl Tree {
 
     /// The text of a scalar that is read through an alias, held to [`MAX_ALIASED_BYTES`].
     pub(super) fn copy(&self, bytes: usize) -> Result<(), ReadError> {
-        if self.walking.get() {
-            return Ok(());
-        }
         let copied = self.copied.get().saturating_add(bytes);
         self.copied.set(copied);
         if copied > self.max_copied {
@@ -775,9 +728,7 @@ impl Tree {
     pub(super) fn is_null(&self, id: Id) -> bool {
         match self.nodes.get(id) {
             Some(Node::Scalar(scalar)) => matches!(scalar_value(scalar), Ok(Resolved::Null)),
-            Some(Node::Seq(_, Some(tag)) | Node::Map(_, Some(tag))) => {
-                !self.tagged_null_collections_kept && tag == "!!null"
-            }
+            Some(Node::Seq(_, Some(tag)) | Node::Map(_, Some(tag))) => tag == "!!null",
             Some(Node::Open | Node::Seq(_, None) | Node::Map(_, None) | Node::Alias(_)) | None => {
                 false
             }

@@ -584,6 +584,12 @@ fn no_line_at_start(place: &Place, output: &str) -> bool {
         || place.file == "segs.yaml" && what.contains("connection: \"NAME\"") && told("segments[0]")
 }
 
+/// The typed YAML reader gives no place for a key it does not take: a segments file tells an unknown key by the path
+/// to its mapping. The name itself is still looked for in every line.
+fn unplaced(place: &Place) -> bool {
+    place.file == "segs.yaml"
+}
+
 /// Places where nothing is said of the name itself.
 fn silent(place: &Place) -> bool {
     let what = place.what.as_str();
@@ -638,7 +644,7 @@ fn misplaced(
                 .iter()
                 .any(|at| line.contains(&format!("line {at}")))
     });
-    let excepted = who == "the start" && no_line_at_start(place, output);
+    let excepted = who == "the start" && no_line_at_start(place, output) || unplaced(place);
     // every line that holds the token names the file and the line it refers to
     let stray = output.lines().find(|line| {
         let placed = marked

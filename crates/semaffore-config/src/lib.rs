@@ -19,6 +19,7 @@ mod setfile;
 mod spanattr;
 mod streaming;
 mod told;
+mod unknown;
 mod weborigin;
 pub mod yaml;
 
@@ -56,8 +57,7 @@ pub use date::{UtcTime, parse_current_date_time};
 pub use error::{ConfigError, Location, ReadFault, YamlError, YamlFault};
 pub use flags::{
     Experimentation, Flag, FlagSpanAttributes, Flags, MAX_FAULTS, Metadata, OnError,
-    ProgressiveRollout, ProgressiveRolloutStep, Rule, ScheduledStep, UnknownKeys, Variations,
-    WRITTEN_TWICE,
+    ProgressiveRollout, ProgressiveRolloutStep, Rule, ScheduledStep, Variations, WRITTEN_TWICE,
 };
 pub use framed::Framed;
 pub use ignored::{IgnoredKey, Unread};
@@ -72,6 +72,7 @@ pub use spanattr::{SpanHeaderError, check_header_name, check_span_header};
 pub use streaming::{Collector, InProcess, Streams, normal_origin};
 pub use told::{Name, Place, Told};
 use unicode_general_category::{GeneralCategory, get_general_category};
+pub use unknown::UnknownKeys;
 pub use weborigin::{OriginError, PublicUrl, web_origin};
 
 /// Refuse a JSON or TOML object key; only `.yaml` and `.yml` are read.
