@@ -164,14 +164,16 @@ async fn deliver_failure(lane: &Loader, tools: &mut Tools) -> bool {
     if tools.failed_sent {
         return true;
     }
-    tools.failed_sent = true;
     // what the merge holds, not what the lane sent last: it has the keys in force, also those of a reload that the lane
     // never looked at, and nothing of an answer that was dropped
     let held = tools.answered.then(|| tools.gather.answer_of(&key));
     let mut out = failed_answer(&key, held.flatten());
     // what was kept since it was delivered is what the place served, not a build that waits for a merge
     lane.forget_committed(&mut out);
-    !matches!(send_out(key, out, true, tools).await, Merge::Stopped)
+    let merge = send_out(key, out, true, tools).await;
+    // a report whose publication panicked is sent again after the next failed pass
+    tools.failed_sent = !matches!(merge, Merge::Lost);
+    !matches!(merge, Merge::Stopped)
 }
 
 /// The code of a place whose lane task ended and was not started again yet.
