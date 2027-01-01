@@ -9,7 +9,7 @@ license.workspace = true
 
 [dependencies]
 semaffore-core = { path = "../semaffore-core" }
-futures-util = { version = "0.3", default-features = false, features = ["std"] }
+futures-util = { workspace = true, features = ["std"] }
 # the channel primitives (`sync`, `macros` for `select!`); no runtime is chosen here
 tokio = { workspace = true, features = ["macros", "sync"] }
 tracing.workspace = true

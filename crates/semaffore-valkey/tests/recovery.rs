@@ -3,7 +3,7 @@
 
 #![cfg(test)]
 
-use futures::FutureExt as _;
+use futures_util::FutureExt as _;
 use rstest::rstest;
 use semaffore_core::Command;
 use semaffore_testhelpers::alice_in;

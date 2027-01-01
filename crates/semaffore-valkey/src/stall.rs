@@ -7,7 +7,7 @@
 //! the promoted replica. semaphore's library (`valkey-go`) closes a connection whose ping is not answered in
 //! `ConnWriteTimeout` and dials again.
 
-use futures::FutureExt;
+use futures_util::FutureExt;
 use glide::{GlideError, pipe};
 use semaffore_core::Class;
 use std::panic::AssertUnwindSafe;

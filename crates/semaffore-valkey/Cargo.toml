@@ -10,7 +10,7 @@ license.workspace = true
 [dependencies]
 # the official Valkey client, pinned: a 0.x crate
 valkey-glide = "=0.10.0"
-futures = "0.3"
+futures-util = { workspace = true, features = ["async-await-macro", "std"] }
 arc-swap.workspace = true
 # the breaker and recovery decisions; this adapter wires its calls into them
 semaffore-breaker = { path = "../semaffore-breaker" }

@@ -35,7 +35,7 @@ thiserror.workspace = true
 # the channel and timer primitives (`sync`, `time`, `macros` for `select!`) and `rt` for `JoinSet` and `spawn_blocking`; no runtime is chosen here
 tokio = { workspace = true, features = ["fs", "macros", "rt", "sync", "time"] }
 tokio-util = { workspace = true, features = ["rt"] }
-futures-util = { version = "0.3", default-features = false, features = ["std"] }
+futures-util = { workspace = true, features = ["std"] }
 tracing.workspace = true
 
 [dev-dependencies]

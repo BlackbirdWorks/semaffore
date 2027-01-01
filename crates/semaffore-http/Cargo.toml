@@ -11,7 +11,7 @@ license.workspace = true
 arc-swap.workspace = true
 aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
 axum = { workspace = true, features = ["http1", "tokio", "ws"] }
-futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+futures-util = { workspace = true, features = ["sink", "std"] }
 http-body-util = "0.1"
 hyper = { version = "1", default-features = false, features = ["http1", "http2", "server"] }
 hyper-util = { version = "0.1", default-features = false, features = ["http1", "http2", "server-auto", "tokio"] }
@@ -56,7 +56,7 @@ sha2.workspace = true
 
 [dev-dependencies]
 semaffore-loader = { path = "../semaffore-loader" }
-futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+futures-util = { workspace = true, features = ["sink", "std"] }
 jsonschema = { version = "0.61", default-features = false }
 proptest.workspace = true
 reqwest = { workspace = true, features = ["rustls", "http2"] }

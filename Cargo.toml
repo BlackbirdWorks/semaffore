@@ -40,6 +40,8 @@ reqwest = { version = "0.13", default-features = false }
 rustls = { version = "0.23", default-features = false }
 axum = { version = "0.8", default-features = false }
 arc-swap = "1"
+# future and stream combinators without the `futures` facade; each crate names its features
+futures-util = { version = "0.3", default-features = false }
 # semantic versions of rule literals and context values, as the Go relay reads them (blang/semver: strict)
 semver = { version = "1", default-features = false, features = ["std"] }
 sha2 = "0.11"
