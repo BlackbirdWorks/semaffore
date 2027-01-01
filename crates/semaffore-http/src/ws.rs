@@ -5,6 +5,7 @@
 
 use crate::OverTls;
 use crate::STREAM_TAG;
+use crate::listen::Place;
 use crate::server::MainRoute;
 use std::collections::BTreeMap;
 use std::pin::pin;
@@ -31,6 +32,7 @@ use serde::{Serialize, Serializer};
 use tokio::sync::{broadcast, watch};
 use tokio::time::{Instant, MissedTickBehavior};
 use tokio_tungstenite::tungstenite;
+use tokio_util::task::TaskTracker;
 
 use crate::{server::AppState, streams::OpenStream};
 
@@ -65,6 +67,8 @@ pub struct Broadcaster {
     write_errors: AtomicU64,
     writes: AtomicU64,
     stale: AtomicU64,
+    /// The tasks of the connections, which end after the hold that follows a close frame.
+    sockets: TaskTracker,
 }
 
 /// The connections that the relay closed for their own fault, since the start.
@@ -118,6 +122,21 @@ fn message(difference: &Difference) -> Result<String, serde_json::Error> {
 }
 
 impl Broadcaster {
+    /// Resolves once no task of a connection is left. One gives up its place under the cap when its close frame is
+    /// written and then keeps the socket for a moment, so that the client reads the frame; a stop waits for that too.
+    ///
+    /// ```
+    /// # let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    /// # runtime.block_on(async {
+    /// // no client is connected
+    /// semaffore_http::Broadcaster::default().connections_ended().await;
+    /// # });
+    /// ```
+    pub async fn connections_ended(&self) {
+        self.sockets.close();
+        self.sockets.wait().await;
+    }
+
     /// Queue `change` for the clients of its flag set. It waits for none of them.
     ///
     /// ```
@@ -487,6 +506,13 @@ impl<S> Socket for S where
 {
 }
 
+/// Whether a write failed because its time was over.
+fn timed_out(error: &(dyn std::error::Error + 'static)) -> bool {
+    std::iter::successors(Some(error), |inner| inner.source())
+        .filter_map(|inner| inner.downcast_ref::<std::io::Error>())
+        .any(|inner| inner.kind() == std::io::ErrorKind::TimedOut)
+}
+
 /// The task of one connection: serve the client on `socket` until either side ends it.
 ///
 /// The client is registered in `broadcaster` until the connection ends: it leaves before the hold that may follow a
@@ -659,8 +685,9 @@ impl<S: Socket> Connection<S> {
             () = revoked => return Some(End::Gone),
             written = &mut write => match written {
                 Ok(Ok(())) => return None,
-                Ok(Err(_)) => &self.broadcaster.write_errors,
-                Err(_) => &self.broadcaster.write_timeouts,
+                // the write timeout of the listener's socket may end the write first
+                Ok(Err(error)) if !timed_out(&error) => &self.broadcaster.write_errors,
+                Ok(Err(_)) | Err(_) => &self.broadcaster.write_timeouts,
             },
         };
         counter.fetch_add(1, Ordering::Relaxed);
@@ -763,6 +790,7 @@ async fn ws_events(State(state): State<AppState>, request: Request) -> Response 
     if let Err(status) = checked(&request, &ws.allowed_origins) {
         return refusal(status);
     }
+    let place = request.extensions().get::<Place>().cloned();
     let (mut parts, _) = request.into_parts();
     // gorilla takes a token of a list, the extractor the whole value only
     for (name, token) in [
@@ -776,12 +804,19 @@ async fn ws_events(State(state): State<AppState>, request: Request) -> Response 
         return refusal(StatusCode::BAD_REQUEST);
     };
     let registry = Arc::clone(&state.registry);
+    let sockets = ws.broadcaster.sockets.clone();
     upgrade
         .read_buffer_size(READ_BUFFER)
         .write_buffer_size(0)
         .max_message_size(MAX_READ)
         .max_frame_size(MAX_READ)
-        .on_upgrade(move |socket| serve_socket(socket, ws.broadcaster, registry, stream))
+        .on_upgrade(move |socket| {
+            sockets.track_future(async move {
+                // the socket counts among the connections of its listener until it ends
+                let _place = place;
+                serve_socket(socket, ws.broadcaster, registry, stream).await;
+            })
+        })
 }
 
 impl MainRoute {

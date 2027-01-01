@@ -4,22 +4,22 @@
 //! This is a wrapper that the wiring puts around the main service only when a tracer is configured: with no tracer the
 //! relay serves the bare service and no code of this module runs.
 
-use crate::{BodyRead, OverTls, Panicked, server::AppState};
+use crate::{OverTls, Panicked, server::AppState};
 use std::borrow::Cow;
 use std::convert::Infallible;
 use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::task::{Context, Poll};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::task::{Context, Poll, ready};
 
 use crate::server::MainRoute;
 use axum::body::{Body, HttpBody};
 use axum::extract::{ConnectInfo, Request};
 use axum::http::{Version, header};
 use axum::response::Response;
-use http_body_util::BodyExt;
+use hyper::body::{Bytes, Frame, SizeHint};
 use percent_encoding::percent_decode_str;
 use semaffore_core::{HeaderLookup, ServerStart, SharedTracer, Span, SpanEnd};
 use tower_service::Service;
@@ -115,12 +115,58 @@ const fn version_text(version: Version) -> &'static str {
     }
 }
 
+/// What the handlers have read of a request body.
+#[derive(Debug, Default)]
+struct BodyRead {
+    bytes: AtomicU64,
+    /// The body was read to its end, which is all that tells the length of a chunked one.
+    ended: AtomicBool,
+}
+
+/// The body of a request, which notes in `read` what is taken of it.
+struct Watched {
+    inner: Body,
+    read: Arc<BodyRead>,
+}
+
+impl hyper::body::Body for Watched {
+    type Data = Bytes;
+    type Error = axum::Error;
+
+    fn poll_frame(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, axum::Error>>> {
+        let this = self.get_mut();
+        let polled = ready!(Pin::new(&mut this.inner).poll_frame(cx));
+        match &polled {
+            Some(Ok(frame)) => {
+                let length = frame.data_ref().map_or(0, Bytes::len);
+                let length = u64::try_from(length).unwrap_or(u64::MAX);
+                this.read.bytes.fetch_add(length, Ordering::Relaxed);
+            }
+            Some(Err(_)) => {}
+            None => this.read.ended.store(true, Ordering::Relaxed),
+        }
+        Poll::Ready(polled)
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.inner.is_end_stream()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.inner.size_hint()
+    }
+}
+
 /// The span of a request whose future may be dropped before there is an answer: the write limit cut it, or
 /// the client went away.
 struct Unanswered {
     span: Option<Box<dyn Span>>,
-    body_read: Option<BodyRead>,
-    read: Arc<AtomicU64>,
+    /// The length the request declares for its body; none for a chunked one.
+    declared: Option<u64>,
+    read: Arc<BodyRead>,
 }
 
 impl Drop for Unanswered {
@@ -128,11 +174,13 @@ impl Drop for Unanswered {
     /// writer starts with is 200, whether or not the client gets it (Go `tracing.Handler`).
     fn drop(&mut self) {
         if let Some(mut span) = self.span.take() {
-            let whole = self.body_read.as_ref().is_none_or(BodyRead::done);
+            let read = self.read.bytes.load(Ordering::Relaxed);
+            let whole = self.read.ended.load(Ordering::Relaxed)
+                || self.declared.is_some_and(|declared| read >= declared);
             span.finish(SpanEnd {
                 status: Some(if whole { 200 } else { 400 }),
                 failed: false,
-                request_body: self.read.load(Ordering::Relaxed),
+                request_body: read,
                 response_body: 0,
             });
         }
@@ -242,27 +290,16 @@ where
         let span = self.tracer.server(&start);
         // the handlers start their child spans from this handle
         request.extensions_mut().insert(span.trace());
-        // the bytes the handlers read from the body
-        let read = Arc::new(AtomicU64::new(0));
+        let read = Arc::new(BodyRead::default());
         let mut unanswered = Unanswered {
             span: None,
-            body_read: request.extensions().get::<BodyRead>().cloned(),
+            declared: hyper::body::Body::size_hint(request.body()).exact(),
             read: Arc::clone(&read),
         };
-        let request = {
-            let counter = Arc::clone(&read);
-            let (parts, body) = request.into_parts();
-            let body = body.map_frame(move |frame| {
-                if let Some(data) = frame.data_ref() {
-                    counter.fetch_add(
-                        u64::try_from(data.len()).unwrap_or(u64::MAX),
-                        Ordering::Relaxed,
-                    );
-                }
-                frame
-            });
-            Request::from_parts(parts, Body::new(body))
-        };
+        let request = request.map(|inner| {
+            let read = Arc::clone(&read);
+            Body::new(Watched { inner, read })
+        });
         // the access log takes the IDs of the lines of a request from the handle above, after the key check: nothing is
         // built here for a request that may write no line
         let future = self.inner.call(request);
@@ -280,7 +317,7 @@ where
                         span.finish(SpanEnd {
                             status: Some(response.status().as_u16()),
                             failed: false,
-                            request_body: read.load(Ordering::Relaxed),
+                            request_body: read.bytes.load(Ordering::Relaxed),
                             response_body: response.body().size_hint().exact().unwrap_or(0),
                         });
                     }

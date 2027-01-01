@@ -108,7 +108,7 @@ fn limits() -> ListenLimits {
     let limits = ListenLimits::ops(false, DEFAULT_DRAIN);
     ListenLimits {
         read_header: test_timeout(),
-        read: test_timeout(),
+        idle: test_timeout(),
         ..limits
     }
 }

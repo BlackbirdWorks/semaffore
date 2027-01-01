@@ -8,19 +8,18 @@ use std::time::Duration;
 use semaffore_core::Waiter;
 use tokio::net::TcpListener;
 
-use super::handshake::MAX_PENDING_HANDSHAKES;
 #[cfg(doc)]
-use super::{Streamed, keep_alive};
+use super::keep_alive;
 use crate::tls::Identity;
 
 /// The time between two looks at the certificate files (`tlscert.DefaultInterval`).
 const DEFAULT_INTERVAL: Duration = Duration::from_secs(30);
-/// `ReadHeaderTimeout` of the Go relay (`defaultReadHeaderTimeout`): the time to send the request line and the headers.
+/// `ReadHeaderTimeout` of the Go relay (`defaultReadHeaderTimeout`). It bounds the TLS handshake and the first HTTP/1.1
+/// head of a connection here, see [`ListenLimits::read_header`].
 pub const READ_HEADER_TIMEOUT: Duration = Duration::from_secs(10);
-/// `ReadTimeout` (`defaultReadTimeout`): the time to read a whole request, its body included.
+/// `ReadTimeout` (`defaultReadTimeout`): the time the evaluation and collector routes give the read of a request body.
 pub const READ_TIMEOUT: Duration = Duration::from_secs(30);
-/// `WriteTimeout` (`defaultWriteTimeout`) of the main listener, counted from the end of the request headers; the ops
-/// listener has none.
+/// `WriteTimeout` (`defaultWriteTimeout`) of the main listener; the ops listener has none. See [`ListenLimits::write`].
 pub const WRITE_TIMEOUT: Duration = Duration::from_secs(60);
 /// `IdleTimeout` (`defaultIdleTimeout`): a kept-alive connection may stay silent this long between two requests.
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(120);
@@ -29,38 +28,37 @@ pub const IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 /// A caller that embeds the listeners and has no shutdown timeout of its own passes it to [`ListenLimits::api`] or
 /// [`ListenLimits::ops`].
 pub const DEFAULT_DRAIN: Duration = Duration::from_secs(5);
-/// How long one write to a change stream may take (`defaultWriteTimeout` of semaphore `internal/relay/service/stream`).
+/// How long a write may make no progress on a listener that serves streams (`defaultWriteTimeout` of semaphore
+/// `internal/relay/service/stream`).
 pub const STREAM_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The time limits and the protocols of one listener.
 #[derive(Debug, Clone, Copy)]
 pub struct ListenLimits {
-    /// Time to send the request line and the headers; a connection that is slower is closed, with no status. Over HTTP/2
-    /// no request has a header limit, as in the `http2` server of Go: this is the time to send the connection preface,
-    /// counted after the TLS handshake (cleartext: from the accept), and the first SETTINGS frame then has 2 seconds.
+    /// Bounds the TLS handshake, see [`Self::tls_handshake_timeout`], and the time from the accept to the end of the first
+    /// request head of a connection that speaks HTTP/1.1 alone (TLS without `h2`, cleartext without `h2c`); zero sets no
+    /// limit on that head.
     pub read_header: Duration,
-    /// Time to read a whole request, its body included. Slower: the read of the body fails and the handler answers, which
-    /// is 400 on the evaluation routes; over HTTP/1.1 the connection then closes, over HTTP/2 it stays open. A handler
-    /// that reads no body is not touched.
-    pub read: Duration,
-    /// Time from the end of the request headers to the end of the response, body included; none on the ops listener.
-    /// HTTP/1.1: absolute, the connection is closed when a write is still open at the end, as `WriteTimeout` of
-    /// `net/http`. HTTP/2: per stream, as the `http2` server of Go: a stream that has not handed all of its answer
-    /// to the connection by then, for want of a send window too, is reset.
+    /// The write limit; none on the ops listener. A write to the socket that makes no progress for this long ends the
+    /// connection: a client that takes something within each such time is not cut, however long the answer takes.
+    /// A handler that has not answered by then, counted from the end of the request headers, is dropped. An HTTP/2
+    /// stream that has not ended by then, for want of a send window too, is reset, unless it is a change stream.
     pub write: Option<Duration>,
-    /// Time a connection may stay without a request. HTTP/1.1: up to the first byte of the next one. HTTP/2: counted
-    /// from the end of the last request, whatever other frames arrive; then a GOAWAY and the close.
+    /// Time a connection may stay silent. HTTP/1.1: the time to send a whole later request head, counted from when the
+    /// server starts to wait for it, so the time between two requests too. HTTP/2, and cleartext with `h2c`: the
+    /// time from the accept to the first request, and the longest the socket may give no bytes; there is no limit on
+    /// silence on a cleartext `h2c` listener with streams once the first request has arrived, nor on an HTTP/1.1
+    /// connection that carries a stream.
     pub idle: Duration,
     /// Time the connections get to finish after the stop; then they are closed.
     pub drain: Duration,
     /// Serve HTTP/2 over cleartext (prior knowledge) next to HTTP/1.1 (`protocols: [h2c]`).
     pub h2c: bool,
-    /// How long one write of an answer marked [`Streamed`] may take, counted from the moment the stream has something to
-    /// send, with or without a send window; `write` does not hold for such an answer. Over HTTP/1.1 the next frame is
-    /// taken from the body once the one before has left the relay. Over HTTP/2 a connection that has carried a stream, open
-    /// or ended, is closed when its socket takes nothing for this long. Set, the
-    /// listener serves streams: it also hands a connection over to the handler that answers 101 over HTTP/1.1. None: a
-    /// mark is not looked at and no connection is handed over.
+    /// Set, the listener serves streams, and this takes the place of `write` for the writes to the socket: a write that
+    /// makes no progress for this long ends the connection. An HTTP/2 change stream has no time limit; it is reset when
+    /// it has to end and cannot send its end. The listener also hands a connection over to the handler that answers 101
+    /// over HTTP/1.1; the drain does not count it from then on, and `maxConnections` only for the WebSocket route of the
+    /// relay. None: no connection is handed over.
     pub stream_write: Option<Duration>,
 }
 
@@ -70,7 +68,6 @@ impl ListenLimits {
     pub const fn api(h2c: bool, drain: Duration) -> Self {
         Self {
             read_header: READ_HEADER_TIMEOUT,
-            read: READ_TIMEOUT,
             write: Some(WRITE_TIMEOUT),
             idle: IDLE_TIMEOUT,
             drain,
@@ -95,7 +92,7 @@ impl ListenLimits {
     }
 
     /// How long a client has to finish the TLS handshake on a listener with these limits: the smallest of
-    /// `read_header`, `read` and `write` that is not zero, as `tlsHandshakeTimeout` of `net/http`; `None` when there is
+    /// `read_header` and `write` that is not zero, as `tlsHandshakeTimeout` of `net/http`; `None` when there is
     /// none. 10 seconds for [`Self::api`] and [`Self::ops`].
     ///
     /// ```
@@ -108,7 +105,7 @@ impl ListenLimits {
     /// ```
     #[must_use]
     pub fn tls_handshake_timeout(&self) -> Option<Duration> {
-        [Some(self.read_header), Some(self.read), self.write]
+        [Some(self.read_header), self.write]
             .into_iter()
             .flatten()
             .filter(|timeout| !timeout.is_zero())
@@ -128,8 +125,7 @@ impl ListenLimits {
 /// The open connections of one listener and the most it takes. The accept loop writes the count, `/info` reads it.
 ///
 /// A connection counts from the moment it is accepted, its TLS handshake included, until it is closed. At the limit the
-/// listener accepts none: a new one waits in the kernel queue until another closes. A TLS listener at its limit closes
-/// its oldest handshake once that is 3 seconds old, one at a time.
+/// listener accepts none: a new one waits in the kernel queue until another closes.
 ///
 /// # Examples
 ///
@@ -202,10 +198,6 @@ impl Connections {
     pub fn accepted_with_keep_alive(&self) -> usize {
         self.with_keep_alive.load(Ordering::Relaxed)
     }
-
-    pub(super) fn full(&self) -> bool {
-        self.max.is_some_and(|max| self.open() >= max.get())
-    }
 }
 
 /// A bound listener and the count of its connections. A bare [`TcpListener`] converts into one without a limit.
@@ -239,7 +231,6 @@ pub struct TlsListener {
     pub(super) interval: Duration,
     /// None: [`ListenLimits::tls_handshake_timeout`] of the limits it is served with.
     pub(super) handshake_timeout: Option<Duration>,
-    pub(super) max_pending: usize,
     pub(super) failures: Arc<AtomicU64>,
 }
 
@@ -252,14 +243,13 @@ impl TlsListener {
             waiter,
             interval: DEFAULT_INTERVAL,
             handshake_timeout: None,
-            max_pending: MAX_PENDING_HANDSHAKES,
             failures: Arc::new(AtomicU64::new(0)),
         }
     }
 
     /// The time a client has to finish the handshake, in place of
     /// [`ListenLimits::tls_handshake_timeout`] of the limits the listener is served with. An embedding caller raises it for clients on slow links, or
-    /// lowers it to free the places of silent ones sooner.
+    /// lowers it to close silent ones sooner.
     ///
     /// # Examples
     ///
@@ -278,29 +268,8 @@ impl TlsListener {
         self
     }
 
-    /// How many handshakes may be in progress at once, 1024 without this call. One more waits for a free place; while it
-    /// waits, a handshake that is older than a few seconds is closed to make room. An embedding caller sets it to bound
-    /// the memory and the work that unfinished handshakes may take.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use std::num::NonZeroUsize;
-    ///
-    /// use semaffore_http::TlsListener;
-    ///
-    /// fn tuned(listener: TlsListener) -> TlsListener {
-    ///     listener.with_max_pending_handshakes(NonZeroUsize::new(256).expect("not zero"))
-    /// }
-    /// ```
-    #[must_use]
-    pub const fn with_max_pending_handshakes(mut self, count: NonZeroUsize) -> Self {
-        self.max_pending = count.get();
-        self
-    }
-
-    /// How many handshakes did not complete (a client that is not TLS, that is too slow, that was closed to make room,
-    /// or that the configuration refuses). The counter is shared: read it while the listener runs.
+    /// How many handshakes did not complete (a client that is not TLS, that is too slow, or that the
+    /// configuration refuses). The counter is shared: read it while the listener runs.
     #[must_use]
     pub fn failures(&self) -> Arc<AtomicU64> {
         Arc::clone(&self.failures)

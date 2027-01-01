@@ -6,9 +6,10 @@ use super::settings::Settings;
 use super::settings::awaits_stores;
 use super::{__path_health, __path_livez};
 use super::{
-    AppState, MainService, ProbeBody, health, livez, not_found, panic_response, plain_segments,
-    probe,
+    AppState, MainService, ProbeBody, has_body, health, livez, not_found, panic_response,
+    plain_segments, probe,
 };
+use crate::CloseUnread;
 use crate::EVALUATE_ONE;
 use crate::StreamInfo;
 use crate::cleanpath::clean_path;
@@ -114,12 +115,18 @@ pub(super) async fn startupz(State(state): State<AppState>) -> Response {
     }
 }
 
-pub(super) async fn fallback(method: Method) -> Response {
+pub(super) async fn fallback(request: Request) -> Response {
     // semaphore sends a 404 to a HEAD request with no `Content-Type` and no body
-    if method == Method::HEAD {
-        return StatusCode::NOT_FOUND.into_response();
+    let mut response = if request.method() == Method::HEAD {
+        StatusCode::NOT_FOUND.into_response()
+    } else {
+        not_found()
+    };
+    // nothing reads the body of a request for no route
+    if has_body(&request) {
+        response.extensions_mut().insert(CloseUnread);
     }
-    not_found()
+    response
 }
 
 /// The route template of the bulk evaluation.

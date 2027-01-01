@@ -215,8 +215,8 @@ impl Hub {
         self.start_failures.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// The streams that ended before their first frames were written: the client left, or its access ended (semaphore
-    /// `StartWriteErrors`).
+    /// The streams that ended before the connection took their first frames: the client left, or its access ended
+    /// (semaphore `StartWriteErrors`). A client lost after the connection buffered them is not counted.
     ///
     /// ```
     /// assert_eq!(semaffore_stream::hub::Hub::default().start_failures(), 0);

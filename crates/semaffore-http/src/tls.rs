@@ -18,13 +18,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use arc_swap::ArcSwap;
-use base64::Engine;
-use base64::engine::general_purpose::STANDARD;
 use jiff::{SignedDuration, Timestamp};
-use rustls::crypto::aws_lc_rs::sign::any_supported_type;
 use rustls::crypto::aws_lc_rs::{Ticketer, cipher_suite, default_provider, kx_group};
 use rustls::crypto::{CryptoProvider, SupportedKxGroup};
-use rustls::pki_types::pem::{self, PemObject};
+use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::server::{ClientHello, NoServerSessionStorage, ResolvesServerCert};
 use rustls::sign::CertifiedKey;
@@ -171,7 +168,9 @@ impl SelfSignedSpec {
     /// assert!(spec.check().is_ok());
     /// ```
     pub fn check(&self) -> Result<(), TlsError> {
-        ia5_names(names(self).0).map(drop)
+        rcgen::CertificateParams::new(names(self))
+            .map(drop)
+            .map_err(|_| TlsError::Generate("name"))
     }
 }
 
@@ -373,66 +372,7 @@ impl CertRegistry {
     }
 }
 
-/// What Go's `crypto/tls` (1.27, as semaphore configures it: `MinVersion` and the certificate, nothing else) picks
-/// from a `ClientHello`, as far as rustls lets a configuration say it. rustls takes one configuration per connection
-/// and ranks the groups itself (P-384 above X25519, whatever the order of the provider), so each configuration here
-/// holds the hybrids and one classical group, and the hello picks among them.
-///
-/// * Suites: the server's order. AES-GCM first when this machine has the instructions and the first suite of the client
-///   that Go knows is AES-GCM, else `ChaCha20` first.
-/// * Groups: a hybrid the client supports, else the client's first classical group. That is Go's TLS 1.2 choice, and
-///   its TLS 1.3 choice for a client that sends one classical key share, for its first group (rustls does not show
-///   the key shares).
-#[derive(Debug)]
-pub(crate) struct Negotiation {
-    aes_first: [Arc<ServerConfig>; 3],
-    chacha_first: [Arc<ServerConfig>; 3],
-}
-
-impl Negotiation {
-    pub(crate) fn config(&self, hello: &ClientHello<'_>) -> Arc<ServerConfig> {
-        let by_suite = match hello
-            .cipher_suites()
-            .iter()
-            .find_map(|suite| go_knows_as_aes_gcm(u16::from(*suite)))
-        {
-            Some(true) => &self.aes_first,
-            Some(false) | None => &self.chacha_first,
-        };
-        // without a group in common the handshake fails with whichever configuration
-        let classical = hello
-            .named_groups()
-            .unwrap_or_default()
-            .iter()
-            .find_map(|offered| {
-                CLASSICAL_GROUPS
-                    .iter()
-                    .position(|group| group.name() == *offered)
-            })
-            .unwrap_or(0);
-        let [p384, x25519, p256] = by_suite;
-        Arc::clone(match classical {
-            1 => x25519,
-            2 => p256,
-            _ => p384,
-        })
-    }
-}
-
-/// Whether a suite is one of AES-GCM with an ephemeral or a TLS 1.3 key exchange (`aesgcmCiphers`); `None` for a
-/// suite Go does not know (GREASE, the renegotiation signal), which `isAESGCMPreferred` passes over.
-const fn go_knows_as_aes_gcm(suite: u16) -> Option<bool> {
-    match suite {
-        0x1301 | 0x1302 | 0xc02b | 0xc02c | 0xc02f | 0xc030 => Some(true),
-        0x1303 | 0xcca8 | 0xcca9 | 0xc007 | 0xc009 | 0xc00a | 0xc011 | 0xc012 | 0xc013 | 0xc014
-        | 0xc023 | 0xc027 | 0x0005 | 0x000a | 0x002f | 0x0035 | 0x003c | 0x009c | 0x009d => {
-            Some(false)
-        }
-        _ => None,
-    }
-}
-
-/// `hasAESGCMHardwareSupport`.
+/// Whether this machine has the instructions that make AES-GCM the faster choice (`hasAESGCMHardwareSupport`).
 fn has_aes_gcm_hardware() -> bool {
     #[cfg(target_arch = "x86_64")]
     return std::arch::is_x86_feature_detected!("aes")
@@ -446,8 +386,8 @@ fn has_aes_gcm_hardware() -> bool {
     return false;
 }
 
-/// `defaultCipherSuitesTLS13` and then `cipherSuitesPreferenceOrder`, of the suites the provider has. It lacks the
-/// ECDHE CBC suites that Go also offers for TLS 1.2.
+/// The preference order of Go's `crypto/tls` on a machine with AES instructions, of the suites the provider has. It
+/// lacks the ECDHE CBC suites that Go also offers for TLS 1.2.
 const AES_FIRST: &[SupportedCipherSuite] = &[
     cipher_suite::TLS13_AES_128_GCM_SHA256,
     cipher_suite::TLS13_AES_256_GCM_SHA384,
@@ -460,7 +400,7 @@ const AES_FIRST: &[SupportedCipherSuite] = &[
     cipher_suite::TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
 ];
 
-/// The same from the `NoAES` lists.
+/// The same on a machine without them.
 const CHACHA_FIRST: &[SupportedCipherSuite] = &[
     cipher_suite::TLS13_CHACHA20_POLY1305_SHA256,
     cipher_suite::TLS13_AES_128_GCM_SHA256,
@@ -473,17 +413,18 @@ const CHACHA_FIRST: &[SupportedCipherSuite] = &[
     cipher_suite::TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
 ];
 
-/// The post-quantum hybrids Go 1.27 enables by default, in its order.
-const HYBRID_GROUPS: [&dyn SupportedKxGroup; 3] = [
+/// The key exchange groups of Go that the provider has (it lacks P-521), in Go's order. rustls ranks them itself: a
+/// post-quantum hybrid first, then P-384, then the others in the client's order.
+const KEY_EXCHANGE: [&dyn SupportedKxGroup; 6] = [
     kx_group::X25519MLKEM768,
     kx_group::SECP256R1MLKEM768,
     kx_group::SECP384R1MLKEM1024,
+    kx_group::X25519,
+    kx_group::SECP256R1,
+    kx_group::SECP384R1,
 ];
 
-/// Go's classical groups that the provider has (it lacks P-521), in the order of [`Negotiation`]'s configurations.
-const CLASSICAL_GROUPS: [&dyn SupportedKxGroup; 3] =
-    [kx_group::SECP384R1, kx_group::X25519, kx_group::SECP256R1];
-
+/// The rustls way to change a certificate under a running listener: the configuration asks at each handshake.
 struct Resolver(Arc<ArcSwap<CertifiedKey>>);
 
 impl fmt::Debug for Resolver {
@@ -619,61 +560,45 @@ impl Identity {
         }
     }
 
-    /// The configurations of the listener: the lowest version, the protocols of ALPN in the order Go advertises
-    /// them, the certificate that is current at each handshake, and every order of [`Negotiation`].
+    /// The configuration of the listener: the server's preference order of suites, by the AES instructions of this
+    /// machine, the key exchange groups, the lowest version, the protocols of ALPN and the certificate that is current
+    /// at each handshake.
     ///
     /// # Errors
-    /// [`TlsError::Config`] when the crypto provider refuses the protocol versions.
-    pub(crate) fn negotiation(&self) -> Result<Negotiation, TlsError> {
+    /// [`TlsError::Config`] when the crypto provider refuses the protocol versions or gives no ticket key.
+    pub(crate) fn server_config(&self) -> Result<Arc<ServerConfig>, TlsError> {
         let versions: &[&SupportedProtocolVersion] = if self.min_tls13 {
             &[&TLS13]
         } else {
             &[&TLS13, &TLS12]
         };
-        let resolver: Arc<dyn ResolvesServerCert> = Arc::new(Resolver(Arc::clone(&self.current)));
-        // Stateless tickets, as Go's: the client holds the session, so no number of clients pushes one out. One
-        // ticketer for all of them (a ticket made with one is resumed with any), made once for the listener, so a
-        // reload of the certificate keeps the keys.
-        let ticketer = Ticketer::new().map_err(TlsError::Config)?;
-        let build = |suites: &[SupportedCipherSuite], classical| {
-            let provider = CryptoProvider {
-                cipher_suites: suites.to_vec(),
-                kx_groups: HYBRID_GROUPS.iter().copied().chain([classical]).collect(),
-                ..default_provider()
-            };
-            let mut config = ServerConfig::builder_with_provider(Arc::new(provider))
-                .with_protocol_versions(versions)
-                .map_err(TlsError::Config)?
-                .with_no_client_auth()
-                .with_cert_resolver(Arc::clone(&resolver));
-            config.ignore_client_order = true;
-            config.ticketer = Arc::clone(&ticketer);
-            // Go sends one ticket a handshake, and keeps no TLS 1.2 session ids
-            config.send_tls13_tickets = 1;
-            config.session_storage = Arc::new(NoServerSessionStorage {});
-            config.alpn_protocols = if self.http2 {
-                vec![b"h2".to_vec(), b"http/1.1".to_vec()]
-            } else {
-                vec![b"http/1.1".to_vec()]
-            };
-            Ok::<_, TlsError>(Arc::new(config))
-        };
-        let aes: &[SupportedCipherSuite] = if has_aes_gcm_hardware() {
+        let suites = if has_aes_gcm_hardware() {
             AES_FIRST
         } else {
             CHACHA_FIRST
         };
-        let each = |suites| {
-            Ok::<_, TlsError>([
-                build(suites, CLASSICAL_GROUPS[0])?,
-                build(suites, CLASSICAL_GROUPS[1])?,
-                build(suites, CLASSICAL_GROUPS[2])?,
-            ])
+        let provider = CryptoProvider {
+            cipher_suites: suites.to_vec(),
+            kx_groups: KEY_EXCHANGE.to_vec(),
+            ..default_provider()
         };
-        Ok(Negotiation {
-            aes_first: each(aes)?,
-            chacha_first: each(CHACHA_FIRST)?,
-        })
+        let mut config = ServerConfig::builder_with_provider(Arc::new(provider))
+            .with_protocol_versions(versions)
+            .map_err(TlsError::Config)?
+            .with_no_client_auth()
+            .with_cert_resolver(Arc::new(Resolver(Arc::clone(&self.current))));
+        config.ignore_client_order = true;
+        // stateless tickets: the client holds the session, so no number of clients pushes one out. The ticketer is
+        // of the listener, so a reload of the certificate keeps its keys
+        config.ticketer = Ticketer::new().map_err(TlsError::Config)?;
+        config.send_tls13_tickets = 1;
+        config.session_storage = Arc::new(NoServerSessionStorage {});
+        config.alpn_protocols = if self.http2 {
+            vec![b"h2".to_vec(), b"http/1.1".to_vec()]
+        } else {
+            vec![b"http/1.1".to_vec()]
+        };
+        Ok(Arc::new(config))
     }
 
     /// Look at the files every `interval` (and renew a generated certificate that is due), until the future is dropped.
@@ -735,18 +660,15 @@ impl Identity {
             content = again;
             loaded = pair(&content.0, &content.1);
         }
+        // remembered, so that the same bad content is told once
+        *last = Some(content);
         match loaded {
             Ok(certified) => {
-                *last = Some(content);
                 self.current.store(Arc::new(certified));
                 self.publish();
                 tracing::info!(listener = %self.settings_name, "tls certificate reloaded");
             }
-            Err(fault) => {
-                // remembered, so that the same bad content is told once
-                *last = Some(content);
-                self.reload_failed(&fault.to_string());
-            }
+            Err(fault) => self.reload_failed(&fault.to_string()),
         }
     }
 
@@ -822,15 +744,19 @@ fn pair(cert_pem: &[u8], key_pem: &[u8]) -> Result<CertifiedKey, PairFault> {
         return Err(PairFault::NoCertificate);
     }
     let key = PrivateKeyDer::from_pem_slice(key_pem).map_err(|error| {
-        if matches!(error, pem::Error::NoItemsFound) {
+        if matches!(error, rustls::pki_types::pem::Error::NoItemsFound) {
             PairFault::NoKey
         } else {
             PairFault::BadKey
         }
     })?;
-    let signing = any_supported_type(&key).map_err(|_| PairFault::UnsupportedKey)?;
-    let certified = CertifiedKey::new(chain, signing);
-    certified.keys_match().map_err(|_| PairFault::Mismatch)?;
+    // loads the key with the provider and checks it against the leaf
+    let certified =
+        CertifiedKey::from_der(chain, key, &default_provider()).map_err(|error| match error {
+            rustls::Error::InconsistentKeys(_) => PairFault::Mismatch,
+            rustls::Error::InvalidCertificate(_) => PairFault::BadCertificate,
+            _ => PairFault::UnsupportedKey,
+        })?;
     describe(&certified, "", CertOrigin::Files).ok_or(PairFault::BadCertificate)?;
     Ok(certified)
 }
@@ -875,7 +801,10 @@ fn describe(certified: &CertifiedKey, name: &str, source: CertOrigin) -> Option<
         source,
         fingerprint,
         certificate: if source == CertOrigin::SelfSigned {
-            pem_of(der.as_ref())
+            pem::encode_config(
+                &pem::Pem::new("CERTIFICATE", der.as_ref()),
+                pem::EncodeConfig::new().set_line_ending(pem::LineEnding::LF),
+            )
         } else {
             String::new()
         },
@@ -890,21 +819,9 @@ fn ip_of(raw: &[u8]) -> Option<IpAddr> {
     <[u8; 16]>::try_from(raw).ok().map(IpAddr::from)
 }
 
-/// The PEM of a certificate, as `pem.EncodeToMemory` writes it: 64 columns, a line feed after each line.
-fn pem_of(der: &[u8]) -> String {
-    let body = STANDARD.encode(der);
-    let mut out = String::from("-----BEGIN CERTIFICATE-----\n");
-    for line in body.as_bytes().chunks(64) {
-        out.push_str(&String::from_utf8_lossy(line));
-        out.push('\n');
-    }
-    out.push_str("-----END CERTIFICATE-----\n");
-    out
-}
-
 /// `localhost`, the loopback addresses, the host name of the machine, the bind address and the extra hosts, without
 /// duplicates and without an unspecified address.
-fn names(spec: &SelfSignedSpec) -> (Vec<String>, Vec<IpAddr>) {
+fn names(spec: &SelfSignedSpec) -> Vec<String> {
     let mut dns = vec!["localhost".to_owned()];
     let mut ips = vec![
         IpAddr::from([127, 0, 0, 1]),
@@ -937,16 +854,9 @@ fn names(spec: &SelfSignedSpec) -> (Vec<String>, Vec<IpAddr>) {
     for host in &spec.hosts {
         add(host);
     }
-    (dns, ips)
-}
-
-/// The DNS names as a certificate holds them.
-fn ia5_names(dns: Vec<String>) -> Result<Vec<rcgen::string::Ia5String>, TlsError> {
-    dns.into_iter()
-        .map(|name| {
-            rcgen::string::Ia5String::try_from(name).map_err(|_| TlsError::Generate("name"))
-        })
-        .collect()
+    // `rcgen` tells an address from a DNS name itself
+    dns.extend(ips.iter().map(IpAddr::to_string));
+    dns
 }
 
 /// A new self-signed certificate (ECDSA P-256, valid one year from five minutes before `now`).
@@ -960,8 +870,7 @@ fn generate(spec: &SelfSignedSpec, now: Timestamp) -> Result<CertifiedKey, TlsEr
         .as_second()
         .checked_add(VALIDITY_SECONDS)
         .ok_or_else(|| fail("date"))?;
-    let (dns, ips) = names(spec);
-    let mut params = rcgen::CertificateParams::default();
+    let mut params = rcgen::CertificateParams::new(names(spec)).map_err(|_| fail("name"))?;
     params.not_before =
         time::OffsetDateTime::from_unix_timestamp(start).map_err(|_| fail("date"))?;
     params.not_after = time::OffsetDateTime::from_unix_timestamp(end).map_err(|_| fail("date"))?;
@@ -974,15 +883,9 @@ fn generate(spec: &SelfSignedSpec, now: Timestamp) -> Result<CertifiedKey, TlsEr
     params.key_usages = vec![rcgen::KeyUsagePurpose::DigitalSignature];
     params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth];
     params.is_ca = rcgen::IsCa::ExplicitNoCa;
-    for name in ia5_names(dns)? {
-        params.subject_alt_names.push(rcgen::SanType::DnsName(name));
-    }
-    for ip in ips {
-        params.subject_alt_names.push(rcgen::SanType::IpAddress(ip));
-    }
     let key = rcgen::KeyPair::generate().map_err(|_| fail("key"))?;
     let cert = params.self_signed(&key).map_err(|_| fail("certificate"))?;
     let private = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.serialize_der()));
-    let signing = any_supported_type(&private).map_err(|_| fail("key"))?;
-    Ok(CertifiedKey::new(vec![cert.der().clone()], signing))
+    CertifiedKey::from_der(vec![cert.der().clone()], private, &default_provider())
+        .map_err(|_| fail("key"))
 }
