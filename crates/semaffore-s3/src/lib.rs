@@ -553,13 +553,21 @@ fn listing_error<E: ProvideErrorMetadata>(err: &S3Error<E>) -> SourceError {
     }
 }
 
+/// Whether a time bound ended the request. The read timeout and the attempt timeout have the same length: the first
+/// ends as a failed dispatch. A connect timeout (`timeouts.connect`) ends the same way and is told the same way, as
+/// semaphore does.
+fn timed_out<E, R>(err: &SdkError<E, R>) -> bool {
+    match err {
+        SdkError::TimeoutError(_) => true,
+        SdkError::DispatchFailure(failure) => failure.is_timeout(),
+        _ => false,
+    }
+}
+
 /// The kind of a failure, never its text (it could carry a request id or a host).
 fn kind<E, R>(err: &SdkError<E, R>) -> SourceError {
     SourceError::failed(match err {
-        SdkError::TimeoutError(_) => "timeout",
-        // the read timeout and the attempt timeout have the same length: the first ends as a failed dispatch. A connect
-        // timeout (`timeouts.connect`) ends the same way and is told the same way, as semaphore does
-        SdkError::DispatchFailure(failure) if failure.is_timeout() => "timeout",
+        _ if timed_out(err) => "timeout",
         SdkError::DispatchFailure(_) => "connect",
         SdkError::ConstructionFailure(_) => "request",
         SdkError::ResponseError(_) => "response",
@@ -664,7 +672,7 @@ impl Awaited for S3Source {
             // for the hold only: the check tells its own class
             let _told = self.failed(&err, SourceError::failed("check"));
             let class = class_of(code_of(&err), status_of(&err))
-                .unwrap_or_else(|| unanswered(&err, matches!(err, SdkError::TimeoutError(_))));
+                .unwrap_or_else(|| unanswered(&err, timed_out(&err)));
             Check::Failed(class, "")
         })
     }

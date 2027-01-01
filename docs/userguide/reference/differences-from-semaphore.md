@@ -110,6 +110,7 @@ Semaffore reads these into typed fields too; a file that is JSON as a whole is r
 - The escape `\/` in a double-quoted text and a `:` on the line after its quoted key in braces are accepted.
 - A syntax error is told at the line the reader gives, which can be where the unfinished part starts: a tab that indents line 2 is told as line 1, a list never closed as the line of its `[`. Semaphore often tells a later line. Segments files are the same.
 - Mappings and lists nested more than 64 deep are refused in YAML, more than 128 in JSON.
+- In a YAML flag file, a whole number past 64 bits (`123456789012345678901234567890`) refuses the file. Semaphore reads it as a float.
 - `semaffore check` tells a file that does not read in one line, with the line and column, and reads nothing that a refused flag set file names. For a file that reads it tells every broken rule, with the line where the flag or entry starts.
 
 ## Reading segments files

@@ -5,6 +5,11 @@ recorders: tools/golden
 files:
   - crates/*/tests/**
   - crates/semaffore-testhelpers/fixtures/golden/**
+  - provider_tests/ofrep-scenarios/provider-answers.json
+  - provider_tests/ofrep-scenarios/scenarios.json
+  - provider_tests/ofrep-scenarios/sequences.json
+  - provider_tests/ofrep-scenarios/flags.yaml
+  - provider_tests/ofrep-scenarios/store/flags/integration.yaml
 exclude:
   - "**.rs"
 refFile: tools/golden/semaphore.pin
@@ -57,6 +62,16 @@ commands:
       - {"path": "crates/semaffore-valkey/tests/fixtures/golden/contract/v1/keys.jsonl", "from": "{work}/semaphore/sdk/v1/segments/testdata/contract/v1/keys.jsonl"}
       - {"path": "crates/semaffore-valkey/tests/fixtures/golden/contract/v1/meta.jsonl", "from": "{work}/semaphore/sdk/v1/segments/testdata/contract/v1/meta.jsonl"}
       - {"path": "crates/semaffore-valkey/tests/fixtures/golden/contract/v1/usage.jsonl", "from": "{work}/semaphore/sdk/v1/segments/testdata/contract/v1/usage.jsonl"}
+  # the scenarios and their recorded answers that provider_tests/ holds unchanged (scenarios.yaml copies them)
+  - name: provider_scenarios
+    steps:
+      - {"run": ["go", "version"]}
+    outputs:
+      - {"path": "provider_tests/ofrep-scenarios/provider-answers.json", "from": "{work}/semaphore/openfeature/provider_tests/ofrep-scenarios/provider-answers.json"}
+      - {"path": "provider_tests/ofrep-scenarios/scenarios.json", "from": "{work}/semaphore/openfeature/provider_tests/ofrep-scenarios/scenarios.json"}
+      - {"path": "provider_tests/ofrep-scenarios/sequences.json", "from": "{work}/semaphore/openfeature/provider_tests/ofrep-scenarios/sequences.json"}
+      - {"path": "provider_tests/ofrep-scenarios/flags.yaml", "from": "{work}/semaphore/openfeature/provider_tests/ofrep-scenarios/flags.yaml"}
+      - {"path": "provider_tests/ofrep-scenarios/store/flags/integration.yaml", "from": "{work}/semaphore/openfeature/provider_tests/ofrep-scenarios/store/flags/integration.yaml"}
   - name: numbers
     copy:
       - {"from": "tools/golden/numbers", "to": "{work}/numbers"}
@@ -103,6 +118,13 @@ commands:
       - {"path": "crates/semaffore-http/tests/fixtures/flag_routes_vectors/flag_configuration_all.json"}
       - {"path": "crates/semaffore-http/tests/fixtures/flag_routes_vectors/flag_configuration_some.json"}
       - {"path": "crates/semaffore-http/tests/fixtures/flag_routes_vectors/tags.txt"}
+  - name: stamps
+    copy:
+      - {"from": "tools/golden/stamps/record_test.go", "to": "{work}/semaphore/internal/relay/flagruntime/zz_record_test.go"}
+    steps:
+      - {"run": ["go", "test", "-count=1", "-run", "TestRecordStamps", "./internal/relay/flagruntime"], "dir": "{work}/semaphore", "env": ["DATES={root}/crates/semaffore-core/tests/fixtures/golden/stamps.jsonl", "ROWS={out}/stamps.jsonl"]}
+    outputs:
+      - {"path": "crates/semaffore-core/tests/fixtures/golden/stamps.jsonl"}
   - name: change_feed
     copy:
       - {"from": "tools/golden/change_feed/record_test.go", "to": "{work}/semaphore/internal/relay/flagruntime/zz_record_test.go"}

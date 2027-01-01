@@ -1,0 +1,1 @@
+{"context":{},"rule":{"and":[{"==":[{"var":"plan"},"paid"]},{"==":[{"var":"org.tier"},"gold"]}]}}

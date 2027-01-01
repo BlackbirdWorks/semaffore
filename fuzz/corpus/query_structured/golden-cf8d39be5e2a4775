@@ -1,0 +1,1 @@
+{"context":{},"rule":"user.plan eq \"pro\" and user.address.country eq \"NL\""}

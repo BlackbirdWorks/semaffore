@@ -1,4 +1,4 @@
-//! The schedule tick: the rows of semaphore `flagruntime/schedule_test.go`, and stamps recorded from Go's `stampOf`.
+//! The schedule tick: the rows of semaphore `flagruntime/schedule_test.go`, and stamps recorded from Go's `stampOf` (`fixtures/golden/stamps.jsonl`).
 
 use rstest::rstest;
 use semaffore_testhelpers::prepare_flag;
@@ -141,23 +141,23 @@ fn last_date(
     Ok(())
 }
 
+/// What Go's `stampOf` writes for each date, recorded by `tools/golden/stamps`.
 #[rstest]
-#[case::zero(0, 0, "0")]
-#[case::minus_one(-1, 0, "-gjdgxs")]
-#[case::near_future(1_893_499_200, 0, "edw5g3wjf9c0")]
-#[case::year_2600(19_880_942_400, 0, "~94sllc0.0")]
-#[case::year_1(-62_135_596_800, 0, "~-sjlxhc0.0")]
-#[case::year_9999_with_nanos(253_402_300_799, 500_000_000, "~38et6qnz.89oqgw")]
-#[case::before_1600(-11_662_963_200, 7, "~-5cvts00.7")]
-#[case::last_short_nanos(9_223_372_036, 854_775_807, "1y2p0ij32e8e7")]
-#[case::first_long_nanos(9_223_372_036, 854_775_808, "~48jcves.e4wt8g")]
-fn stamp_of(#[case] seconds: i128, #[case] nanos: i128, #[case] want: &str) {
-    // seconds and nanoseconds since the epoch, and what Go's `stampOf` writes for them
-    assert_eq!(
-        semaffore_core::stamp_of(seconds.saturating_mul(1_000_000_000).saturating_add(nanos)),
-        want,
-        "{seconds}.{nanos}"
-    );
+#[case::recorded(include_str!("fixtures/golden/stamps.jsonl"))]
+fn stamp_of(#[case] rows: &str) {
+    let mut names = Vec::new();
+    for line in rows.lines() {
+        let row: serde_json::Value = serde_json::from_str(line).unwrap();
+        let seconds = i128::from(row["seconds"].as_i64().unwrap());
+        let nanos = i128::from(row["nanos"].as_i64().unwrap());
+        assert_eq!(
+            semaffore_core::stamp_of(seconds.saturating_mul(1_000_000_000).saturating_add(nanos)),
+            row["want"].as_str().unwrap(),
+            "{line}"
+        );
+        names.push(row["name"].as_str().unwrap().to_owned());
+    }
+    assert_eq!(names.len(), 9, "{names:?}");
 }
 
 fn stepping(name: &str, key: Option<&str>) -> Result<FlagSetState, Box<dyn std::error::Error>> {

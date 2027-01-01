@@ -380,3 +380,35 @@ fn a_merge_tag_on_another_key_of_the_bootstrap_file_is_an_ordinary_key() {
         semaffore_config::Bootstrap::from_yaml_with(text, &semaffore_config::Overrides::default());
     assert!(loaded.is_ok(), "{loaded:?}");
 }
+
+/// The bootstrap rows of the recorded readings of a document with something behind it (`tools/golden/after_document`).
+/// `differs` names the rows that this reader judges otherwise than the Go loader.
+#[rstest]
+#[case::after_document_rows(
+    include_str!("../fixtures/golden/after_document_rows.jsonl"),
+    &[]
+)]
+fn text_behind_the_first_bootstrap_document_is_judged_as_listed(
+    #[case] text: &str,
+    #[case] differs: &[&str],
+) {
+    let mut count = 0_usize;
+    let mut differing = Vec::new();
+    for line in text.lines() {
+        let row: Value = serde_json::from_str(line).unwrap();
+        if row["reader"] != "boot" {
+            continue;
+        }
+        count = count.saturating_add(1);
+        let read = semaffore_config::Bootstrap::from_yaml_with(
+            row["text"].as_str().unwrap(),
+            &semaffore_config::Overrides::default(),
+        );
+        if read.is_ok() != row["accept"].as_bool().unwrap() {
+            let taken = if read.is_ok() { "taken" } else { "refused" };
+            differing.push(format!("{taken} {}", row["name"].as_str().unwrap()));
+        }
+    }
+    assert_eq!(count, 41);
+    assert_eq!(differing, differs);
+}

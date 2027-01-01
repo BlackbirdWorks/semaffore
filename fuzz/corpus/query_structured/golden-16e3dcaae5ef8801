@@ -1,0 +1,1 @@
+{"context":{},"rule":"user.role eq \"admin\" and user.address.zip lt 500"}
