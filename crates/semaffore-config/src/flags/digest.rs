@@ -43,16 +43,48 @@ impl Flag {
             converter: _,
             span_attributes: _,
         } = self;
-        out.option(variations.as_ref(), variations_of);
-        out.option(targeting.as_deref(), rules);
-        out.option(bucketing_key.as_deref(), Framed::text);
-        out.option(default_rule.as_ref(), rule);
-        out.option(experimentation.as_ref(), experiment);
-        out.option(scheduled_rollout.as_deref(), steps);
-        out.option(*track_events, Framed::truth);
-        out.option(*disable, Framed::truth);
-        out.option(version.as_deref(), Framed::text);
-        out.option(metadata.as_ref(), metadata_of);
+        Shared {
+            variations: variations.as_ref(),
+            targeting: targeting.as_deref(),
+            bucketing_key: bucketing_key.as_deref(),
+            default_rule: default_rule.as_ref(),
+            experimentation: experimentation.as_ref(),
+            scheduled_rollout: scheduled_rollout.as_deref(),
+            track_events: *track_events,
+            disable: *disable,
+            version: version.as_deref(),
+            metadata: metadata.as_ref(),
+        }
+        .frame(out);
+    }
+}
+
+/// What a flag and a scheduled step both hold, so one place gives the order in which it is written.
+struct Shared<'a> {
+    variations: Option<&'a Variations>,
+    targeting: Option<&'a [Rule]>,
+    bucketing_key: Option<&'a str>,
+    default_rule: Option<&'a Rule>,
+    experimentation: Option<&'a Experimentation>,
+    scheduled_rollout: Option<&'a [ScheduledStep]>,
+    track_events: Option<bool>,
+    disable: Option<bool>,
+    version: Option<&'a str>,
+    metadata: Option<&'a Metadata>,
+}
+
+impl Shared<'_> {
+    fn frame(&self, out: &mut Framed) {
+        out.option(self.variations, variations_of);
+        out.option(self.targeting, rules);
+        out.option(self.bucketing_key, Framed::text);
+        out.option(self.default_rule, rule);
+        out.option(self.experimentation, experiment);
+        out.option(self.scheduled_rollout, steps);
+        out.option(self.track_events, Framed::truth);
+        out.option(self.disable, Framed::truth);
+        out.option(self.version, Framed::text);
+        out.option(self.metadata, metadata_of);
     }
 }
 
@@ -199,15 +231,18 @@ fn step(out: &mut Framed, step: &ScheduledStep) {
         span_attributes: _,
         date,
     } = step;
-    out.option(variations.as_ref(), variations_of);
-    out.option(targeting.as_deref(), rules);
-    out.option(bucketing_key.as_deref(), Framed::text);
-    out.option(default_rule.as_ref(), rule);
-    out.option(experimentation.as_ref(), experiment);
-    out.option(scheduled_rollout.as_deref(), steps);
-    out.option(*track_events, Framed::truth);
-    out.option(*disable, Framed::truth);
-    out.option(version.as_deref(), Framed::text);
-    out.option(metadata.as_ref(), metadata_of);
+    Shared {
+        variations: variations.as_ref(),
+        targeting: targeting.as_deref(),
+        bucketing_key: bucketing_key.as_deref(),
+        default_rule: default_rule.as_ref(),
+        experimentation: experimentation.as_ref(),
+        scheduled_rollout: scheduled_rollout.as_deref(),
+        track_events: *track_events,
+        disable: *disable,
+        version: version.as_deref(),
+        metadata: metadata.as_ref(),
+    }
+    .frame(out);
     out.option(*date, time);
 }

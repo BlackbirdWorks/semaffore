@@ -3,73 +3,19 @@
 
 use rstest::rstest;
 use semaffore_core::{
-    Attr, CallBound, Component, ConnStates, Due, FileId, MetaFault, MetaRead, PassLines, Registry,
-    SegmentSetup, Segments, SegmentsHandle, ServerStart, SharedTracer, Span, SpanEnd, Store, Trace,
-    Tracer,
+    CallBound, ConnStates, Due, FileId, MetaFault, MetaRead, PassLines, Registry, SegmentSetup,
+    Segments, SegmentsHandle, SharedTracer, Store,
 };
 use semaffore_eval::Queries;
 use semaffore_segments::{MetaWatch, run_meta_watch};
+use semaffore_testhelpers::SpanStatuses;
 use semaffore_testhelpers::snapshot_of;
 use semaffore_testhelpers::{ManualTicker, ManualWaiter, MemoryStore, Passes, within_test_timeout};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::watch;
-
-/// The status of every snapshot refresh span, in the order they ended: true for an error.
-#[derive(Default)]
-struct Statuses(Arc<Mutex<Vec<bool>>>);
-
-struct Recorded {
-    into: Option<Arc<Mutex<Vec<bool>>>>,
-    failed: bool,
-}
-
-impl Tracer for Statuses {
-    fn trusted_caller(&self) -> bool {
-        false
-    }
-
-    fn skips(&self, _: &str) -> bool {
-        false
-    }
-
-    fn server(&self, _: &ServerStart<'_>) -> Box<dyn Span> {
-        self.background(Component::Segments, "server")
-    }
-
-    fn background(&self, _: Component, operation: &str) -> Box<dyn Span> {
-        Box::new(Recorded {
-            into: (operation == "snapshot refresh").then(|| Arc::clone(&self.0)),
-            failed: false,
-        })
-    }
-}
-
-impl Span for Recorded {
-    fn finish(&mut self, _: SpanEnd) {}
-
-    fn trace(&self) -> Trace {
-        Trace::off()
-    }
-
-    fn set(&mut self, _: &'static str, _: Attr) {}
-
-    fn fail(&mut self, _: &str) {
-        self.failed = true;
-    }
-
-    fn ok(&mut self) {}
-}
-
-impl Drop for Recorded {
-    fn drop(&mut self) {
-        if let Some(into) = &self.into {
-            into.lock().unwrap().push(self.failed);
-        }
-    }
-}
 
 fn set_up(store: &Arc<MemoryStore>) -> SegmentSetup {
     let shared: Arc<dyn Store> = Arc::<MemoryStore>::clone(store);
@@ -197,8 +143,8 @@ async fn a_span_fails_for_a_new_failure_only(
     let store = Arc::new(MemoryStore::new());
     store.put_version("ver", "1");
     let built = content(&set_up(&store), segments.as_ref()).await;
-    let statuses = Statuses::default();
-    let ended = Arc::clone(&statuses.0);
+    let statuses = SpanStatuses::of("snapshot refresh");
+    let ended = statuses.clone();
     let tracer: SharedTracer = Arc::new(statuses);
     for (steps, _) in &ticks {
         for step in steps {
@@ -207,7 +153,7 @@ async fn a_span_fails_for_a_new_failure_only(
         tick(&built, &tracer).await;
     }
     let want: Vec<bool> = ticks.iter().map(|(_, failed)| *failed).collect();
-    assert_eq!(*ended.lock().unwrap(), want);
+    assert_eq!(ended.ended(), want);
 }
 
 /// Publishes each of the segments as those of a flag set of its own.
@@ -226,14 +172,9 @@ fn publish(registry: &Registry, segments: &[&Arc<Segments>]) {
 }
 
 /// Ticks the watcher until `spans` snapshot refresh spans have ended.
-async fn watch_until(
-    waiter: &ManualWaiter,
-    passes: &Passes,
-    ended: &Mutex<Vec<bool>>,
-    spans: usize,
-) {
+async fn watch_until(waiter: &ManualWaiter, passes: &Passes, ended: &SpanStatuses, spans: usize) {
     within_test_timeout("the snapshot refresh spans", async {
-        while ended.lock().unwrap().len() < spans {
+        while ended.ended().len() < spans {
             let next = waiter.waits().saturating_add(1);
             waiter.tick();
             while waiter.waits() < next {
@@ -304,8 +245,8 @@ async fn a_reload_keeps_the_failure_told_of_a_set_it_takes(
     assert_eq!(failed, usize::from(fails_from_the_start));
     let earlier = Arc::new(earlier);
     publish(&registry, &[&earlier]);
-    let statuses = Statuses::default();
-    let ended = Arc::clone(&statuses.0);
+    let statuses = SpanStatuses::of("snapshot refresh");
+    let ended = statuses.clone();
     let waiter = Arc::new(ManualWaiter::new());
     let passes = Arc::new(Passes::default());
     let (stop, stopped) = watch::channel(false);
@@ -343,5 +284,5 @@ async fn a_reload_keeps_the_failure_told_of_a_set_it_takes(
     }
     stop.send(true).unwrap();
     task.await.unwrap();
-    assert_eq!(*ended.lock().unwrap(), want);
+    assert_eq!(ended.ended(), want);
 }

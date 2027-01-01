@@ -195,3 +195,30 @@ fn a_file_named_as_the_bootstrap_file_still_names_it() {
         "{err}"
     );
 }
+
+/// A place with no prefix is its connection, by name: a warning never names an empty folder.
+#[rstest]
+fn a_file_left_out_at_the_root_names_the_connection() {
+    let dir = tempfile::tempdir().unwrap();
+    write_file(
+        dir.path(),
+        "boot.yaml",
+        &BOOTSTRAP.replace(", prefix: flagsets/", ""),
+    );
+    let folder = dir.path().join("files");
+    let set = "public: true\nflags:\n  - prefix: f/\n";
+    for (name, text) in [("a.yaml", set), ("b.toml", "x = 1\n"), ("f/g.yaml", FLAG)] {
+        write_file(&folder, name, text);
+    }
+    let boot = dir.path().join("boot.yaml").display().to_string();
+    let ran = run(&[&boot, &folder.display().to_string()]);
+    let warning = ran.err.lines().find(|line| line.contains("b.toml"));
+    assert_eq!(
+        warning,
+        Some(
+            "warning: control: JSON and TOML files are not read (only YAML is read), rewrite them as YAML: \"b.toml\""
+        ),
+        "{}",
+        ran.err
+    );
+}

@@ -19,7 +19,9 @@ pub use routes::router;
 use semaffore_core::Snapshot;
 use std::sync::atomic::Ordering;
 
+mod from_bootstrap;
 mod settings;
+pub use from_bootstrap::SettingsError;
 pub use settings::AccessClock;
 pub use settings::ListenerConnections;
 pub use settings::Settings;

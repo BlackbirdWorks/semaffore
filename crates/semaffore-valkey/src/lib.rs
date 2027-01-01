@@ -59,7 +59,7 @@ pub use reply::{
 pub use shards::{Node, Sent, Shard};
 pub use slots::{slot_groups, slot_of};
 use stall::{Remaker, Stall};
-pub use usage::{InvalidPrefix, Layout, Retention, ValkeyUsageSink};
+pub use usage::{InvalidPrefix, Layout, NoBuckets, Retention, ValkeyUsageSink};
 
 /// The scans one pass makes of a set whose server changes under them.
 const SCAN_ATTEMPTS: u32 = 3;
@@ -138,6 +138,17 @@ impl Owned {
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(task);
+    }
+
+    /// Cancels the task and keeps it, for [`Self::end`] to wait for.
+    fn cancel(&self) {
+        let task = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(task) = task.as_ref() {
+            task.abort();
+        }
     }
 
     /// Wait for the task to end by itself. It stays owned while waited for: a wait that is dropped detaches nothing.
@@ -320,20 +331,31 @@ impl Endpoint {
         failed: Option<&Arc<Client>>,
         lazy: bool,
     ) -> bool {
-        let _one = self.rebuild.lock().await;
-        let moved = failed.map_or_else(
-            || self.read_only.load(Ordering::Relaxed),
-            |failed| !Arc::ptr_eq(failed, &self.client.load_full()),
-        );
-        if moved {
-            // another request, or the late look, made it while this one waited
+        let moved = || {
+            failed.map_or_else(
+                || self.read_only.load(Ordering::Relaxed),
+                |failed| !Arc::ptr_eq(failed, &self.client.load_full()),
+            )
+        };
+        // another request, or the late look, already made it: nothing to read
+        if moved() {
             return self.read_only.load(Ordering::Relaxed);
         }
+        // read before the lock: a secret mount that stalls must not hold the other callers of `rebuild`
+        let credentials = link.login.read().await;
+        let _one = self.rebuild.lock().await;
+        if moved() {
+            // it was made while this one waited: a failed read of the password changes nothing of that
+            return self.read_only.load(Ordering::Relaxed);
+        }
+        let Ok(credentials) = credentials else {
+            return false;
+        };
         let again = Link {
             read_only_endpoint: true,
             ..link.clone()
         };
-        let Ok(client) = Box::pin(again.standalone(lazy)).await else {
+        let Ok(client) = Box::pin(again.standalone_with(credentials, lazy)).await else {
             return false;
         };
         self.client.store(Arc::new(Client::Standalone(client)));
@@ -389,6 +411,8 @@ impl ValkeyStore {
             owned.end().await;
         }
         self.endpoint.shards.close().await;
+        // last: every task above may have started a read of the password file
+        self.cluster_link.login.end_read().await;
     }
 }
 

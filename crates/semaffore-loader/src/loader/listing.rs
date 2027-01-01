@@ -1,6 +1,7 @@
 //! What the places list: the flag set files and the keys their entries name, within the bounds.
 
 use super::history::ReadEnd;
+use super::served::BLOCK_LABEL;
 use super::set_file::CachedSetFile;
 use super::{
     Loader, Owner, SetDef, SetRead, SetSource, Standing, cut, is_listed, is_other_format, label,
@@ -640,6 +641,7 @@ impl Loader {
     pub(super) async fn discover(&mut self, failures: &mut usize) -> Vec<SetDef> {
         let mut defs = Vec::from_iter(self.default_def());
         self.pass.served_from = self.sets.served_from();
+        self.pass.block_served = self.sets.block_served();
         for index in 0..self.cfg.set_sources.len() {
             let Some(spec) = self.cfg.set_sources.get(index).cloned() else {
                 continue;
@@ -678,7 +680,7 @@ impl Loader {
             segment_entries: default.segments,
             object_version: Version::new("default"),
             modified: None,
-            label: "the flags section of the bootstrap file".to_owned(),
+            label: BLOCK_LABEL.to_owned(),
             file: None,
             standing: Standing::Current,
             place: self.cfg.set_sources.len(),

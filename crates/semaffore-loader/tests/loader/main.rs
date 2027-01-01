@@ -9,4 +9,5 @@ mod loader_lifetimes;
 mod pass_definitions;
 mod publish_order;
 mod reload_lines;
+mod shared_file;
 mod small_batch;

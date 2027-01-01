@@ -29,6 +29,7 @@ use semaffore_core::Lookup;
 use semaffore_core::Monotonic;
 use semaffore_core::ObjectInfo;
 use semaffore_core::PassTrace;
+use semaffore_core::RequestLimit;
 use semaffore_core::SourceError;
 use semaffore_core::SpanKind;
 use semaffore_core::resolve_secret_with;
@@ -39,6 +40,42 @@ use std::sync::OnceLock;
 use std::sync::atomic::Ordering;
 
 impl S3Source {
+    /// The source of an `s3` connection of a relay: its calls are timed under `pass_trace`, and its request limit,
+    /// when the connection has one, counts every page of a listing and every read.
+    ///
+    /// # Errors
+    /// [`S3BuildError`] as [`Self::connect`].
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use semaffore_core::{Monotonic, PassTrace};
+    /// use semaffore_s3::S3Source;
+    /// use semaffore_config::S3Connection;
+    ///
+    /// # async fn build(connection: &S3Connection) -> Result<(), semaffore_s3::S3BuildError> {
+    /// let clock = Arc::new(Monotonic::start());
+    /// let (_source, _limit) =
+    ///     S3Source::from_connection("one", connection, &PassTrace::default(), &|_| None, clock).await?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub async fn from_connection(
+        name: &str,
+        connection: &S3Connection,
+        pass_trace: &PassTrace,
+        var: &Lookup,
+        clock: Arc<dyn Elapsed>,
+    ) -> Result<(Arc<Self>, Option<RequestLimit>), S3BuildError> {
+        let mut source = Self::connect(name, connection, var)
+            .await?
+            .with_pass_trace(pass_trace.clone());
+        let limit = RequestLimit::configured(name, connection.max_requests_per_second, clock);
+        if let Some(limit) = &limit {
+            source = source.with_limit(Arc::clone(&limit.limit));
+        }
+        Ok((Arc::new(source), limit))
+    }
+
     /// The refusals of [`connect`](Self::connect) that need no secret, no file and no network. The start answers with
     /// the first: a check tells them all.
     ///

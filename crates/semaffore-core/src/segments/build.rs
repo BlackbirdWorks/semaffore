@@ -104,13 +104,40 @@ impl CallBound {
         self
     }
 
-    pub(super) const fn concurrency(&self) -> Option<NonZeroUsize> {
+    /// The bound of one lookup call.
+    ///
+    /// ```
+    /// use semaffore_core::{CallBound, DEFAULT_CALL_TIMEOUT};
+    ///
+    /// assert_eq!(CallBound::default().limit(), DEFAULT_CALL_TIMEOUT);
+    /// ```
+    #[must_use]
+    pub const fn limit(&self) -> Duration {
+        self.limit
+    }
+
+    /// The most lookup calls that run at once on one connection; `None` is no cap.
+    ///
+    /// ```
+    /// use semaffore_core::CallBound;
+    ///
+    /// assert_eq!(CallBound::default().concurrency(), None);
+    /// ```
+    #[must_use]
+    pub const fn concurrency(&self) -> Option<NonZeroUsize> {
         self.concurrency
     }
 
     /// The breaker in force for a segment whose definition writes `over`: each key left out is that of the default
     /// block. `None` is off. A count or a time of zero is refused with the segments file, as in the default block.
-    pub(super) fn breaker(&self, over: Option<BreakerSettings>) -> Option<BreakerTuning> {
+    ///
+    /// ```
+    /// use semaffore_core::{BreakerTuning, CallBound};
+    ///
+    /// assert_eq!(CallBound::default().breaker(None), Some(BreakerTuning::default()));
+    /// ```
+    #[must_use]
+    pub fn breaker(&self, over: Option<BreakerSettings>) -> Option<BreakerTuning> {
         let on = over.and_then(|o| o.enabled).unwrap_or(self.breaker_on);
         on.then(|| {
             over.map_or(self.breaker, |o| {

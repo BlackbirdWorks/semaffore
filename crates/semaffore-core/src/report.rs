@@ -79,7 +79,8 @@ use semaffore_config::ApiKey;
 use sha2::{Digest, Sha256};
 
 use crate::{
-    ratelimit::{Limit, Monotonic},
+    Elapsed,
+    ratelimit::Limit,
     state::{FlagSetState, Snapshot},
 };
 
@@ -538,21 +539,27 @@ impl RequestLimit {
     /// # Examples
     ///
     /// ```
-    /// use semaffore_core::RequestLimit;
+    /// use std::sync::Arc;
+    /// use semaffore_core::{Monotonic, RequestLimit};
     ///
-    /// assert!(RequestLimit::configured("main", Some(0)).is_none());
-    /// let limit = RequestLimit::configured("main", Some(5));
+    /// let clock = Arc::new(Monotonic::start());
+    /// assert!(RequestLimit::configured("main", Some(0), clock.clone()).is_none());
+    /// let limit = RequestLimit::configured("main", Some(5), clock);
     /// assert_eq!(limit.map(|limit| limit.max_per_second), Some(5));
     /// ```
     #[must_use]
-    pub fn configured(name: &str, configured: Option<i64>) -> Option<Self> {
+    pub fn configured(
+        name: &str,
+        configured: Option<i64>,
+        clock: Arc<dyn Elapsed>,
+    ) -> Option<Self> {
         let per_second = configured
             .filter(|limit| *limit > 0)
             .map(|limit| u32::try_from(limit).unwrap_or(u32::MAX))?;
         Some(Self {
             connection: name.to_owned(),
             max_per_second: per_second,
-            limit: Arc::new(Limit::new(per_second, Arc::new(Monotonic::start()))),
+            limit: Arc::new(Limit::new(per_second, clock)),
         })
     }
 }

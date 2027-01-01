@@ -14,6 +14,9 @@ use super::Provider;
 use semaffore_core::FlagSetState;
 use semaffore_core::set_id;
 
+/// How the problems of the `flags` block name it.
+pub(super) const BLOCK_LABEL: &str = "the flags section of the bootstrap file";
+
 /// What the content of an entry was read from. Only the definition of the same file reads it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum FileKey {
@@ -305,6 +308,12 @@ impl Sets {
         taken
             .filter_map(|(_, file, _)| file.object().cloned())
             .collect()
+    }
+
+    /// Whether a flag set is served from the `flags` block, which is no file.
+    pub(super) fn block_served(&self) -> bool {
+        self.holders()
+            .any(|(_, file, entry)| *file == FileKey::Block && entry.last.state().is_some())
     }
 
     /// The files that a flag set is served from: collected once per pass, as [`Self::taken_over`].

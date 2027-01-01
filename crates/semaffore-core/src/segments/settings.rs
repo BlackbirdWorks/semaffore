@@ -8,28 +8,34 @@ use std::time::Duration;
 use semaffore_config::{Bootstrap, BreakerSettings};
 
 use super::{
-    BreakerTuning, CallBound, ConnStates, DEFAULT_CALL_TIMEOUT, Normalize, SegmentSetup,
-    SystemTicker,
+    BreakerTuning, CallBound, ConnStates, DEFAULT_CALL_TIMEOUT, Normalize, SegmentSetup, Ticker,
 };
-use crate::poll::TimerWaiter;
+use crate::poll::Waiter;
 use crate::store::Store;
 
 impl SegmentSetup {
     /// The setup of the `segments` block of the bootstrap file over the stores and key prefixes of its connections,
-    /// with the clock and the waiter of the machine.
+    /// with the clock of the caches and the waiter that ends a lookup call.
     ///
     /// # Examples
     ///
     /// ```
+    /// use std::sync::Arc;
     /// use semaffore_config::Bootstrap;
-    /// use semaffore_core::SegmentSetup;
+    /// use semaffore_core::{SegmentSetup, SystemTicker, TimerWaiter};
     ///
     /// let bootstrap = Bootstrap::from_yaml_with(
     ///     "version: 2\nconnections:\n  one: {type: file, path: .}\nflagSets:\n  sources:\n    - {connection: one, prefix: src}\n",
     ///     &Default::default(),
     /// )
     /// .unwrap();
-    /// let setup = SegmentSetup::from_bootstrap(&bootstrap, Default::default(), Default::default());
+    /// let setup = SegmentSetup::from_bootstrap(
+    ///     &bootstrap,
+    ///     Default::default(),
+    ///     Default::default(),
+    ///     Arc::new(SystemTicker::start()),
+    ///     Arc::new(TimerWaiter),
+    /// );
     /// assert_eq!((setup.max_id, setup.stores.len()), (0, 0));
     /// ```
     #[must_use]
@@ -37,17 +43,19 @@ impl SegmentSetup {
         bootstrap: &Bootstrap,
         stores: BTreeMap<String, Arc<dyn Store>>,
         prefixes: BTreeMap<String, String>,
+        clock: Arc<dyn Ticker>,
+        waiter: Arc<dyn Waiter>,
     ) -> Self {
         let call_timeout = Self::call_timeout_of(bootstrap);
         Self {
             states: ConnStates::default(),
-            call: CallBound::new(Some(call_timeout), Arc::new(TimerWaiter))
+            call: CallBound::new(Some(call_timeout), waiter)
                 .with_breaker_off(breaker_tuning(bootstrap))
                 .with_breaker(breaker_on(bootstrap).then(|| breaker_tuning(bootstrap)))
                 .with_concurrency(concurrency_limit(bootstrap)),
             stores,
             prefixes,
-            clock: Arc::new(SystemTicker::start()),
+            clock,
             lru: bootstrap.segments.and_then(|s| s.lru),
             max_id: bootstrap
                 .segments

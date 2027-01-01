@@ -194,6 +194,7 @@ impl Segments {
             reads = reads.saturating_add(1);
             if let Err(error) = settle_held((name, seg), (epoch, step_now), read) {
                 failed = failed.saturating_add(1);
+                seg.state.count_store_error();
                 silent = unanswered(&error);
             }
             if silent {

@@ -2,7 +2,7 @@
 
 `cargo-fuzz` targets for everything that reads outside input. They need the nightly toolchain pinned in
 [`nightly-toolchain`](nightly-toolchain), `cargo-fuzz` and [`toolkit`](https://github.com/BlackbirdWorks/toolkit)
-v0.2.4. CI and `task fuzz-smoke` read the pin from that file; a shell takes it with the `export` below.
+v0.3.1. CI and `task fuzz-smoke` read the pin from that file; a shell takes it with the `export` below.
 
 ```shell
 export RUSTUP_TOOLCHAIN="$(grep -v '^#' fuzz/nightly-toolchain)"

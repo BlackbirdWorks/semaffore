@@ -1754,6 +1754,17 @@ mod rows {
         http2: bool,
         shaped: impl FnOnce(TlsListener) -> TlsListener,
     ) -> Running {
+        let limits = ListenLimits::api(false, DEFAULT_DRAIN);
+        served_with(source, http2, limits, shaped).await
+    }
+
+    /// [`shaped`] with the limits of the listener.
+    async fn served_with(
+        source: CertSource,
+        http2: bool,
+        limits: ListenLimits,
+        shaped: impl FnOnce(TlsListener) -> TlsListener,
+    ) -> Running {
         let registry = Arc::new(CertRegistry::default());
         let settings = settings(source, http2, false);
         let identity = Identity::load(settings, Arc::clone(&registry), clock())
@@ -1769,7 +1780,6 @@ mod rows {
         let address = listener.local_addr().expect("address");
         let (stop, stopped) = oneshot::channel::<()>();
         let task = tokio::spawn(async move {
-            let limits = ListenLimits::api(false, DEFAULT_DRAIN);
             serve_tls(listener, routes(None), tls, limits, async {
                 let _ = stopped.await;
             })
@@ -1806,6 +1816,44 @@ mod rows {
         Cut,
         /// Says nothing while longer than the default limit passes.
         Kept,
+    }
+
+    /// net/http `tlsHandshakeTimeout`: the smallest of the header, read and write timeouts the listener is served
+    /// with. `write`: the write timeout in seconds.
+    #[rstest]
+    #[case::still_in_time(60, 9, 0)]
+    #[case::past_the_header_timeout(60, 11, 1)]
+    #[case::within_a_shorter_write_timeout(5, 4, 0)]
+    #[case::past_a_shorter_write_timeout(5, 6, 1)]
+    #[tokio::test]
+    async fn the_default_handshake_timeout(
+        #[case] write: u64,
+        #[case] seconds: u64,
+        #[case] cut: u64,
+    ) {
+        let pki = pki();
+        let limits = ListenLimits {
+            write: Some(Duration::from_secs(write)),
+            ..ListenLimits::api(false, DEFAULT_DRAIN)
+        };
+        let running = served_with(pki.files.source(), true, limits, |tls| tls).await;
+        let served = async || {
+            let client = client(&pki.authority.pem, running.address, false);
+            let answer = client.get(url(running.address, "/ping")).send().await;
+            assert_eq!(answer.expect("answer").status(), reqwest::StatusCode::OK);
+        };
+        // held from before the connection: a slow machine adds nothing to the age of the handshake
+        let held = hold_clock();
+        let silent = TcpStream::connect(running.address).await.expect("connect");
+        // accepted after the silent one, whose time therefore runs
+        served().await;
+        tokio::time::advance(Duration::from_secs(seconds)).await;
+        // the listener has had its turn since
+        served().await;
+        assert_eq!(running.failures.load(Ordering::SeqCst), cut);
+        drop(held);
+        drop(silent);
+        running.stop().await;
     }
 
     #[rstest]

@@ -315,6 +315,7 @@ server:
 ```
 
 - At the limit a new connection waits in the queue of the kernel and is served once another closes. It is not refused.
+- A TLS handshake has the smallest of the header, read and write timeouts, 10 seconds here, as in `net/http`.
 - At the limit of a TLS listener, a handshake that is 3 seconds old is closed (the oldest first, one at a time), so
   silent clients do not hold the places for the whole handshake timeout.
 - An idle kept-alive connection and a TLS handshake in progress count too. A proxy in front holds many connections by
@@ -431,7 +432,7 @@ the metrics are exported; requests only add to counters. Attributes hold names o
 | `semaffore.usage.dropped` | counter | `{use}` | `semaphore.exporter.name`, `semaphore.exporter.kind` | Uses given up for any reason (the bound of the owed records, or retries over with `onExhausted: drop`); those of `semaffore.usage.lost` included |
 | `semaffore.segment.lookups` | counter | `{lookup}` | `semaphore.segment.connection` | Ids looked up in lookup segments |
 | `semaffore.segment.cache_hits` | counter | `{lookup}` | `semaphore.segment.connection` | Those answered from the memory of the relay |
-| `semaffore.segment.store_errors` | counter | `{error}` | `semaphore.segment.connection` | Failed lookup calls and snapshot pulls; not the failed background reads of held sets |
+| `semaffore.segment.store_errors` | counter | `{error}` | `semaphore.segment.connection` | Failed lookup calls, snapshot pulls and background reads of held sets (the last also fail their `segments hold refresh` span) |
 | `semaffore.log.lines.dropped` | counter | `{line}` | | Log lines dropped because the queue of the log writer was full |
 | `semaffore.segment.unsupported_format` | gauge | `{segment}` | `semaphore.segment.connection` | Segments whose metadata `format` the relay does not support (semaphore `semaphore_segment_unsupported_format`) |
 | `semaffore.segment.concurrency.refused` | counter | `{lookup}` | `semaphore.segment.connection` | Lookups refused by `segments.resolver.default.concurrency`; not counted in `semaffore.segment.unknown` |

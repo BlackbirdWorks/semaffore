@@ -156,6 +156,33 @@ impl Server {
         panic!("{last}");
     }
 
+    /// A node of a cluster on a data port and a bus port of its own, started again on fresh ports as [`Self::start`]
+    /// does. Returns the node and its bus port.
+    async fn cluster_node(tag: &str, more_args: &[&str]) -> (Self, String) {
+        let mut last = String::new();
+        for _ in 0..START_TRIES {
+            // the bus port is given too, from the same range as the data ports: the default (data port + 10000) lies
+            // in the range of outgoing connections, where a connection of another test can hold it
+            let (port, bus) = (free_port(), free_port().to_string());
+            let mut args = vec![
+                "--cluster-enabled",
+                "yes",
+                "--cluster-announce-ip",
+                "127.0.0.1",
+                "--cluster-port",
+                &bus,
+                "--cluster-config-file",
+                "/tmp/nodes.conf",
+            ];
+            args.extend_from_slice(more_args);
+            match Self::try_start(tag, port, &args, &[]).await {
+                Ok(server) => return (server, bus),
+                Err(why) => last = why,
+            }
+        }
+        panic!("{last}");
+    }
+
     /// `server_args` go to `valkey-server`, `docker_args` before the image (mounts). One try on the port given.
     async fn start_with(tag: &str, port: u16, server_args: &[&str], docker_args: &[&str]) -> Self {
         match Self::try_start(tag, port, server_args, docker_args).await {
@@ -345,37 +372,7 @@ fn glide_read_from() -> semaffore_valkey::ReadFrom {
 async fn cluster(tag: &str) -> (Vec<Server>, Vec<String>) {
     let mut servers = Vec::new();
     for i in 0..3 {
-        // the bus port is given too, from the same range as the data ports: the default (data port + 10000) lies
-        // in the range of outgoing connections, where a connection of another test can hold it
-        let mut last = String::new();
-        let mut started = None;
-        for _ in 0..START_TRIES {
-            let (port, bus) = (free_port(), free_port().to_string());
-            let tried = Server::try_start(
-                &format!("{tag}{i}"),
-                port,
-                &[
-                    "--cluster-enabled",
-                    "yes",
-                    "--cluster-announce-ip",
-                    "127.0.0.1",
-                    "--cluster-port",
-                    &bus,
-                    "--cluster-config-file",
-                    "/tmp/nodes.conf",
-                ],
-                &[],
-            )
-            .await;
-            match tried {
-                Ok(server) => {
-                    started = Some(server);
-                    break;
-                }
-                Err(why) => last = why,
-            }
-        }
-        servers.push(started.unwrap_or_else(|| panic!("{last}")));
+        servers.push(Server::cluster_node(&format!("{tag}{i}"), &[]).await.0);
     }
     let nodes: Vec<String> = servers.iter().map(Server::address).collect();
     let mut create = vec!["--cluster", "create"];
@@ -666,37 +663,9 @@ impl Drop for Cut {
 async fn replicated_cluster(tag: &str) -> Vec<Server> {
     let mut servers = Vec::new();
     for i in 0..6 {
-        let mut last = String::new();
-        let mut started = None;
-        for _ in 0..START_TRIES {
-            let (port, bus) = (free_port(), free_port().to_string());
-            let tried = Server::try_start(
-                &format!("{tag}{i}"),
-                port,
-                &[
-                    "--cluster-enabled",
-                    "yes",
-                    "--cluster-announce-ip",
-                    "127.0.0.1",
-                    "--cluster-port",
-                    &bus,
-                    "--cluster-config-file",
-                    "/tmp/nodes.conf",
-                    "--cluster-node-timeout",
-                    "3000",
-                ],
-                &[],
-            )
-            .await;
-            match tried {
-                Ok(server) => {
-                    started = Some(server);
-                    break;
-                }
-                Err(why) => last = why,
-            }
-        }
-        servers.push(started.unwrap_or_else(|| panic!("{last}")));
+        let name = format!("{tag}{i}");
+        let node = Server::cluster_node(&name, &["--cluster-node-timeout", "3000"]).await;
+        servers.push(node.0);
     }
     let nodes: Vec<String> = servers.iter().map(Server::address).collect();
     let mut create = vec!["--cluster", "create"];

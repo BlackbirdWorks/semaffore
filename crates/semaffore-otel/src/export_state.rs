@@ -336,15 +336,57 @@ impl State {
     }
 }
 
-/// A span exporter that tells the state of the export. A failed batch is told here and returned as delivered, so the
-/// SDK does not log it again for every batch with the text of the client.
+/// An exporter that tells the state of its export: the shared body of [`StateSpanExporter`] (`TRACES` is true) and
+/// [`StateMetricExporter`] (false), which are the names to use.
+///
+/// ```
+/// use std::sync::Arc;
+/// use opentelemetry_sdk::metrics::InMemoryMetricExporter;
+/// use semaffore_otel::export_state::{Observed, StateExporter};
+///
+/// let _exporter: StateExporter<InMemoryMetricExporter, false> =
+///     StateExporter::new(InMemoryMetricExporter::default(), Arc::new(Observed::default()));
+/// ```
 #[derive(Debug)]
-pub struct StateSpanExporter<E> {
+pub struct StateExporter<E, const TRACES: bool> {
     inner: E,
     state: State,
 }
 
-impl<E> StateSpanExporter<E> {
+/// A span exporter that tells the state of the export. A failed batch is told here and returned as delivered, so the
+/// SDK does not log it again for every batch with the text of the client.
+///
+/// ```
+/// use std::sync::Arc;
+/// use opentelemetry_sdk::trace::InMemorySpanExporter;
+/// use semaffore_core::Monotonic;
+/// use semaffore_otel::export_state::{Observed, StateSpanExporter};
+///
+/// let _exporter = StateSpanExporter::with_clock(
+///     InMemorySpanExporter::default(),
+///     Arc::new(Observed::default()),
+///     Arc::new(Monotonic::start()),
+/// );
+/// ```
+pub type StateSpanExporter<E> = StateExporter<E, true>;
+
+/// The same for the metric exporter.
+///
+/// ```
+/// use std::sync::Arc;
+/// use opentelemetry_sdk::metrics::InMemoryMetricExporter;
+/// use semaffore_core::Monotonic;
+/// use semaffore_otel::export_state::{Observed, StateMetricExporter};
+///
+/// let _exporter = StateMetricExporter::with_clock(
+///     InMemoryMetricExporter::default(),
+///     Arc::new(Observed::default()),
+///     Arc::new(Monotonic::start()),
+/// );
+/// ```
+pub type StateMetricExporter<E> = StateExporter<E, false>;
+
+impl<E, const TRACES: bool> StateExporter<E, TRACES> {
     /// Wrap `inner` using the monotonic wall clock; the state lines go to the log.
     #[must_use]
     pub fn new(inner: E, observed: Arc<Observed>) -> Self {
@@ -367,9 +409,14 @@ impl<E> StateSpanExporter<E> {
     /// ```
     #[must_use]
     pub fn with_clock(inner: E, observed: Arc<Observed>, clock: Arc<dyn Elapsed>) -> Self {
+        let signal = if TRACES {
+            Signal::Traces
+        } else {
+            Signal::Metrics
+        };
         Self {
             inner,
-            state: State::new(Signal::Traces, observed, clock),
+            state: State::new(signal, observed, clock),
         }
     }
 }
@@ -392,43 +439,6 @@ impl<E: SpanExporter> SpanExporter for StateSpanExporter<E> {
 
     fn set_resource(&mut self, resource: &Resource) {
         self.inner.set_resource(resource);
-    }
-}
-
-/// The same for the metric exporter.
-#[derive(Debug)]
-pub struct StateMetricExporter<E> {
-    inner: E,
-    state: State,
-}
-
-impl<E> StateMetricExporter<E> {
-    /// Wrap `inner` using the monotonic wall clock; the state lines go to the log.
-    #[must_use]
-    pub fn new(inner: E, observed: Arc<Observed>) -> Self {
-        Self::with_clock(inner, observed, Arc::new(Monotonic::start()))
-    }
-
-    /// Wrap `inner` using an injected `clock` for reminder interval accounting.
-    ///
-    /// ```
-    /// use std::sync::Arc;
-    /// use opentelemetry_sdk::metrics::InMemoryMetricExporter;
-    /// use semaffore_core::Monotonic;
-    /// use semaffore_otel::export_state::{Observed, StateMetricExporter};
-    ///
-    /// let _exporter = StateMetricExporter::with_clock(
-    ///     InMemoryMetricExporter::default(),
-    ///     Arc::new(Observed::default()),
-    ///     Arc::new(Monotonic::start()),
-    /// );
-    /// ```
-    #[must_use]
-    pub fn with_clock(inner: E, observed: Arc<Observed>, clock: Arc<dyn Elapsed>) -> Self {
-        Self {
-            inner,
-            state: State::new(Signal::Metrics, observed, clock),
-        }
     }
 }
 

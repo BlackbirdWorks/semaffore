@@ -97,7 +97,7 @@ async fn serve(mut socket: TcpStream, node: Arc<Node>) {
         pending.push_str(&String::from_utf8_lossy(
             chunk.get(..read).unwrap_or_default(),
         ));
-        while let Some((words, used)) = parse(&pending) {
+        while let Some((words, used)) = semaffore_testhelpers::resp_command(&pending) {
             pending.drain(..used);
             if socket
                 .write_all(node.reply(&words).as_bytes())
@@ -147,24 +147,6 @@ async fn listen(listener: TcpListener, node: Arc<Node>, mut stopped: oneshot::Re
         }
     }
     connections.shutdown().await;
-}
-
-/// The words of the first command of `text` and its length, `None` while it is not whole.
-fn parse(text: &str) -> Option<(Vec<String>, usize)> {
-    let mut lines = text
-        .split_inclusive("\r\n")
-        .map(|line| (line.strip_suffix("\r\n"), line.len()));
-    let (header, mut used) = lines.next()?;
-    let count: usize = header?.strip_prefix('*')?.parse().ok()?;
-    let mut words = Vec::new();
-    for _ in 0..count {
-        let (size, size_len) = lines.next()?;
-        size?;
-        let (word, word_len) = lines.next()?;
-        words.push(word?.to_owned());
-        used = used.checked_add(size_len)?.checked_add(word_len)?;
-    }
-    Some((words, used))
 }
 
 async fn cluster_store(port: u16, connect: &str) -> Arc<ValkeyStore> {

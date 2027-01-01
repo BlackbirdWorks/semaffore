@@ -37,6 +37,30 @@ fn listen_limits_ops(#[case] h2c: bool) {
     assert_eq!((got.write, got.stream_write), (None, None));
 }
 
+/// net/http `tlsHandshakeTimeout`: the smallest positive of the header, read and write timeouts.
+#[rstest]
+#[case::of_semaphore((10, 30, Some(60)), Some(10))]
+#[case::without_a_write_timeout((10, 30, None), Some(10))]
+#[case::the_read_is_the_shortest((10, 5, Some(60)), Some(5))]
+#[case::the_write_is_the_shortest((10, 30, Some(3)), Some(3))]
+#[case::a_zero_is_no_timeout((0, 30, Some(0)), Some(30))]
+#[case::none_at_all((0, 0, None), None)]
+fn tls_handshake_timeout(
+    #[case] (read_header, read, write): (u64, u64, Option<u64>),
+    #[case] want: Option<u64>,
+) {
+    let limits = ListenLimits {
+        read_header: Duration::from_secs(read_header),
+        read: Duration::from_secs(read),
+        write: write.map(Duration::from_secs),
+        ..ListenLimits::api(false, DRAIN)
+    };
+    assert_eq!(
+        limits.tls_handshake_timeout(),
+        want.map(Duration::from_secs)
+    );
+}
+
 #[rstest]
 #[case::of_the_api(ListenLimits::api(true, DRAIN), Some(WRITE_TIMEOUT))]
 #[case::of_the_ops_port(ListenLimits::ops(true, DRAIN), None)]

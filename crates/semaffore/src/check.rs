@@ -13,6 +13,8 @@ use semaffore_config::{
     AdminKey, ApiKey, Bootstrap, Checked, ConfigError, Connection, FlagEntry, Overrides, Role,
     S3Connection, Startup, ValkeyConnection, printable, valid_name,
 };
+use semaffore_core::SystemTicker;
+use semaffore_core::TimerWaiter;
 use semaffore_core::{
     BoxFuture, Command, Members, Registry, Reply, SegmentSetup, Source, Status, Store, StoreError,
 };
@@ -968,6 +970,8 @@ async fn folder_findings(
             bootstrap,
             stores,
             BTreeMap::new(),
+            Arc::new(SystemTicker::start()),
+            Arc::new(TimerWaiter),
         ));
     let mut loader = bounded(
         loader,

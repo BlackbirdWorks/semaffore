@@ -52,9 +52,9 @@ pub use docs::ApiDocs;
 pub use etag::{etag_matches, etag_matches_any};
 pub use flag_routes::{ConfigurationFailure, ConfiguredFlag, FlagConfigurationAnswer};
 pub use listen::{
-    Connections, Counted, CutWrite, DEFAULT_DRAIN, IDLE_TIMEOUT, ListenLimits, Prefixed,
+    Connections, Counted, CutWrite, DEFAULT_DRAIN, IDLE_TIMEOUT, KeepAlive, ListenLimits, Prefixed,
     READ_HEADER_TIMEOUT, READ_TIMEOUT, STREAM_WRITE_TIMEOUT, ServeError, Streamed, TlsListener,
-    WRITE_TIMEOUT, serve_any, serve_tls, speaks_http,
+    WRITE_TIMEOUT, keep_alive, serve_any, serve_tls, speaks_http,
 };
 pub use ofrep::{evaluate_bulk, evaluate_one};
 pub use otel_info::{OpenTelemetryInfo, SignalInfo};
@@ -64,15 +64,15 @@ pub use request::{
 };
 pub use server::{
     AccessClock, AppState, EVALUATE_BULK, FLAG_CHANGE, FLAG_CONFIGURATION, ListenerConnections,
-    MainRoute, MainService, Settings, StoreWait, VERSION, api_document, main_api, ops_api,
-    ops_router, ops_service, route_template, router,
+    MainRoute, MainService, Settings, SettingsError, StoreWait, VERSION, api_document, main_api,
+    ops_api, ops_router, ops_service, route_template, router,
 };
 pub use spanattr::SpanEntries;
 pub use sse::{Advertised, EventStream, SSE_PATH, SseSettings};
 pub use streams::{OpenStream, StreamGate, query_value};
 pub use tls::{
-    CertOrigin, CertRegistry, CertSource, Identity, ListenerInfo, PairFault, Redacted,
-    SelfSignedSpec, TlsError, TlsSettings,
+    CertOrigin, CertRegistry, CertSource, Identity, ListenerInfo, PairFault, PemSecretError,
+    Redacted, SelfSignedSpec, TlsError, TlsSettings,
 };
 pub use traced::Traced;
 pub use ws::{

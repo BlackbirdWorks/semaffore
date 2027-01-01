@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use proptest::prelude::{Just, Strategy, any, prop, prop_oneof, proptest};
+use proptest::prelude::{Just, Strategy, prop, prop_oneof, proptest};
 use rstest::rstest;
 use semaffore_testhelpers::gofuzz;
 
@@ -79,19 +79,10 @@ fn damaged() -> impl Strategy<Value = String> {
         "", ":", "- ", "{", "}", "[", "]", "&a ", "*a", "<<: ", "\t", "\"", "'", "\n  ", "null",
         "~", "---\n",
     ];
-    (
+    semaffore_testhelpers::damaged_text!(
         prop_oneof![prop::sample::select(seeds()), generated()],
-        prop::collection::vec(
-            (any::<usize>(), 0usize..12, prop::sample::select(pieces)),
-            1..4,
-        ),
+        pieces
     )
-        .prop_map(|(mut text, edits)| {
-            for (at, len, piece) in edits {
-                text = gofuzz::damage(&text, at, len, piece);
-            }
-            text
-        })
 }
 
 proptest! {

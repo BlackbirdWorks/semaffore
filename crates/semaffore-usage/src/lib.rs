@@ -6,5 +6,8 @@
 mod flush;
 mod ledger;
 
-pub use flush::{FLAGS_PER_CHUNK, FlushSettings, FlushStats, Flusher, OnExhausted, RetrySettings};
+pub use flush::{
+    ExporterSettingError, FLAGS_PER_CHUNK, FlushSettings, FlushStats, Flusher, OnExhausted,
+    RetrySettings,
+};
 pub use ledger::UsageLedger;

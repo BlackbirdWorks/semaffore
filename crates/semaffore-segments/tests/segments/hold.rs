@@ -12,12 +12,15 @@ use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 
 use semaffore_core::{
-    MetaRead, Registry, SdkMeta, SegmentSetup, Segments, SegmentsHandle, Store, Trace, meta_key,
+    MetaRead, Registry, SdkMeta, SegmentSetup, Segments, SegmentsHandle, SharedTracer, Store,
+    Trace, connection_counts, meta_key,
 };
 use semaffore_eval::Queries;
 use semaffore_rules::SegmentState::{self, Member, NotMember};
 use semaffore_segments::run_holder_traced;
-use semaffore_testhelpers::{ManualTicker, ManualWaiter, MemoryStore, capture_logs, wait_until};
+use semaffore_testhelpers::{
+    ManualTicker, ManualWaiter, MemoryStore, SpanStatuses, capture_logs, wait_until,
+};
 use tokio::sync::watch;
 
 async fn ask(segments: &Segments, id: &str) -> SegmentState {
@@ -414,4 +417,26 @@ async fn the_count_and_the_scan_of_a_held_set_share_the_refresh_bound() {
         (refresh_held(&segments, None).await, started.elapsed()),
         (1, Duration::from_secs(60))
     );
+}
+
+/// A failed background read of a held set is a store error of its connection and fails the `segments hold refresh` span.
+#[rstest]
+#[case::a_read_that_answers(false, (0, vec![false]))]
+#[case::a_store_that_is_down(true, (1, vec![true]))]
+#[tokio::test]
+async fn a_failed_read_of_a_held_set_is_counted(
+    #[case] down: bool,
+    #[case] want: (u64, Vec<bool>),
+) {
+    let store = store_of(&["alice"]);
+    let (segments, _) = segments_on(DEFAULT, &store);
+    store.set_down(down);
+    let statuses = SpanStatuses::of("hold refresh");
+    let ended = statuses.clone();
+    let tracer: SharedTracer = Arc::new(statuses);
+    refresh_held(&segments, Some(&tracer)).await;
+    let counted = connection_counts([&segments])
+        .get("v")
+        .map_or(0, |counts| counts.store_errors);
+    assert_eq!((counted, ended.ended()), want);
 }
