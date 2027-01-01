@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::bootstrap::BreakerSettings;
 use crate::error::ConfigError;
 use crate::scalar::Duration;
-use crate::{Header, MAX_FAULTS, UnknownKeys, yaml};
+use crate::{Header, IgnoredKey, MAX_FAULTS, UnknownKeys, yaml};
 
 const API_VERSION: &str = "semaphore/v1";
 const MAX_MEMBERS: usize = 100_000;
@@ -248,6 +248,28 @@ impl SegmentsDocument {
             segments: Vec::new(),
         };
         Ok((doc.unwrap_or(empty), unknown))
+    }
+
+    /// The key of the file that is taken and has no effect (the answer cache has no shards): told once, however many
+    /// definitions set it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_config::SegmentsDocument;
+    ///
+    /// let text = "apiVersion: semaphore/v1\nkind: Segments\nsegments: [{name: beta, connection: v, mode: lookup, lru: {shards: 4}}]\n";
+    /// let (document, _) = SegmentsDocument::from_yaml_noting(text)?;
+    /// let told = document.ignored_key().map(|key| key.to_string());
+    /// assert_eq!(told.as_deref(), Some("segments.lru.shards"));
+    /// # Ok::<(), semaffore_config::ConfigError>(())
+    /// ```
+    #[must_use]
+    pub fn ignored_key(&self) -> Option<IgnoredKey> {
+        self.segments
+            .iter()
+            .any(|segment| segment.lru.is_some_and(|lru| lru.shards.is_some()))
+            .then_some(IgnoredKey::Setting("segments.lru.shards"))
     }
 
     fn header(&self) -> Header {

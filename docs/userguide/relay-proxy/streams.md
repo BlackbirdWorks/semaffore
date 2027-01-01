@@ -110,6 +110,9 @@ A disabled transport has no route (`404`). `publicUrl` is refused unless `sse.en
 
 - **SSE**: each client keeps at most one event that is not yet handed to its connection (the newest); what is already
   buffered for a slow client is still sent. A client that accepts no write for 10 s is closed.
-- **Revoked keys**: removing an API key, removing a flag set, or withdrawing a public flag set ends the affected streams. A write that is waiting for the client ends at the 10 s write timeout; an HTTP/2 stream with no send window is reset at once.
+- **Revoked keys**: removing an API key, removing a flag set, or withdrawing a public flag set ends the affected streams, and no new events are made for them. What a slow client still gets depends on the transport:
+  - SSE over HTTP/1.1: it can still receive data that is already buffered for it.
+  - SSE over HTTP/2: a stream whose send window is exhausted is reset at once.
+  - WebSocket: a write that is waiting for the client is cancelled and the socket is dropped.
 
 See [Stream limits](../reference/stream-limits.md) for connection caps, reconnect hints, shutdown draining, and monitoring, and [In-process evaluation](in-process-evaluation.md) for provider polling.

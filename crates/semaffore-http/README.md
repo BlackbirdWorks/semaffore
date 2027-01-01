@@ -40,7 +40,7 @@ flowchart TB
 | Module | Responsibility |
 | --- | --- |
 | `src/server.rs`, `src/server/cors.rs` | Router construction, probe routes, panic catching, CORS |
-| `src/listen.rs`, `src/listen/`, `src/tls.rs` | TCP/TLS listeners, `body`, `guarded`, `handshake`, `limits`, live cert reload |
+| `src/listen.rs`, `src/listen/`, `src/tls.rs` | TCP/TLS listeners, `handshake`, `held`, `keepalive`, `limits`, live cert reload |
 | `src/ofrep.rs`, `src/etag.rs`, `src/tag.rs`, `src/configsync.rs`, `src/request.rs`, `src/cleanpath.rs` | OFREP single/bulk routes, `ETag`/`If-None-Match`, bulk tags, `configSync`, body/path helpers |
 | `src/sse.rs`, `src/ws.rs`, `src/streams.rs` | Opt-in SSE and WebSocket change streams backed by `semaffore-stream` |
 | `src/flag_routes.rs`, `src/collect.rs` | Opt-in in-process flag routes and bounded data collector |
@@ -54,7 +54,7 @@ flowchart TB
 - **Collector backpressure & JSON depth**: returns `503` based on bounded read buffers (`maxInFlightSize` ignored) and rejects JSON nested deeper than ~125 levels (vs. 10,000 in Semaphore).
 - **Plain HTTP on a TLS port**: the connection is closed; semaphore answers `400`.
 - **Read limits**: the first HTTP/1.1 head has 10 s, a later head and an idle connection 120 s, a request body 30 s from its first read; see [differences from semaphore](../../docs/userguide/reference/differences-from-semaphore.md).
-- **Listener cap & write timeout**: adds `maxConnections`; a write that makes no progress for 60 s (10 s with change streams) closes the connection, where semaphore bounds each answer as a whole. An HTTP/2 stream that has not ended after 60 s is reset with `CANCEL`, unless it is a change stream, which is reset only when it has to end and cannot send its end.
+- **Listener cap & write timeout**: adds `maxConnections`; on the `api` listener a write that makes no progress for 60 s (10 s with change streams) closes the connection, where semaphore bounds each answer as a whole, and an HTTP/2 stream that has not ended after 60 s is reset with `CANCEL`, unless it is a change stream, which is reset only when it has to end and cannot send its end. The `ops` listener has neither write limit.
 - **WebSocket close**: as on Semaphore, the close frame `1001` or `1009` comes first, then the socket is held for at most 500 ms with the stream's place and registration already given up. After `1009` Semaffore holds without reading, and a write that waits when access ends is dropped at once (see [architecture](../../docs/dev/architecture.md)).
 - **Access log**: omits `remote_ip`, `host`, raw `request`, `user_agent`, and `request_id`; non-standard methods log as `_OTHER`.
 

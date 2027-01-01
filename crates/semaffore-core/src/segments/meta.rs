@@ -793,6 +793,8 @@ struct TickReport<'a> {
 struct MetaApply<'a> {
     wanted: &'a Keys,
     reads: Option<Vec<MetaRead>>,
+    /// Why a segment of this read that is failed could not be read.
+    failure: StoreError,
     state: &'a ConnState,
     now: Duration,
     connection: &'a str,

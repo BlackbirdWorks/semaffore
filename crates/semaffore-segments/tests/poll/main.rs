@@ -2,6 +2,7 @@
 
 #![cfg(test)]
 
+mod meta_failure;
 mod meta_watch;
 mod shared_state;
 mod shared_watch;

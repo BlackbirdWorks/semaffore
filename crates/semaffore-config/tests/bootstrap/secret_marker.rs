@@ -389,7 +389,7 @@ fn a_bad_name_is_refused_before_anything_else_about_its_entry(
 #[rstest]
 #[case::in_a_secret_reference(
     "version: 2\nconnections:\n  v: {type: valkey, addresses: ['h:1'], password: {other: x}}\n",
-    "yaml: unknown field"
+    "yaml: connections.v: unknown field"
 )]
 #[case::under_auth("version: 2\nauth:\n  other: x\n", "auth")]
 fn an_unknown_key_beside_a_secret_keeps_its_place(#[case] yaml: &str, #[case] want: &str) {
@@ -457,4 +457,39 @@ fn a_long_variable_name_is_cut_in_debug(#[case] key: &str) {
         told.contains(&"A".repeat(64)) && !told.contains(MARKER),
         "{told}"
     );
+}
+
+#[rstest]
+#[case::of_a_connection(
+    "  zz: {type: file, path: d, {M}: 1}\n",
+    "yaml: connections.zz: unknown field at line"
+)]
+#[case::below_a_connection(
+    "  zz: {type: valkey, addresses: ['h:1'], retry: {{M}: 1}}\n",
+    "yaml: connections.zz: unknown field at line"
+)]
+#[case::of_two_connections(
+    "  zz: {type: file, path: d, {M}: 1}\n  aa: {type: file, path: d, {M}: 1}\n",
+    "yaml: connections.aa, connections.zz: unknown field at line"
+)]
+#[case::of_an_exporter(
+    "exporters:\n  u: {kind: valkey, eventType: usage, connection: fs, {M}: 1}\n",
+    "yaml: exporters.u: unknown field `<name not shown>`"
+)]
+#[case::outside_them(
+    "segments: {resolver: {default: {breaker: {{M}: 1}}}}\n",
+    "yaml: unknown field at line"
+)]
+fn an_unknown_key_is_told_below_its_mapping(#[case] rest: &str, #[case] want: &str) {
+    let yaml = format!(
+        "version: 2\nconnections:\n  fs: {{type: file, path: d}}\n{}",
+        rest.replace("{M}", MARKER)
+    );
+    let told = semaffore_testhelpers::bootstrap(&yaml)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+        .err()
+        .unwrap_or_default();
+    assert!(told.contains(want), "{told}");
+    assert!(!told.contains(MARKER), "{told}");
 }

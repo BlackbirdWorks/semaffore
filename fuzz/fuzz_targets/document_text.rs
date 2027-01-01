@@ -1,6 +1,7 @@
 #![no_main]
 
-//! Fuzz target for `semaffore_core::document` on raw bytes: the text it gives is the one the standard library decodes.
+//! Fuzz target for `semaffore_core::document` on raw bytes: the text it gives is the one the standard library decodes,
+//! and there is none for a text that starts with two byte order marks.
 
 use libfuzzer_sys::fuzz_target;
 use semaffore_core::document;
@@ -25,7 +26,9 @@ fn reference(body: &[u8]) -> Option<String> {
 
 fuzz_target!(|data: &[u8]| {
     let text = document(data);
-    assert_eq!(text.as_deref(), reference(data).as_deref());
+    // The Go relay's YAML reader refuses a second byte order mark, so `document` gives no text for two.
+    let want = reference(data).filter(|text| !text.starts_with("\u{feff}\u{feff}"));
+    assert_eq!(text.as_deref(), want.as_deref());
 
     let Some(text) = text else {
         return;

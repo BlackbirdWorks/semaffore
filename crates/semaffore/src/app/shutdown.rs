@@ -149,7 +149,7 @@ pub async fn last_lines_written(
 pub(super) async fn finish(
     outcome: Result<(), RunError>,
     shutdown: Shutdown<'_>,
-    hard: CancellationToken,
+    (hard, lost): (CancellationToken, CancellationToken),
     signal_task: JoinHandle<()>,
 ) -> Result<(), RunError> {
     let Shutdown {
@@ -165,16 +165,20 @@ pub(super) async fn finish(
     if let Some(stopping) = stopping {
         stopping();
     }
+    // a run that ends with no drain, a failed start for one, has its streams still to end
+    let stopped_at = *drained_at.get_or_init(|| {
+        if let Some((limiter, _)) = &streams {
+            limiter.end_all();
+        }
+        tokio::time::Instant::now()
+    });
     // an upgraded WebSocket is no longer a connection of its listener: its close frame is waited for here
-    if let (Some((limiter, sockets)), Some(at)) = (&streams, drained_at.get()) {
-        let left = bound.saturating_sub(at.elapsed());
+    if let Some((limiter, sockets)) = &streams {
+        let left = bound.saturating_sub(stopped_at.elapsed());
         streams_closed(limiter, sockets.as_deref(), left, hard.clone()).await;
     }
     // what the servers left of the timeout: the drain delay is not part of it
-    let spent = drained_at
-        .get()
-        .map_or(Duration::ZERO, tokio::time::Instant::elapsed);
-    let remaining = bound.saturating_sub(spent);
+    let remaining = bound.saturating_sub(stopped_at.elapsed());
     let watching = hard.clone();
     let result = end_run(
         outcome,
@@ -185,7 +189,7 @@ pub(super) async fn finish(
     )
     .await;
     *second_signal = watching.is_cancelled();
-    result
+    stopped_for(result, &lost)
 }
 
 /// Waits for the open change streams to end, and for the WebSocket clients to have had the time to read their close
@@ -271,6 +275,36 @@ pub async fn end_run<T: Future<Output = ()>>(
     if !joined && outcome.is_ok() {
         // semaphore `errLoopsNotStopped`: a loop that outlived the bound is an error of the shutdown
         return Err(RunError::TasksNotStopped);
+    }
+    outcome
+}
+
+/// What a run that ended with `outcome` returns.
+///
+/// One stopped because the source of its stop signals was `lost` fails, however clean the shutdown was; an error it
+/// already had, [`RunError::TasksNotStopped`] for one, stays. It is asked after [`end_run`], so that a lost source
+/// changes nothing of the stages.
+///
+/// ```
+/// use semaffore::app::{RunError, stopped_for};
+/// use tokio_util::sync::CancellationToken;
+///
+/// let lost = CancellationToken::new();
+/// assert!(stopped_for(Ok(()), &lost).is_ok());
+/// lost.cancel();
+/// assert!(matches!(stopped_for(Ok(()), &lost), Err(RunError::SignalsLost)));
+/// let late = stopped_for(Err(RunError::TasksNotStopped), &lost);
+/// assert!(matches!(late, Err(RunError::TasksNotStopped)));
+/// ```
+///
+/// # Errors
+/// [`RunError::SignalsLost`] when `lost` is cancelled and `outcome` was clean, else `outcome`.
+pub fn stopped_for(
+    outcome: Result<(), RunError>,
+    lost: &CancellationToken,
+) -> Result<(), RunError> {
+    if lost.is_cancelled() {
+        return outcome.and(Err(RunError::SignalsLost));
     }
     outcome
 }
