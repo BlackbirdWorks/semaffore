@@ -39,11 +39,6 @@ task fuzz-smoke              # every target, 10 seconds each, as a pull request 
 
 ## Input size and time
 
-Aliases can make a reader replay millions of events. The relay bounds that (2,000,000) and refuses such a file in
-about a second, which the instrumented build makes more than libFuzzer's 10 seconds. The four targets that read
-YAML documents leave out a text that replays more than 20,000 events (`shared/aliases.rs`); the bounds themselves
-are covered by the tests of `semaffore-config`.
-
 `targets.yaml` sets both for each target. Documents, request bodies and rules are generated up to 64 KiB, the values of a
 query, a header or a variable up to 4 KiB. A target itself only skips what the relay would refuse to read: 16 MiB for a
 flag file or a segments document, 1 MiB for a set file, 8 MiB for a rule. `rule_compile` alone gets inputs over 1 MiB,
@@ -53,6 +48,11 @@ so that it meets the size limit of a JSON Logic rule. The targets with a grammar
 The weekly run of `jsonlogic_structured` sets `ASAN_OPTIONS=malloc_context_size=0:quarantine_size_mb=16`: with the
 defaults, the memory that AddressSanitizer itself holds grows past libFuzzer's 2 GiB limit during the run. To see where
 memory was allocated or freed, reproduce without it.
+
+The one other skip: aliases can make a reader replay millions of events. The relay bounds that (2,000,000) and refuses such a file in
+about a second, which the instrumented build makes more than libFuzzer's 10 seconds. The four targets that read
+YAML documents leave out a text that replays more than 20,000 events (`shared/aliases.rs`); the bounds themselves
+are covered by the tests of `semaffore-config`.
 
 The weekly time is 10 minutes for the four document targets and `rule_expression`, which were still finding new coverage
 after 5 minutes. `jsonlogic_differential` has 10 minutes because it was still finding new inputs at the end of 5 minutes.
