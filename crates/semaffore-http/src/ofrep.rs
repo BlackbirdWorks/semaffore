@@ -1103,3 +1103,169 @@ fn names_of(snapshot: &Snapshot, set: Option<&Arc<FlagSetState>>) -> (String, Ve
     }
     (set.name.clone(), vec![set.name.clone()])
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    use semaffore_eval::SegmentStatus;
+    use serde_json::json;
+
+    fn meta(entries: impl IntoIterator<Item = (&'static str, Value)>) -> AnswerMetadata {
+        let map: BTreeMap<String, Value> = entries
+            .into_iter()
+            .map(|(k, v)| (k.to_owned(), v))
+            .collect();
+        AnswerMetadata::from_config(Some(&semaffore_config::Metadata::from(map)))
+    }
+
+    fn base_outcome(
+        metadata: &AnswerMetadata,
+        reason: Reason,
+        value: Option<Value>,
+    ) -> Outcome<'_> {
+        Outcome {
+            variation: Cow::Borrowed("on"),
+            value: value.map(Cow::Owned),
+            reason,
+            error_code: None,
+            no_key: None,
+            cacheable: matches!(reason, Reason::Static | Reason::TargetingMatch),
+            dynamic_segment: false,
+            metadata,
+            rule_name: None,
+            rule_failures: Vec::new(),
+            costly_rule: None,
+            segment_status: SegmentStatus::None,
+            track_events: true,
+            version: None,
+        }
+    }
+
+    fn parity_cases<'a>(
+        plain_meta: &'a AnswerMetadata,
+        cache_meta: &'a AnswerMetadata,
+        empty_meta: &'a AnswerMetadata,
+    ) -> Vec<(&'static str, Outcome<'a>)> {
+        vec![
+            (
+                "static-plain",
+                base_outcome(plain_meta, Reason::Static, Some(json!("v<1>&\u{2028}"))),
+            ),
+            (
+                "targeting-override",
+                Outcome {
+                    rule_name: Some(Cow::Borrowed("vip")),
+                    segment_status: SegmentStatus::Stale,
+                    ..base_outcome(cache_meta, Reason::TargetingMatch, Some(json!(100.0)))
+                },
+            ),
+            (
+                "default-dynamic-drops-cacheable",
+                Outcome {
+                    cacheable: false,
+                    dynamic_segment: true,
+                    segment_status: SegmentStatus::StoreError,
+                    ..base_outcome(cache_meta, Reason::Default, Some(json!(true)))
+                },
+            ),
+            (
+                "disabled",
+                base_outcome(empty_meta, Reason::Disabled, Some(json!(true))),
+            ),
+            (
+                "err-missing-key",
+                Outcome {
+                    error_code: Some(ErrorCode::TargetingKeyMissing),
+                    no_key: Some(NoKey::Missing),
+                    ..base_outcome(plain_meta, Reason::Error, None)
+                },
+            ),
+            (
+                "err-empty-bucketing-key",
+                Outcome {
+                    error_code: Some(ErrorCode::TargetingKeyMissing),
+                    no_key: Some(NoKey::EmptyValue),
+                    ..base_outcome(empty_meta, Reason::Error, None)
+                },
+            ),
+            (
+                "err-general",
+                Outcome {
+                    error_code: Some(ErrorCode::General),
+                    ..base_outcome(empty_meta, Reason::Error, None)
+                },
+            ),
+        ]
+    }
+
+    fn check_single_parity(key: &str, out: &Outcome<'_>, legacy_only: bool) {
+        let metadata = Metadata {
+            held: out.metadata,
+            added: added(out, legacy_only, out.cacheable),
+            drop_cacheable: out.dynamic_segment,
+        };
+        let value = (out.reason != Reason::Disabled)
+            .then_some(out.value.as_deref())
+            .flatten();
+        let mut got = Vec::new();
+        write_single_json(&mut got, key, out, &metadata);
+        let mut want = gojson::to_vec(&Single {
+            key,
+            value,
+            reason: ofrep_reason(out.reason),
+            variant: &out.variation,
+            metadata,
+        })
+        .expect("serde single");
+        want.push(b'\n');
+        assert_eq!(got, want, "single key={key} legacy_only={legacy_only}");
+    }
+
+    fn check_bulk_parity(outcomes: &[(&str, Outcome<'_>)], legacy_only: bool) {
+        let advertised = sse::Advertised::new("https://relay.example/", Some(9));
+        let stream = [advertised.of(None)];
+        let stream_bytes = gojson::to_vec(&stream).expect("stream json");
+        let mut want = gojson::to_vec(&Bulk {
+            flags: Items {
+                outcomes,
+                legacy_only,
+            },
+            event_streams: Some(stream),
+        })
+        .expect("serde bulk");
+        want.push(b'\n');
+
+        let mut got = Vec::new();
+        got.extend_from_slice(b"{\"flags\":[");
+        for (idx, (key, out)) in outcomes.iter().enumerate() {
+            if idx > 0 {
+                got.push(b',');
+            }
+            write_bulk_item_json(&mut got, key, out, legacy_only);
+        }
+        finish_bulk_bytes(&mut got, Some(&stream_bytes));
+        assert_eq!(got, want, "bulk legacy_only={legacy_only}");
+    }
+
+    #[test]
+    fn direct_writers_match_serde_for_single_and_bulk() {
+        let plain_meta = meta([("team", json!("core")), ("note", json!("a<b>&\u{2028}"))]);
+        let cache_meta = meta([
+            ("semaphore_cacheable", json!(false)),
+            ("gofeatureflag_cacheable", json!(false)),
+            ("evaluatedRuleName", json!("old-rule")),
+            ("ignored", json!([1, 2])),
+            ("z", json!("x\u{2029}y")),
+        ]);
+        let empty_meta = AnswerMetadata::default();
+        let outcomes = parity_cases(&plain_meta, &cache_meta, &empty_meta);
+        for legacy_only in [false, true] {
+            for (key, out) in &outcomes {
+                check_single_parity(key, out, legacy_only);
+            }
+            check_bulk_parity(&outcomes, legacy_only);
+        }
+    }
+}
