@@ -17,6 +17,9 @@ Working rules of this repository.
   (`semaffore-config/src/gojson.rs`) and the flag date reader (`semaffore-config/src/date.rs`).
   Accepted as well, for the model build only and never in a shipped build: the loom stand-ins for `parking_lot`'s
   mutex and `arc-swap` (`semaffore-breaker/src/sync.rs`, under `cfg(loom)`), since neither crate runs under loom.
+  Accepted for speed, with its storage from a crate: the step that hands a full `ArrayVec<u8, 512>` of digest parts to
+  SHA-256 and sends an oversize part straight through (`semaffore-config/src/framed.rs`); `std::io::BufWriter` does the
+  same with one heap allocation per bulk request.
 - Reading a document: unknown keys are errors where semaphore's reader is strict. A bootstrap key that semaphore knows
   and semaffore does not implement is ignored, the relay starts, and one `warn` line names it. Refused all the same: what
   the relay cannot run without or what would widen exposure (flags, segments or usage counts through a connection with
