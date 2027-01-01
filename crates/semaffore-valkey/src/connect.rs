@@ -8,7 +8,7 @@ use glide::{
 use parking_lot::Mutex;
 use semaffore_breaker::Recovery;
 use semaffore_config::{Secret, ValkeyConnection};
-use semaffore_core::{Lookup, PassTrace, SharedTracer, TimerWaiter, Waiter};
+use semaffore_core::{Lookup, Monotonic, PassTrace, SharedTracer, TimerWaiter, Waiter};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::time::Duration;
@@ -106,6 +106,13 @@ pub struct GlideOptions {
     /// assert!(!semaffore_valkey::GlideOptions::default().dial_when_used);
     /// ```
     pub dial_when_used: bool,
+    /// How long a lookup breaker of the segments stays open (`segments.resolver.default.breaker.cooldown`). The
+    /// recovery of a lost connection keeps what it counted of a node for longer than that. `None`: the default.
+    ///
+    /// ```
+    /// assert_eq!(semaffore_valkey::GlideOptions::default().breaker_cooldown, None);
+    /// ```
+    pub breaker_cooldown: Option<Duration>,
 }
 
 /// The settings the standalone and the cluster client share. Their builders have the same methods and no common trait.
@@ -631,7 +638,8 @@ impl ValkeyStore {
         let dialing = link.clone();
         let cluster_link = link.clone();
         let (client, read_only, link) = Self::placeholder(name, link, options.cluster).await?;
-        let revival = Arc::<Recovery<semaffore_core::Command>>::default();
+        let cooldown = options.breaker_cooldown.unwrap_or_default();
+        let revival = Arc::new(Recovery::<semaffore_core::Command>::new(cooldown));
         let endpoint = Arc::new(Endpoint {
             client: ArcSwap::from_pointee(client),
             read_only: AtomicBool::new(read_only),
@@ -707,6 +715,7 @@ impl ValkeyStore {
             connect_timeout,
             revival,
             revive: Owned::default(),
+            clock: Monotonic::start(),
             client_id_refused: AtomicBool::new(false),
             run_id_refused: AtomicBool::new(false),
             waiter: options.waiter(),

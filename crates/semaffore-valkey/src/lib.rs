@@ -30,7 +30,7 @@ pub use glide::ValkeyValue;
 pub use glide::{BackoffStrategy, GlideError, ReadFrom};
 use glide::{GlideClient, GlideClusterClient, pipe};
 use semaffore_breaker::Recovery;
-use semaffore_core::{Class, PassTrace, StoreError, Waiter};
+use semaffore_core::{Class, Monotonic, PassTrace, StoreError, Waiter};
 use tokio::time::Instant;
 
 mod connect;
@@ -236,6 +236,8 @@ pub struct ValkeyStore {
     revival: Arc<Recovery<semaffore_core::Command>>,
     /// The task of the last reconnect; ended with the store.
     revive: Owned,
+    /// Ages what `revival` counted.
+    clock: Monotonic,
     /// Makes the client again when its calls are not answered; its task is ended with the store.
     remake: Remaker,
     /// The user may not run `CLIENT ID`: scans do without it, and it is not asked again.

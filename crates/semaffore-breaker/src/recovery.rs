@@ -8,6 +8,9 @@
 //! that the last count did not help with: it is counted after a wait that doubles each time, from two [`REVIVE_GAP`]s
 //! to [`MAX_HOLD`] of them. So a breaker that probed too early is let through again soon, and a store that answers
 //! probes while its lookups keep failing is soon tried no oftener than by the breakers' own cool-down.
+//!
+//! A count ages out: a node that is never looked up again (its slots moved away, or a replica is no longer chosen)
+//! would otherwise have every served lookup take the lock until the process ends.
 
 use parking_lot::Mutex;
 use std::collections::HashMap;
@@ -27,6 +30,8 @@ const REVIVE_AFTER_FAILURES: u32 = 2;
 const MAX_ASKED: usize = 64;
 /// The longest wait, in [`REVIVE_GAP`]s, before a count that the last one did not help with (16 s).
 const MAX_HOLD: u32 = 64;
+/// That wait as a time.
+const LONGEST_HOLD: Duration = REVIVE_GAP.saturating_mul(MAX_HOLD);
 /// The wait between two tries of a reconnect, and after one before the next may start (semaphore `reviveGap`).
 ///
 /// ```
@@ -110,11 +115,12 @@ pub enum Looked {
 ///     up: true,
 ///     node: |_: u8| 0,
 ///     ask: |lookup: u8| Some(lookup),
+///     now: || std::time::Duration::ZERO,
 /// };
-/// assert_eq!((wire.ask)(7), Some(7));
+/// assert_eq!(((wire.ask)(7), (wire.now)()), (Some(7), std::time::Duration::ZERO));
 /// ```
 #[derive(Debug, Clone, Copy)]
-pub struct Wire<N, A> {
+pub struct Wire<N, A, T> {
     /// The call gave replies.
     pub replied: bool,
     /// Is the store a cluster?
@@ -125,6 +131,8 @@ pub struct Wire<N, A> {
     pub node: N,
     /// What to probe its node with; `None`: it is not asked about.
     pub ask: A,
+    /// The time since the start of a monotonic clock; read only while something is noted.
+    pub now: T,
 }
 
 /// What a reconnect tells the operator.
@@ -210,7 +218,15 @@ struct Asked<P> {
 struct Nodes<P> {
     asked: Vec<Asked<P>>,
     /// The counts for a node since a lookup of it was last served.
-    counted: HashMap<usize, u32>,
+    counted: HashMap<usize, Count>,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct Count {
+    times: u32,
+    /// When the age began; `None` since the node was last noted. Set by the next served lookup, so that only that
+    /// path needs the time.
+    since: Option<Duration>,
 }
 
 impl<P> Default for Nodes<P> {
@@ -235,7 +251,7 @@ impl<P> Nodes<P> {
             asked.down = true;
             return false;
         }
-        let counts = self.counted.get(&node).copied().unwrap_or_default();
+        let counts = self.counted.get(&node).map_or(0, |count| count.times);
         if counts > 0 && !asked.down && !asked.held {
             asked.hold = 1_u32.checked_shl(counts).unwrap_or(MAX_HOLD).min(MAX_HOLD);
             asked.held = true;
@@ -243,7 +259,8 @@ impl<P> Nodes<P> {
         }
         // a node that was down and is back starts its waits again
         let counts = if asked.down { 0 } else { counts };
-        self.counted.insert(node, counts.saturating_add(1));
+        let times = counts.saturating_add(1);
+        self.counted.insert(node, Count { times, since: None });
         self.asked.remove(at);
         true
     }
@@ -252,6 +269,12 @@ impl<P> Nodes<P> {
     /// have every served lookup take the lock from then on.
     fn keep(&mut self, serves: impl Fn(usize) -> bool) {
         self.counted.retain(|node, _| serves(*node));
+    }
+
+    /// Drops the counts of nodes that were last noted longer than `bound` before `now`.
+    fn age(&mut self, now: Duration, bound: Duration) {
+        self.counted
+            .retain(|_, count| now.saturating_sub(*count.since.get_or_insert(now)) < bound);
     }
 
     fn noted(&self) -> bool {
@@ -279,16 +302,36 @@ pub struct Recovery<P> {
     nodes: Mutex<Nodes<P>>,
     /// Is there anything in `nodes`? A served lookup looks no further when not.
     noted: AtomicBool,
+    /// How long a count is kept after its node was last noted.
+    keeps: Duration,
 }
 
 impl<P> Default for Recovery<P> {
     fn default() -> Self {
+        Self::new(Duration::ZERO)
+    }
+}
+
+impl<P> Recovery<P> {
+    /// The recovery of a connection whose breakers stay open for `cooldown`.
+    ///
+    /// A count is kept for twice the longer of `cooldown` and the longest wait before a count (16 s): a node that
+    /// still fails is noted again within either, so only a node that no lookup reaches any more loses its count.
+    ///
+    /// ```
+    /// use std::time::Duration;
+    /// let recovery = semaffore_breaker::Recovery::<()>::new(Duration::from_secs(60));
+    /// assert!(!recovery.noted());
+    /// ```
+    #[must_use]
+    pub fn new(cooldown: Duration) -> Self {
         Self {
             streak: AtomicU32::new(0),
             turn: AtomicU8::new(0),
             succeeded: AtomicU64::new(0),
             nodes: Mutex::default(),
             noted: AtomicBool::new(false),
+            keeps: cooldown.max(LONGEST_HOLD).saturating_mul(2),
         }
     }
 }
@@ -320,13 +363,14 @@ impl<P: Clone> Recovery<P> {
     /// use std::sync::Arc;
     /// use semaffore_breaker::{Looked, Recovery, Wire};
     /// let recovery = Arc::new(Recovery::default());
-    /// let wire = Wire { replied: false, cluster: true, up: true, node: |_: u8| 0, ask: |n: u8| Some(n) };
+    /// let now = || std::time::Duration::ZERO;
+    /// let wire = Wire { replied: false, cluster: true, up: true, node: |_: u8| 0, ask: |n: u8| Some(n), now };
     /// assert!(recovery.looked_up(&wire, [(1, Looked::Unanswered)].into_iter()).is_some());
     /// assert!(!recovery.idle());
     /// ```
     pub fn looked_up<C: Copy>(
         self: &Arc<Self>,
-        wire: &Wire<impl Fn(C) -> usize, impl Fn(C) -> Option<P>>,
+        wire: &Wire<impl Fn(C) -> usize, impl Fn(C) -> Option<P>, impl Fn() -> Duration>,
         lookups: impl Iterator<Item = (C, Looked)> + Clone,
     ) -> Option<Claim<P>> {
         let of = |looked: Looked| lookups.clone().any(|(_, told)| told == looked);
@@ -344,7 +388,7 @@ impl<P: Clone> Recovery<P> {
         let served = lookups
             .clone()
             .filter_map(|(lookup, told)| (told == Looked::Served).then_some(lookup));
-        self.served(served, &wire.node);
+        self.served(served, &wire.node, &wire.now);
         let claim = self.claim(told, wire.cluster, wire.up)?;
         // asked for by a reply outside the lookups (`Recovery::slot_lost`): these lookups say what to ask
         if self.idle() {
@@ -362,7 +406,7 @@ impl<P: Clone> Recovery<P> {
     /// recovery.heard(["a"], |_| 0, Some);
     /// assert!(!recovery.idle());
     /// // with no reconnect running, a served lookup of the node leaves nothing to ask
-    /// recovery.served(["a"], |_| 0);
+    /// recovery.served(["a"], |_| 0, || std::time::Duration::ZERO);
     /// assert!(recovery.idle());
     /// ```
     pub fn heard<C: Copy>(
@@ -374,6 +418,9 @@ impl<P: Clone> Recovery<P> {
         let mut nodes = self.nodes.lock();
         for lookup in failed {
             let node = node(lookup);
+            if let Some(count) = nodes.counted.get_mut(&node) {
+                count.since = None;
+            }
             if nodes.asked.len() < MAX_ASKED
                 && !nodes.asked.iter().any(|asked| asked.node == node)
                 && let Some(probe) = ask(lookup)
@@ -391,17 +438,25 @@ impl<P: Clone> Recovery<P> {
         drop(nodes);
     }
 
-    /// Notes lookups that the store served.
+    /// Notes lookups that the store served, and drops the counts that are too old (see [`Recovery::new`]). `now`,
+    /// the time since the start of a monotonic clock, is read only when something is noted.
     ///
     /// ```
+    /// use std::time::Duration;
     /// let recovery = semaffore_breaker::Recovery::<()>::default();
-    /// recovery.served(["a"], |_| 0);
+    /// recovery.served(["a"], |_| 0, || Duration::ZERO);
     /// assert!(recovery.idle());
     /// ```
-    pub fn served<C>(&self, served: impl IntoIterator<Item = C>, node: impl Fn(C) -> usize) {
+    pub fn served<C>(
+        &self,
+        served: impl IntoIterator<Item = C>,
+        node: impl Fn(C) -> usize,
+        now: impl FnOnce() -> Duration,
+    ) {
         if !self.noted() {
             return;
         }
+        let now = now();
         let mut nodes = self.nodes.lock();
         let running = self.turn.load(Ordering::Acquire) & RUNNING != 0;
         for lookup in served {
@@ -411,6 +466,7 @@ impl<P: Clone> Recovery<P> {
                 nodes.asked.retain(|asked| asked.node != node);
             }
         }
+        nodes.age(now, self.keeps);
         self.noted.store(nodes.noted(), Ordering::Release);
         drop(nodes);
     }
