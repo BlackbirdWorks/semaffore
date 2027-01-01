@@ -622,8 +622,9 @@ mod rows {
         server.end().await;
     }
 
-    /// An upgraded connection belongs to its handler: it holds no place among the `maxConnections` of the listener and
-    /// the stop neither waits for it nor closes it.
+    /// A connection that a handler of the caller upgraded belongs to it: it holds no place among the `maxConnections` of
+    /// the listener (the WebSocket route of the relay keeps its place, see `ws`) and the stop neither waits for it nor
+    /// closes it.
     #[rstest]
     #[case::without_h2c(false)]
     #[case::with_h2c(true)]

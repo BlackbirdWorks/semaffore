@@ -45,6 +45,11 @@ struct Rig {
 
 impl Rig {
     fn new() -> Self {
+        Self::capped(None)
+    }
+
+    /// A relay with at most `max` open streams.
+    fn capped(max: Option<u64>) -> Self {
         let registry = Arc::new(Registry::default());
         registry.store(snapshot_of(vec![
             set("a", Some(sample_value(KEY_A)), "1"),
@@ -53,6 +58,7 @@ impl Rig {
         ]));
         let hub = Arc::new(Hub::default());
         let caps = Caps {
+            max,
             reconnect_min: Duration::from_secs(2),
             reconnect_max: Duration::from_secs(2),
             ..Caps::default()
@@ -624,4 +630,65 @@ async fn nothing_of_one_flag_set_reaches_the_stream_of_another() {
             "{name}"
         );
     }
+}
+
+/// A change stream whose client grants no send window is never polled again: it is reset and gives its slot back all the
+/// same when its key is revoked, or when the relay stops. `want`: what the next client gets, at a cap of one stream.
+#[rstest]
+#[case::the_key_is_revoked(false, StatusCode::OK)]
+#[case::the_relay_stops(true, StatusCode::SERVICE_UNAVAILABLE)]
+#[tokio::test]
+async fn a_stream_with_no_send_window_gives_its_slot_back(
+    #[case] stop: bool,
+    #[case] want: StatusCode,
+) {
+    let rig = Rig::capped(Some(1));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let address = listener.local_addr().expect("address");
+    let served = tokio::spawn(serve_any(
+        listener,
+        router(rig.state.clone()),
+        None,
+        ListenLimits::api(true, DEFAULT_DRAIN).with_streams(),
+        std::future::pending(),
+    ));
+    let request = Request::get(format!("http://x{SSE_PATH}"))
+        .header("X-API-Key", sample_value(KEY_A))
+        .body(())
+        .expect("request");
+    let (response, _) = h2_client(tokio::net::TcpStream::connect(address).await, 0)
+        .await
+        .expect("connection")
+        .send_request(request, true)
+        .expect("send");
+    let mut held = response.await.expect("head").into_body();
+    assert_eq!(rig.limiter.open(), 1);
+    assert_eq!(
+        rig.open(Some(KEY_B), None).await.status(),
+        StatusCode::SERVICE_UNAVAILABLE,
+        "the cap is taken"
+    );
+
+    if stop {
+        rig.limiter.end_all();
+    } else {
+        rig.state
+            .registry
+            .store(snapshot_of(vec![set("b", Some(sample_value(KEY_B)), "2")]));
+    }
+    let timeout = semaffore_testhelpers::test_timeout();
+    tokio::time::timeout(timeout, rig.limiter.all_closed())
+        .await
+        .expect("the slot is given back");
+    let stats = rig.limiter.stats();
+    assert_eq!((stats.open.sse, stats.keys), (0, 0));
+    let next = tokio::time::timeout(timeout, held.data())
+        .await
+        .expect("an end");
+    let reason = next.and_then(Result::err).and_then(|error| error.reason());
+    assert_eq!(reason, Some(h2::Reason::CANCEL));
+    assert_eq!(rig.open(Some(KEY_B), None).await.status(), want);
+    served.abort();
 }

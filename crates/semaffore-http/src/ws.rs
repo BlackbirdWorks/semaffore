@@ -5,6 +5,7 @@
 
 use crate::OverTls;
 use crate::STREAM_TAG;
+use crate::listen::Place;
 use crate::server::MainRoute;
 use std::collections::BTreeMap;
 use std::pin::pin;
@@ -789,6 +790,7 @@ async fn ws_events(State(state): State<AppState>, request: Request) -> Response 
     if let Err(status) = checked(&request, &ws.allowed_origins) {
         return refusal(status);
     }
+    let place = request.extensions().get::<Place>().cloned();
     let (mut parts, _) = request.into_parts();
     // gorilla takes a token of a list, the extractor the whole value only
     for (name, token) in [
@@ -809,7 +811,11 @@ async fn ws_events(State(state): State<AppState>, request: Request) -> Response 
         .max_message_size(MAX_READ)
         .max_frame_size(MAX_READ)
         .on_upgrade(move |socket| {
-            sockets.track_future(serve_socket(socket, ws.broadcaster, registry, stream))
+            sockets.track_future(async move {
+                // the socket counts among the connections of its listener until it ends
+                let _place = place;
+                serve_socket(socket, ws.broadcaster, registry, stream).await;
+            })
         })
 }
 

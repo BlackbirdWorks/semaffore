@@ -156,7 +156,7 @@ impl Live {
             let sent = (!ended && self.is_allowed()).then_some(frame);
             return sent;
         }
-        // over HTTP/1.1 a frame is asked for only once the one before has left the socket
+        // the connection took the first frames; it may buffer them, so they need not have left the socket
         self.starting = false;
         loop {
             tokio::select! {
@@ -180,9 +180,29 @@ impl Live {
     }
 }
 
-/// In the extensions of an answer that is a stream of events, for the headers of the port.
-#[derive(Clone, Copy)]
-pub(crate) struct Streamed;
+/// In the extensions of an answer that is a stream of events, for the headers of the port and for the listener, which
+/// ends a stream whose body it cannot poll.
+#[derive(Clone)]
+pub(crate) struct Streamed {
+    stream: OpenStream,
+    registry: Arc<Registry>,
+}
+
+impl Streamed {
+    /// Resolves when the stream has to end: its slot ended, or its caller may no longer read its flag set.
+    pub(crate) async fn ended(self) {
+        let mut publications = self.registry.watch_publications();
+        let slot = self.stream.slot();
+        while self.stream.is_allowed(&self.registry.load()) {
+            tokio::select! {
+                () = slot.ended() => return,
+                changed = publications.changed() => if changed.is_err() {
+                    return;
+                },
+            }
+        }
+    }
+}
 
 fn frame(id: &str, data: &str) -> Event {
     Event::default().id(id).data(data).event("message")
@@ -242,6 +262,10 @@ impl AppState {
         first.extend(catch_up.map(|event| frame(&event.id, &event.data)));
         // a HEAD request has no body to take, and its writes do not fail in Go
         let starting = request.method() != Method::HEAD;
+        let streamed = Streamed {
+            stream: stream.clone(),
+            registry: Arc::clone(&state.registry),
+        };
         let live = Live {
             starting,
             hub: Arc::clone(&sse.hub),
@@ -258,7 +282,7 @@ impl AppState {
         });
         let frames = live.map(Ok::<_, Infallible>);
         let mut response = Sse::new(frames).into_response();
-        response.extensions_mut().insert(Streamed);
+        response.extensions_mut().insert(streamed);
         if request.version() < Version::HTTP_2 {
             response
                 .headers_mut()

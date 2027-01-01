@@ -128,33 +128,36 @@ mod rows {
 
     const H2_HELLO: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\0\0\0\x04\0\0\0\0\0";
 
-    /// Whatever a connection has not done, it is closed once it has been silent for the idle time, and not before.
+    /// Whatever a connection has not done, it is closed once its `limit` is over, and not before: the first head of
+    /// HTTP/1.1 has the header time, everything else the idle time.
     #[rstest]
-    #[case::nothing_sent(ListenLimits::api(false, DEFAULT_DRAIN), b"")]
-    #[case::nothing_sent_to_h2c(ListenLimits::api(true, DEFAULT_DRAIN), b"")]
-    #[case::nothing_sent_to_h2c_with_streams(ListenLimits::api(true, DEFAULT_DRAIN).with_streams(), b"")]
-    #[case::half_a_preface(ListenLimits::api(true, DEFAULT_DRAIN), b"PRI * HT")]
-    #[case::one_byte_to_h2c_with_streams(ListenLimits::api(true, DEFAULT_DRAIN).with_streams(), b"P")]
-    #[case::half_a_preface_to_h2c_with_streams(ListenLimits::api(true, DEFAULT_DRAIN).with_streams(), b"PRI * HT")]
-    #[case::an_h2_preface_and_settings(ListenLimits::api(true, DEFAULT_DRAIN), H2_HELLO)]
+    #[case::nothing_sent(ListenLimits::api(false, DEFAULT_DRAIN), b"", READ_HEADER_TIMEOUT)]
+    #[case::nothing_sent_to_h2c(ListenLimits::api(true, DEFAULT_DRAIN), b"", IDLE_TIMEOUT)]
+    #[case::nothing_sent_to_h2c_with_streams(ListenLimits::api(true, DEFAULT_DRAIN).with_streams(), b"", IDLE_TIMEOUT)]
+    #[case::half_a_preface(ListenLimits::api(true, DEFAULT_DRAIN), b"PRI * HT", IDLE_TIMEOUT)]
+    #[case::one_byte_to_h2c_with_streams(ListenLimits::api(true, DEFAULT_DRAIN).with_streams(), b"P", IDLE_TIMEOUT)]
+    #[case::half_a_preface_to_h2c_with_streams(ListenLimits::api(true, DEFAULT_DRAIN).with_streams(), b"PRI * HT", IDLE_TIMEOUT)]
+    #[case::an_h2_preface_and_settings(
+        ListenLimits::api(true, DEFAULT_DRAIN),
+        H2_HELLO,
+        IDLE_TIMEOUT
+    )]
     #[case::a_head_that_stops(
         ListenLimits::api(false, DEFAULT_DRAIN),
-        b"GET /ok HTTP/1.1\r\nHost: x\r\n"
+        b"GET /ok HTTP/1.1\r\nHost: x\r\n",
+        READ_HEADER_TIMEOUT
     )]
-    #[case::a_head_that_stops_with_streams(ListenLimits::api(false, DEFAULT_DRAIN).with_streams(), b"GET /ok HTTP/1.1\r\n")]
+    #[case::a_head_that_stops_with_streams(ListenLimits::api(false, DEFAULT_DRAIN).with_streams(), b"GET /ok HTTP/1.1\r\n", READ_HEADER_TIMEOUT)]
     #[tokio::test(start_paused = true)]
-    async fn a_silent_connection_is_closed_at_the_idle_time(
+    async fn a_connection_that_asks_nothing_is_closed_at_its_limit(
         #[case] limits: ListenLimits,
         #[case] bytes: &[u8],
+        #[case] limit: Duration,
     ) {
         let server = start(limits).await;
         let mut client = sent(server.address, bytes).await;
         assert!(
-            open_after(
-                &mut client,
-                IDLE_TIMEOUT.saturating_sub(Duration::from_secs(1))
-            )
-            .await,
+            open_after(&mut client, limit.saturating_sub(Duration::from_secs(1))).await,
             "open before the limit"
         );
         assert!(
@@ -350,10 +353,15 @@ mod rows {
         server.end().await;
     }
 
+    /// After its first request the header time of a new connection no longer holds.
     #[rstest]
+    #[case::without_streams(ListenLimits::api(false, DEFAULT_DRAIN))]
+    #[case::with_streams(ListenLimits::api(false, DEFAULT_DRAIN).with_streams())]
     #[tokio::test(start_paused = true)]
-    async fn a_kept_alive_connection_that_stays_silent_is_closed_after_the_idle_time() {
-        let server = start(ListenLimits::api(false, DEFAULT_DRAIN)).await;
+    async fn a_kept_alive_connection_that_stays_silent_is_closed_after_the_idle_time(
+        #[case] limits: ListenLimits,
+    ) {
+        let server = start(limits).await;
         let mut client = connect(server.address).await;
         send(&mut client, HEADERS.as_bytes()).await;
         let mut answer = [0_u8; 256];
@@ -363,13 +371,12 @@ mod rows {
                 .get(..count)
                 .is_some_and(|got| got.starts_with(b"HTTP/1.1 200"))
         );
-        assert!(
-            still_open(
-                &mut client,
-                IDLE_TIMEOUT.saturating_sub(Duration::from_secs(1))
-            )
-            .await
-        );
+        let past_the_header_time = READ_HEADER_TIMEOUT.saturating_add(Duration::from_secs(1));
+        assert!(still_open(&mut client, past_the_header_time).await);
+        let rest = IDLE_TIMEOUT
+            .saturating_sub(past_the_header_time)
+            .saturating_sub(Duration::from_secs(1));
+        assert!(still_open(&mut client, rest).await);
         let seen = tokio::time::timeout(Duration::from_secs(2), until_closed(&mut client))
             .await
             .expect("closed at the idle limit");
