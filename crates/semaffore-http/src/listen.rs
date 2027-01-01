@@ -7,6 +7,7 @@ use std::cell::Cell;
 use std::convert::Infallible;
 use std::future::Future;
 use std::net::SocketAddr;
+use std::num::NonZeroUsize;
 use std::ops::ControlFlow;
 use std::pin::{Pin, pin};
 use std::sync::atomic::Ordering;
@@ -24,8 +25,8 @@ use hyper::service::service_fn;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::server::conn::auto::{Builder, Connection, UpgradeableConnection};
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::net::TcpStream;
-use tokio::sync::{oneshot, watch};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot, watch};
 use tokio::task::{JoinError, JoinSet};
 use tower_service::Service;
 
@@ -39,9 +40,8 @@ mod limits;
 
 use body::{BodyLimit, EACH_WRITE, Enter, HANDED_OVER, HandedOver, Requests, Sent, watched};
 use guarded::{Guarded, Socket};
-use handshake::{Entry, Handshake, Handshakes, Room, Slot, Wire, may_close, room, stopped};
+use handshake::{Entry, Handshake, Wire, may_close, stopped};
 
-pub use handshake::{Prefixed, speaks_http};
 pub use keepalive::{KeepAlive, keep_alive};
 pub use limits::{
     Connections, Counted, DEFAULT_DRAIN, IDLE_TIMEOUT, ListenLimits, READ_HEADER_TIMEOUT,
@@ -118,7 +118,6 @@ where
 {
     let negotiation = tls.identity.negotiation()?;
     let entry = Arc::new(Entry {
-        max_pending: tls.max_pending,
         negotiation,
         timeout: tls
             .handshake_timeout
@@ -267,56 +266,41 @@ where
     let (drain, drained) = watch::channel(false);
     let mut flight = Flight::default();
     let mut connections = JoinSet::new();
-    let mut handshakes = entry
-        .as_ref()
-        .map(|entry| Handshakes::new(entry.max_pending));
-    // an accepted connection that waits for the place of its handshake; the ones after it wait in the kernel
-    let mut waiting = None;
-    // one handshake at a time is closed at the connection limit: until a connection ends, its place is not yet free
-    let mut evicting = false;
+    // one permit for each connection the listener may hold open; none without a limit
+    let places = count
+        .max()
+        .map(|max| Arc::new(Semaphore::new(max.get().min(Semaphore::MAX_PERMITS))));
     let mut shutdown = pin!(shutdown);
     loop {
-        let open = connections
-            .len()
-            .saturating_add(usize::from(waiting.is_some()));
-        count.open.store(open, Ordering::Relaxed);
+        // a task that has ended gave its place back before it is joined here
+        let most = count.max().map_or(usize::MAX, NonZeroUsize::get);
+        count
+            .open
+            .store(connections.len().min(most), Ordering::Relaxed);
         tokio::select! {
             () = &mut shutdown => break,
-            // at the limit nothing is accepted until `join_next` below sees a connection end
-            accepted = listener.accept(), if waiting.is_none() && !count.full() => match accepted {
-                Ok((stream, peer)) => waiting = Some(received(stream, peer, &count)),
+            accepted = accept_placed(&listener, places.as_ref()) => match accepted {
+                Ok((stream, peer, place)) => {
+                    let (stream, peer) = received(stream, peer, &count);
+                    let served = Served {
+                        requests: flight.enter(connections.len()),
+                        limits,
+                        drained: drained.clone(),
+                    };
+                    let serving = connection(stream, peer, service.clone(), entry.clone(), served);
+                    connections.spawn(async move {
+                        // given back when the connection is gone, whichever way its task ends
+                        let _place = place;
+                        serving.await;
+                    });
+                }
                 Err(error) => {
                     if refused_accept(&error, shutdown.as_mut()).await.is_break() {
                         break;
                     }
                 }
             },
-            made = room(handshakes.as_mut(), waiting.is_some()),
-                if waiting.is_some() || (count.full() && !evicting) =>
-            {
-                let Room::Admitted(slot) = made else {
-                    evicting = true;
-                    continue;
-                };
-                if let Some((stream, peer)) = waiting.take() {
-                    let requests = flight.enter(connections.len());
-                    connections.spawn(connection(
-                        stream,
-                        peer,
-                        service.clone(),
-                        entry.clone().zip(slot),
-                        Served {
-                            requests,
-                            limits,
-                            drained: drained.clone(),
-                        },
-                    ));
-                }
-            }
-            Some(joined) = connections.join_next() => {
-                discard(joined);
-                evicting = false;
-            }
+            Some(joined) = connections.join_next() => discard(joined),
         }
     }
     drop(listener);
@@ -325,7 +309,22 @@ where
     Ok(())
 }
 
-/// An accepted connection, ready to be served once it has a place.
+/// The next connection and its place among them. While all places are taken it accepts none: the next connection waits
+/// in the queue of the kernel. Safe to drop and call again.
+async fn accept_placed(
+    listener: &TcpListener,
+    places: Option<&Arc<Semaphore>>,
+) -> std::io::Result<(TcpStream, SocketAddr, Option<OwnedSemaphorePermit>)> {
+    let place = match places {
+        // the semaphore is never closed
+        Some(places) => Arc::clone(places).acquire_owned().await.ok(),
+        None => None,
+    };
+    let (stream, peer) = listener.accept().await?;
+    Ok((stream, peer, place))
+}
+
+/// An accepted connection, ready to be served.
 fn received(stream: TcpStream, peer: SocketAddr, count: &Connections) -> (TcpStream, SocketAddr) {
     // a socket of both families gives an IPv4 peer as `::ffff:a.b.c.d`; Go names it `a.b.c.d`
     let peer = SocketAddr::new(peer.ip().to_canonical(), peer.port());
@@ -422,7 +421,7 @@ async fn connection<S>(
     stream: TcpStream,
     peer: SocketAddr,
     service: S,
-    entry: Option<(Arc<Entry>, Slot)>,
+    entry: Option<Arc<Entry>>,
     served: Served,
 ) where
     S: Service<Request, Response = Response, Error = Infallible> + Clone + Send + 'static,
@@ -445,10 +444,10 @@ async fn connection<S>(
             };
             run(speaks, conn, service, served).await;
         }
-        Some((entry, slot)) => {
+        Some(entry) => {
             let since = tokio::time::Instant::now();
             let stop = (served.drained.clone(), since);
-            let handshake = entry.accept(stream, slot, shared, stop).await;
+            let handshake = entry.accept(stream, shared, stop).await;
             let Handshake::Done(tls) = handshake else {
                 return;
             };

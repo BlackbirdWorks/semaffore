@@ -8,5 +8,4 @@ mod cut_write;
 mod keep_alive;
 mod limits;
 mod settings;
-mod speaks_http;
 mod stream_listener;

@@ -6,10 +6,8 @@
 mod rows {
     use std::future::pending;
     use std::net::SocketAddr;
-    use std::pin::Pin;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::task::{Context, Poll};
     use std::time::Duration;
 
     use axum::Router;
@@ -18,10 +16,10 @@ mod rows {
     use rstest::rstest;
     use semaffore_http::{
         DEFAULT_DRAIN, IDLE_TIMEOUT, ListenLimits, READ_HEADER_TIMEOUT, READ_TIMEOUT,
-        WRITE_TIMEOUT, serve_any, speaks_http,
+        WRITE_TIMEOUT, serve_any,
     };
     use semaffore_testhelpers::{capture_logs, within_test_timeout};
-    use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt, ReadBuf};
+    use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
     use tokio::net::{TcpListener, TcpStream};
     use tokio::sync::oneshot;
 
@@ -1243,45 +1241,6 @@ mod rows {
         assert_eq!(h1.version(), reqwest::Version::HTTP_11);
         assert_eq!(h1.text().await.expect("body"), "ok");
         server.end().await;
-    }
-
-    /// A stream that counts the polls of its reads.
-    struct Counted {
-        inner: tokio::io::DuplexStream,
-        polls: Arc<AtomicUsize>,
-    }
-
-    impl AsyncRead for Counted {
-        fn poll_read(
-            mut self: Pin<&mut Self>,
-            cx: &mut Context<'_>,
-            buf: &mut ReadBuf<'_>,
-        ) -> Poll<std::io::Result<()>> {
-            self.polls.fetch_add(1, Ordering::Relaxed);
-            Pin::new(&mut self.inner).poll_read(cx, buf)
-        }
-    }
-
-    #[rstest]
-    #[tokio::test(start_paused = true)]
-    async fn a_partial_http_prefix_costs_no_wakeup_until_the_next_byte_or_the_deadline() {
-        let polls = Arc::new(AtomicUsize::new(0));
-        let mut held = Vec::new();
-        for _ in 0..200 {
-            let (mut client, server) = tokio::io::duplex(64);
-            client.write_all(b"G").await.expect("write");
-            let mut counted = Counted {
-                inner: server,
-                polls: Arc::clone(&polls),
-            };
-            let decided =
-                tokio::time::timeout(READ_HEADER_TIMEOUT, speaks_http(&mut counted)).await;
-            assert!(decided.is_err(), "no decision on one byte");
-            held.push(client);
-        }
-        // a few polls per connection for the whole deadline, never a loop of 1 ms steps (10 000 per connection)
-        assert!(polls.load(Ordering::Relaxed) <= 200 * 3);
-        assert_eq!(held.len(), 200, "the clients stay open until the end");
     }
 
     /// `MaxHeaderBytes` of Go and its 4 KiB of slop: the largest request head `net/http` reads.

@@ -1,5 +1,5 @@
-//! TLS listeners: certificates generated at test time, HTTPS over HTTP/1.1 and HTTP/2 by ALPN, the answer to plain HTTP,
-//! the handshake bound, reload of the files, `/info`, and the drain at shutdown. Go rows: `server_tls_test.go`,
+//! TLS listeners: certificates generated at test time, HTTPS over HTTP/1.1 and HTTP/2 by ALPN, a client that is not TLS,
+//! the handshake bound, the connection limit, reload of the files, `/info`, and the drain at shutdown. Go rows: `server_tls_test.go`,
 //! `tlscert_test.go`, `selfsigned_test.go`.
 
 #[cfg(test)]
@@ -192,24 +192,13 @@ mod rows {
         clock: Arc<FixedAt>,
         gate: Option<Arc<Gate>>,
     ) -> Running {
-        start_bounded(settings, (handshake, 1024), clock, gate).await
+        start_counted(settings, handshake, clock, gate, Arc::default()).await
     }
 
-    /// [`start`] with a bound on the handshakes in progress: their time and their number.
-    async fn start_bounded(
-        settings: TlsSettings,
-        (handshake, pending): (Duration, usize),
-        clock: Arc<FixedAt>,
-        gate: Option<Arc<Gate>>,
-    ) -> Running {
-        let connections = Arc::default();
-        start_counted(settings, (handshake, pending), clock, gate, connections).await
-    }
-
-    /// [`start_bounded`] with the connections of the listener, and their limit.
+    /// [`start`] with the connections of the listener, and their limit.
     async fn start_counted(
         settings: TlsSettings,
-        (handshake, pending): (Duration, usize),
+        handshake: Duration,
         clock: Arc<FixedAt>,
         gate: Option<Arc<Gate>>,
         connections: Arc<Connections>,
@@ -220,8 +209,7 @@ mod rows {
             .expect("identity");
         let waiter = Arc::new(ManualWaiter::new());
         let tls = TlsListener::new(identity, Arc::<ManualWaiter>::clone(&waiter))
-            .with_handshake_timeout(handshake)
-            .with_max_pending_handshakes(NonZeroUsize::new(pending).expect("a count"));
+            .with_handshake_timeout(handshake);
         let failures = tls.failures();
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let address = listener.local_addr().expect("address");
@@ -493,29 +481,40 @@ mod rows {
             .expect("served");
     }
 
+    /// What is read from a connection until the listener closes it; a reset is a close too.
+    async fn until_closed(stream: &mut TcpStream) -> Vec<u8> {
+        let mut seen = Vec::new();
+        let read = within_test_timeout("the server closes it", stream.read_to_end(&mut seen))
+            .await
+            .unwrap();
+        drop(read);
+        seen
+    }
+
     #[rstest]
+    #[case::a_request(b"GET /ping HTTP/1.1\r\nHost: localhost\r\n\r\n")]
+    #[case::a_request_with_a_body(b"POST /ping HTTP/1.1\r\nContent-Length: 2\r\n\r\nhi")]
+    #[case::a_part_of_a_method_and_other_words(b"GE plain words\r\n\r\n")]
     #[tokio::test]
-    async fn plain_http_on_a_tls_listener_gets_the_answer_of_net_http() {
-        let Pki { files, .. } = pki();
+    async fn a_client_that_speaks_no_tls_is_closed_and_counted(#[case] sent: &[u8]) {
+        let Pki {
+            authority, files, ..
+        } = pki();
         let running = started(files.source(), false).await;
         let mut stream = TcpStream::connect(running.address).await.expect("connect");
-        stream
-            .write_all(b"GET /ping HTTP/1.1\r\nHost: localhost\r\n\r\n")
-            .await
-            .expect("write");
-        let mut answer = Vec::new();
-        within_test_timeout("closed", stream.read_to_end(&mut answer))
-            .await
-            .unwrap()
-            .expect("read");
-        assert_eq!(
-            String::from_utf8_lossy(&answer),
-            "HTTP/1.0 400 Bad Request\r\n\r\nClient sent an HTTP request to an HTTPS server.\n"
-        );
+        stream.write_all(sent).await.expect("write");
+        let answer = until_closed(&mut stream).await;
+        assert!(!answer.starts_with(b"HTTP/"), "{answer:?}");
         until("the failure is counted", || {
             running.failures.load(Ordering::Relaxed) == 1
         })
         .await;
+        let tcp = TcpStream::connect(running.address).await.expect("connect");
+        let next = within_test_timeout("the next client", ping(tcp, connector(&authority.pem)))
+            .await
+            .unwrap()
+            .expect("answer");
+        assert!(next.ends_with("pong"), "{next}");
         running.stop().await;
     }
 
@@ -588,123 +587,112 @@ mod rows {
         Ok(answer)
     }
 
-    // the clock does not move, so no handshake gets older than the grace age however slow the machine is
+    // the clock does not move, so no silent handshake reaches its bound: the client is served beside all of them
     #[rstest]
+    #[case::one(1)]
+    #[case::two_thousand(2000)]
     #[tokio::test]
-    async fn a_full_set_of_young_handshakes_closes_none_for_the_clients_that_wait() {
+    async fn pending_handshakes_keep_no_client_waiting(#[case] silent: usize) {
         let Pki {
             authority, files, ..
         } = pki();
-        let running = start_bounded(
+        let running = start(
             settings(files.source(), false, false),
-            (test_timeout(), 2),
+            Duration::from_hours(24),
             clock(),
             None,
         )
         .await;
         let held = hold_clock();
-        // all are connected before the first of them says anything: the set is full and three wait
-        let mut streams = Vec::new();
-        for _ in 0..5 {
-            streams.push(TcpStream::connect(running.address).await.expect("connect"));
+        let mut quiet = Vec::with_capacity(silent);
+        for _ in 0..silent {
+            quiet.push(TcpStream::connect(running.address).await.expect("connect"));
         }
-        let mut clients = tokio::task::JoinSet::new();
-        for stream in streams {
-            clients.spawn(ping(stream, connector(&authority.pem)));
-        }
-        while let Some(answer) = clients.join_next().await {
-            let answer = answer.expect("task").expect("not closed");
-            assert!(answer.ends_with("pong"), "{answer}");
-        }
+        // accepted after all the silent ones
+        let tcp = TcpStream::connect(running.address).await.expect("connect");
+        let answer = within_test_timeout("the client", ping(tcp, connector(&authority.pem)))
+            .await
+            .unwrap()
+            .expect("answer");
+        assert!(answer.ends_with("pong"), "{answer}");
         assert_eq!(running.failures.load(Ordering::Relaxed), 0);
+        for stream in &quiet {
+            let kept = stream
+                .try_read(&mut [0_u8; 1])
+                .map_err(|error| error.kind());
+            assert_eq!(kept, Err(std::io::ErrorKind::WouldBlock));
+        }
         drop(held);
         running.stop().await;
     }
 
-    // the connection limit is reached before the bound on handshakes: the client is never accepted to ask for a place
+    /// The connection that holds the only place of a listener, and how it ends.
+    #[derive(Clone, Copy)]
+    enum Holder {
+        /// Makes its handshake, then closes.
+        Served,
+        /// Sends what no handshake starts with.
+        NotTls,
+        /// Closes before its handshake is done.
+        Gone,
+        /// Says nothing until its handshake is out of time.
+        Silent,
+    }
+
     #[rstest]
+    #[case::after_a_served_connection(Holder::Served, 0)]
+    #[case::after_a_failed_handshake(Holder::NotTls, 1)]
+    #[case::after_a_client_that_left(Holder::Gone, 1)]
+    #[case::after_a_handshake_out_of_time(Holder::Silent, 1)]
     #[tokio::test]
-    async fn a_listener_at_its_connection_limit_closes_its_oldest_silent_handshake() {
+    async fn the_place_of_a_connection_is_given_back(#[case] holder: Holder, #[case] failed: u64) {
         let Pki {
             authority, files, ..
         } = pki();
-        let connections = Arc::new(Connections::new(NonZeroUsize::new(2)));
+        let connections = Arc::new(Connections::new(NonZeroUsize::new(1)));
         let running = start_counted(
-            settings(files.source(), true, false),
-            (Duration::from_hours(24), 1024),
+            settings(files.source(), false, false),
+            Duration::from_hours(1),
             clock(),
             None,
             Arc::clone(&connections),
         )
         .await;
         let held = hold_clock();
-        let mut oldest = TcpStream::connect(running.address).await.expect("connect");
-        let mut newer = TcpStream::connect(running.address).await.expect("connect");
-        until("both are accepted", || connections.open() == 2).await;
-        let client = client(&authority.pem, running.address, false);
-        let request = tokio::spawn(client.get(url(running.address, "/ping")).send());
-        // far less than the handshake timeout: only the limit ends the silent ones
-        for _ in 0..60 {
-            if running.failures.load(Ordering::Relaxed) > 0 {
-                break;
+        let mut first = TcpStream::connect(running.address).await.expect("connect");
+        until("it holds the place", || connections.open() == 1).await;
+        let next = TcpStream::connect(running.address).await.expect("connect");
+        let next = tokio::spawn(ping(next, connector(&authority.pem)));
+        match holder {
+            Holder::Served => {
+                let name = ServerName::try_from("localhost").expect("name");
+                let served = connector(&authority.pem).connect(name, first).await;
+                drop(served.expect("handshake"));
             }
-            tokio::time::advance(Duration::from_secs(1)).await;
-        }
-        // the client takes the place of the oldest; the listener is full again, so the other silent one goes too
-        for silent in [&mut oldest, &mut newer] {
-            let mut rest = Vec::new();
-            let read = within_test_timeout("the server closes it", silent.read_to_end(&mut rest))
+            Holder::NotTls => {
+                first.write_all(b"plain words").await.expect("write");
+                until_closed(&mut first).await;
+            }
+            Holder::Gone => drop(first),
+            Holder::Silent => {
+                within_test_timeout("the silent client is cut", async {
+                    while running.failures.load(Ordering::Relaxed) == 0 {
+                        tokio::time::advance(Duration::from_mins(1)).await;
+                    }
+                })
                 .await
                 .unwrap();
-            assert!(matches!(read, Ok(0)), "{read:?}");
-        }
-        let answer = request.await.expect("task").expect("answer");
-        assert_eq!(answer.status(), 200);
-        assert_eq!(running.failures.load(Ordering::Relaxed), 2);
-        drop(held);
-        running.stop().await;
-    }
-
-    // the listener takes connections in the order they were made, so both silent ones hold a slot before the client
-    #[rstest]
-    #[tokio::test]
-    async fn a_full_set_of_old_silent_handshakes_loses_its_oldest_to_a_new_client() {
-        let Pki {
-            authority, files, ..
-        } = pki();
-        let running = start_bounded(
-            settings(files.source(), true, false),
-            (Duration::from_hours(24), 2),
-            clock(),
-            None,
-        )
-        .await;
-        let held = hold_clock();
-        let mut oldest = TcpStream::connect(running.address).await.expect("connect");
-        let newer = TcpStream::connect(running.address).await.expect("connect");
-        let client = client(&authority.pem, running.address, false);
-        let request = tokio::spawn(client.get(url(running.address, "/ping")).send());
-        // time passes until one is old enough to give way; nothing else is moved by it
-        let answered = async {
-            while running.failures.load(Ordering::Relaxed) == 0 {
-                tokio::time::advance(Duration::from_secs(1)).await;
-                tokio::task::yield_now().await;
+                until_closed(&mut first).await;
             }
-            request.await
-        };
-        // the guard is a thread, so it ends the wait while the clock is held
-        let answer = within_test_timeout("a silent handshake gives way to the client", answered)
+        }
+        let answer = within_test_timeout("the next client is served", next)
             .await
             .unwrap()
             .expect("task")
             .expect("answer");
-        assert_eq!(answer.status(), 200);
-        let mut rest = Vec::new();
-        let read = oldest.read_to_end(&mut rest).await;
-        assert!(matches!(read, Ok(0)), "{read:?}");
-        assert_eq!(running.failures.load(Ordering::Relaxed), 1);
-        let kept = newer.try_read(&mut [0_u8; 1]).map_err(|error| error.kind());
-        assert_eq!(kept, Err(std::io::ErrorKind::WouldBlock));
+        assert!(answer.ends_with("pong"), "{answer}");
+        until("no connection is left", || connections.open() == 0).await;
+        assert_eq!(running.failures.load(Ordering::Relaxed), failed);
         drop(held);
         running.stop().await;
     }
@@ -1908,71 +1896,6 @@ mod rows {
         running.stop().await;
     }
 
-    /// `silent`: connections made first that never speak; `closed`: how many handshakes the listener gives up so that
-    /// the clients are served.
-    #[rstest]
-    #[case::one_client_at_a_bound_of_one(1, 1, 0, 0)]
-    #[case::more_clients_than_the_bound_wait_their_turn(1, 8, 0, 0)]
-    #[case::fewer_clients_than_the_bound(1024, 8, 0, 0)]
-    #[case::a_silent_handshake_that_fills_the_bound_gives_way(1, 1, 1, 1)]
-    #[case::a_silent_handshake_within_the_bound_is_left(2, 1, 1, 0)]
-    #[tokio::test]
-    async fn tls_listener_with_max_pending_handshakes(
-        #[case] bound: usize,
-        #[case] count: usize,
-        #[case] silent: usize,
-        #[case] closed: u64,
-    ) {
-        let pki = pki();
-        let running = shaped(pki.files.source(), true, |tls| {
-            // far off: only the bound ends a silent handshake
-            tls.with_handshake_timeout(Duration::from_hours(24))
-                .with_max_pending_handshakes(NonZeroUsize::new(bound).expect("a count"))
-        })
-        .await;
-        // held, so no handshake of a client grows old on a slow machine; the clock moves only where a silent handshake
-        // has to grow old enough to give way
-        let held = hold_clock();
-        // open until the row ends
-        let _quiet = futures_util::future::join_all(
-            (0..silent)
-                .map(|_| async { TcpStream::connect(running.address).await.expect("connect") }),
-        )
-        .await;
-        let asks = (0..count).map(|_| {
-            let client = client(&pki.authority.pem, running.address, false);
-            let url = url(running.address, "/ping");
-            async move { client.get(url).send().await.map(|answer| answer.status()) }
-        });
-        let answers = tokio::spawn(futures_util::future::join_all(asks));
-        let answered = async {
-            let mut passed = 0_u8;
-            while silent > 0
-                && running.failures.load(Ordering::Relaxed) == 0
-                && !answers.is_finished()
-            {
-                // far past the grace age of a handshake, far short of its time limit
-                if passed < 60 {
-                    tokio::time::advance(Duration::from_secs(1)).await;
-                    passed = passed.saturating_add(1);
-                }
-                tokio::task::yield_now().await;
-            }
-            answers.await
-        };
-        // the guard is a thread, so it ends the wait while the clock is held
-        let statuses = within_test_timeout("every client is answered", answered)
-            .await
-            .unwrap()
-            .expect("task");
-        for status in statuses {
-            assert_eq!(status.expect("answer"), reqwest::StatusCode::OK);
-        }
-        assert_eq!(running.failures.load(Ordering::Relaxed), closed);
-        drop(held);
-        running.stop().await;
-    }
-
     mod serve_tls {
         use super::{client, pki, started, url};
         use rstest::rstest;
@@ -2000,14 +1923,14 @@ mod rows {
 
         /// `tls`: whether the listener is given a pair; `scheme`: what the client speaks.
         #[rstest]
-        #[case::cleartext(false, "http", reqwest::StatusCode::OK)]
-        #[case::over_tls(true, "https", reqwest::StatusCode::OK)]
-        #[case::cleartext_to_a_tls_listener(true, "http", reqwest::StatusCode::BAD_REQUEST)]
+        #[case::cleartext(false, "http", Some(reqwest::StatusCode::OK))]
+        #[case::over_tls(true, "https", Some(reqwest::StatusCode::OK))]
+        #[case::cleartext_to_a_tls_listener(true, "http", None)]
         #[tokio::test]
         async fn protocol(
             #[case] tls: bool,
             #[case] scheme: &str,
-            #[case] want: reqwest::StatusCode,
+            #[case] want: Option<reqwest::StatusCode>,
         ) {
             let pki = pki();
             let settings = settings(pki.files.source(), true, false);
@@ -2028,7 +1951,7 @@ mod rows {
                 .get(format!("{scheme}://localhost:{port}/ping"))
                 .send()
                 .await;
-            assert_eq!(answer.expect("answer").status(), want);
+            assert_eq!(answer.ok().map(|answer| answer.status()), want);
             drop(stop);
             task.await.expect("joined").expect("served");
         }

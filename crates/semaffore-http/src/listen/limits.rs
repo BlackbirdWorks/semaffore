@@ -8,7 +8,6 @@ use std::time::Duration;
 use semaffore_core::Waiter;
 use tokio::net::TcpListener;
 
-use super::handshake::MAX_PENDING_HANDSHAKES;
 #[cfg(doc)]
 use super::{Streamed, keep_alive};
 use crate::tls::Identity;
@@ -128,8 +127,7 @@ impl ListenLimits {
 /// The open connections of one listener and the most it takes. The accept loop writes the count, `/info` reads it.
 ///
 /// A connection counts from the moment it is accepted, its TLS handshake included, until it is closed. At the limit the
-/// listener accepts none: a new one waits in the kernel queue until another closes. A TLS listener at its limit closes
-/// its oldest handshake once that is 3 seconds old, one at a time.
+/// listener accepts none: a new one waits in the kernel queue until another closes.
 ///
 /// # Examples
 ///
@@ -202,10 +200,6 @@ impl Connections {
     pub fn accepted_with_keep_alive(&self) -> usize {
         self.with_keep_alive.load(Ordering::Relaxed)
     }
-
-    pub(super) fn full(&self) -> bool {
-        self.max.is_some_and(|max| self.open() >= max.get())
-    }
 }
 
 /// A bound listener and the count of its connections. A bare [`TcpListener`] converts into one without a limit.
@@ -239,7 +233,6 @@ pub struct TlsListener {
     pub(super) interval: Duration,
     /// None: [`ListenLimits::tls_handshake_timeout`] of the limits it is served with.
     pub(super) handshake_timeout: Option<Duration>,
-    pub(super) max_pending: usize,
     pub(super) failures: Arc<AtomicU64>,
 }
 
@@ -252,14 +245,13 @@ impl TlsListener {
             waiter,
             interval: DEFAULT_INTERVAL,
             handshake_timeout: None,
-            max_pending: MAX_PENDING_HANDSHAKES,
             failures: Arc::new(AtomicU64::new(0)),
         }
     }
 
     /// The time a client has to finish the handshake, in place of
     /// [`ListenLimits::tls_handshake_timeout`] of the limits the listener is served with. An embedding caller raises it for clients on slow links, or
-    /// lowers it to free the places of silent ones sooner.
+    /// lowers it to close silent ones sooner.
     ///
     /// # Examples
     ///
@@ -278,29 +270,8 @@ impl TlsListener {
         self
     }
 
-    /// How many handshakes may be in progress at once, 1024 without this call. One more waits for a free place; while it
-    /// waits, a handshake that is older than a few seconds is closed to make room. An embedding caller sets it to bound
-    /// the memory and the work that unfinished handshakes may take.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use std::num::NonZeroUsize;
-    ///
-    /// use semaffore_http::TlsListener;
-    ///
-    /// fn tuned(listener: TlsListener) -> TlsListener {
-    ///     listener.with_max_pending_handshakes(NonZeroUsize::new(256).expect("not zero"))
-    /// }
-    /// ```
-    #[must_use]
-    pub const fn with_max_pending_handshakes(mut self, count: NonZeroUsize) -> Self {
-        self.max_pending = count.get();
-        self
-    }
-
-    /// How many handshakes did not complete (a client that is not TLS, that is too slow, that was closed to make room,
-    /// or that the configuration refuses). The counter is shared: read it while the listener runs.
+    /// How many handshakes did not complete (a client that is not TLS, that is too slow, or that the
+    /// configuration refuses). The counter is shared: read it while the listener runs.
     #[must_use]
     pub fn failures(&self) -> Arc<AtomicU64> {
         Arc::clone(&self.failures)
