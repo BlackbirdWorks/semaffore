@@ -616,6 +616,30 @@ impl<'a, 'c> BulkEvaluation<'a, 'c> {
     /// Evaluates the flags, handing each `(key, outcome)` to `on_outcome` in key order without allocating a result
     /// list. Returns the number of flags evaluated. Between two flags it yields to the runtime once enough steps are
     /// spent, so other requests and the probes are answered meanwhile; the steps limit nothing.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::collections::BTreeSet;
+    ///
+    /// use semaffore_core::{BulkEvaluation, Child};
+    /// use semaffore_eval::{Context, Queries};
+    /// use semaffore_testhelpers::{FixedClock, flag_set, flags};
+    ///
+    /// # tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {
+    /// let file = "a:\n  variations: {on: true}\n  defaultRule: {variation: on}\n";
+    /// let flags = flags(file).unwrap().0;
+    /// let queries = Queries::for_flags(flags.values());
+    /// let parts = (flags, queries);
+    /// let set = flag_set("s".to_owned(), Vec::new(), parts, "1".to_owned(), Default::default());
+    /// let (wanted, context) = (BTreeSet::new(), Context::default());
+    /// let bulk = BulkEvaluation::prepare(&set, &wanted, &context, &mut Child::default()).await;
+    /// let clock = FixedClock::epoch();
+    /// let mut keys = Vec::new();
+    /// assert_eq!(bulk.evaluate_each(&clock, |key, _| keys.push(key)).await, 1);
+    /// assert_eq!(keys, ["a"]);
+    /// # });
+    /// ```
     pub async fn evaluate_each(
         self,
         clock: &(dyn Clock + Send + Sync),

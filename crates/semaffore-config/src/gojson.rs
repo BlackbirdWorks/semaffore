@@ -45,6 +45,14 @@ pub fn to_vec_sized(value: &impl Serialize, capacity: usize) -> Result<Vec<u8>, 
 ///
 /// Strings without control characters, quotes, backslashes, HTML-significant bytes (`<`, `>`, `&`), or UTF-8
 /// lead byte `0xE2` (U+2028/U+2029) are copied straight in without going through `serde_json::Serializer`.
+///
+/// # Examples
+///
+/// ```
+/// let mut out = Vec::new();
+/// semaffore_config::gojson::write_str(&mut out, "a<b");
+/// assert_eq!(out, br#""a\u003cb""#);
+/// ```
 pub fn write_str(out: &mut Vec<u8>, text: &str) {
     if text
         .bytes()
@@ -63,6 +71,14 @@ pub fn write_str(out: &mut Vec<u8>, text: &str) {
 /// Write a [`serde_json::Value`] in Go's `encoding/json` form directly into `out`.
 ///
 /// Scalars bypass `serde_json::Serializer`; arrays and objects delegate to the Go-compatible formatter.
+///
+/// # Examples
+///
+/// ```
+/// let mut out = Vec::new();
+/// semaffore_config::gojson::write_value(&mut out, &serde_json::json!(100.0));
+/// assert_eq!(out, b"100");
+/// ```
 pub fn write_value(out: &mut Vec<u8>, value: &serde_json::Value) {
     match value {
         serde_json::Value::Null => out.extend_from_slice(b"null"),
