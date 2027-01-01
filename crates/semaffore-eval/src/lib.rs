@@ -10,6 +10,7 @@ mod prepared;
 pub mod queries;
 pub mod schedule;
 pub mod validate;
+mod written;
 
 pub use engine::{
     COSTLY_NODES, COSTLY_STEPS, Clock, Context, ErrorCode, EvalInputs, NoKey, Outcome, Reason,
@@ -20,3 +21,4 @@ pub use prepared::PreparedFlag;
 pub use queries::{Queries, SharedQueries};
 pub use semaffore_rules::{Folds, SegmentStatus};
 pub use validate::{FindingKind, FlagFinding, every_flag_fault, validate_flag_file};
+pub use written::{AnswerForm, AnswerShape, AnswerSlot, LONGEST_HELD_TEXT};

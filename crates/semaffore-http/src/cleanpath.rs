@@ -19,20 +19,9 @@ fn is_clean(path: &str) -> bool {
     let Some(rest) = path.strip_prefix('/') else {
         return true;
     };
-    let mut prev = b'/';
-    let mut needs_segment_check = false;
-    for byte in rest.bytes() {
-        if byte == b'/' && prev == b'/' {
-            return false;
-        }
-        if matches!(byte, b'.' | b'%') {
-            needs_segment_check = true;
-            break;
-        }
-        prev = byte;
-    }
-    if !needs_segment_check {
-        return true;
+    // with no dot and no escape, only a doubled slash makes a path unclean
+    if !rest.contains(['.', '%']) {
+        return !rest.starts_with('/') && !rest.contains("//");
     }
     let mut segments = rest.split('/').peekable();
     while let Some(segment) = segments.next() {

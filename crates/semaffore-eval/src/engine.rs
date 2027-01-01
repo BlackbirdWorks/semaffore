@@ -8,6 +8,7 @@ use semaffore_rules::{EvalContext, Evaluated, Folds, Query, SegmentLookup, Segme
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 use std::hash::Hasher as _;
 use std::sync::{Arc, OnceLock};
 
@@ -22,6 +23,7 @@ use crate::bucket::{MULTIPLIER, PercentagePlan, hash, trunc_u32};
 use crate::metadata::AnswerMetadata;
 use crate::prepared::PreparedFlag;
 use crate::queries::Queries;
+use crate::written::AnswerSlot;
 
 /// The variation name of an answer that serves the default value of the caller.
 pub const SDK_DEFAULT: &str = "SdkDefault";
@@ -342,6 +344,8 @@ pub struct Outcome<'a> {
     /// answer adds from [`Outcome::evaluated_rule_name`]: a map of its own for each rule would grow as rules times
     /// metadata.
     pub metadata: &'a AnswerMetadata,
+    /// Where the written form of this answer is kept, for a variation served by a rule of the flag as loaded.
+    pub written: Option<&'a AnswerSlot>,
 }
 
 impl Outcome<'_> {
@@ -370,6 +374,8 @@ impl Outcome<'_> {
             track_events: self.track_events,
             version: self.version.map(owned),
             metadata,
+            // the slot is of a stage built for this answer alone
+            written: None,
         }
     }
 }
@@ -382,6 +388,7 @@ struct PreparedRule {
     variation_index: Option<usize>,
     requires_bucketing: bool,
     dynamic: bool,
+    written: Box<[Option<usize>]>,
 }
 
 /// The precomputed evaluation metadata for the default rule.
@@ -391,6 +398,7 @@ struct PreparedDefault {
     variation_index: Option<usize>,
     requires_bucketing: bool,
     dynamic: bool,
+    written: Box<[Option<usize>]>,
 }
 
 /// The flag as it serves between two dates of its scheduled steps.
@@ -399,6 +407,8 @@ pub(crate) struct Stage {
     pub(crate) flag: Flag,
     rules: Box<[PreparedRule]>,
     default_rule: Option<PreparedDefault>,
+    /// The slots that the rules name by place: rules that give the same answer share one.
+    written: Box<[AnswerSlot]>,
     /// The one copy of the flag's metadata: steps do not change it.
     pub(crate) metadata: AnswerMetadata,
     /// The 64-bit FNV-1a hash of the JSON of the flag as loaded, computed on first use.
@@ -432,6 +442,58 @@ fn plan_of(
     Some(PercentagePlan::new(shares.iter(), variations))
 }
 
+/// Most slots of one stage: with [`crate::LONGEST_HELD_TEXT`] it bounds what the answers of a flag can hold.
+const MOST_SLOTS: usize = 32;
+
+/// What two answers of the rules of a stage have to share for one slot to serve both: the variation and everything of
+/// the rule that reaches the bytes.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct Answered<'a> {
+    variant: &'a str,
+    rule_name: Option<&'a str>,
+    targeted: bool,
+    dynamic: bool,
+}
+
+/// The slots of a stage while its rules are prepared: the first [`MOST_SLOTS`] different answers have one.
+#[derive(Default)]
+struct SlotPlaces<'a>(BTreeMap<Answered<'a>, usize>);
+
+impl<'a> SlotPlaces<'a> {
+    fn place(&mut self, answered: Answered<'a>) -> Option<usize> {
+        let next = self.0.len();
+        match self.0.entry(answered) {
+            Entry::Occupied(held) => Some(*held.get()),
+            Entry::Vacant(free) => (next < MOST_SLOTS).then(|| *free.insert(next)),
+        }
+    }
+
+    /// The slot of each answer a rule can give, by its place in the percentage plan (which walks the names last to
+    /// first). A disabled rule gives none, and a progressive rule keeps none: what it serves changes with the date.
+    fn of_rule(&mut self, rule: &'a Rule, targeted: bool) -> Box<[Option<usize>]> {
+        if rule.progressive_rollout.is_some() || rule.disable.unwrap_or(false) {
+            return Box::default();
+        }
+        let rule_name = rule
+            .name
+            .as_deref()
+            .filter(|name| targeted && !name.is_empty());
+        let dynamic = is_dynamic(rule);
+        let mut place = |variant: &'a str| {
+            self.place(Answered {
+                variant,
+                rule_name,
+                targeted,
+                dynamic,
+            })
+        };
+        match rule.percentage.as_ref().filter(|shares| !shares.is_empty()) {
+            Some(shares) => shares.keys().rev().map(|name| place(name)).collect(),
+            None => rule.variation.as_deref().map(place).into_iter().collect(),
+        }
+    }
+}
+
 fn condition_of(rule: &Rule, queries: &Queries) -> Condition {
     match rule.query.as_deref() {
         None => Condition::Always,
@@ -443,7 +505,20 @@ fn condition_of(rule: &Rule, queries: &Queries) -> Condition {
 }
 
 impl Stage {
-    pub(crate) fn new(flag: Flag, queries: &Queries, metadata: AnswerMetadata) -> Self {
+    /// `keeps` is false for a stage built for one evaluation: it has no slot, so none is allocated.
+    pub(crate) fn new(
+        flag: Flag,
+        queries: &Queries,
+        metadata: AnswerMetadata,
+        keeps: bool,
+    ) -> Self {
+        let mut places = SlotPlaces::default();
+        // the default rule first: it answers most, so it is not the one to be left without a slot
+        let default_written = flag
+            .default_rule
+            .as_ref()
+            .filter(|_| keeps)
+            .map_or_else(Box::default, |rule| places.of_rule(rule, false));
         let variations = flag.variations();
         let rules = flag
             .targeting
@@ -458,6 +533,11 @@ impl Stage {
                     .and_then(|name| variations?.position(name)),
                 requires_bucketing: rule_requires_bucketing(rule),
                 dynamic: is_dynamic(rule),
+                written: if keeps {
+                    places.of_rule(rule, true)
+                } else {
+                    Box::default()
+                },
             })
             .collect();
         let default_rule = flag.default_rule.as_ref().map(|rule| PreparedDefault {
@@ -468,8 +548,14 @@ impl Stage {
                 .and_then(|name| variations?.position(name)),
             requires_bucketing: rule_requires_bucketing(rule),
             dynamic: is_dynamic(rule),
+            written: default_written,
         });
+        let written = std::iter::repeat_with(AnswerSlot::default)
+            .take(places.0.len())
+            .collect();
+        drop(places);
         Self {
+            written,
             rules,
             default_rule,
             metadata,
@@ -500,6 +586,20 @@ impl Stage {
             .map(Cow::Borrowed)
     }
 
+    /// The slot of the answer of a targeting rule, or of the default rule with no index, at `place` of its plan.
+    fn slot(&self, rule_index: Option<usize>, place: usize) -> Option<&AnswerSlot> {
+        let slots = match rule_index {
+            Some(at) => &self.prepared_rule(at)?.written,
+            None => &self.default_rule.as_ref()?.written,
+        };
+        self.written.get((*slots.get(place)?)?)
+    }
+
+    /// The answer slots of this stage.
+    pub(crate) fn slots(&self) -> &[AnswerSlot] {
+        &self.written
+    }
+
     /// The metadata of the flag.
     pub(crate) const fn metadata(&self) -> &AnswerMetadata {
         &self.metadata
@@ -523,6 +623,7 @@ fn unserved(stage: &Stage, reason: Reason) -> Outcome<'_> {
         track_events: stage.flag.track_events.unwrap_or(true),
         version: stage.flag.version.as_deref().map(Cow::Borrowed),
         metadata: stage.metadata(),
+        written: None,
     }
 }
 
@@ -728,14 +829,14 @@ fn rule_variation<'a>(
     flag_key: &str,
     key: &str,
     now: Option<i128>,
-) -> Option<(&'a str, Option<usize>)> {
+) -> Option<(&'a str, Option<usize>, usize)> {
     if rule.progressive_rollout.is_some() {
-        return progressive(rule, flag_key, key, now?).map(|name| (name, None));
+        return progressive(rule, flag_key, key, now?).map(|name| (name, None, 0));
     }
     if let Some(plan) = plan {
         return plan.serving(flag_key, key);
     }
-    rule.variation.as_deref().map(|name| (name, fixed_index))
+    rule.variation.as_deref().map(|name| (name, fixed_index, 0))
 }
 
 /// What an evaluation reads besides the flag and the context: the time and the segments.
@@ -940,6 +1041,8 @@ fn experiment_over(flag: &Flag, now: Option<i128>) -> bool {
 struct Chosen<'a> {
     variation: &'a str,
     variation_index: Option<usize>,
+    /// The place in the percentage plan of the rule; 0 for a rule without one.
+    place: usize,
     reason: Reason,
     /// The targeting rule that answered; `None` for the default rule.
     rule_index: Option<usize>,
@@ -976,7 +1079,7 @@ fn targeted<'a, 'c>(
         {
             continue;
         }
-        let Some((variation, variation_index)) = rule_variation(
+        let Some((variation, variation_index, place)) = rule_variation(
             (rule, prepared.plan.as_ref(), prepared.variation_index),
             flag_key,
             key,
@@ -992,6 +1095,7 @@ fn targeted<'a, 'c>(
         return Ok(Some(Chosen {
             variation,
             variation_index,
+            place,
             reason,
             rule_index: Some(rule_index),
             cacheable: rule.progressive_rollout.is_none() && static_flag,
@@ -1015,7 +1119,7 @@ fn by_default<'a>(
     if key.is_empty() && prepared.requires_bucketing {
         return Err(Unservable);
     }
-    let Some((variation, variation_index)) = rule_variation(
+    let Some((variation, variation_index, place)) = rule_variation(
         (default, prepared.plan.as_ref(), prepared.variation_index),
         flag_key,
         key,
@@ -1033,6 +1137,7 @@ fn by_default<'a>(
     Ok(Chosen {
         variation,
         variation_index,
+        place,
         reason,
         rule_index: None,
         cacheable: default.progressive_rollout.is_none() && static_flag,
@@ -1061,6 +1166,7 @@ fn served<'a>(stage: &'a Stage, chosen: Chosen<'a>, tally: Tally) -> Outcome<'a>
             .map(Cow::Borrowed),
         track_events: flag.track_events.unwrap_or(true),
         version: flag.version.as_deref().map(Cow::Borrowed),
+        written: stage.slot(chosen.rule_index, chosen.place),
     }
 }
 

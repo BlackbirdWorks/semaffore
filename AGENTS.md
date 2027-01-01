@@ -8,6 +8,13 @@ Working rules of this repository.
   published definition, which counts nesting (`crates/semaffore/tests/complexity.rs`, `task complexity`); a function
   over it is split by meaning, never excused.
 - No `#[allow]` or `#[expect]` anywhere.
+- Standard packages before own code. An encoder, writer, parser, scanner, decoder, future, protocol step or data
+  structure that `std` or a maintained open-source crate provides is taken from there, with its settings, and never
+  written by hand: JSON is written by `serde` (`Serialize` through `serde_json`, with the Go formatter for Go's forms), a
+  request span is entered with `tracing`'s `Instrument`. This holds for performance work too: a faster hand-written form
+  is not taken. Own code of this kind needs the owner's accept, named in the pull request. Accepted so far, both kept
+  for parity with the Go relay: the Go forms of JSON strings and numbers behind `serde_json`'s formatter hook
+  (`semaffore-config/src/gojson.rs`) and the flag date reader (`semaffore-config/src/date.rs`).
 - Reading a document: unknown keys are errors where semaphore's reader is strict. A bootstrap key that semaphore knows
   and semaffore does not implement is ignored, the relay starts, and one `warn` line names it. Refused all the same: what
   the relay cannot run without or what would widen exposure (flags, segments or usage counts through a connection with
@@ -118,6 +125,7 @@ data (flag variations, metadata, evaluation context) and free-form `client` bloc
 8. Explicit conversions: `From`/`TryFrom`, not `as`; checked or saturating arithmetic. Check: clippy `as_conversions`,
    `arithmetic_side_effects`.
 9. Few crates, few dependencies: each dependency justified in one line in the state file; `cargo deny` clean.
+   Few does not mean own code in place of a crate: see "Standard packages before own code" above.
    Check: `task deny` (`deny.toml`).
 10. Visibility as design: private by default, `pub(crate)` next, `pub` only for the real API, every public item
     documented. Check: `unreachable_pub`, `missing_docs`.
