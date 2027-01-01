@@ -3659,13 +3659,17 @@ impl Behind {
 
     /// `config.flagSources` of `/info`, null while the relay does not answer.
     async fn sources(&self, side: &Side) -> Value {
+        self.info(side).await["config"]["flagSources"].clone()
+    }
+
+    /// `/info`, null while the relay does not answer.
+    async fn info(&self, side: &Side) -> Value {
         let url = format!("http://127.0.0.1:{}/info", side.ops);
         let Ok(reply) = self.http.get(url).send().await else {
             return Value::Null;
         };
         let text = reply.text().await.unwrap_or_default();
-        let info: Value = serde_json::from_str(&text).unwrap_or_default();
-        info["config"]["flagSources"].clone()
+        serde_json::from_str(&text).unwrap_or_default()
     }
 
     async fn until(&self, side: &Side, what: &str, met: impl Fn(&Value) -> bool + Send + Sync) {
@@ -4110,6 +4114,42 @@ async fn both_relays_tell_a_source_that_was_never_read_as_an_error(#[case] fault
         behind.halt(&side);
     }
     assert_eq!(told[1], told[0]);
+}
+
+/// `staleness.lastConfirmed` of `/info` is there on both relays once a pass has read the flags, and on neither before.
+#[rstest]
+#[case::after_a_pass_that_read_the_flags(Fault::None, "passes", true)]
+#[case::after_a_pass_that_listed_nothing(Fault::Refuse("prefix=sets"), "failures", false)]
+#[tokio::test]
+async fn both_relays_say_when_the_flags_were_last_confirmed(
+    #[case] fault: Fault,
+    #[case] counted: &'static str,
+    #[case] want: bool,
+) {
+    if without_go_image() {
+        return;
+    }
+    let mut behind = Behind::start().await;
+    put(
+        &behind.admin,
+        "sets/a.yaml",
+        "public: true\nflags: [{key: flags.yaml}]\n",
+    )
+    .await;
+    put(&behind.admin, "flags.yaml", BLOCK_FLAGS).await;
+    let mut confirmed = Vec::new();
+    for go in [true, false] {
+        let dir = shared_dir();
+        let side = behind.side(dir.path(), go, ONE_SOURCE_POLLED);
+        behind.proxy.set(fault.clone());
+        behind.run(&side);
+        behind
+            .until(&side, "the first pass", |s| s[counted] == 1)
+            .await;
+        confirmed.push(behind.info(&side).await["config"]["staleness"]["lastConfirmed"].is_string());
+        behind.halt(&side);
+    }
+    assert_eq!(confirmed, [want, want], "go, semaffore");
 }
 
 /// Issue #440: a listing that S3 throttles with `Retry-After` is waited for by both relays, told in the same words.
