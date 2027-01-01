@@ -27,6 +27,8 @@ const HEAVY: usize = 40;
 /// The elements each heavy flag looks through, at some steps each: the flags together take more than one rule may
 /// (`MAX_STEPS`), one alone far less.
 const ELEMENTS: usize = 2_000;
+/// The documented turn size: an answer of more flags than this has its items written this many at a time.
+const TURN: usize = 256;
 
 type Events = Arc<Mutex<Vec<&'static str>>>;
 
@@ -60,8 +62,13 @@ fn flags() -> String {
 
 /// [`flags`] and `plain` flags of a default rule alone, after them in the bulk order.
 fn flags_and(plain: usize) -> String {
-    let mut text = flags();
-    for index in 0..plain {
+    flags() + &plain_flags(plain)
+}
+
+/// `count` flags of a default rule alone.
+fn plain_flags(count: usize) -> String {
+    let mut text = String::new();
+    for index in 0..count {
         write!(
             text,
             "plain-{index:03}:\n  variations: {{on: true}}\n  defaultRule: {{variation: on}}\n"
@@ -80,7 +87,11 @@ fn counted_relay(
     usage: Option<Arc<UsageLedger>>,
     plain: usize,
 ) -> MainService<Router> {
-    let flags = semaffore_testhelpers::flags(&flags_and(plain)).unwrap().0;
+    relay_of(&flags_and(plain), events, usage)
+}
+
+fn relay_of(text: &str, events: &Events, usage: Option<Arc<UsageLedger>>) -> MainService<Router> {
+    let flags = semaffore_testhelpers::flags(text).unwrap().0;
     let queries = Queries::for_flags(flags.values());
     let key = sample_value(KEY);
     let set = semaffore_testhelpers::flag_set(
@@ -176,6 +187,19 @@ async fn a_bulk_that_yields_answers_each_flag_as_it_is_answered_alone() {
     assert_eq!(got, vec![(&Value::Bool(false), &Value::Null); HEAVY]);
 }
 
+/// Flags without a query spend too little for the evaluation to wait, so every wait of these bulks is a turn of the
+/// writing.
+#[rstest]
+#[case::one_turn_of_flags(TURN, 0)]
+#[case::one_flag_more(TURN + 1, (TURN + 1).div_ceil(TURN))]
+#[case::three_hundred_flags(300, 300_usize.div_ceil(TURN))]
+#[case::one_flag_more_than_two_turns(2 * TURN + 1, (2 * TURN + 1).div_ceil(TURN))]
+#[tokio::test]
+async fn a_large_answer_is_written_in_turns(#[case] flags: usize, #[case] want: usize) {
+    let relay = relay_of(&plain_flags(flags), &Events::default(), None);
+    assert_eq!(waits_of(relay).await, want);
+}
+
 /// semaphore counts no usage for a request that ended: no client received its answer. A request that is given up is
 /// given up at its last wait, which for an answer of more than 256 flags is in the writing of its items.
 #[rstest]
@@ -208,14 +232,22 @@ async fn a_bulk_that_is_given_up_in_progress_counts_no_usage(
 
 /// How many polls of the bulk request end in a wait before the one that answers.
 async fn waits(plain: usize) -> usize {
-    let relay = counted_relay(&Events::default(), None, plain);
-    let mut bulk = std::pin::pin!(relay.oneshot(request("", &[])));
-    let mut count = 0_usize;
-    while poll_once(bulk.as_mut()).await.is_pending() {
-        count = count.saturating_add(1);
-    }
+    let count = waits_of(counted_relay(&Events::default(), None, plain)).await;
     assert!(count > 0, "a heavy bulk yields");
     count
+}
+
+/// How many polls of a bulk request to `relay` end in a wait before the one that answers it with 200.
+async fn waits_of(relay: MainService<Router>) -> usize {
+    let mut bulk = std::pin::pin!(relay.oneshot(request("", &[])));
+    let mut count = 0_usize;
+    loop {
+        if let Poll::Ready(response) = poll_once(bulk.as_mut()).await {
+            assert_eq!(response.unwrap().status(), StatusCode::OK);
+            return count;
+        }
+        count = count.saturating_add(1);
+    }
 }
 
 /// What one poll of `future` gives.
