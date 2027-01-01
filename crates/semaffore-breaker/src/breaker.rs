@@ -314,7 +314,8 @@ impl Breaker {
     }
 
     /// [`Breaker::revive`], once for each reconnect of the store: `reconnects` tells how often it has opened its lost
-    /// connection again (`None`: there is no store to ask). It is asked only while the breaker is open.
+    /// connection again (`None`: there is no store to ask), a count that only grows: one that is not above the highest
+    /// told revives nothing. It is asked only while the breaker is open.
     ///
     /// ```
     /// use std::time::Duration;
@@ -332,7 +333,13 @@ impl Breaker {
         let Some(reconnects) = reconnects() else {
             return;
         };
-        if self.reconnects_seen.swap(reconnects, Ordering::Relaxed) != reconnects {
+        // the count only grows: a caller that read it before another one told a newer count has nothing to add, and
+        // must not set the seen one back, or the newer count would revive a second time
+        if self
+            .reconnects_seen
+            .fetch_max(reconnects, Ordering::Relaxed)
+            < reconnects
+        {
             self.revive();
         }
     }

@@ -142,3 +142,24 @@ fn never_open_for_ever() {
         closes(&breaker);
     });
 }
+
+/// A reconnect buys one early probe, also when a caller that read the count before it is late to tell.
+#[test]
+fn a_late_count_revives_nothing() {
+    loom::model(|| {
+        let breaker = open();
+        let reconnects = Arc::new(AtomicU64::new(1));
+        let (late, count) = (Arc::clone(&breaker), Arc::clone(&reconnects));
+        let late = thread::spawn(move || {
+            late.revive_after(|| Some(count.load(Ordering::SeqCst)));
+        });
+        reconnects.store(2, Ordering::SeqCst);
+        breaker.revive_after(|| Some(2));
+        call(&breaker, Duration::ZERO, CallOutcome::Failure);
+        assert!(late.join().is_ok());
+        // a revival of the late caller that is still owed is used up first
+        call(&breaker, Duration::ZERO, CallOutcome::Failure);
+        breaker.revive_after(|| Some(2));
+        assert!(breaker.admit(Duration::ZERO).0.is_err());
+    });
+}

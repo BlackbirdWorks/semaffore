@@ -35,6 +35,7 @@ use Step::{Call, Reconnects};
 #[case::a_reconnect_probes_at_once(&[Call(0, Failure), Call(0, Failure), Reconnects(1), Call(1, Success)], (Closed, 3))]
 #[case::the_same_count_revives_once(&[Call(0, Failure), Call(0, Failure), Reconnects(1), Call(1, Failure), Reconnects(1), Call(2, Success)], (Open, 3))]
 #[case::a_new_count_revives_again(&[Call(0, Failure), Call(0, Failure), Reconnects(1), Call(1, Failure), Reconnects(2), Call(2, Success)], (Closed, 4))]
+#[case::an_older_count_revives_nothing(&[Call(0, Failure), Call(0, Failure), Reconnects(2), Call(1, Failure), Reconnects(1), Call(2, Success)], (Open, 3))]
 fn the_breaker(#[case] steps: &[Step], #[case] want: (BreakerState, usize)) {
     let breaker = Breaker::new(BreakerTuning::new(Some(2), Some(Duration::from_secs(10))));
     let mut sent = 0_usize;
