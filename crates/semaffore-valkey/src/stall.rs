@@ -11,7 +11,7 @@ use futures::FutureExt;
 use glide::{GlideError, pipe};
 use semaffore_core::Class;
 use std::panic::AssertUnwindSafe;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tokio::time::Instant;
@@ -19,7 +19,7 @@ use tokio::time::Instant;
 use crate::{
     Client, DialTracer, Endpoint, GlideNode, Link, Owned, ValkeyStore,
     connect::PASSWORD_UNREAD,
-    connector::{dial_span, end_span},
+    connector::{client_span, dial_span, end_span},
     dial::Dial,
     errors::{classify_check, is_no_primary, reply_code},
     shards::connect_now,
@@ -40,18 +40,50 @@ const SPAN: Duration = Duration::from_secs(1);
 /// a replica yet.
 const PAUSE: Duration = Duration::from_secs(10);
 
+/// The counted calls and the time of the first: the count in the high 16 bits, the milliseconds below.
+#[derive(Clone, Copy)]
+struct Tally {
+    count: u32,
+    first: u64,
+}
+
+const FIRST_BITS: u32 = 48;
+const FIRST_MASK: u64 = (1 << FIRST_BITS) - 1;
+
+impl Tally {
+    fn of(word: u64) -> Self {
+        Self {
+            count: u32::try_from(word >> FIRST_BITS).unwrap_or(u32::MAX),
+            first: word & FIRST_MASK,
+        }
+    }
+
+    fn word(self) -> u64 {
+        (u64::from(self.count.min(u32::from(u16::MAX))) << FIRST_BITS) | (self.first & FIRST_MASK)
+    }
+
+    /// One more call counted at `at`; `fresh` drops what was counted before.
+    const fn add(self, add: u32, at: u64, fresh: bool) -> Self {
+        let before = if fresh { 0 } else { self.count };
+        Self {
+            count: before.saturating_add(add),
+            first: if before == 0 { at } else { self.first },
+        }
+    }
+}
+
 /// The unanswered calls of one client. Atomics, as a request reaches this.
 #[derive(Debug, Default)]
 pub(super) struct Stall {
-    count: AtomicU32,
+    /// The count and when the first call of it was counted, in one word ([`Tally`]): two words could be read
+    /// half updated.
+    tally: AtomicU64,
     /// A new client is being made.
     running: AtomicBool,
     /// When the last one was begun, in milliseconds after `epoch`, plus one; zero for never.
     made: AtomicU64,
     /// When the last unanswered call was counted, in the same form.
     last: AtomicU64,
-    /// When the first call of the count was counted, in the same form.
-    first: AtomicU64,
     epoch: OnceLock<Instant>,
 }
 
@@ -65,7 +97,7 @@ impl Stall {
 
     /// The server answered: what was counted before says nothing of this connection.
     pub(super) fn answered(&self) {
-        self.count.store(0, Ordering::Relaxed);
+        self.tally.store(0, Ordering::Relaxed);
     }
 
     /// Counts a call that was not answered after `waited`. True when the client is to be made again: the one caller
@@ -76,16 +108,17 @@ impl Stall {
             .unwrap_or(u64::MAX)
             .saturating_add(1);
         let last = self.last.swap(at, Ordering::Relaxed);
-        if last != 0 && u128::from(at.saturating_sub(last)) > FORGET.as_millis() {
-            self.count.store(0, Ordering::Relaxed);
-        }
+        let fresh = last != 0 && u128::from(at.saturating_sub(last)) > FORGET.as_millis();
         let add = if waited >= LONG { CALLS } else { 1 };
-        let before = self.count.fetch_add(add, Ordering::Relaxed);
-        if before == 0 {
-            self.first.store(at, Ordering::Relaxed);
-        }
-        let spread = u128::from(at.saturating_sub(self.first.load(Ordering::Relaxed)));
-        if before.saturating_add(add) < CALLS
+        // the closure always gives a value, so the update cannot be refused
+        let (Ok(before) | Err(before)) =
+            self.tally
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |word| {
+                    Some(Tally::of(word).add(add, at, fresh).word())
+                });
+        let now = Tally::of(before).add(add, at, fresh);
+        let spread = u128::from(at.saturating_sub(now.first));
+        if now.count < CALLS
             || (waited < LONG && spread < SPAN.as_millis())
             || self.running.swap(true, Ordering::AcqRel)
         {
@@ -97,7 +130,7 @@ impl Stall {
             return false;
         }
         self.made.store(at, Ordering::Relaxed);
-        self.count.store(0, Ordering::Relaxed);
+        self.tally.store(0, Ordering::Relaxed);
         true
     }
 
@@ -118,10 +151,14 @@ impl Drop for Claim {
 /// Does the server still answer on this client? A slow server and a silent one look the same to calls that are
 /// dropped at their bound, so before a client is replaced it is asked once: an answer, a refusal of `PING` too, says
 /// it is slow. The client's own request timeout bounds it, and [`LONG`].
-async fn answers(client: &Client, tracer: Option<&DialTracer>) -> bool {
+async fn answers(
+    client: &Client,
+    tracer: Option<&DialTracer>,
+    address: Option<&(String, u16)>,
+) -> bool {
     let mut ping = pipe();
     ping.cmd("PING");
-    let span = tracer.and_then(|tracer| tracer.0.dial("valkey.ping"));
+    let span = client_span(tracer, "valkey.ping", address);
     let answered = match tokio::time::timeout(LONG, ValkeyStore::run_on(client, &ping, false)).await
     {
         Ok(Ok(_)) => true,
@@ -171,8 +208,15 @@ impl Remaker {
     /// were enough; no call waits for it, and the calls under way keep the client they took. A call on a client that
     /// was replaced says nothing of the new one. A client that cannot connect is not taken: the old one stays.
     pub(super) fn unanswered(&self, client: &Arc<Client>, waited: Duration, bound: Duration) {
-        if !Stall::counts(waited, bound) || !Arc::ptr_eq(client, &self.endpoint.client.load_full())
-        {
+        if Stall::counts(waited, bound) {
+            self.refused(client, waited);
+        }
+    }
+
+    /// [`Self::unanswered`] of a call that failed with no reply, however soon: it counts by the time it really
+    /// waited, so one quick failure never replaces a client on its own.
+    pub(super) fn refused(&self, client: &Arc<Client>, waited: Duration) {
+        if !Arc::ptr_eq(client, &self.endpoint.client.load_full()) {
             return;
         }
         // a call can be dropped outside a runtime
@@ -192,7 +236,7 @@ impl Remaker {
         self.task.keep(runtime.spawn(async move {
             let connection = name.clone();
             guarded(&connection, async move {
-                if waited < LONG && answers(&old, tracer.as_ref()).await {
+                if waited < LONG && answers(&old, tracer.as_ref(), link.addresses.first()).await {
                     endpoint.stall.answered();
                     return;
                 }
@@ -237,7 +281,7 @@ impl Remaker {
             let _running = running;
             let connection = name.clone();
             guarded(&connection, async move {
-                if waited < LONG && answers(&old, tracer.as_ref()).await {
+                if waited < LONG && answers(&old, tracer.as_ref(), Some(&made.address)).await {
                     made.stall.answered();
                     return;
                 }
@@ -315,6 +359,15 @@ impl Remaker {
                 None
             }
             Ok(None) => None,
+            // the cluster client connects every node or none: a node that hangs must not keep the others out
+            Err(_)
+                if matches!(**old, Client::Cluster(_))
+                    && Box::pin(endpoint.node_by_node(link, link.connect_timeout)).await =>
+            {
+                endpoint.stall.answered();
+                tracing::info!(connection = %name, "the valkey client was made again node by node: calls had no answer");
+                None
+            }
             Err(err) => {
                 let class = classify_check(&err);
                 // only the relay's own text: it names the setting

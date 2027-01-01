@@ -320,6 +320,10 @@ impl Endpoint {
         failed: Option<&Arc<Client>>,
         lazy: bool,
     ) -> bool {
+        // read before the lock: a secret mount that stalls must not hold the other callers of `rebuild`
+        let Ok(credentials) = link.login.read().await else {
+            return false;
+        };
         let _one = self.rebuild.lock().await;
         let moved = failed.map_or_else(
             || self.read_only.load(Ordering::Relaxed),
@@ -333,7 +337,7 @@ impl Endpoint {
             read_only_endpoint: true,
             ..link.clone()
         };
-        let Ok(client) = Box::pin(again.standalone(lazy)).await else {
+        let Ok(client) = Box::pin(again.standalone_with(credentials, lazy)).await else {
             return false;
         };
         self.client.store(Arc::new(Client::Standalone(client)));

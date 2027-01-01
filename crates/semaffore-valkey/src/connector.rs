@@ -242,7 +242,16 @@ pub(super) fn dial_span(
     tracer: Option<&crate::DialTracer>,
     address: Option<&(String, u16)>,
 ) -> Option<Box<dyn Span>> {
-    let mut span = tracer?.0.dial("valkey.dial")?;
+    client_span(tracer, "valkey.dial", address)
+}
+
+/// A client span of the background work of a connection, a root of its own, with the server it goes to.
+pub(super) fn client_span(
+    tracer: Option<&crate::DialTracer>,
+    name: &'static str,
+    address: Option<&(String, u16)>,
+) -> Option<Box<dyn Span>> {
+    let mut span = tracer?.0.dial(name)?;
     span.set("db.system", Attr::Str("valkey".to_owned()));
     if let Some((host, port)) = address {
         span.set("server.address", Attr::Str(host.clone()));
@@ -262,6 +271,25 @@ pub(super) fn end_span(span: Option<Box<dyn Span>>, class: Option<Class>) {
             span.fail(class.word());
         }
         None => span.ok(),
+    }
+}
+
+impl Endpoint {
+    /// A cluster client that connects when used, and a client of its own for each primary the first seed that answers
+    /// names, each connect within `bound`: a node that is silent keeps only its own slots out. False when that cannot be
+    /// made.
+    pub(super) async fn node_by_node(&self, link: &Link, bound: Duration) -> bool {
+        if !matches!(link.read_from, ReadFrom::Primary) || link.db != 0 {
+            return false;
+        }
+        let Ok(client) = link.clone().cluster(true).await else {
+            return false;
+        };
+        if !self.shards.seed(link, bound).await {
+            return false;
+        }
+        self.client.store(Arc::new(Client::Cluster(client)));
+        true
     }
 }
 
@@ -312,22 +340,8 @@ impl Dial {
     /// gets its own client, each connect within the connect timeout (semaphore's library connects a node when it is
     /// first used). The cluster client, which serves only what no primary's client does, then connects when used.
     async fn node_by_node(&self) -> bool {
-        if self.topology == Topology::Single
-            || !matches!(self.link.read_from, ReadFrom::Primary)
-            || self.link.db != 0
-        {
-            return false;
-        }
-        let Ok(client) = self.link.clone().cluster(true).await else {
-            return false;
-        };
-        if !self.endpoint.shards.seed(&self.link, self.bound).await {
-            return false;
-        }
-        self.endpoint
-            .client
-            .store(Arc::new(Client::Cluster(client)));
-        true
+        self.topology != Topology::Single
+            && self.endpoint.node_by_node(&self.link, self.bound).await
     }
 
     /// The class of a failed dial that the quick look did not tell, set after the failure is published: the look may
