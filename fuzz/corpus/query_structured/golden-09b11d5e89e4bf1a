@@ -1,0 +1,1 @@
+{"context":{},"rule":"plan eq \"paid\" and org.tier eq \"gold\""}

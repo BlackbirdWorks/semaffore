@@ -1,0 +1,1 @@
+{"context":{},"rule":"targetingKey in segment(\"vip\") or uid in segment(\"beta-users\")"}

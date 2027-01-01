@@ -1,5 +1,5 @@
-//! The `golden-*` seeds of the structured fuzz targets are every rule of the golden files, one file for each distinct
-//! rule. This test fails when the two differ; `SEMAFFORE_WRITE_SEEDS=1 cargo test -p semaffore-rules --test eval golden_seeds::`
+//! The `golden-*` seeds of the structured fuzz targets are every rule of the golden files and every query of the other
+//! crates' flag fixtures, one file for each distinct rule. This test fails when the two differ; `SEMAFFORE_WRITE_SEEDS=1 cargo test -p semaffore-rules --test eval golden_seeds::`
 //! writes them again.
 //!
 //! The seeds compared are the ones embedded at compile time. A changed or removed seed rebuilds the test; a file added
@@ -25,6 +25,52 @@ const FILES: &[&str] = &[
     include_str!("../fixtures/rule_text_rows.json"),
 ];
 
+/// The flag files of the other crates' tests: the queries of their rules seed the targets too.
+const FLAG_FILES: &[&str] = &[
+    include_str!("../../../semaffore-config/tests/fixtures/flags-basic.yaml"),
+    include_str!("../../../semaffore-config/tests/fixtures/flags-rollouts.yaml"),
+    include_str!("../../../semaffore-config/tests/fixtures/flags-s3-valkey.yaml"),
+    include_str!("../../../semaffore-core/tests/fixtures/pretag_flags.yaml"),
+    include_str!("../../../semaffore-core/tests/fixtures/rulefail_direct_rules.yaml"),
+    include_str!("../../../semaffore-core/tests/fixtures/rulefail_flags.yaml"),
+    include_str!("../../../semaffore-core/tests/fixtures/rulefail_step_rules.yaml"),
+    include_str!("../../../semaffore-core/tests/fixtures/scheduled_segment.yaml"),
+    include_str!("../../../semaffore-http/tests/fixtures/flag_routes_segment_flags.yaml"),
+    include_str!("../../../semaffore-http/tests/fixtures/pretag_flags.yaml"),
+    include_str!("../../../semaffore-http/tests/fixtures/pretag_large_flags.yaml"),
+    include_str!("../../../semaffore-http/tests/fixtures/pretag_outside_flags.yaml"),
+    include_str!("../../../semaffore-http/tests/fixtures/pretag_segment_flags.yaml"),
+    include_str!("../../../semaffore-http/tests/fixtures/pretag_two_sets_flags.yaml"),
+    include_str!("../../../semaffore-http/tests/fixtures/request_numbers_flags.yaml"),
+    include_str!("../../../semaffore/tests/fixtures/differential_flags.yaml"),
+    include_str!("../../../semaffore/tests/fixtures/differential_hunt_flags.yaml"),
+    include_str!("../../../semaffore/tests/fixtures/flags-a.yaml"),
+    include_str!("../../../semaffore/tests/fixtures/refs_flags.yaml"),
+    include_str!("../../../semaffore/tests/fixtures/valkey_usage_flags.yaml"),
+    include_str!("../../../semaffore-config/tests/fixtures/golden/flag_json.yaml"),
+    include_str!("../../../semaffore-core/tests/fixtures/golden_segments/flags.yaml"),
+    include_str!("../../../semaffore-eval/tests/fixtures/engine/broken_ramp.yaml"),
+    include_str!("../../../semaffore-eval/tests/fixtures/engine/empty_bucketing_key.yaml"),
+    include_str!("../../../semaffore-eval/tests/fixtures/engine/progressive.yaml"),
+    include_str!("../../../semaffore-eval/tests/fixtures/engine/ruled-split.yaml"),
+    include_str!("../../../semaffore-eval/tests/fixtures/engine/ruled.yaml"),
+    include_str!("../../../semaffore-eval/tests/fixtures/engine/shared_folds.yaml"),
+    include_str!("../../../semaffore-eval/tests/fixtures/engine/shared_metadata.yaml"),
+    include_str!("../../../semaffore-eval/tests/fixtures/enrichment/logic.yaml"),
+    include_str!("../../../semaffore-eval/tests/fixtures/enrichment/query.yaml"),
+    include_str!("../../../semaffore-eval/tests/fixtures/enrichment/segment.yaml"),
+    include_str!("../../../semaffore-eval/tests/fixtures/prepared/scheduled.yaml"),
+    include_str!("../../../semaffore-eval/tests/fixtures/schedule_stages/blank_query.yaml"),
+    include_str!("../../../semaffore-http/tests/fixtures/flag_routes_vectors/flags.yaml"),
+    include_str!("../../../semaffore/tests/relay/fixtures/enrichment_flags.yaml"),
+    include_str!("../../../semaffore/tests/relay/fixtures/metadata_flags.yaml"),
+    include_str!("../../../semaffore/tests/relay/fixtures/reload_tells_one.yaml"),
+    include_str!("../../../semaffore/tests/relay/fixtures/segments_flags.yaml"),
+    include_str!("../../../semaffore/tests/relay/fixtures/segments_hold_flags.yaml"),
+    include_str!("../../../semaffore/tests/relay/fixtures/segments_jsonlogic_flags.yaml"),
+    include_str!("../../../semaffore-testhelpers/fixtures/unknown_fields_flag.yaml"),
+];
+
 static JSONLOGIC_STRUCTURED: Dir<'static> =
     include_dir!("$CARGO_MANIFEST_DIR/../../fuzz/corpus/jsonlogic_structured");
 static QUERY_STRUCTURED: Dir<'static> =
@@ -43,12 +89,38 @@ fn file_name(rule: &str) -> String {
     format!("golden-{}", digest.get(..16).unwrap())
 }
 
+/// Every `query` below `value`, as a row of its own.
+fn queries(value: &Value, rows: &mut Vec<Value>) {
+    match value {
+        Value::Object(fields) => {
+            for (name, value) in fields {
+                match value {
+                    Value::String(text) if name == "query" && !text.is_empty() => {
+                        rows.push(json!({ "query": text }));
+                    }
+                    _ => queries(value, rows),
+                }
+            }
+        }
+        Value::Array(items) => items.iter().for_each(|item| queries(item, rows)),
+        _ => {}
+    }
+}
+
+fn flag_rows(text: &str) -> Vec<Value> {
+    let flags = semaffore_testhelpers::flags(text).expect("a flag file");
+    let mut found = Vec::new();
+    queries(&serde_json::to_value(&flags.0).unwrap(), &mut found);
+    found
+}
+
 /// The seeds of `jsonlogic_structured` and of `query_structured`: file name to content. A rule that is a JSON object is
 /// one of JSON Logic; its context is the one of the first row that has it.
 fn seeds() -> [(&'static str, BTreeMap<String, String>); 2] {
     let mut logic = BTreeMap::new();
     let mut query = BTreeMap::new();
-    for row in FILES.iter().flat_map(|text| rows(text)) {
+    let golden = FILES.iter().flat_map(|text| rows(text));
+    for row in golden.chain(FLAG_FILES.iter().flat_map(|text| flag_rows(text))) {
         let Some(rule) = row.get("rule").or_else(|| row.get("query")) else {
             continue;
         };

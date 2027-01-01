@@ -1,0 +1,1 @@
+{"context":{},"rule":{"and":[{"inSegment":[{"var":"userId"},"beta"]},{"inSegment":[{"var":"userId"},"gamma"]},{">":[{"var":"age"},17]}]}}

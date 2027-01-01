@@ -1,0 +1,1 @@
+{"context":{},"rule":"company.id in segment(\"staff\") or plan eq \"free\""}
