@@ -88,8 +88,10 @@ commands:
       - {"run": ["go", "mod", "edit", "-require=github.com/blackbirdworks/semaphore@{version}", "-replace=github.com/blackbirdworks/semaphore={work}/semaphore"], "dir": "{work}/flag_json"}
       - {"run": ["go", "mod", "tidy"], "dir": "{work}/flag_json"}
       - {"run": ["go", "run", ".", "{root}/crates/semaffore-config/tests/fixtures/golden/flag_json.yaml"], "dir": "{work}/flag_json", "stdout": "{out}/flag_json.jsonl"}
+      - {"run": ["go", "run", ".", "documents", "{root}/crates/semaffore-config/tests/fixtures/golden/flag_documents.jsonl"], "dir": "{work}/flag_json", "stdout": "{out}/flag_documents.jsonl"}
     outputs:
       - {"path": "crates/semaffore-config/tests/fixtures/golden/flag_json.jsonl"}
+      - {"path": "crates/semaffore-config/tests/fixtures/golden/flag_documents.jsonl"}
   - name: inprocess_segments
     copy:
       - {"from": "tools/golden/inprocess_segments/record_test.go", "to": "{work}/semaphore/internal/relay/flagruntime/zz_record_test.go"}
@@ -243,3 +245,10 @@ commands:
     outputs:
       - {"path": "crates/semaffore/tests/fixtures/cache-go/", "exclude": ["**README.md"]}
       - {"path": "crates/semaffore/tests/fixtures/cache-go-sets/", "exclude": ["**README.md"]}
+  - name: after_document
+    copy:
+      - {"from": "tools/golden/after_document", "to": "{work}/semaphore/zz_golden/after_document"}
+    steps:
+      - {"run": ["go", "run", "./zz_golden/after_document", "{root}/crates/semaffore-config/tests/fixtures/golden/after_document_rows.jsonl"], "dir": "{work}/semaphore", "stdout": "{out}/after_document_rows.jsonl"}
+    outputs:
+      - {"path": "crates/semaffore-config/tests/fixtures/golden/after_document_rows.jsonl"}

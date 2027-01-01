@@ -3,6 +3,8 @@
 //! Fuzz target for `semaffore_config::Bootstrap::from_yaml_with`: no panic, one answer, and no error or `Debug` that shows a
 //! value it must not.
 
+#[path = "../shared/aliases.rs"]
+mod aliases;
 #[path = "../shared/marker.rs"]
 mod marker;
 #[path = "../shared/secrets.rs"]
@@ -15,6 +17,9 @@ fuzz_target!(|data: &[u8]| {
     let Ok(text) = std::str::from_utf8(data) else {
         return;
     };
+    if aliases::replay_much(text) {
+        return;
+    }
     // what `check` reads of a file the start refuses
     let _ = Bootstrap::check_rules(text, &Overrides::default());
     let first = Bootstrap::from_yaml_with(text, &Overrides::default());

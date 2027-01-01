@@ -126,6 +126,15 @@ is only read:
 Recorded from semaphore commit `2ec9cb5020fecb51b1e3546ccf307bb02b3a58c9`; `v1.15.0` records the same rows. `cargo test -p semaffore-config --test
 flag_json` compares the bytes.
 
+The `documents` mode records ordinary flag files (anchors, aliases, merge keys, block text, line endings, a byte order
+mark). Each line of `fixtures/golden/flag_documents.jsonl` gives a case as `name` and `yaml`; the answer is written again
+and a new case is a new line with those two fields:
+
+    GOWORK=off GOFLAGS=-mod=mod go run . documents <semaffore>/crates/semaffore-config/tests/fixtures/golden/flag_documents.jsonl
+
+Write the output to a scratch file and copy it over the fixture. Recorded from semaphore commit
+`c67df138a14b71d1078d1e5011021d948f91b083`. `cargo test -p semaffore-config --test flags flag_documents` compares them.
+
 ## Change feed
 
 `change_feed/record_test.go` builds the files of `crates/semaffore/tests/fixtures/change_feed/steps.json` one step after
@@ -238,6 +247,7 @@ that directory with `GOWORK=off go run ./<name>`.
 
 - `live/flag_rows` (a built Go relay): `flag_file_rows.jsonl`, `variation_rows.jsonl` and
   `flag_file_faults.jsonl`. The recorded file gives the cases; a new case is a new row with any answer.
+- `after_document/main.go` (run inside the semaphore tree): `after_document_rows.jsonl`, the same way.
 - `live/info_config` (a built Go relay, and Docker for a Valkey server): `info_config/*.json` and
   `info_otel_*.json`.
 - `live/cache` (a built Go relay): the cache directories `cache-go` and `cache-go-sets`.

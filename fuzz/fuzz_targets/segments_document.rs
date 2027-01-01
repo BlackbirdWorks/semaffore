@@ -4,6 +4,8 @@
 //! `FuzzSegmentsDocument`): a document that validates is read the same from JSON, is built and answers, and its poll
 //! interval is inside the documented bounds.
 
+#[path = "../shared/aliases.rs"]
+mod aliases;
 #[path = "../shared/marker.rs"]
 mod marker;
 
@@ -188,6 +190,9 @@ fuzz_target!(|data: &[u8]| {
     let Ok(text) = std::str::from_utf8(data) else {
         return;
     };
+    if aliases::replay_much(text) {
+        return;
+    }
     // what `check` reads of the same text
     let _ = (
         SegmentsDocument::read_faults(text),

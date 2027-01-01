@@ -69,6 +69,8 @@ jiff = { version = "1", default-features = false, features = ["std"] }
 serde_json = { version = "1", features = ["float_roundtrip", "unbounded_depth"] }
 # decode the flag key of a request path beside the relay
 percent-encoding = "2"
+# the YAML reader of the relay, to leave out texts whose aliases are too slow to fuzz
+serde-saphyr = { version = "=3.2.0", default-features = false, features = ["deserialize"] }
 # check JSON without building a value
 serde = { version = "1", default-features = false }
 # single-threaded runtime for the HTTP header fuzz target
