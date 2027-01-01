@@ -50,7 +50,7 @@ fn set_of(yaml: &str, segments: &Arc<Segments>) -> Snapshot {
     let queries = Queries::for_flags(flags.values());
     let terms: BTreeMap<_, _> = flags
         .iter()
-        .map(|(key, flag)| (key.clone(), queries.segment_terms(flag)))
+        .map(|(key, flag)| (key.clone(), Arc::<[_]>::from(queries.segment_terms(flag))))
         .collect();
     let set = semaffore_testhelpers::flag_set(
         "a".to_owned(),

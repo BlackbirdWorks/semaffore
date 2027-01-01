@@ -27,7 +27,7 @@ fn set_of(yaml: &str, beta: Option<Vec<String>>) -> FlagSetState {
         .iter()
         .filter_map(|(key, flag)| {
             let found = queries.segment_terms(flag);
-            (!found.is_empty()).then(|| (key.clone(), found))
+            (!found.is_empty()).then(|| (key.clone(), Arc::<[_]>::from(found)))
         })
         .collect();
     let segments = beta.map(|beta| {

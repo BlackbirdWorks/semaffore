@@ -125,7 +125,7 @@ pub fn segment_flag_set(yaml: &str) -> FlagSetState {
         .iter()
         .filter_map(|(key, flag)| {
             let found = queries.segment_terms(flag);
-            (!found.is_empty()).then(|| (key.clone(), found))
+            (!found.is_empty()).then(|| (key.clone(), Arc::<[_]>::from(found)))
         })
         .collect();
     crate::flag_set(

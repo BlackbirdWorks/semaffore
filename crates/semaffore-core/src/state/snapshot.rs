@@ -9,9 +9,8 @@ use std::sync::Arc;
 use jiff::Timestamp;
 use semaffore_config::{ApiKey, constant_time_eq};
 use semaffore_eval::Queries;
-use semaffore_rules::SegmentTerm;
 
-use super::{Collisions, FlagEntry, FlagMap, FlagSetState, PUBLIC_NAME};
+use super::{Collisions, FlagEntry, FlagMap, FlagSetState, FlagTerms, PUBLIC_NAME};
 use crate::{
     changes::ConfigIdentity, changes::ContentTag, inprocess::Captured, inprocess::InlineLimits,
     inprocess::Looked, rulefail::RuleFailureLog, usage::RetainCounters,
@@ -333,7 +332,7 @@ impl Snapshot {
         let mut flags = FlagMap::new();
         let mut queries = Queries::default();
         let mut version = String::new();
-        let mut terms: BTreeMap<String, Vec<SegmentTerm>> = BTreeMap::new();
+        let mut terms = FlagTerms::new();
         for set in sets {
             for (key, flag) in set.flags.iter() {
                 if flags.contains_key(key) {
@@ -345,7 +344,7 @@ impl Snapshot {
                 };
                 flags.insert(key.clone(), entry);
                 if let Some(found) = set.terms.get(key) {
-                    terms.insert(key.clone(), found.clone());
+                    terms.insert(key.clone(), Arc::clone(found));
                 }
             }
             queries.merge(set.queries.as_ref());

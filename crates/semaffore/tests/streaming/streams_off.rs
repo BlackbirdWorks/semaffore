@@ -275,7 +275,7 @@ fn flag_set(key: &str, segments: &Arc<Segments>, value: u64) -> FlagSetState {
     let queries = Queries::for_flags(flags.values());
     let terms: BTreeMap<_, _> = flags
         .iter()
-        .map(|(name, flag)| (name.clone(), queries.segment_terms(flag)))
+        .map(|(name, flag)| (name.clone(), Arc::<[_]>::from(queries.segment_terms(flag))))
         .collect();
     semaffore_testhelpers::flag_set(
         "a".to_owned(),
@@ -342,7 +342,7 @@ async fn with_both_off_new_snapshot_members_still_move_the_tag() {
     let queries = Queries::for_flags(flags.values());
     let terms: BTreeMap<_, _> = flags
         .iter()
-        .map(|(key, flag)| (key.clone(), queries.segment_terms(flag)))
+        .map(|(key, flag)| (key.clone(), Arc::<[_]>::from(queries.segment_terms(flag))))
         .collect();
     let set = semaffore_testhelpers::flag_set(
         "a".to_owned(),

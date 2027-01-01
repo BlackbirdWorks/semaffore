@@ -524,7 +524,7 @@ impl Loader {
             return None;
         }
         let (flags, queries) = Self::merge_parts(parts);
-        let terms = terms_of(&flags, &queries);
+        let terms = terms_of(&flags);
         // as a build: no segments document, no provider
         let documented = record.objects.iter().any(|object| object.segments);
         let segments = match self.segment_setup.clone().filter(|_| documented) {
