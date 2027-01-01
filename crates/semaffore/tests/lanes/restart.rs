@@ -111,10 +111,15 @@ async fn a_log_that_panics_at_the_end_of_a_lane_does_not_leave_the_place_unread(
     rig.schedule.tick();
     rig.live(0).await;
     rig.waited(2).await;
+    // told before the lines: `/info` names the place while it has no reader
+    assert_eq!(rig.missing(), [no_reader("c0/sets/")]);
     double.put("f.yaml", TWO);
     rig.restart(&double);
-    rig.passes(2).await;
-    assert_eq!((rig.lane_counts(), rig.serves("x")), ((2, 1), Some(2)));
+    rig.passes(3).await;
+    assert_eq!(
+        (rig.lane_counts(), rig.serves("x"), rig.missing()),
+        ((2, 1), Some(2), Vec::new())
+    );
     rig.stopped().await;
 }
 
@@ -196,6 +201,38 @@ async fn a_reload_that_removes_a_place_without_a_lane_does_not_bring_it_back() {
     assert_eq!(
         (rig.lane_counts(), a.lists(), rig.flags_of_x()),
         ((2, 1), 2, None)
+    );
+    rig.stopped().await;
+}
+
+/// A lane that was started again holds what is served of its place until it reads it; a reload that removes the place
+/// meanwhile takes the held flag sets with it.
+#[rstest]
+#[tokio::test]
+async fn a_reload_that_removes_a_restarted_place_drops_what_it_holds() {
+    let (a, b) = (
+        Double::new(SET, ONE),
+        Double::new("name: y\npublic: true\nflags:\n  - key: f.yaml\n", ONE),
+    );
+    let rig = Rig::start_with(&[Arc::clone(&a), Arc::clone(&b)], &[0]);
+    rig.passes(1).await;
+    rig.end_the_lane(&a, 2).await;
+    // the new lane never gets an answer of its first listing
+    a.hang.store(true, Ordering::SeqCst);
+    let looks = a.lists().saturating_add(1);
+    a.ends.store(0, Ordering::SeqCst);
+    rig.ticks_until("the new lane lists", || a.lists() >= looks)
+        .await;
+    assert_eq!(rig.flags_of_x(), Some(1), "held");
+
+    rig.sources.send_replace(vec![source_of(1)]);
+    rig.ticks_until("the held flag set gives way to the new place", || {
+        rig.flags_of_x().is_none() && rig.serves("y").is_some()
+    })
+    .await;
+    assert_eq!(
+        (rig.serves("y"), rig.lane_counts().1, rig.missing()),
+        (Some(1), 1, Vec::new())
     );
     rig.stopped().await;
 }

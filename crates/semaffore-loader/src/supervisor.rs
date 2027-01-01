@@ -575,18 +575,19 @@ impl Supervisor {
         };
         let source = source_name(&key);
         let restarts = entry.ends;
-        // before the lines and the publication, each of which may panic: the restart must not depend on them
+        // the restart before the publication and the publication before the lines, each of which may panic: none of them
+        // may depend on a subscriber
         if let Some(gate) = &entry.gate {
             gate.lose_reader();
         }
         self.queue_restart(place, wait);
+        self.tell_no_reader(&key, source.clone());
         if panicked {
             tracing::error!(source = %source, restarts, "a flag source lane task panicked outside a pass and ended; it is started again");
         } else {
             tracing::error!(source = %source, restarts, "a flag source lane task ended without being told to; it is started again");
         }
         tracing::warn!(source = %source, wait = ?wait, "a flag source has no reader until it is started again");
-        self.tell_no_reader(&key, source);
     }
 
     /// Start the lane of `place` again after `wait`.
