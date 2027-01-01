@@ -125,15 +125,21 @@ fn lines_of(#[case] text: &str, #[case] want: &[(&str, Option<usize>)]) {
 
 /// A large normal file is within the bounds of the reader, also when every flag merges one shared block.
 #[rstest]
-#[case::written_out("", "  variations: {on: true, off: false}\n")]
+#[case::written_out("", "  variations: {on: true, off: false}\n", 100_000)]
 #[case::one_shared_block(
     "shared: &v\n  variations: {on: true, off: false}\n  defaultRule: {variation: on}\n",
-    "  <<: *v\n"
+    "  <<: *v\n",
+    100_001
 )]
-fn from_yaml_noting_reads_a_file_of_100_000_flags(#[case] first: &str, #[case] body: &str) {
-    let flags: String = (0..100_000)
-        .map(|n| format!("f{n}:\n{body}  defaultRule: {{variation: on}}\n"))
-        .collect();
-    let (read, _) = Flags::from_yaml_noting(&format!("{first}{flags}")).expect("the file reads");
-    assert_eq!(read.0.len(), 100_000 + usize::from(!first.is_empty()));
+fn from_yaml_noting_reads_a_file_of_100_000_flags(
+    #[case] first: &str,
+    #[case] body: &str,
+    #[case] want: usize,
+) {
+    let text = (0..100_000).fold(first.to_owned(), |mut text, n| {
+        writeln!(text, "f{n}:\n{body}  defaultRule: {{variation: on}}").expect("a string");
+        text
+    });
+    let (read, _) = Flags::from_yaml_noting(&text).expect("the file reads");
+    assert_eq!(read.0.len(), want);
 }
