@@ -396,7 +396,7 @@ impl SetFile {
     }
 
     /// The flag set file that `text` writes, where a refused `connection` that `told` holds, written name to told form
-    /// ([`Checked::told_names`](crate::Checked::told_names)), is told in that form.
+    /// is told in that form.
     ///
     /// # Errors
     /// A YAML error (unknown key, wrong type, more than one document), [`ConfigError::SetFileKeys`] for `apiKeys`
