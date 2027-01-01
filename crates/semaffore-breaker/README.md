@@ -32,6 +32,7 @@ flowchart LR
 ## Differences from Semaphore
 
 - The breaker is a port of `resolver/internal/breaker`. The reconnect is not Semaphore's: see the [differences page](../../docs/userguide/reference/differences-from-semaphore.md).
+- A late report of an older reconnect count does not revive an open breaker again: the seen count only rises. Semaphore swaps the count in, so under that race it sends one more early probe.
 - Go to Rust map: `resolver/internal/breaker` -> `breaker`; `reviveAfter` -> `recovery`.
 
 ## Testing & links
