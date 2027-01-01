@@ -3582,7 +3582,6 @@ dependencies = [
  "semaffore-valkey",
  "serde",
  "serde_json",
- "sha2",
  "socket2",
  "tempfile",
  "thiserror 2.0.21",
@@ -3652,6 +3651,7 @@ name = "semaffore-core"
 version = "0.1.0"
 dependencies = [
  "arc-swap",
+ "aws-lc-rs",
  "base64 0.23.1",
  "dashmap",
  "fnv",
@@ -3670,8 +3670,6 @@ dependencies = [
  "semaffore-testhelpers",
  "serde",
  "serde_json",
- "sha1 0.11.0",
- "sha2",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -3703,6 +3701,7 @@ dependencies = [
 name = "semaffore-file"
 version = "0.1.0"
 dependencies = [
+ "aws-lc-rs",
  "base64 0.23.1",
  "cap-std",
  "jiff",
@@ -3715,7 +3714,6 @@ dependencies = [
  "semaffore-testhelpers",
  "serde",
  "serde_json",
- "sha2",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -3778,6 +3776,7 @@ name = "semaffore-loader"
 version = "0.1.0"
 dependencies = [
  "arc-swap",
+ "aws-lc-rs",
  "dashmap",
  "futures-util",
  "jiff",
@@ -3788,8 +3787,6 @@ dependencies = [
  "semaffore-rules",
  "semaffore-testhelpers",
  "serde_json",
- "sha1 0.11.0",
- "sha2",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -3844,7 +3841,6 @@ dependencies = [
  "semaffore-testhelpers",
  "semver",
  "serde_json",
- "sha2",
  "thiserror 2.0.21",
 ]
 
@@ -3913,6 +3909,7 @@ name = "semaffore-testhelpers"
 version = "0.1.0"
 dependencies = [
  "arbitrary",
+ "aws-lc-rs",
  "axum",
  "base64 0.23.1",
  "jiff",
@@ -3927,7 +3924,6 @@ dependencies = [
  "semaffore-usage",
  "serde",
  "serde_json",
- "sha2",
  "syn 3.0.10",
  "tempfile",
  "thiserror 2.0.21",

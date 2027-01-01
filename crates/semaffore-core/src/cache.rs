@@ -7,11 +7,11 @@ use std::collections::{HashMap, HashSet};
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 
+use aws_lc_rs::digest;
 use futures_util::FutureExt as _;
 use semaffore_config::{ApiKey, Entry};
 /// The clock that dates a saved generation.
 pub use semaffore_eval::Clock;
-use sha2::{Digest as _, Sha256};
 use tokio::sync::watch;
 
 use crate::guard::guarded;
@@ -106,9 +106,9 @@ pub struct SetRecord {
 /// The identity of the `sources` and `segments` of a `flags` block: a copy saved under other ones is not restored.
 #[must_use]
 fn definition_id(sources: &[Entry], segments: &[Entry], fallback: &str) -> String {
-    let mut hash = Sha256::new();
+    let mut hash = digest::Context::new(&digest::SHA256);
     for list in [sources, segments] {
-        hash.update(list.len().to_le_bytes());
+        hash.update(&list.len().to_le_bytes());
         for entry in list {
             let connection = entry.connection.as_deref().unwrap_or(fallback);
             let [key, prefix] = [&entry.key, &entry.prefix].map(|part| part.as_deref());
@@ -117,12 +117,12 @@ fn definition_id(sources: &[Entry], segments: &[Entry], fallback: &str) -> Strin
                 key.unwrap_or_default(),
                 prefix.unwrap_or_default(),
             ] {
-                hash.update(part.len().to_le_bytes());
-                hash.update(part);
+                hash.update(&part.len().to_le_bytes());
+                hash.update(part.as_bytes());
             }
         }
     }
-    crate::text::hex(&hash.finalize())
+    crate::text::hex(hash.finish().as_ref())
 }
 
 /// The identity of a flag set file (semaphore `setObjectName` of `Ref.String`).
@@ -132,10 +132,10 @@ pub fn set_id(file: Option<(&str, &str)>) -> String {
         || "the flags section of the bootstrap file".to_owned(),
         |(connection, key)| format!("{connection}/{key}"),
     );
-    let digest = Sha256::digest(origin.as_bytes());
+    let digest = digest::digest(&digest::SHA256, origin.as_bytes());
     format!(
         "s-{}",
-        crate::text::hex(digest.get(..6).unwrap_or_default())
+        crate::text::hex(digest.as_ref().get(..6).unwrap_or_default())
     )
 }
 

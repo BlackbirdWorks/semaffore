@@ -5,9 +5,9 @@
 use std::fmt::Write as _;
 use std::slice::Chunks;
 
+use aws_lc_rs::digest;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use sha2::{Digest as _, Sha256};
 
 /// The bytes of one line of an encoded corpus with its newline, and the bytes it decodes to (`base64 -w 76`).
 const ENCODED: usize = 77;
@@ -82,7 +82,8 @@ fn row_from(mut lines: Chunks<'_, u8>, at: usize) -> Option<String> {
 /// ```
 #[must_use]
 pub fn sha256_hex(text: &str) -> String {
-    Sha256::digest(text.as_bytes())
+    digest::digest(&digest::SHA256, text.as_bytes())
+        .as_ref()
         .iter()
         .fold(String::new(), |mut hex, byte| {
             let _ = write!(hex, "{byte:02x}");

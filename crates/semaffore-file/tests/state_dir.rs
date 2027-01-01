@@ -10,13 +10,13 @@ use semaffore_testhelpers::{Bomb, FixedClock, make_fifo, make_socket};
 use std::path::Path;
 use std::sync::Arc;
 
+use aws_lc_rs::digest;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use proptest::prelude::{Just, Strategy, any, prop, prop_oneof};
 use proptest::test_runner::{Config, TestCaseError, TestRunner};
 use semaffore_core::{Clock, ObjectRecord, SetRecord, SnapshotCache, hex, set_id};
 use semaffore_file::StateDir;
-use sha2::{Digest as _, Sha256};
 
 fn state_dir(dir: impl Into<std::path::PathBuf>) -> StateDir {
     StateDir::new(dir, Arc::new(FixedClock(jiff::Timestamp::UNIX_EPOCH)))
@@ -24,12 +24,12 @@ fn state_dir(dir: impl Into<std::path::PathBuf>) -> StateDir {
 
 /// A `snapshot.json` whose digest holds for `document`, so the document decoder is reached.
 fn sealed(document: &[u8]) -> Vec<u8> {
-    let mut hash = Sha256::new();
+    let mut hash = digest::Context::new(&digest::SHA256);
     for part in [&b"\"e\""[..], document, b"stale"] {
-        hash.update(format!("{}:", part.len()));
+        hash.update(format!("{}:", part.len()).as_bytes());
         hash.update(part);
     }
-    let digest = hex(&hash.finalize());
+    let digest = hex(hash.finish().as_ref());
     serde_json::json!({
         "etag": "\"e\"",
         "digest": digest,

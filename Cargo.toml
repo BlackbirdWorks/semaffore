@@ -40,10 +40,13 @@ reqwest = { version = "0.13", default-features = false }
 rustls = { version = "0.23", default-features = false }
 axum = { version = "0.8", default-features = false }
 arc-swap = "1"
+# every digest of the relay, with the library that already serves TLS
+aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
 # future and stream combinators without the `futures` facade; each crate names its features
 futures-util = { version = "0.3", default-features = false }
 # semantic versions of rule literals and context values, as the Go relay reads them (blang/semver: strict)
 semver = { version = "1", default-features = false, features = ["std"] }
+# only the build script of semaffore-http: aws-lc-rs there would build aws-lc a second time, for the host
 sha2 = "0.11"
 # one pin for the OpenTelemetry crates, so an upgrade misses none
 opentelemetry = { version = "=0.33.1", default-features = false }

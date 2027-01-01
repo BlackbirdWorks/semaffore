@@ -32,7 +32,6 @@ use semaffore_testhelpers::capture_logs;
 use semaffore_testhelpers::read_json;
 use semaffore_testhelpers::test_timeout;
 use serde_json::Value;
-use sha2::{Digest as _, Sha256};
 use tokio::net::TcpListener;
 use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
@@ -710,11 +709,10 @@ async fn the_reason_of_a_repeated_api_key_holds_no_hash_of_it() {
          documents[0].flagSets[0].apiKeys[0]"
     );
     assert!(log.contains("duplicate of"), "{log}");
-    let digest = Sha256::digest(key.as_bytes());
-    let start = digest.first_chunk().copied().map(u32::from_be_bytes);
-    let hash = format!("{:08x}", start.unwrap());
+    let digest = semaffore_testhelpers::sha256_hex(&key);
+    let hash = digest.get(..8).unwrap();
     for (place, text) in [("/info", info), ("the log", log)] {
-        assert!(!text.contains(&hash), "{place}: a hash of the key");
+        assert!(!text.contains(hash), "{place}: a hash of the key");
         assert!(!text.contains(&key), "{place}: the key");
     }
 }

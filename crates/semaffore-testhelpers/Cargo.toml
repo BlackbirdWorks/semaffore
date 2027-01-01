@@ -12,7 +12,7 @@ license.workspace = true
 arbitrary = { version = "1", features = ["derive"] }
 # the golden corpora that the repository holds as base64
 base64.workspace = true
-sha2.workspace = true
+aws-lc-rs.workspace = true
 # the parser of the cognitive complexity checker (`complexity.rs`)
 syn = { version = "3", features = ["full", "visit"] }
 semaffore-rules = { path = "../semaffore-rules" }
