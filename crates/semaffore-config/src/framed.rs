@@ -1,6 +1,8 @@
 //! Domain-separated framing over SHA-256: every part is told by a type tag, and every part of variable size by its
 //! length, so two different inputs never give one stream of bytes.
 
+use std::io::{BufWriter, Write};
+
 use aws_lc_rs::digest::{Context, SHA256};
 
 /// The SHA-256 of a sequence of typed, length-prefixed parts.
@@ -18,13 +20,25 @@ use aws_lc_rs::digest::{Context, SHA256};
 /// assert_ne!(digest(["ab", "c"]), digest(["a", "bc"]));
 /// ```
 pub struct Framed {
-    context: Context,
-    /// The parts not yet hashed: most parts are a few bytes, and each call into the hash has its own cost.
-    pending: [u8; PENDING],
-    filled: usize,
+    /// Buffered because most parts are a few bytes and each call into the hash has its own cost.
+    out: BufWriter<Hash>,
 }
 
 const PENDING: usize = 512;
+
+/// The hash as a writer, which is what [`BufWriter`] buffers for.
+struct Hash(Context);
+
+impl Write for Hash {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.update(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
 
 impl std::fmt::Debug for Framed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -37,35 +51,15 @@ impl Framed {
     #[must_use]
     pub fn new(domain: &str) -> Self {
         let mut framed = Self {
-            context: Context::new(&SHA256),
-            pending: [0; PENDING],
-            filled: 0,
+            out: BufWriter::with_capacity(PENDING, Hash(Context::new(&SHA256))),
         };
         framed.text(domain);
         framed
     }
 
     fn push(&mut self, bytes: &[u8]) {
-        let end = self.filled.saturating_add(bytes.len());
-        if let Some(room) = self.pending.get_mut(self.filled..end) {
-            room.copy_from_slice(bytes);
-            self.filled = end;
-            return;
-        }
-        self.flush();
-        if let Some(room) = self.pending.get_mut(..bytes.len()) {
-            room.copy_from_slice(bytes);
-            self.filled = bytes.len();
-        } else {
-            self.context.update(bytes);
-        }
-    }
-
-    fn flush(&mut self) {
-        if let Some(held) = self.pending.get(..self.filled) {
-            self.context.update(held);
-        }
-        self.filled = 0;
+        // `Hash` refuses no write, so there is no error to pass on
+        let _ = self.out.write_all(bytes);
     }
 
     /// The kind of what follows.
@@ -180,10 +174,14 @@ impl Framed {
 
     /// The digest of the parts.
     #[must_use]
-    pub fn finish(mut self) -> [u8; 32] {
-        self.flush();
+    pub fn finish(self) -> [u8; 32] {
+        let (mut hash, held) = self.out.into_parts();
+        // the buffer is lost only after a panic inside a write
+        if let Ok(held) = held {
+            hash.0.update(&held);
+        }
         let mut out = [0; 32];
-        out.copy_from_slice(self.context.finish().as_ref());
+        out.copy_from_slice(hash.0.finish().as_ref());
         out
     }
 }
