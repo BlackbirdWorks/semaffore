@@ -435,16 +435,16 @@ async fn a_stop_does_not_wait_for_a_stream_that_is_not_read() {
 
 /// An HTTP/2 connection whose client takes `window` bytes of each stream, and no more until it says so.
 async fn h2_client(
-    address: std::net::SocketAddr,
+    socket: std::io::Result<tokio::net::TcpStream>,
     window: u32,
-) -> Result<h2::client::SendRequest<axum::body::Bytes>, h2::Error> {
-    let socket = tokio::net::TcpStream::connect(address).await?;
+) -> Result<h2::client::SendRequest<axum::body::Bytes>, Box<dyn std::error::Error>> {
+    let socket = socket?;
     let (send, connection) = h2::client::Builder::new()
         .initial_window_size(window)
         .handshake::<_, axum::body::Bytes>(socket)
         .await?;
     tokio::spawn(connection);
-    send.ready().await
+    Ok(send.ready().await?)
 }
 
 /// On a listener with streams the write limit still resets an ordinary answer whose client opens no send window, and
@@ -472,7 +472,7 @@ async fn with_streams_the_write_limit_resets_an_ordinary_answer_and_not_a_change
         .header("X-API-Key", sample_value(KEY_A))
         .body(())
         .expect("request");
-    let (response, _) = h2_client(address, 1)
+    let (response, _) = h2_client(tokio::net::TcpStream::connect(address).await, 1)
         .await
         .expect("connection")
         .send_request(request, true)
@@ -481,7 +481,7 @@ async fn with_streams_the_write_limit_resets_an_ordinary_answer_and_not_a_change
     // asked after the stream, so its limit ends after that of the stream
     let began = tokio::time::Instant::now();
     let request = Request::get("http://x/health").body(()).expect("request");
-    let (response, _) = h2_client(address, 0)
+    let (response, _) = h2_client(tokio::net::TcpStream::connect(address).await, 0)
         .await
         .expect("connection")
         .send_request(request, true)
