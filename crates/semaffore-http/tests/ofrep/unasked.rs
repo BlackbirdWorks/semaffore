@@ -218,7 +218,7 @@ mod rows {
 
     #[rstest]
     #[tokio::test]
-    async fn a_stop_says_goaway_at_once_to_a_cleartext_h2_connection_with_no_request() {
+    async fn a_stop_says_goaway_to_a_cleartext_h2_connection_with_no_request_once_it_is_not_new() {
         let relay = start(false).await;
         let mut client = relay.connect().await;
         client
@@ -232,16 +232,21 @@ mod rows {
         relay.stop.send(()).expect("stop");
         while frame(&mut client).await.0 != GOAWAY {}
         let waited = begun.elapsed();
-        assert!(waited < SECOND, "GOAWAY after {waited:?}");
+        let bound = Duration::from_secs(5);
+        assert!(
+            waited >= bound.saturating_sub(SECOND) && waited < bound.saturating_add(SECOND),
+            "GOAWAY after {waited:?}"
+        );
         drop(client);
         relay.task.await.expect("task").expect("served");
     }
 
-    /// A connection that has not said what it speaks has no request to finish: the stop closes it.
+    /// The bound of `net/http` `Shutdown` for a connection that has not asked: 5 seconds from its accept.
     #[rstest]
     #[tokio::test]
-    async fn a_stop_closes_a_silent_cleartext_connection_at_once() {
+    async fn a_stop_closes_a_silent_cleartext_connection_at_five_seconds() {
         let relay = start(false).await;
+        let begun = Instant::now();
         let mut client = relay.connect().await;
         let accepted = wait_until(Duration::from_millis(5), async || {
             relay.connections.open() == 1
@@ -249,11 +254,14 @@ mod rows {
         .await;
         assert!(accepted);
         tokio::time::pause();
-        let begun = Instant::now();
         relay.stop.send(()).expect("stop");
         closed(&mut client).await;
         let held = begun.elapsed();
-        assert!(held < SECOND, "held {held:?}");
+        let bound = Duration::from_secs(5);
+        assert!(
+            held >= bound && held < bound.saturating_add(SECOND),
+            "held {held:?}"
+        );
         relay.task.await.expect("task").expect("served");
         tokio::time::resume();
     }

@@ -449,6 +449,45 @@ mod rows {
     }
 
     #[rstest]
+    #[case::http1(false)]
+    #[case::h2c(true)]
+    #[tokio::test(start_paused = true)]
+    async fn a_new_connection_is_answered_after_the_stop_and_closed(#[case] h2c: bool) {
+        let server = start(ListenLimits::api(h2c, DEFAULT_DRAIN)).await;
+        let mut late = connect(server.address).await;
+        // accepts are in order: once a later connection is answered, `late` is accepted
+        let mut idle = connect(server.address).await;
+        one_request(&mut idle).await;
+        let _ = server.stop.send(());
+        assert_eq!(until_closed(&mut idle).await, Vec::<u8>::new());
+        send(&mut late, b"GET /ok HTTP/1.1\r\nHost: x\r\n\r\n").await;
+        let answer = String::from_utf8(until_closed(&mut late).await).expect("text");
+        assert!(answer.starts_with("HTTP/1.1 200 "), "{answer:?}");
+        assert!(answer.contains("\r\nconnection: close\r\n"), "{answer:?}");
+        server.task.await.expect("ends");
+    }
+
+    #[rstest]
+    #[case::http1(false)]
+    #[case::h2c(true)]
+    #[tokio::test(start_paused = true)]
+    async fn a_connection_that_never_asks_is_closed_once_it_is_no_longer_new(#[case] h2c: bool) {
+        let server = start(ListenLimits::api(h2c, DEFAULT_DRAIN)).await;
+        let began = tokio::time::Instant::now();
+        let mut silent = connect(server.address).await;
+        let mut idle = connect(server.address).await;
+        one_request(&mut idle).await;
+        let _ = server.stop.send(());
+        assert_eq!(until_closed(&mut silent).await, Vec::<u8>::new());
+        let open = began.elapsed();
+        assert!(
+            (Duration::from_secs(5)..Duration::from_secs(6)).contains(&open),
+            "{open:?}"
+        );
+        server.task.await.expect("ends");
+    }
+
+    #[rstest]
     #[tokio::test(start_paused = true)]
     async fn a_stuck_request_does_not_hold_the_stop_past_the_drain_bound() {
         let bound = Duration::from_secs(7);

@@ -417,13 +417,12 @@ async fn a_stop_under_http2_load_finishes_the_streams_and_says_goaway() {
     relay.ended_cleanly().await;
 }
 
-/// A connection that has sent no request has none to finish: the stop closes it, where `net/http` `Shutdown` leaves one
-/// younger than 5 s.
+/// `net/http` `Shutdown` leaves a connection younger than 5 s that has sent nothing yet, and answers its request.
 #[rstest]
 #[case::http1("")]
 #[case::h2c(", protocols: [h2c]")]
 #[tokio::test(flavor = "multi_thread")]
-async fn a_new_connection_that_has_not_asked_yet_is_closed_by_the_stop(#[case] protocols: &str) {
+async fn a_new_connection_that_has_not_asked_yet_is_still_answered(#[case] protocols: &str) {
     let relay = Relay::start(protocols, UNASKED_DRAIN).await;
     let mut late = Http1::connect(relay.port).await.unwrap();
     // accepts are in order: once a later connection is answered, `late` is accepted
@@ -432,7 +431,7 @@ async fn a_new_connection_that_has_not_asked_yet_is_closed_by_the_stop(#[case] p
     relay.closed().await;
     let answer = late.evaluate().await;
     assert!(
-        answer.is_err(),
+        matches!(answer, Ok(StatusCode::OK)),
         "{protocols:?}: {answer:?} {}",
         relay.output()
     );

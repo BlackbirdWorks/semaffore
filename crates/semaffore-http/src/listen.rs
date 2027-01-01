@@ -4,17 +4,18 @@
 
 use crate::{CloseUnread, OverTls};
 use std::convert::Infallible;
-use std::future::Future;
+use std::future::{Future, poll_fn};
 use std::net::SocketAddr;
 use std::num::NonZeroUsize;
 use std::ops::ControlFlow;
 use std::pin::{Pin, pin};
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::task::Poll;
 use std::time::Duration;
 
 use axum::extract::{ConnectInfo, Request};
-use axum::http::{HeaderValue, Version, header};
+use axum::http::{HeaderValue, StatusCode, Version, header};
 use axum::response::Response;
 use hyper::body::Incoming;
 use hyper::rt::Executor;
@@ -26,6 +27,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 use tokio::task::{JoinError, JoinSet};
+use tokio::time::Instant;
 use tokio_io_timeout::TimeoutStream;
 use tower_service::Service;
 
@@ -66,6 +68,9 @@ const H2_LOCAL_RESETS: usize = 1024;
 /// listener with streams: their clients send nothing, and the answers to the pings renew the read timeout.
 const H2_PING_INTERVAL: Duration = Duration::from_secs(60);
 const H2_PING_TIMEOUT: Duration = Duration::from_secs(20);
+/// A connection younger than this that has sent no request is not idle at the stop: a load balancer may have just opened
+/// it for one (`net/http` `closeIdleConns`, the same 5 s).
+const NEW_CONNECTION: Duration = Duration::from_secs(5);
 
 /// Serve `service` in cleartext, or over TLS when `tls` is set, until `shutdown` resolves.
 ///
@@ -183,6 +188,7 @@ where
                     let served = Served {
                         limits,
                         drained: drained.clone(),
+                        accepted: Instant::now(),
                     };
                     let serving = connection(stream, peer, service.clone(), entry.clone(), served);
                     connections.spawn(async move {
@@ -464,6 +470,24 @@ struct Conn<I> {
 struct Served {
     limits: ListenLimits,
     drained: watch::Receiver<bool>,
+    accepted: Instant,
+}
+
+/// What the service of one connection and the task that drives it tell each other.
+#[derive(Debug, Default)]
+struct Told {
+    /// A request has arrived, or the handshake chose HTTP/2, which `net/http` never counts as new.
+    asked: AtomicBool,
+    /// The listener stopped before one had: its answer closes the connection.
+    stopping: AtomicBool,
+}
+
+/// The stop of the listener, as one connection takes it.
+struct Stop {
+    drained: watch::Receiver<bool>,
+    told: Arc<Told>,
+    /// When the connection is no longer new.
+    old_at: Instant,
 }
 
 async fn run<I, S>(speaks: Speaks, conn: Conn<I>, service: S, served: Served)
@@ -473,12 +497,27 @@ where
     S::Future: Send,
 {
     let Conn { stream, peer, tls } = conn;
-    let Served { limits, drained } = served;
+    let Served {
+        limits,
+        drained,
+        accepted,
+    } = served;
+    let told = Arc::new(Told {
+        asked: AtomicBool::new(matches!(speaks, Speaks::Http2)),
+        ..Told::default()
+    });
+    let stop = Stop {
+        drained,
+        told: Arc::clone(&told),
+        old_at: accepted.checked_add(NEW_CONNECTION).unwrap_or(accepted),
+    };
     let io = TokioIo::new(stream);
     let write = limits.write.unwrap_or(Duration::MAX);
     let bounded_streams = limits.stream_write.is_none() && limits.write.is_some();
     let hyper_service = service_fn(move |mut request: hyper::Request<Incoming>| {
         let mut service = service.clone();
+        told.asked.store(true, Ordering::Relaxed);
+        let stopping = told.stopping.load(Ordering::Relaxed);
         let h2 = request.version() == Version::HTTP_2;
         request.extensions_mut().insert(ConnectInfo(peer));
         if tls {
@@ -487,7 +526,7 @@ where
         let request = request.map(axum::body::Body::new);
         async move {
             let call = async {
-                std::future::poll_fn(|cx| service.poll_ready(cx))
+                poll_fn(|cx| service.poll_ready(cx))
                     .await
                     .map_err(|never| match never {})?;
                 service.call(request).await
@@ -496,7 +535,9 @@ where
                 .await
                 .map_err(|_| Cut)?
                 .unwrap_or_else(|never: Infallible| match never {});
-            if !h2 && response.extensions().get::<CloseUnread>().is_some() {
+            let closes = response.extensions().get::<CloseUnread>().is_some()
+                || (stopping && response.status() != StatusCode::SWITCHING_PROTOCOLS);
+            if !h2 && closes {
                 response
                     .headers_mut()
                     .insert(header::CONNECTION, HeaderValue::from_static("close"));
@@ -511,47 +552,62 @@ where
             drive(
                 connection,
                 http1::UpgradeableConnection::graceful_shutdown,
-                drained,
+                stop,
             )
             .await;
         }
         (Speaks::Both, true) => {
             let builder = builder(&limits, speaks);
             let connection = pin!(builder.serve_connection_with_upgrades(io, hyper_service));
-            drive(
-                connection,
-                UpgradeableConnection::graceful_shutdown,
-                drained,
-            )
-            .await;
+            drive(connection, UpgradeableConnection::graceful_shutdown, stop).await;
         }
         // no upgrade over HTTP/2: the Go server does not offer the extended CONNECT either
         (Speaks::Http2, true) | (Speaks::Http1 | Speaks::Http2 | Speaks::Both, false) => {
             let builder = builder(&limits, speaks);
             let connection = pin!(builder.serve_connection(io, hyper_service));
-            drive(connection, Connection::graceful_shutdown, drained).await;
+            drive(connection, Connection::graceful_shutdown, stop).await;
         }
     }
 }
 
-/// Run `connection` to its end; once the listener stops, `stop` asks it to finish the requests in flight and take no
-/// more.
-async fn drive<C, E>(
-    mut connection: Pin<&mut C>,
-    stop: impl Fn(Pin<&mut C>),
-    mut drained: watch::Receiver<bool>,
-) where
+/// Run `connection` to its end; once the listener stops, `shut` asks it to finish the requests in flight and take no
+/// more. A new connection that has sent none is asked only after its first, or once it is no longer new.
+async fn drive<C, E>(mut connection: Pin<&mut C>, shut: impl Fn(Pin<&mut C>), mut stop: Stop)
+where
     C: Future<Output = Result<(), E>>,
     E: Into<ConnectionError>,
 {
     let ended = tokio::select! {
         ended = connection.as_mut() => ended,
-        () = stopped(&mut drained) => {
-            stop(connection.as_mut());
-            connection.await
-        }
+        () = stopped(&mut stop.drained) => match first_request(connection.as_mut(), &stop).await {
+            Some(ended) => ended,
+            None => {
+                shut(connection.as_mut());
+                connection.await
+            }
+        },
     };
     log_end(ended);
+}
+
+/// Run `connection` until it has had a request or is no longer new; what it ended with when it ended before that.
+async fn first_request<C: Future>(mut connection: Pin<&mut C>, stop: &Stop) -> Option<C::Output> {
+    if stop.told.asked.load(Ordering::Relaxed) {
+        return None;
+    }
+    stop.told.stopping.store(true, Ordering::Relaxed);
+    let mut old = pin!(tokio::time::sleep_until(stop.old_at));
+    poll_fn(|cx| {
+        if let Poll::Ready(ended) = connection.as_mut().poll(cx) {
+            return Poll::Ready(Some(ended));
+        }
+        // the service is called from inside the poll above, so no wake-up of its own is needed
+        if stop.told.asked.load(Ordering::Relaxed) {
+            return Poll::Ready(None);
+        }
+        old.as_mut().poll(cx).map(|()| None)
+    })
+    .await
 }
 
 /// Resolves once the listener stops; one that is gone has stopped too.
