@@ -489,6 +489,10 @@ impl<P: Clone> Recovery<P> {
     /// Forgets the counted nodes that the store no longer has. To be called by whoever finds that a node is gone: a
     /// count that stayed would have every served lookup take the lock from then on.
     ///
+    /// A node still to be asked about is kept: its probe goes to whichever node holds the slot now, and the reconnect
+    /// that hears the answer takes it out. Dropped here, during a failover, that reconnect would end with nothing
+    /// counted and the open breakers would wait their cool-down.
+    ///
     /// ```
     /// let recovery = semaffore_breaker::Recovery::<()>::default();
     /// recovery.forget_gone(|_| false);
