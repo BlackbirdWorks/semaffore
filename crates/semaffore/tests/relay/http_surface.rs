@@ -31,9 +31,12 @@ const FULL_VARY: &str = "Authorization, X-API-Key, Origin";
                     "access-control-request-headers",
                     "content-type,authorization",
                 ),
-            ], 200, &[
+            ], 204, &[
                 ("access-control-allow-origin", "*"),
-                ("access-control-allow-methods", "GET,HEAD,PUT,PATCH,POST,DELETE"),
+                (
+                    "access-control-allow-methods",
+                    "GET, HEAD, PUT, PATCH, POST, DELETE",
+                ),
                 ("access-control-allow-headers", "content-type,authorization"),
                 (
                     "vary",
@@ -44,13 +47,19 @@ const FULL_VARY: &str = "Authorization, X-API-Key, Origin";
 #[case::preflight_without_request_headers_unknown_path(
     (Method::OPTIONS, "/nope"),
     &[ORIGIN, ("access-control-request-method", "GET")],
-    200,
+    204,
     &[("access-control-allow-origin", "*")],
     &["access-control-allow-headers"]
 )]
-#[case::preflight_method_not_in_the_list((Method::OPTIONS, "/ofrep/v1/evaluate/flags"), &[ORIGIN, ("access-control-request-method", "TRACE")], 200, &[
-                ("access-control-allow-methods", "GET,HEAD,PUT,PATCH,POST,DELETE"),
-            ], &[])]
+#[case::preflight_method_not_in_the_list((Method::OPTIONS, "/ofrep/v1/evaluate/flags"), &[ORIGIN, ("access-control-request-method", "TRACE")], 403, &[], &[
+                "access-control-allow-origin",
+                "access-control-allow-methods",
+            ])]
+#[case::preflight_header_name_is_not_a_token((Method::OPTIONS, "/ofrep/v1/evaluate/flags"), &[
+                ORIGIN,
+                ("access-control-request-method", "POST"),
+                ("access-control-request-headers", "bad header"),
+            ], 403, &[], &["access-control-allow-origin"])]
 #[case::options_without_origin_is_no_preflight(
     (Method::OPTIONS, "/ofrep/v1/evaluate/flags"),
     &[],
@@ -88,6 +97,17 @@ const FULL_VARY: &str = "Authorization, X-API-Key, Origin";
     &[("vary", FULL_VARY)],
     &["access-control-allow-origin"]
 )]
+#[case::empty_origin_is_no_origin((Method::GET, "/nope"), &[("origin", "")], 404, &[("vary", FULL_VARY)], &[
+                "access-control-allow-origin",
+                "access-control-expose-headers",
+            ])]
+#[case::empty_request_method_is_a_plain_options_with_the_grant(
+    (Method::OPTIONS, "/ofrep/v1/evaluate/flags"),
+    &[ORIGIN, ("access-control-request-method", "")],
+    404,
+    &[("access-control-allow-origin", "*"), ("vary", FULL_VARY)],
+    &["access-control-allow-methods"]
+)]
 #[tokio::test]
 async fn browser_policy(
     #[case] request: (Method, &str),
@@ -119,15 +139,17 @@ async fn browser_policy(
     rig.stop().await;
 }
 
-/// `Vary: Origin` is on every answer the policy covers, with or without an `Origin` (a cache must not serve an answer
-/// made without the grant to a page that sent one): per route and per class of answer.
+/// `Vary: Origin` is on every answer the policy covers, with no `Origin`, an empty one or two of them (a cache must not
+/// serve an answer made without the grant to a page that sent an origin): per route and per class of answer.
 #[rstest]
 #[case::no_origin(Method::GET, &[], 200, "Origin")]
+#[case::empty_origin(Method::GET, &[("origin", "")], 200, "Origin")]
+#[case::two_origins(Method::GET, &[ORIGIN, ("origin", "https://other.example")], 200, "Origin")]
 #[case::wrong_method(Method::DELETE, &[], 404, "Origin")]
-#[case::preflight(
+#[case::refused_preflight(
     Method::OPTIONS,
-    &[ORIGIN, ("access-control-request-method", "GET")],
-    200,
+    &[ORIGIN, ("access-control-request-method", "TRACE")],
+    403,
     "Origin, Access-Control-Request-Method, Access-Control-Request-Headers"
 )]
 #[tokio::test]
@@ -138,6 +160,7 @@ async fn browser_policy_on_a_probe(
     #[case] status: u16,
     #[case] vary: &'static str,
 ) {
+    let absent = ["access-control-allow-origin"];
     let rig = Box::pin(standard()).await;
     let mut request = rig.client.request(method, rig.url(path));
     for (name, value) in headers {
@@ -152,6 +175,9 @@ async fn browser_policy_on_a_probe(
         .map(|v| v.to_str().unwrap())
         .collect();
     assert_eq!(got.join(", "), vary);
+    for name in absent {
+        assert!(response.headers().get(name).is_none(), "{name}");
+    }
     rig.stop().await;
 }
 
