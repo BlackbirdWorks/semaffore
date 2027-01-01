@@ -454,11 +454,12 @@ impl Loader {
             } else {
                 told_as(name, problem)
             };
-            // semaphore `claims.go`: a flag set file listed whole says what its flag set serves, not what its file does
+            // semaphore `claims.go`: a flag set file whose new content is not built says what its flag set serves, not what the
+            // broken file does; a file that only cannot be read stays as it is told (the differential rows)
             let whole = problem
                 .owner
                 .as_deref()
-                .filter(|_| problem.child && set_file.is_none());
+                .filter(|_| problem.child && set_file.is_none() && problem.kind.is_invalid());
             invalid.entry(file).or_insert_with(|| InvalidFile {
                 file: file.to_owned(),
                 reason,
