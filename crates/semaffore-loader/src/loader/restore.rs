@@ -497,8 +497,9 @@ impl Loader {
             let body = Arc::clone(&object.body);
             let refused = Arc::clone(&self.refused_span_headers);
             let now = self.prepare_from();
+            let cache = Arc::clone(&self.parses);
             let parsed = offload::run_blocking(move || {
-                prepare_flags(&body, &refused, (&FlagMap::new(), now))
+                prepare_flags(&body, &refused, (&FlagMap::new(), now), cache.queries())
             })
             .await
             .ok()?;
@@ -570,7 +571,7 @@ impl Loader {
         let keyed = !rebuilt.state.api_keys.is_empty();
         for (id, cached) in &rebuilt.flag_files {
             self.objects.put_flags(id, cached.clone());
-            good.flags.insert(id.clone(), cached.clone());
+            good.flags.insert(id.clone(), Box::new(cached.clone()));
         }
         for (id, body, doc) in &rebuilt.segment_files {
             let copy = SegmentCopy {
@@ -582,7 +583,7 @@ impl Loader {
                 unknown: None,
                 modified: body.1,
             };
-            good.segments.insert(id.clone(), copy);
+            good.segments.insert(id.clone(), Box::new(copy));
             let read = (Version::new("restored"), Arc::clone(doc), keyed, body.1);
             let digest = ContentDigest::of(&body.0);
             self.objects

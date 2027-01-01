@@ -1,18 +1,21 @@
 //! The bytes of the evaluation answers, member by member, as Go writes them.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::{Request, header};
 use http_body_util::BodyExt;
 use rstest::rstest;
-use semaffore_core::Registry;
+use semaffore_core::{Registry, SetSource, Source, Status};
 use semaffore_eval::Queries;
 use semaffore_http::{Settings, router};
-use semaffore_testhelpers::snapshot_of;
+use semaffore_loader::{Loader, LoaderConfig};
+use semaffore_testhelpers::{Steps, snapshot_of};
 use tower::ServiceExt;
 
 use crate::common::app_state;
+use crate::files::Files;
 
 const FLAGS: &str = r#"
 "a<flag>": {variations: {"v&1": true}, defaultRule: {variation: "v&1"}}
@@ -184,5 +187,107 @@ async fn post_a_long_value_again(#[case] path: &str, #[case] before: &str, #[cas
     let want = format!("{before}{value}{after}\n");
     for _ in 0..3 {
         assert_eq!(ask_of(&registry, path, USER).await, want);
+    }
+}
+
+const BEFORE_RELOAD: &str = concat!(
+    "changes: {variations: {on: 1}, defaultRule: {variation: on}}\n",
+    "stays: {variations: {on: \"<s>\"}, metadata: {a: x}, defaultRule: {variation: on}}\n",
+);
+
+const STAYS: &str = r#"{"key":"stays","value":"\u003cs\u003e","reason":"STATIC","variant":"on","metadata":{"a":"x"}}"#;
+
+/// A reload through the loader, which keeps what it prepared for a flag that did not change: the changed flag is
+/// answered anew and the unchanged one with the same bytes.
+#[rstest]
+#[case::a_value(
+    "changes: {variations: {on: 2}, defaultRule: {variation: on}}\n",
+    r#"{"key":"changes","value":2,"reason":"STATIC","variant":"on"}"#
+)]
+#[case::metadata(
+    "changes: {variations: {on: 1}, metadata: {b: y}, defaultRule: {variation: on}}\n",
+    r#"{"key":"changes","value":1,"reason":"STATIC","variant":"on","metadata":{"b":"y"}}"#
+)]
+#[tokio::test]
+async fn post_ofrep_v1_evaluate_flags_after_a_loader_pass(
+    #[case] changed: &str,
+    #[case] want: &str,
+) {
+    let files = Files::default();
+    files.put(
+        "sets/open.yaml",
+        "public: true\nflags:\n  - {key: flags/f.yaml}\n",
+    );
+    files.put("flags/f.yaml", BEFORE_RELOAD);
+    let registry = Arc::new(Registry::default());
+    let mut loader = loader_over(&files, &registry);
+    loader.pass().await;
+    let old = ask_of(&registry, "/ofrep/v1/evaluate/flags", USER).await;
+    let held = r#"{"key":"changes","value":1,"reason":"STATIC","variant":"on"}"#;
+    assert_eq!(old, format!("{{\"flags\":[{held},{STAYS}]}}\n"));
+    let stays = BEFORE_RELOAD.lines().nth(1).unwrap_or_default();
+    files.put("flags/f.yaml", &format!("{changed}{stays}\n"));
+    loader.pass().await;
+    let new = ask_of(&registry, "/ofrep/v1/evaluate/flags", USER).await;
+    assert_eq!(new, format!("{{\"flags\":[{want},{STAYS}]}}\n"));
+}
+
+/// A loader of the flag sets that `files` defines under `sets/`.
+fn loader_over(files: &Files, registry: &Arc<Registry>) -> Steps {
+    let config = LoaderConfig {
+        unusable: BTreeMap::new(),
+        set_sources: vec![SetSource {
+            connection: "c".to_owned(),
+            prefix: "sets/".to_owned(),
+        }],
+        default_set: None,
+    };
+    let source: Arc<dyn Source> = Arc::new(files.clone());
+    Steps::new(Loader::new(
+        config,
+        BTreeMap::from([("c".to_owned(), source)]),
+        Arc::clone(registry),
+        Arc::new(Status::new()),
+    ))
+}
+
+/// A flag set too large to be written in one turn, every third flag with a value too long to be kept: the same bytes,
+/// written for the first time and again.
+#[rstest]
+#[case::one_turn(256)]
+#[case::one_more_than_a_turn(257)]
+#[case::several_turns(600)]
+#[tokio::test]
+async fn post_ofrep_v1_evaluate_flags_of_a_large_set(#[case] count: usize) {
+    let long = "a".repeat(1100);
+    let value = |index: usize| {
+        if index.is_multiple_of(3) {
+            format!("\"<{long}\"")
+        } else {
+            format!("{index}")
+        }
+    };
+    let flags: Vec<String> = (0..count)
+        .map(|index| {
+            let value = value(index);
+            format!(
+                "f{index:03}: {{variations: {{on: {value}}}, defaultRule: {{variation: on}}}}\n"
+            )
+        })
+        .collect();
+    let items: Vec<String> = (0..count)
+        .map(|index| {
+            let value = value(index).replace('<', "\\u003c");
+            format!(r#"{{"key":"f{index:03}","value":{value},"reason":"STATIC","variant":"on"}}"#)
+        })
+        .collect();
+    let want = format!("{{\"flags\":[{}]}}\n", items.join(","));
+    let registry = Arc::new(Registry::default());
+    publish(&registry, &flags.concat());
+    for _ in 0..2 {
+        assert_eq!(
+            ask_of(&registry, "/ofrep/v1/evaluate/flags", USER).await,
+            want
+        );
     }
 }

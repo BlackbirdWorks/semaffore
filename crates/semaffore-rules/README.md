@@ -52,7 +52,7 @@ Values over 16 MiB requested at once are refused before allocation. Evaluations 
 
 | Module | Responsibility |
 | --- | --- |
-| `src/parse.rs`, `src/ast.rs` | Query language parser and typed AST (`CompareOp`, `Link`, `Literal`, `Node`, `Path`, `Query`, `SegmentTerm`) |
+| `src/parse.rs`, `src/ast.rs` | Query language parser and typed AST (`CompareOp`, `Link`, `Literal`, `Needle`, `Node`, `Path`, `Query`, `SegmentTerm`); a `co` literal is held as a `memchr` searcher, made once |
 | `src/eval.rs`, `src/context.rs`, `src/fold.rs` | Query evaluation, `EvalContext`, `SegmentLookup`, constant folding |
 | `src/jsonlogic/` | `compile.rs`, `evaluate.rs`, `budget.rs`, `value.rs` |
 | `src/inline.rs` | `inline_segments`, `is_writable`, `MemberList`, `NotWritable` |

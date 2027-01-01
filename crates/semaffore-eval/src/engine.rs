@@ -439,7 +439,7 @@ fn plan_of(
     variations: Option<&semaffore_config::Variations>,
 ) -> Option<PercentagePlan> {
     let shares = rule.percentage.as_ref().filter(|p| !p.is_empty())?;
-    Some(PercentagePlan::new(shares, variations))
+    Some(PercentagePlan::new(shares.iter(), variations))
 }
 
 /// Most slots of one stage: with [`crate::LONGEST_HELD_TEXT`] it bounds what the answers of a flag can hold.
@@ -488,7 +488,7 @@ impl<'a> SlotPlaces<'a> {
             })
         };
         match rule.percentage.as_ref().filter(|shares| !shares.is_empty()) {
-            Some(shares) => shares.keys().rev().map(|name| place(name)).collect(),
+            Some(shares) => shares.iter().rev().map(|(name, _)| place(name)).collect(),
             None => rule.variation.as_deref().map(place).into_iter().collect(),
         }
     }
@@ -690,9 +690,9 @@ fn is_dynamic(rule: &Rule) -> bool {
     if rule.progressive_rollout.is_some() {
         return true;
     }
-    rule.percentage
-        .as_ref()
-        .is_some_and(|p| !p.is_empty() && !p.values().any(|v| v.to_bits() == 100.0_f64.to_bits()))
+    rule.percentage.as_ref().is_some_and(|p| {
+        !p.is_empty() && !p.iter().any(|(_, v)| v.to_bits() == 100.0_f64.to_bits())
+    })
 }
 
 fn progressive<'a>(rule: &'a Rule, flag_key: &str, key: &str, now: i128) -> Option<&'a str> {
@@ -1022,15 +1022,18 @@ fn unkeyed(stage: &Stage, why: NoKey) -> Outcome<'_> {
 
 /// Whether no date changes what the flag answers.
 fn never_changes(flag: &PreparedFlag) -> bool {
-    flag.experimentation.is_none() && flag.scheduled_rollout.as_ref().is_none_or(Vec::is_empty)
+    flag.experimentation.is_none() && flag.scheduled_rollout.as_ref().is_none_or(|s| s.is_empty())
 }
 
 /// Whether the date `now` is outside the experimentation window of the flag.
 fn experiment_over(flag: &Flag, now: Option<i128>) -> bool {
-    flag.experimentation.zip(now).is_some_and(|(e, now)| {
-        e.start.is_some_and(|s| now < s.unix_nanos())
-            || e.end.is_some_and(|end| now > end.unix_nanos())
-    })
+    flag.experimentation
+        .as_deref()
+        .zip(now)
+        .is_some_and(|(e, now)| {
+            e.start.is_some_and(|s| now < s.unix_nanos())
+                || e.end.is_some_and(|end| now > end.unix_nanos())
+        })
 }
 
 /// The variation a flag serves and why, before the answer is made of it.
@@ -1126,7 +1129,7 @@ fn by_default<'a>(
     };
     let reason = if prepared.dynamic {
         Reason::Split
-    } else if stage.flag.targeting.as_ref().is_none_or(Vec::is_empty) {
+    } else if stage.flag.targeting.as_ref().is_none_or(|r| r.is_empty()) {
         Reason::Static
     } else {
         Reason::Default

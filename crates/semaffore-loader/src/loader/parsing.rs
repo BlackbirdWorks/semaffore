@@ -10,6 +10,7 @@ use super::problems::named_flags;
 use super::problems::redact;
 use super::stem;
 use crate::loader::Parsed;
+use crate::loader::content::QueryShare;
 use semaffore_config::ApiKey;
 use semaffore_config::ConfigError;
 use semaffore_config::Flags;
@@ -85,8 +86,9 @@ pub(super) fn prepare_flags(
     body: &[u8],
     refused: &[String],
     since: (&FlagMap, i128),
+    shared: &QueryShare,
 ) -> Result<Parsed, Refusal> {
-    let (flags, unknown, queries, rejected) = read_flags(body, refused)?;
+    let (flags, unknown, queries, rejected) = read_flags(body, refused, shared)?;
     Ok(Parsed {
         flags: Arc::new(shared_flags(flags, &queries, since)),
         queries: Arc::new(queries),
@@ -100,15 +102,20 @@ pub(super) fn parse_flags(
     key: &str,
     refused: &[String],
     since: (&FlagMap, i128),
+    shared: &QueryShare,
 ) -> (Object, Result<Parsed, Refusal>) {
     let parsed = require_yaml(key)
         .map_err(|_| Refusal::NotYaml)
-        .and_then(|()| prepare_flags(&object.body, refused, since));
+        .and_then(|()| prepare_flags(&object.body, refused, since, shared));
     (object, parsed)
 }
 
 /// The flags of a flag file, as the source gave it or as the cache directory kept it.
-pub(super) fn read_flags(body: &[u8], refused: &[String]) -> Result<FlagsParsed, Refusal> {
+pub(super) fn read_flags(
+    body: &[u8],
+    refused: &[String],
+    shared: &QueryShare,
+) -> Result<FlagsParsed, Refusal> {
     semaffore_core::document(body)
         .ok_or(Refusal::NotUtf8)
         .and_then(|text| Flags::from_yaml_noting(&text).map_err(|e| Refusal::Document(redact(&e))))
@@ -124,7 +131,7 @@ pub(super) fn read_flags(body: &[u8], refused: &[String]) -> Result<FlagsParsed,
                         .all(|name| check_span_header(name, refused).is_ok())
                 })
             });
-            let queries = Queries::for_flags(flags.0.values());
+            let queries = Queries::for_flags_sharing(flags.0.values(), &mut shared.lock());
             let rejected = written.saturating_sub(flags.0.len());
             Ok((flags, unknown, queries, rejected))
         })

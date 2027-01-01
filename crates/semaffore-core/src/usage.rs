@@ -321,7 +321,7 @@ pub struct SetCounters {
     flag_set: String,
     // keyed by the flag names of the configuration and only searched with the names of a request, so no caller can
     // fill it with colliding keys: the faster hasher is safe here
-    index: HashMap<String, Arc<UsageSlot>, foldhash::fast::RandomState>,
+    index: HashMap<Arc<str>, Arc<UsageSlot>, foldhash::fast::RandomState>,
     /// The answers that held every flag of the set: a drain adds them to the counter of each flag, so that counting a
     /// whole flag set does not depend on its size.
     all: AtomicI64,
@@ -347,12 +347,40 @@ impl SetCounters {
         flags: impl Iterator<Item = &'a str>,
         mut slot: impl FnMut(&str) -> Arc<UsageSlot>,
     ) -> Self {
+        Self::sharing_keys(flag_set, flags, |flag| (Arc::from(flag), slot(flag)))
+    }
+
+    /// [`SetCounters::new`] for a maker that holds the flag keys itself: `held` gives its copy of the key with the
+    /// counter of the flag, and the set keeps that copy instead of one of its own.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    ///
+    /// use semaffore_core::SetCounters;
+    ///
+    /// let key: Arc<str> = Arc::from("a");
+    /// let counters = SetCounters::sharing_keys("default", ["a"].into_iter(), |_| {
+    ///     (Arc::clone(&key), Default::default())
+    /// });
+    /// assert_eq!(counters.flags().next().map(str::as_ptr), Some(key.as_ptr()));
+    /// ```
+    #[must_use]
+    pub fn sharing_keys<'a>(
+        flag_set: &str,
+        flags: impl Iterator<Item = &'a str>,
+        mut held: impl FnMut(&str) -> (Arc<str>, Arc<UsageSlot>),
+    ) -> Self {
         let mut index = HashMap::with_capacity_and_hasher(
             flags.size_hint().0,
             foldhash::fast::RandomState::default(),
         );
         for flag in flags {
-            index.entry(flag.to_owned()).or_insert_with(|| slot(flag));
+            if !index.contains_key(flag) {
+                let (key, slot) = held(flag);
+                index.insert(key, slot);
+            }
         }
         Self {
             flag_set: flag_set.to_owned(),
@@ -371,7 +399,7 @@ impl SetCounters {
 
     /// The flags that are counted, in no order.
     pub fn flags(&self) -> impl Iterator<Item = &str> {
-        self.index.keys().map(String::as_str)
+        self.index.keys().map(AsRef::as_ref)
     }
 
     /// Count one answer at `now` (Unix seconds) that held the flag; a flag the set does not hold is not usage.

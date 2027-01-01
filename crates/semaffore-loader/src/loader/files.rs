@@ -620,10 +620,11 @@ impl Loader {
             .flags(id)
             .and_then(FlagsEntry::content)
             .map_or_else(Arc::default, |held| Arc::clone(held.flags()));
+        let cache = Arc::clone(&self.parses);
         let (object, parse) = self
             .flags_parsing
             .run(parse_of, move || {
-                parse_flags(object, &key, &refused, (&before, now))
+                parse_flags(object, &key, &refused, (&before, now), cache.queries())
             })
             .await;
         if let Ok(parsed) = &parse {

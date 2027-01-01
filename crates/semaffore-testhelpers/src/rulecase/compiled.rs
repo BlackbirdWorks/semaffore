@@ -159,7 +159,8 @@ fn walk(node: &Node, depth: usize, elements: &mut usize, tokens: &mut usize) {
                 Literal::Strs(list) => list.len(),
                 Literal::Bool(_)
                 | Literal::Null
-                | Literal::Str { .. }
+                | Literal::Str(_)
+                | Literal::Contains(_)
                 | Literal::Int(_)
                 | Literal::Float(_)
                 | Literal::Version(_) => 0,

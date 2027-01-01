@@ -15,6 +15,7 @@ semaffore-config = { path = "../../crates/semaffore-config" }
 semaffore-core = { path = "../../crates/semaffore-core" }
 semaffore-eval = { path = "../../crates/semaffore-eval" }
 semaffore-http = { path = "../../crates/semaffore-http" }
+semaffore-rules = { path = "../../crates/semaffore-rules" }
 semaffore-testhelpers = { path = "../../crates/semaffore-testhelpers" }
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 serde_json.workspace = true

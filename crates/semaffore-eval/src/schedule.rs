@@ -3,7 +3,8 @@
 use std::collections::BTreeMap;
 
 use semaffore_config::{
-    Experimentation, Flag, ProgressiveRollout, ProgressiveRolloutStep, Rule, ScheduledStep,
+    Experimentation, Flag, Percentages, ProgressiveRollout, ProgressiveRolloutStep, Rule,
+    ScheduledStep,
 };
 
 /// A step is due when its date is not after the evaluation date.
@@ -46,10 +47,8 @@ fn merge_rule(rule: &mut Rule, update: &Rule) {
         merge_rollout(&mut rule.progressive_rollout, rollout);
     }
     if let Some(updated) = &update.percentage {
-        merge_shares(
-            rule.percentage.get_or_insert_with(Default::default),
-            updated,
-        );
+        let held = rule.percentage.take().unwrap_or_default();
+        rule.percentage = Some(merge_shares(&held, updated));
     }
 }
 
@@ -71,14 +70,19 @@ fn merge_rollout(current: &mut Option<Box<ProgressiveRollout>>, update: &Progres
 }
 
 /// A share below zero removes its variation.
-fn merge_shares(merged: &mut BTreeMap<String, f64>, updated: &BTreeMap<String, f64>) {
-    for (name, share) in updated {
-        if *share < 0.0 {
+fn merge_shares(held: &Percentages, updated: &Percentages) -> Percentages {
+    let mut merged: BTreeMap<String, f64> = held
+        .iter()
+        .map(|(name, share)| (name.to_owned(), share))
+        .collect();
+    for (name, share) in updated.iter() {
+        if share < 0.0 {
             merged.remove(name);
         } else {
-            merged.insert(name.clone(), *share);
+            merged.insert(name.to_owned(), share);
         }
     }
+    merged.into()
 }
 
 const fn empty_step() -> ProgressiveRolloutStep {
@@ -91,7 +95,7 @@ const fn empty_step() -> ProgressiveRolloutStep {
 
 /// `MergeSetOfRules`: named updates edit the rules of that name, the others are appended.
 fn merge_rules(rules: &mut Vec<Rule>, updates: &[Rule]) {
-    let mut edited: Vec<String> = Vec::new();
+    let mut edited: Vec<Box<str>> = Vec::new();
     for rule in rules.iter_mut() {
         let Some(name) = rule.name.clone().filter(|n| !n.is_empty()) else {
             continue;
@@ -100,7 +104,7 @@ fn merge_rules(rules: &mut Vec<Rule>, updates: &[Rule]) {
         if let Some(update) = updates
             .iter()
             .rev()
-            .find(|u| u.name.as_deref() == Some(name.as_str()))
+            .find(|u| u.name.as_deref() == Some(name.as_ref()))
         {
             merge_rule(rule, update);
             edited.push(name);
@@ -110,7 +114,7 @@ fn merge_rules(rules: &mut Vec<Rule>, updates: &[Rule]) {
         let merged = update
             .name
             .as_deref()
-            .is_some_and(|n| edited.iter().any(|e| e == n));
+            .is_some_and(|n| edited.iter().any(|e| e.as_ref() == n));
         if !merged {
             rules.push(update.clone());
         }
@@ -119,9 +123,9 @@ fn merge_rules(rules: &mut Vec<Rule>, updates: &[Rule]) {
 
 /// Merge one step into the flag.
 pub fn apply_step(flag: &mut Flag, step: &ScheduledStep) {
-    let mut rules = flag.targeting.take().unwrap_or_default();
+    let mut rules = flag.targeting.take().unwrap_or_default().into_vec();
     merge_rules(&mut rules, step.targeting.as_deref().unwrap_or(&[]));
-    flag.targeting = Some(rules);
+    flag.targeting = Some(rules.into_boxed_slice());
     if step.disable.is_some() {
         flag.disable = step.disable;
     }
@@ -141,9 +145,11 @@ pub fn apply_step(flag: &mut Flag, step: &ScheduledStep) {
         flag.version.clone_from(&step.version);
     }
     if let Some(update) = &step.experimentation {
-        let mut current = flag.experimentation.unwrap_or(Experimentation {
-            start: None,
-            end: None,
+        let mut current = flag.experimentation.take().unwrap_or_else(|| {
+            Box::new(Experimentation {
+                start: None,
+                end: None,
+            })
         });
         if update.start.is_some() {
             current.start = update.start;
@@ -223,10 +229,11 @@ pub const fn depends_on_date(flag: &Flag) -> bool {
 /// (semaphore `Boundaries`).
 pub fn boundaries(flag: &Flag) -> impl Iterator<Item = i128> {
     let steps = flag.scheduled_rollout.iter().flatten();
-    let windows = flag
-        .experimentation
-        .into_iter()
-        .chain(steps.clone().filter_map(|step| step.experimentation));
+    let windows = flag.experimentation.as_deref().copied().into_iter().chain(
+        steps
+            .clone()
+            .filter_map(|step| step.experimentation.as_deref().copied()),
+    );
     windows
         .flat_map(|window| [window.start, window.end])
         .chain(steps.map(|step| step.date))
@@ -234,7 +241,7 @@ pub fn boundaries(flag: &Flag) -> impl Iterator<Item = i128> {
 }
 
 fn experiment_over(flag: &Flag, at: i128) -> bool {
-    flag.experimentation.is_some_and(|window| {
+    flag.experimentation.as_deref().is_some_and(|window| {
         window.start.is_some_and(|start| at < start.unix_nanos())
             || window.end.is_some_and(|end| at > end.unix_nanos())
     })
@@ -243,7 +250,7 @@ fn experiment_over(flag: &Flag, at: i128) -> bool {
 /// The flag as it is served at `at`, with an empty list of rules as none, which a merge of a step leaves.
 fn served_at(flag: &Flag, at: i128) -> Flag {
     let mut served = with_due_steps(flag, at).unwrap_or_else(|| flag.clone());
-    if served.targeting.as_ref().is_some_and(Vec::is_empty) {
+    if served.targeting.as_ref().is_some_and(|r| r.is_empty()) {
         served.targeting = None;
     }
     served

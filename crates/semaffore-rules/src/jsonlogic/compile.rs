@@ -123,7 +123,9 @@ impl JsonLogic {
             nodes: compiler.built(),
             weight: compiler.weight.saturating_add(text.len()),
         };
-        Ok((logic, compiler.terms))
+        let mut terms = compiler.terms;
+        terms.shrink_to_fit();
+        Ok((logic, terms))
     }
 }
 
@@ -345,10 +347,11 @@ impl Compiler {
                     self.hold(value_weight(node))?;
                     return Ok(Expr::Lit(node.clone()));
                 }
-                let items = list
+                let mut items = list
                     .iter()
                     .map(|item| self.expr(item, next))
                     .collect::<Result<Vec<_>, _>>()?;
+                items.shrink_to_fit();
                 Ok(Expr::List(items))
             }
             Value::Object(map) => {
@@ -372,13 +375,14 @@ impl Compiler {
 
     fn args(&mut self, node: &Value, depth: usize) -> Result<Args, JsonLogicError> {
         Ok(match node {
-            Value::Array(list) => Args {
-                items: list
+            Value::Array(list) => {
+                let mut items = list
                     .iter()
                     .map(|item| self.expr(item, depth))
-                    .collect::<Result<Vec<_>, _>>()?,
-                list: true,
-            },
+                    .collect::<Result<Vec<_>, _>>()?;
+                items.shrink_to_fit();
+                Args { items, list: true }
+            }
             other => Args {
                 items: vec![self.expr(other, depth)?],
                 list: false,
@@ -516,6 +520,7 @@ impl Compiler {
                 extra.push(compiled);
             }
         }
+        extra.shrink_to_fit();
         Ok(Some(Var::Named {
             path: self.path(&first)?,
             default,
@@ -669,6 +674,7 @@ impl Compiler {
                 }
             }
         }
+        slots.shrink_to_fit();
         Ok(slots)
     }
 
@@ -852,10 +858,13 @@ fn items_weight(items: &[Value]) -> usize {
 
 /// The parts of a variable name: empty parts are skipped, as the library does.
 pub(super) fn split_path(name: &str) -> Vec<String> {
-    name.split('.')
+    let mut path: Vec<String> = name
+        .split('.')
         .filter(|part| !part.is_empty())
         .map(str::to_owned)
-        .collect()
+        .collect();
+    path.shrink_to_fit();
+    path
 }
 
 /// A number as Go's `strconv.FormatFloat(n, 'f', -1, 64)` writes it.

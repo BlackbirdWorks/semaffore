@@ -163,12 +163,13 @@ impl Loader {
     pub(super) fn good_flags(&self, owner: &Owner<'_>, id: &ObjectId) -> Option<CachedFlags> {
         let held = self.good_of(owner)?.flags.get(id);
         held.filter(|cached| owner.may_take(cached.keyed()))
-            .cloned()
+            .map(|cached| cached.as_ref().clone())
     }
 
     pub(super) fn good_segments(&self, owner: &Owner<'_>, id: &ObjectId) -> Option<SegmentCopy> {
         let held = self.good_of(owner)?.segments.get(id);
-        held.filter(|copy| owner.may_take(copy.keyed)).cloned()
+        held.filter(|copy| owner.may_take(copy.keyed))
+            .map(|copy| copy.as_ref().clone())
     }
 
     /// The segment providers of the builds that are served and of the ones that are not.
@@ -528,7 +529,7 @@ impl Loader {
 /// `provider`.
 fn records_of_good(
     def: &SetDef,
-    good: Option<&BTreeMap<ObjectId, SegmentCopy>>,
+    good: Option<&BTreeMap<ObjectId, Box<SegmentCopy>>>,
     provider: &Provider,
     records: &mut Vec<ObjectRecord>,
 ) {

@@ -655,7 +655,7 @@ impl Loader {
             .sets
             .all_mut()
             .filter_map(|entry| entry.good.as_mut())
-            .flat_map(|good| good.flags.values_mut());
+            .flat_map(|good| good.flags.values_mut().map(Box::as_mut));
         // one file is held by the read cache and by each flag set that served it: each content is advanced once and
         // its holders go on sharing it. The old content is kept, so that its address names no other one meanwhile
         let mut advanced: HashMap<usize, (Arc<FlagMap>, Arc<FlagMap>)> = HashMap::new();
@@ -678,6 +678,7 @@ impl Loader {
     pub(super) async fn pass_once(&mut self) -> PassReport {
         let report = Box::pin(self.pass_body()).await;
         self.reads.pass_ended();
+        self.parses.sweep_queries();
         report
     }
 

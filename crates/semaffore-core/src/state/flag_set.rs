@@ -68,7 +68,7 @@ impl FlagEntry {
     /// Whether the flag is disabled and no scheduled step can enable it: no evaluation of it reads a segment.
     pub(crate) fn never_asks(&self) -> bool {
         let flag = self.prepared.flag();
-        flag.disable == Some(true) && flag.scheduled_rollout.as_ref().is_none_or(Vec::is_empty)
+        flag.disable == Some(true) && flag.scheduled_rollout.as_ref().is_none_or(|s| s.is_empty())
     }
 }
 
