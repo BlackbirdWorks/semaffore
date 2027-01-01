@@ -49,7 +49,7 @@ mod restore;
 mod served;
 mod slow;
 
-use crate::{lanes::Gather, lanes::LaneKey, refresh::PlaceMap, round::Round};
+use crate::{lanes::LaneKey, refresh::PlaceMap, round::Round};
 use aws_lc_rs::digest;
 use build::BuildState;
 use files::{fetch, is_set_file};
@@ -778,8 +778,6 @@ pub struct Loader {
     causes: Vec<SpanLink>,
     // what was restored for the flag sets, until their place says they are gone
     restored_records: HashMap<String, Arc<SetRecord>>,
-    /// The merge of a lane of [`Loader::into_lanes`]: a restored copy that changes within a pass is told to it.
-    gather: std::sync::Weak<Gather>,
     // a connection has several places, and two of them may use one name: what was saved is a lane's own only once its
     // listing shows the flag set file
     unclaimed: Unlisted,

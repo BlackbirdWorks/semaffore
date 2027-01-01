@@ -305,14 +305,13 @@ impl Loader {
                 handle: handle.clone(),
                 keyed: !state.api_keys.is_empty(),
             };
-            let ids = entry.files.iter().filter_map(|copy| {
-                matches!(copy.content, Copied::Segments(_)).then(|| copy.id.clone())
-            });
+            let ids = entry.files.iter();
+            let ids = ids.filter(|copy| matches!(copy.content, Copied::Segments(_)));
             let held = self
                 .sets
                 .hold(&entry.name, FileKey::of(entry.file.as_ref()));
             held.segments = Some(provider);
-            held.segment_ids = Some(ids.collect());
+            held.segment_ids = Some(ids.map(|copy| copy.id.clone()).collect());
         }
     }
 
