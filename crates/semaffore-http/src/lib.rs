@@ -109,8 +109,8 @@ struct Admitted {
     set: Option<Arc<FlagSetState>>,
 }
 
-/// In the extensions of an answer that refuses a body for its size or for being late: over HTTP/1.1 the connection
-/// closes with it and says so (semaphore `CloseUnreadBody`, and `http.MaxBytesReader` past its limit).
+/// In the extensions of an answer that leaves the body of its request unread or unfinished: over HTTP/1.1 the
+/// connection closes with it and says so, so that no peer reuses it.
 #[derive(Debug, Clone, Copy)]
 struct CloseUnread;
 

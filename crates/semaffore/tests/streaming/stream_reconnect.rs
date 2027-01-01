@@ -289,7 +289,7 @@ async fn the_clients_of_a_drained_relay_end_on_the_newest_state_of_another() {
     assert!(first.child.wait().expect("stopped").success());
 }
 
-/// With no drain delay the streams end as the listeners stop: the process still waits for their close frames.
+/// With no drain delay the streams end as the listeners stop, and each socket is still told 1001.
 #[rstest]
 #[tokio::test]
 async fn a_connected_socket_is_told_1001_by_a_relay_that_stops_at_once() {

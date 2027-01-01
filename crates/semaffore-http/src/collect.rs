@@ -122,7 +122,11 @@ impl IntoResponse for CollectError {
                 answer.extensions_mut().insert(CloseUnread);
                 answer
             }
-            Self::Busy => say(StatusCode::SERVICE_UNAVAILABLE, "Service Unavailable"),
+            Self::Busy => {
+                let mut answer = say(StatusCode::SERVICE_UNAVAILABLE, "Service Unavailable");
+                answer.extensions_mut().insert(CloseUnread);
+                answer
+            }
             Self::Late => {
                 let mut answer = say(StatusCode::REQUEST_TIMEOUT, "Request Timeout");
                 answer.extensions_mut().insert(CloseUnread);

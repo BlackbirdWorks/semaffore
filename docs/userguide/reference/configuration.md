@@ -331,9 +331,9 @@ Keep the idle timeout of a load balancer in front below 120 seconds.
 A request body of the evaluation and collector routes has 30 seconds from when it is first read. A late one is answered
 (400 for evaluation, 408 for the collector), and over HTTP/1.1 the connection closes.
 
-An answer that leaves some of the request body unread (an unknown path, a wrong content type) keeps the connection only
-when the rest can be taken at once; else the relay closes it, with no `Connection: close` header. A client still sending
-may see a reset instead of the answer.
+Over HTTP/1.1 an answer to a request whose body the relay does not read whole (an unknown path with a body, a wrong
+content type, a body over the limit, a busy collector) says `Connection: close`, and the connection closes. A client
+still sending may see a reset instead of the answer.
 
 A write that makes no progress for the write timeout closes the connection: 60 seconds on the `api` listener, 10 seconds
 when a change stream is on; the `ops` listener has none. The time starts again whenever the client takes something, so a
@@ -348,8 +348,8 @@ A WebSocket connection counts against `maxConnections` until it is upgraded, and
 wait for it. The [stream limits](stream-limits.md) bound the open streams. The shutdown closes them, and the process
 waits for their close frames within `server.shutdown.timeout`.
 
-At shutdown a connection that has sent no request yet is closed at once. One still in its TLS handshake is closed when
-the handshake ends, and at the latest after `server.shutdown.timeout`.
+At shutdown a connection that has sent no request yet has until it is 5 seconds old to send one, which is answered with
+`Connection: close` over HTTP/1.1; `server.shutdown.timeout` bounds this too.
 
 ### Requests and shutdown
 

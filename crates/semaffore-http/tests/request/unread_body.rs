@@ -268,23 +268,18 @@ mod rows {
         }
     }
 
-    /// `header`: the answer says `Connection: close`. `stays`: the next request of the connection is answered. A body
-    /// that a handler left unread and that `hyper` cannot take in one read closes the connection with no header.
+    /// `header`: the answer says `Connection: close`. `stays`: the next request of the connection is answered. An answer
+    /// that does not read the whole body says so, whatever is left of the body.
     #[rstest]
     #[case::a_declared_length_over_the_limit(post(ONE, OVER), 400, true, false)]
     #[case::a_declared_length_over_the_limit_bulk(post(BULK, OVER), 400, true, false)]
     #[case::a_chunked_body_over_the_limit(chunked(post(ONE, OVER)), 400, true, false)]
     #[case::a_chunked_body_over_the_limit_bulk(chunked(post(BULK, OVER)), 400, true, false)]
-    #[case::another_content_type_small(text(post(ONE, 0)), 400, false, true)]
-    #[case::another_content_type(text(post(ONE, UNDER)), 400, false, false)]
-    #[case::another_content_type_bulk(text(post(BULK, UNDER)), 400, false, false)]
-    #[case::another_content_type_chunked(text(chunked(post(ONE, UNDER))), 400, false, false)]
-    #[case::another_content_type_chunked_and_huge(
-        text(chunked(post(ONE, HUGE))),
-        400,
-        false,
-        false
-    )]
+    #[case::another_content_type_small(text(post(ONE, 0)), 400, true, false)]
+    #[case::another_content_type(text(post(ONE, UNDER)), 400, true, false)]
+    #[case::another_content_type_bulk(text(post(BULK, UNDER)), 400, true, false)]
+    #[case::another_content_type_chunked(text(chunked(post(ONE, UNDER))), 400, true, false)]
+    #[case::another_content_type_chunked_and_huge(text(chunked(post(ONE, HUGE))), 400, true, false)]
     #[case::no_key_with_a_body(unkeyed(post(ONE, UNDER)), 401, true, false)]
     #[case::a_flag_configuration_over_the_limit(
         post("/v1/flag/configuration", 2_000_000),
@@ -293,12 +288,18 @@ mod rows {
         false
     )]
     #[case::collected_data_over_the_limit(post(COLLECT, OVER), 413, true, false)]
-    #[case::an_unknown_path(post("/nowhere", UNDER), 404, false, false)]
-    #[case::an_unknown_path_a_huge_body(post("/nowhere", HUGE), 404, false, false)]
+    #[case::an_unknown_path(post("/nowhere", UNDER), 404, true, false)]
+    #[case::an_unknown_path_a_huge_body(post("/nowhere", HUGE), 404, true, false)]
     #[case::a_client_that_waits_for_100_continue(
         expecting(text(post(ONE, UNDER))),
         400,
-        false,
+        true,
+        false
+    )]
+    #[case::a_flag_configuration_of_another_content_type(
+        text(post("/v1/flag/configuration", UNDER)),
+        400,
+        true,
         false
     )]
     #[tokio::test]
@@ -329,15 +330,24 @@ mod rows {
     }
 
     #[rstest]
+    #[case::over_the_limit(ONE, "application/json", OVER, 400)]
+    #[case::another_content_type(ONE, "text/plain", UNDER, 400)]
+    #[case::collected_data_over_the_limit(COLLECT, "application/json", OVER, 413)]
+    #[case::an_unknown_path("/nowhere", "application/json", UNDER, 404)]
     #[tokio::test]
-    async fn an_http2_answer_to_a_body_over_the_limit_has_no_connection_header() {
+    async fn an_http2_answer_that_leaves_the_body_unread_has_no_connection_header(
+        #[case] path: &str,
+        #[case] kind: &str,
+        #[case] length: usize,
+        #[case] status: u16,
+    ) {
         let (address, _) = serve(true, true).await;
         let stream = TcpStream::connect(address).await.unwrap();
         let (send, connection) = h2::client::handshake(stream).await.unwrap();
         tokio::spawn(connection);
-        let request = axum::http::Request::post(format!("http://x{ONE}"))
-            .header("content-type", "application/json")
-            .header("content-length", OVER)
+        let request = axum::http::Request::post(format!("http://x{path}"))
+            .header("content-type", kind)
+            .header("content-length", length)
             .header("x-api-key", sample_value(KEY))
             .body(())
             .unwrap();
@@ -345,7 +355,7 @@ mod rows {
         let (response, _body) = send.send_request(request, false).unwrap();
         let response = response.await.unwrap();
         let header = response.headers().get("connection");
-        assert_eq!((response.status().as_u16(), header), (400, None));
+        assert_eq!((response.status().as_u16(), header), (status, None));
     }
 
     #[rstest]
