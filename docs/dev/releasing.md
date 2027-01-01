@@ -29,7 +29,7 @@ public is refused. Only when `publish` failed, re-run the failed job of the same
 ## How the release binary is built
 
 A release builds each binary with profile-guided optimisation (PGO). The profile comes from a fixed training workload
-against a relay with an S3 emulator and Valkey: `bench/compare/train.py` holds the request mix.
+against a relay with an S3 emulator and Valkey: `toolkit bench train` holds the request mix.
 `toolkit rust pgo` runs it as `.github/pgo-workload.yaml` says. No profile is committed: each release gathers its own.
 
 The job `build` runs once per architecture, on a native runner of it:

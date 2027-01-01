@@ -301,6 +301,8 @@ pub struct Limiter {
     websocket: AtomicU64,
     peak: AtomicU64,
     draining: AtomicBool,
+    /// Told when the last open stream has given its slot back.
+    closed: Notify,
     refused: Counters,
     /// When the last line about refusals was written, in nanoseconds of the clock plus one; zero for never.
     logged: AtomicU64,
@@ -335,6 +337,7 @@ impl Limiter {
             websocket: AtomicU64::new(0),
             peak: AtomicU64::new(0),
             draining: AtomicBool::new(false),
+            closed: Notify::new(),
             refused: Counters::default(),
             logged: AtomicU64::new(0),
             unlogged: AtomicU64::new(0),
@@ -557,6 +560,36 @@ impl Limiter {
         self.total.load(Ordering::Acquire)
     }
 
+    /// Resolves once no stream is open; at once when none is. A relay that stops waits for this, so that the close
+    /// frames of its streams leave before the process does.
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    ///
+    /// use semaffore_core::Monotonic;
+    /// use semaffore_stream::limiter::{Caller, Caps, Limiter, Transport, random_jitter};
+    ///
+    /// # let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    /// # runtime.block_on(async {
+    /// let clock = Arc::new(Monotonic::start());
+    /// let limiter = Arc::new(Limiter::new(Caps::default(), clock, random_jitter()));
+    /// let slot = limiter.acquire(Transport::WebSocket, Caller::Anonymous);
+    /// drop(slot);
+    /// limiter.all_closed().await;
+    /// assert_eq!(limiter.open(), 0);
+    /// # });
+    /// ```
+    pub async fn all_closed(&self) {
+        loop {
+            // made before the look, so a word between the two is not lost
+            let closed = self.closed.notified();
+            if self.open() == 0 {
+                return;
+            }
+            closed.await;
+        }
+    }
+
     /// The counts now.
     ///
     /// ```
@@ -773,7 +806,9 @@ impl Slot {
             .fetch_sub(1, Ordering::AcqRel);
         limiter.give_back(&self.holder);
         // last, so a relay with nothing open has given every count back
-        limiter.total.fetch_sub(1, Ordering::AcqRel);
+        if limiter.total.fetch_sub(1, Ordering::AcqRel) == 1 {
+            limiter.closed.notify_waiters();
+        }
         self.end.tell();
     }
 }

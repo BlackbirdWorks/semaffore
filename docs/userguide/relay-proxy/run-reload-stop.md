@@ -71,7 +71,8 @@ See [Bootstrap keys & reload](../reference/bootstrap-keys.md) for which keys rel
 Send `SIGTERM` or `SIGINT` for an orderly stop:
 
 1. Open change streams are closed spread across `server.shutdown.drainDelay` (WebSocket clients receive close code `1001`) so clients reconnect gradually.
-2. In-flight HTTP requests finish within `server.shutdown.timeout`; remaining connections are closed at the deadline.
+2. In-flight HTTP requests finish within `server.shutdown.timeout`; remaining connections are closed at the deadline,
+   and a `warn` line says how many. Open change streams get their close frames within the same time.
 3. Configured usage exporters drain up to their `drainTimeout`.
 4. OpenTelemetry flushes and stops (up to `3s`).
 5. The process waits up to `5s` for any remaining work (such as a flag file reload) before exiting.

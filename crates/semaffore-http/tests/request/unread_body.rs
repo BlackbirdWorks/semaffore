@@ -268,31 +268,46 @@ mod rows {
         }
     }
 
-    /// `closes`: the answer says `Connection: close`; else the next request of the connection is answered.
+    /// `header`: the answer says `Connection: close`. `stays`: the next request of the connection is answered. An answer
+    /// that does not read the whole body says so, whatever is left of the body.
     #[rstest]
-    #[case::a_declared_length_over_the_limit(post(ONE, OVER), 400, true)]
-    #[case::a_declared_length_over_the_limit_bulk(post(BULK, OVER), 400, true)]
-    #[case::a_chunked_body_over_the_limit(chunked(post(ONE, OVER)), 400, true)]
-    #[case::a_chunked_body_over_the_limit_bulk(chunked(post(BULK, OVER)), 400, true)]
-    #[case::another_content_type(text(post(ONE, UNDER)), 400, false)]
-    #[case::another_content_type_bulk(text(post(BULK, UNDER)), 400, false)]
-    #[case::another_content_type_chunked(text(chunked(post(ONE, UNDER))), 400, false)]
-    #[case::another_content_type_chunked_and_huge(text(chunked(post(ONE, HUGE))), 400, true)]
-    #[case::no_key_with_a_body(unkeyed(post(ONE, UNDER)), 401, true)]
+    #[case::a_declared_length_over_the_limit(post(ONE, OVER), 400, true, false)]
+    #[case::a_declared_length_over_the_limit_bulk(post(BULK, OVER), 400, true, false)]
+    #[case::a_chunked_body_over_the_limit(chunked(post(ONE, OVER)), 400, true, false)]
+    #[case::a_chunked_body_over_the_limit_bulk(chunked(post(BULK, OVER)), 400, true, false)]
+    #[case::another_content_type_small(text(post(ONE, 0)), 400, true, false)]
+    #[case::another_content_type(text(post(ONE, UNDER)), 400, true, false)]
+    #[case::another_content_type_bulk(text(post(BULK, UNDER)), 400, true, false)]
+    #[case::another_content_type_chunked(text(chunked(post(ONE, UNDER))), 400, true, false)]
+    #[case::another_content_type_chunked_and_huge(text(chunked(post(ONE, HUGE))), 400, true, false)]
+    #[case::no_key_with_a_body(unkeyed(post(ONE, UNDER)), 401, true, false)]
     #[case::a_flag_configuration_over_the_limit(
         post("/v1/flag/configuration", 2_000_000),
         413,
-        true
+        true,
+        false
     )]
-    #[case::collected_data_over_the_limit(post(COLLECT, OVER), 413, true)]
-    #[case::an_unknown_path(post("/nowhere", UNDER), 404, false)]
-    #[case::an_unknown_path_a_huge_body(post("/nowhere", HUGE), 404, true)]
-    #[case::a_client_that_waits_for_100_continue(expecting(text(post(ONE, UNDER))), 400, true)]
+    #[case::collected_data_over_the_limit(post(COLLECT, OVER), 413, true, false)]
+    #[case::an_unknown_path(post("/nowhere", UNDER), 404, true, false)]
+    #[case::an_unknown_path_a_huge_body(post("/nowhere", HUGE), 404, true, false)]
+    #[case::a_client_that_waits_for_100_continue(
+        expecting(text(post(ONE, UNDER))),
+        400,
+        true,
+        false
+    )]
+    #[case::a_flag_configuration_of_another_content_type(
+        text(post("/v1/flag/configuration", UNDER)),
+        400,
+        true,
+        false
+    )]
     #[tokio::test]
     async fn the_header_is_on_an_answer_exactly_when_the_connection_closes(
         #[case] sent: Sent<'static>,
         #[case] status: u16,
-        #[case] closes: bool,
+        #[case] header: bool,
+        #[case] stays: bool,
     ) {
         let (address, _) = serve(true, false).await;
         let stream = TcpStream::connect(address).await.unwrap();
@@ -310,20 +325,29 @@ mod rows {
         let mut write = writing.await.unwrap();
         let _ = write.write_all(&next).await;
         let got = (first, answer(&mut read).await);
-        let next = (!closes).then_some((200, false));
-        assert_eq!(got, (Some((status, closes)), next));
+        let next = stays.then_some((200, false));
+        assert_eq!(got, (Some((status, header)), next));
     }
 
     #[rstest]
+    #[case::over_the_limit(ONE, "application/json", OVER, 400)]
+    #[case::another_content_type(ONE, "text/plain", UNDER, 400)]
+    #[case::collected_data_over_the_limit(COLLECT, "application/json", OVER, 413)]
+    #[case::an_unknown_path("/nowhere", "application/json", UNDER, 404)]
     #[tokio::test]
-    async fn an_http2_answer_to_a_body_over_the_limit_has_no_connection_header() {
+    async fn an_http2_answer_that_leaves_the_body_unread_has_no_connection_header(
+        #[case] path: &str,
+        #[case] kind: &str,
+        #[case] length: usize,
+        #[case] status: u16,
+    ) {
         let (address, _) = serve(true, true).await;
         let stream = TcpStream::connect(address).await.unwrap();
         let (send, connection) = h2::client::handshake(stream).await.unwrap();
         tokio::spawn(connection);
-        let request = axum::http::Request::post(format!("http://x{ONE}"))
-            .header("content-type", "application/json")
-            .header("content-length", OVER)
+        let request = axum::http::Request::post(format!("http://x{path}"))
+            .header("content-type", kind)
+            .header("content-length", length)
             .header("x-api-key", sample_value(KEY))
             .body(())
             .unwrap();
@@ -331,7 +355,7 @@ mod rows {
         let (response, _body) = send.send_request(request, false).unwrap();
         let response = response.await.unwrap();
         let header = response.headers().get("connection");
-        assert_eq!((response.status().as_u16(), header), (400, None));
+        assert_eq!((response.status().as_u16(), header), (status, None));
     }
 
     #[rstest]
@@ -370,19 +394,17 @@ mod rows {
         StatusCode::SERVICE_UNAVAILABLE
     }
 
-    /// Only a client that was never told to send is not waited for: one that asked for `100 Continue` and got it
-    /// keeps its connection, and so does one whose `Expect` asks for something else.
+    /// `100 Continue` is sent only once the handler reads the body; no answer says `Connection: close`.
     #[rstest]
-    #[case::told_to_send("/piece", "100-continue", true, false)]
-    #[case::told_to_send_any_case("/piece", "100-Continue", true, false)]
-    #[case::never_told("/nothing", "100-continue", false, true)]
-    #[case::another_expectation("/nothing", "other", false, false)]
+    #[case::told_to_send("/piece", "100-continue", true)]
+    #[case::told_to_send_any_case("/piece", "100-Continue", true)]
+    #[case::never_told("/nothing", "100-continue", false)]
+    #[case::another_expectation("/nothing", "other", false)]
     #[tokio::test]
-    async fn the_body_is_taken_unless_the_client_still_waits_for_100_continue(
+    async fn a_client_is_told_to_send_only_when_the_body_is_read(
         #[case] path: &str,
         #[case] expect: &str,
         #[case] told: bool,
-        #[case] closes: bool,
     ) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
@@ -406,9 +428,9 @@ mod rows {
         if told {
             assert_eq!(answer(&mut stream).await, Some((100, false)));
             stream.write_all(body).await.unwrap();
-        } else if !closes {
+        } else if expect != "100-continue" {
             stream.write_all(body).await.unwrap();
         }
-        assert_eq!(answer(&mut stream).await, Some((503, closes)));
+        assert_eq!(answer(&mut stream).await, Some((503, false)));
     }
 }

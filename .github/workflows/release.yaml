@@ -15,7 +15,7 @@ name: Release
 # What a run publishes:
 #   - binaries built with profile-guided optimisation (PGO), amd64 and arm64 alike: `build` runs once per architecture,
 #     each on a native runner of it, gathers that architecture's profile from the fixed training workload of
-#     bench/compare/train.py (.github/pgo-workload.yaml) with an instrumented binary and builds the shipped binary with
+#     `toolkit bench train` (.github/pgo-workload.yaml) with an instrumented binary and builds the shipped binary with
 #     it (`toolkit rust pgo profile` and `build`). Before it is uploaded, that binary is smoke tested on the same runner:
 #     it starts on a small file configuration, answers the health route and one evaluation, and stops on SIGTERM. There
 #     is no plain fallback: a failed PGO step or smoke test fails the run and nothing is published. The shipped binaries

@@ -21,8 +21,9 @@ builds:
     # The publish job of the release workflow compiles nothing: with SEMAFFORE_PREBUILT=<dir> the build step is
     # `toolkit release import-binary` (called as toolkit-import-binary, with TOOLKIT_BINARY_NAME=semaffore), which puts
     # the binary the build job compiled where GoReleaser looks for it.
-    # Built through `cargo auditable`, which embeds the dependency list that the SBOMs are made from.
-    tool: '{{ if index .Env "SEMAFFORE_PREBUILT" }}toolkit-import-binary{{ else }}.github/ci-scripts/auditable-cargo.sh{{ end }}'
+    # Built through `cargo auditable`, which embeds the dependency list that the SBOMs are made from: otherwise the tool
+    # is `toolkit rust auditable`, called as toolkit-cargo-auditable (a link to toolkit that `task release-snapshot` makes).
+    tool: '{{ if index .Env "SEMAFFORE_PREBUILT" }}toolkit-import-binary{{ else }}toolkit-cargo-auditable{{ end }}'
     command: zigbuild
     flags:
       - --release

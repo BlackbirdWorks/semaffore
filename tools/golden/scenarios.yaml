@@ -1,0 +1,24 @@
+# toolkit golden copy: the scenario files and the OFREP document of semaphore that provider_tests/ holds. The only change
+# to a file: the public test API key becomes a placeholder. SOURCE.json lists the files in this order.
+repository: BlackbirdWorks/semaphore
+sourceSubdir: openfeature/provider_tests
+targetDir: provider_tests
+manifest: provider_tests/SOURCE.json
+rewritten: every occurrence of the public test API key is __SCENARIO_API_KEY__
+replacements:
+  - findBase64: YXV0aG9yaXplZF90b2tlbg==
+    replace: __SCENARIO_API_KEY__
+files:
+  - from: bootstrap.yaml
+  - from: flags.yaml
+  - from: ofrep-scenarios/README.md
+  - from: ofrep-scenarios/flags.yaml
+  - from: ofrep-scenarios/provider-answers.json
+  - from: ofrep-scenarios/scenarios.json
+  - from: ofrep-scenarios/sequences.json
+  - from: ofrep-scenarios/store/flags/integration.yaml
+  - from: ofrep-scenarios/store/flagsets/integration.yaml
+  - from: ofrep-conformance/testdata/openapi.yaml
+    to: ofrep-document/document.yaml
+  - from: ofrep-conformance/testdata/openapi.pin.json
+    to: ofrep-document/pin.json

@@ -418,6 +418,7 @@ async fn post_v1_flag_configuration_auth(#[case] keyed_after: bool, #[case] stat
 fn a_configuration_build_holds_no_count_of_the_relay_snapshot() {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .max_blocking_threads(1)
+        .enable_time()
         .build()
         .expect("runtime");
     runtime.block_on(async {
@@ -532,6 +533,7 @@ fn enrichment(value: &Value) -> ShownEnrichment {
 fn a_long_list_of_names_is_answered_on_a_blocking_thread() {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .max_blocking_threads(1)
+        .enable_time()
         .build()
         .expect("runtime");
     runtime.block_on(async {

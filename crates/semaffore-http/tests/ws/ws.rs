@@ -8,6 +8,7 @@ mod rows {
     use semaffore_testhelpers::snapshot_of;
     use std::fmt::Write as _;
     use std::net::SocketAddr;
+    use std::num::NonZeroUsize;
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -23,7 +24,7 @@ mod rows {
     use semaffore_core::{Change, ChangeFeed, ConfigIdentity, Difference, Transport};
     use semaffore_core::{FlagSetState, Registry, Snapshot};
     use semaffore_http::{Broadcaster, Closed, WS_PATH, WS_QUEUE, WsSettings};
-    use semaffore_http::{DEFAULT_DRAIN, ListenLimits, serve_any};
+    use semaffore_http::{Connections, Counted, DEFAULT_DRAIN, ListenLimits, serve_any};
     use semaffore_http::{Settings, router};
     use semaffore_stream::limiter::{Caps, Limiter};
     use semaffore_testhelpers::{test_timeout, within_test_timeout};
@@ -91,6 +92,11 @@ mod rows {
         }
 
         fn with(in_process: Option<Arc<InProcess>>) -> Self {
+            Self::listening(in_process, 0)
+        }
+
+        /// A listener of at most `places` connections; zero is no limit.
+        fn listening(in_process: Option<Arc<InProcess>>, places: usize) -> Self {
             let registry = Arc::new(Registry::default());
             let feed = Arc::new(ChangeFeed::new());
             registry.tell_changes(Arc::<ChangeFeed>::clone(&feed));
@@ -130,6 +136,8 @@ mod rows {
             let address = listener.local_addr().expect("address");
             let limits = ListenLimits::api(false, DEFAULT_DRAIN).with_streams();
             let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+            let connections = Arc::new(Connections::new(NonZeroUsize::new(places)));
+            let listener = Counted::new(listener, connections);
             let served = tokio::spawn(serve_any(listener, router(state), None, limits, async {
                 let _ = stopped.await;
             }));
@@ -256,6 +264,32 @@ mod rows {
 
     fn added(flag: &str) -> String {
         format!("{{\"deleted\":{{}},\"added\":{{\"{flag}\":{{}}}},\"updated\":{{}}}}\n")
+    }
+
+    /// An upgraded socket keeps its place among the `maxConnections` of the listener until it ends: the next connection
+    /// waits. The clock is the mock one, so the wait for no answer takes no time.
+    #[rstest]
+    #[case::one_place(1)]
+    #[case::two_places(2)]
+    #[tokio::test(start_paused = true)]
+    async fn open_sockets_hold_the_places_of_the_listener(#[case] places: usize) {
+        let rig = Rig::listening(None, places);
+        let mut clients = Vec::new();
+        for _ in 0..places {
+            clients.push(rig.client(KEY_A).await);
+        }
+        let mut next = TcpStream::connect(rig.address).await.expect("connect");
+        next.write_all(b"GET /none HTTP/1.1\r\nHost: x\r\n\r\n")
+            .await
+            .expect("write");
+        let mut head = [0_u8; 12];
+        let early = tokio::time::timeout(Duration::from_secs(1), next.peek(&mut head)).await;
+        assert!(early.is_err(), "served over the limit");
+        drop(clients.pop());
+        next.read_exact(&mut head)
+            .await
+            .expect("served once a socket has ended");
+        assert_eq!(&head, b"HTTP/1.1 404");
     }
 
     #[rstest]
@@ -436,10 +470,11 @@ mod rows {
         );
     }
 
-    /// The stop of the listener holds for an upgraded connection; `end_all`, as the signal task calls it, closes it.
+    /// The stop of the listener does not wait for an upgraded connection; `end_all`, as the signal task calls it, closes
+    /// it.
     #[rstest]
     #[tokio::test]
-    async fn the_stop_waits_for_the_connections_and_closes_them_with_1001() {
+    async fn the_connections_outlive_the_listener_and_end_all_closes_them_with_1001() {
         let rig = Rig::new();
         let mut client = rig.client(KEY_A).await;
         assert!(rig.stop.send(()).is_ok());
@@ -455,15 +490,15 @@ mod rows {
         let pong = async { while !matches!(client.next().await, Some(Ok(Message::Pong(_)))) {} };
         let pong = tokio::time::timeout(test_timeout(), pong).await;
         assert!(pong.is_ok(), "no pong");
-        assert!(!rig.served.is_finished(), "a connection is open");
+        assert_eq!(rig.limiter.open(), 1, "a connection is open");
+        let served = tokio::time::timeout(test_timeout(), rig.served).await;
+        assert!(matches!(served, Ok(Ok(Ok(())))), "{served:?}");
         rig.limiter.end_all();
         assert_eq!(
             next(&mut client).await,
             Err(Ended::Close(Some(CloseCode::Away)))
         );
         drop(client);
-        let served = tokio::time::timeout(test_timeout(), rig.served).await;
-        assert!(matches!(served, Ok(Ok(Ok(())))), "{served:?}");
         until("released", || rig.limiter.open() == 0).await;
     }
 

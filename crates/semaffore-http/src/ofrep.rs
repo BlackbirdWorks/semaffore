@@ -3,7 +3,7 @@
 
 use crate::tag;
 use crate::{
-    Admitted, CloseUnread, JSON, ReadError, bulk_response, json_body, matches_tag,
+    Admitted, CloseUnread, JSON, READ_TIMEOUT, ReadError, bulk_response, json_body, matches_tag,
     request::BodyError,
 };
 use std::borrow::Cow;
@@ -219,9 +219,9 @@ const fn invalid_context(details: String) -> CommonError {
 }
 
 impl ReadError {
-    /// `answer` to this refusal; one for the size of the body closes the connection.
+    /// `answer` to this refusal; one that leaves the body unread, or unfinished, closes the connection.
     pub(crate) fn closing(&self, mut answer: Response) -> Response {
-        if matches!(self, Self::TooLarge(_)) {
+        if matches!(self, Self::Unsupported | Self::TooLarge(_) | Self::Late) {
             answer.extensions_mut().insert(CloseUnread);
         }
         answer
@@ -231,7 +231,7 @@ impl ReadError {
         match self {
             Self::Unsupported => "code=415, message=Unsupported Media Type".to_owned(),
             Self::TooLarge(limit) => format!("the request body is too large: the limit is {limit}"),
-            Self::Bad => "code=400, message=Bad Request".to_owned(),
+            Self::Bad | Self::Late => "code=400, message=Bad Request".to_owned(),
         }
     }
 }
@@ -268,7 +268,8 @@ fn declared_length(headers: &HeaderMap) -> Option<u64> {
 
 async fn read_limited(body: Body, limit: u64) -> Result<Bytes, ReadError> {
     let max = usize::try_from(limit).unwrap_or(usize::MAX);
-    to_bytes(body, max).await.map_err(|err| {
+    let read = tokio::time::timeout(READ_TIMEOUT, to_bytes(body, max));
+    read.await.map_err(|_| ReadError::Late)?.map_err(|err| {
         let mut source: Option<&(dyn std::error::Error + 'static)> =
             std::error::Error::source(&err);
         while let Some(inner) = source {

@@ -1,5 +1,5 @@
-# The jobs of `toolkit rust coverage test` (toolkit v0.3.0), one lcov file for each CI job; `toolkit coverage` merges
-# them and holds the floor. Not wired in yet: until then .github/ci-scripts/coverage.sh is what CI runs.
+# The jobs of `toolkit rust coverage test`, one lcov file for each CI job; `toolkit coverage` merges them and holds the
+# floor. `gated` jobs run the test files behind the `emulator` feature.
 feature: emulator
 tests:
   - crates/*/tests/*.rs
@@ -18,6 +18,6 @@ jobs:
   - name: differential
     gated: true
     only: ^(differential|sdk_data)$
+  # under `cargo llvm-cov show-env`, so that the relay processes the suite starts write their profiles too
   - name: provider-tests
-    gated: true
-    only: ^providers$
+    run: [cargo, test, --locked, --workspace, --features, semaffore/emulator, --test, providers]

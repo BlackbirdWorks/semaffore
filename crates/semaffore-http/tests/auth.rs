@@ -661,6 +661,7 @@ mod rows {
                 lines.iter().map(|(name, value)| (*name, value.as_slice())).collect();
             let relay = relay();
             let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_time()
                 .build()
                 .expect("runtime");
             let (status, body) = runtime.block_on(answer(&relay.app, post(path, &lines)));

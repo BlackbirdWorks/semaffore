@@ -65,6 +65,7 @@ mod rows {
                 request.headers_mut().append(name, value);
             }
             let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_time()
                 .build()
                 .expect("runtime");
             runtime.block_on(async {

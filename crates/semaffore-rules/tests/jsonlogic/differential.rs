@@ -3,7 +3,7 @@
 //!
 //! `jsonlogic_fuzz_rows.jsonl` holds the library's answer for every checked-in input of
 //! `fuzz/corpus/jsonlogic_differential`, and no other: a case without its row fails, and without
-//! `SEMAFFORE_FUZZ_CORPUS` so does a row without its input. `tools/golden/differential.sh` records it, and compares
+//! `SEMAFFORE_FUZZ_CORPUS` so does a row without its input. `tools/golden/differential.yaml` records it, and compares
 //! more inputs, through the variables read here. Without them the test reads only what was embedded at compile time.
 //!
 //! - `SEMAFFORE_FUZZ_CORPUS`: directories of inputs, separated by `:`; the checked-in one when left out.
@@ -95,7 +95,7 @@ fn fuzz_inputs_answer_as_the_library() {
     for (name, (rule, context)) in &cases {
         match rows.get(name) {
             None => failures.push(format!(
-                "{name}: no recorded answer, run tools/golden/differential.sh --record"
+                "{name}: no recorded answer, run toolkit golden refresh --config tools/golden/differential.yaml --only record"
             )),
             Some(row) if known(rule, context).is_none() => failures.extend(difference(row)),
             Some(_) => {}
@@ -124,7 +124,7 @@ fn fuzz_inputs_answer_as_the_library() {
 
 /// One row for each known difference: what the library answers and what the engine answers today. A fix makes the row
 /// fail; then take the difference off the list. `jsonlogic_known_rows.jsonl` holds the library's answers, recorded by
-/// `tools/golden/jsonlogic` and compared again by `tools/golden/drift.sh`.
+/// `tools/golden/jsonlogic` and compared again by `tools/golden/golden.yaml`.
 #[rstest]
 fn known_differences_are_as_listed() {
     struct Row {
