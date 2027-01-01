@@ -142,7 +142,9 @@ pub struct ReloadedPlaces {
 /// Counters of the loader, for tests and operators.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct LoaderStats {
-    /// Query texts parsed so far: queries are parsed when a flag file is loaded, never by a request.
+    /// The distinct query texts of each flag file parsed so far, added up. A text that another file still holds is
+    /// counted again, though its query is taken from there and not parsed anew. Queries are parsed when a flag file is
+    /// loaded, never by a request.
     pub queries_parsed: usize,
     /// Parses of fetched documents started so far: the result of a pass that was dropped is taken without a new one.
     pub documents_parsed: usize,
