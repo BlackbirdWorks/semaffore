@@ -16,6 +16,7 @@ lru.workspace = true
 arc-swap.workspace = true
 base64.workspace = true
 dashmap.workspace = true
+governor.workspace = true
 # the 64-bit FNV-1a that semaphore names a flag configuration with
 fnv = "1"
 # a faster hasher than SipHash, only for maps whose keys come from configuration (already in the tree through `lru`)

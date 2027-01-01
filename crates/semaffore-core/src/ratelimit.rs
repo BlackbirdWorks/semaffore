@@ -1,13 +1,18 @@
 //! The request limit of a connection (`maxRequestsPerSecond`): a token bucket in front of a [`Source`].
 //!
-//! Port of semaphore's `objectstore/ratelimit`: one counter per connection shared by the listings and the reads, a
+//! Port of semaphore's `objectstore/ratelimit`: one limiter per connection shared by the listings and the reads, a
 //! burst of one second's worth of requests, and a request over the limit is not made: it fails and the caller tries
-//! again at its next poll. The clock is injected.
+//! again at its next poll. The limiter is `governor`'s (GCRA), on the injected clock.
 
+use std::num::NonZeroU32;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use governor::clock::Clock;
+use governor::middleware::NoOpMiddleware;
+use governor::state::{InMemoryState, NotKeyed};
+use governor::{Quota, RateLimiter};
 use tokio::time::Instant;
 
 use crate::source::{Asked, BoxFuture, FolderPage, Object, ObjectInfo, Source, SourceError};
@@ -36,27 +41,47 @@ impl Elapsed for Monotonic {
     }
 }
 
-#[derive(Debug)]
-struct Bucket {
-    tokens: f64,
-    last: Duration,
+/// The injected clock, as `governor` reads it.
+#[derive(Clone)]
+struct Injected(Arc<dyn Elapsed>);
+
+impl Clock for Injected {
+    type Instant = Duration;
+
+    fn now(&self) -> Duration {
+        self.0.elapsed()
+    }
 }
 
-/// The limit itself: one token bucket per connection, shared by everything that makes requests through it.
+type Gcra = RateLimiter<NotKeyed, InMemoryState, Injected, NoOpMiddleware<Duration>>;
+
+/// The limit itself: one limiter per connection, shared by everything that makes requests through it.
 ///
-/// An adapter that pages a listing takes one token per page; [`Limited`] takes one per call of a source that has no pages.
+/// An adapter that pages a listing takes one request per page; [`Limited`] takes one per call of a source that has no
+/// pages.
+///
+/// # Examples
+///
+/// ```
+/// use std::sync::Arc;
+/// use semaffore_core::{Limit, Monotonic, SourceError};
+///
+/// let limit = Limit::new(1, Arc::new(Monotonic::start()));
+/// assert_eq!(limit.take(), Ok(()));
+/// assert_eq!(limit.take(), Err(SourceError::Throttled));
+/// assert_eq!(limit.refused(), 1);
+/// ```
 pub struct Limit {
-    clock: Arc<dyn Elapsed>,
     requests: u32,
-    per_second: f64,
-    bucket: Mutex<Bucket>,
+    /// None when the limit is zero: nothing is let through.
+    gcra: Option<Gcra>,
     refused: AtomicU64,
 }
 
 impl std::fmt::Debug for Limit {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Limit")
-            .field("per_second", &self.per_second)
+            .field("per_second", &self.requests)
             .finish_non_exhaustive()
     }
 }
@@ -65,13 +90,11 @@ impl Limit {
     /// `per_second` requests per second, a burst of one second's worth (a limit of zero is no limit: do not build one).
     #[must_use]
     pub fn new(per_second: u32, clock: Arc<dyn Elapsed>) -> Self {
-        let last = clock.elapsed();
-        let rate = f64::from(per_second);
+        let gcra = NonZeroU32::new(per_second)
+            .map(|rate| RateLimiter::direct_with_clock(Quota::per_second(rate), Injected(clock)));
         Self {
-            clock,
             requests: per_second,
-            per_second: rate,
-            bucket: Mutex::new(Bucket { tokens: rate, last }),
+            gcra,
             refused: AtomicU64::new(0),
         }
     }
@@ -92,26 +115,11 @@ impl Limit {
     /// # Errors
     /// [`SourceError::Throttled`] when none is left.
     pub fn take(&self) -> Result<(), SourceError> {
-        let mut bucket = self
-            .bucket
-            .lock()
-            .map_err(|_| SourceError::failed("limit"))?;
-        // read under the lock: a caller with a later reading never moves `last` back for one with an earlier one
-        let now = self.clock.elapsed();
-        // a clock that steps backward adds nothing and takes nothing
-        if let Some(gap) = now.checked_sub(bucket.last).filter(|g| !g.is_zero()) {
-            bucket.tokens = self
-                .per_second
-                .min(gap.as_secs_f64().mul_add(self.per_second, bucket.tokens));
+        if self.gcra.as_ref().is_some_and(|gcra| gcra.check().is_ok()) {
+            return Ok(());
         }
-        bucket.last = now;
-        if bucket.tokens < 1.0 {
-            self.refused.fetch_add(1, Ordering::AcqRel);
-            return Err(SourceError::Throttled);
-        }
-        bucket.tokens -= 1.0;
-        drop(bucket);
-        Ok(())
+        self.refused.fetch_add(1, Ordering::AcqRel);
+        Err(SourceError::Throttled)
     }
 }
 
