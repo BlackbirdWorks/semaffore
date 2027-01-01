@@ -316,10 +316,14 @@ Fixed, as in semaphore: a TLS handshake that is not done after 10 seconds is clo
 TCP keep-alive on (a probe after 15 seconds of silence, then one every 15 seconds; after 9 probes without an answer the
 connection is dropped).
 
-A connection that stays silent is closed after 120 seconds, with no status:
+The first request head of an HTTP/1.1 connection has 10 seconds from the accept, the TLS handshake included; a
+connection that has not sent it by then is closed with no status. This holds where HTTP/1.1 is chosen at the accept: on a
+TLS connection that has not agreed on HTTP/2, and in cleartext without `h2c`.
 
-- Over HTTP/1.1 this is the time to send a whole request head, counted from when the relay starts to wait for it. So it
-  bounds the silence after the accept or the handshake, a slow head, and the time between two requests.
+After that, and on every other connection, one that stays silent is closed after 120 seconds, with no status:
+
+- Over HTTP/1.1 this is the time to send a whole later request head, counted from when the relay starts to wait for it.
+  So it bounds a slow head and the time between two requests.
 - Over HTTP/2, and in cleartext with `h2c`, it is the longest the client may send nothing. Any frame, a PING too,
   starts it again. In cleartext with `h2c` this holds for HTTP/1.1 requests too.
 - An HTTP/2 or `h2c` connection that has sent no request 120 seconds after it was accepted is closed, whatever else it
@@ -343,11 +347,11 @@ slow HTTP/1.1 client that keeps reading is not cut, however long its answer take
 
 On the `api` listener a handler that has not answered within 60 seconds is dropped, and an HTTP/2 answer that has not
 ended within 60 seconds is reset, also while the client keeps reading or opens no send window. A change stream has no
-time limit: one whose client opens no send window stays until the write timeout or another cause closes its connection,
-so put a listener with change streams behind a load balancer. The `ops` listener has neither limit.
+time limit; it is reset when it has to end (the shutdown, or its key or flag set taken away) and its client has not
+let it end on its own. The `ops` listener has neither limit.
 
-A WebSocket connection counts against `maxConnections` until it is upgraded, and the shutdown of the listeners does not
-wait for it. The [stream limits](stream-limits.md) bound the open streams. The shutdown closes them, and the process
+A WebSocket connection counts against `maxConnections` until it ends; `open` in `/info` does not include upgraded
+ones. The shutdown of the listeners does not wait for them. The [stream limits](stream-limits.md) bound the open streams. The shutdown closes them, and the process
 waits for their close frames within `server.shutdown.timeout`.
 
 At shutdown a connection that has sent no request yet has until it is 5 seconds old to send one, which is answered with

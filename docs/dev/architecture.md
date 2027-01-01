@@ -316,7 +316,9 @@ server:
 
 - At the limit a new connection waits in the queue of the kernel and is served once another closes. It is not refused.
 - A TLS handshake has the smaller of the header and write timeouts, 10 seconds here, as in `net/http`.
-- A silent connection is closed after 120 s: over HTTP/1.1 by hyper's `header_read_timeout` (it counts from the start
+- The first head of an HTTP/1.1 connection (TLS without `h2`, or cleartext without `h2c`) has 10 s from the accept
+  (`ListenLimits::read_header`).
+- A silent connection is otherwise closed after 120 s: over HTTP/1.1 by hyper's `header_read_timeout` (it counts from the start
   of the wait for a request, so it is the keep-alive idle limit too), over HTTP/2 and cleartext `h2c` by a read timeout
   on the socket, which a cleartext `h2c` listener with change streams does not have. A request body has 30 s from its
   first read, a handler 60 s on the `api` listener.
@@ -324,14 +326,15 @@ server:
   `GOAWAY` and dropped 1 s later, whatever frames the client sends. After the first request there is no limit on the
   time without one.
 - On the `api` listener an HTTP/2 stream has 60 s to end, also while the client keeps reading; a change stream has no
-  limit. The `ops` listener has none.
+  limit, and its task is dropped, which resets it, once it has to end. The `ops` listener has none.
 - Nothing is closed to make room: a silent client holds its place until its timeout. Handshakes in progress have no
   count limit of their own.
 - A client that speaks no TLS to a TLS listener, plain HTTP included, is closed with no HTTP answer.
 - A write to the socket that makes no progress for the write timeout (60 s, 10 s with change streams, none on the ops
   listener) closes the connection; over HTTP/1.1 a slow reader that keeps reading is not cut.
-- A connection upgraded to a WebSocket no longer counts: it belongs to its handler, and the stop of the listener does not
-  wait for it. The stream limits bound the open ones.
+- A connection upgraded to a WebSocket of the relay keeps its place until the socket ends; `open` of `/info` does not
+  include it. The stop of the listener does not wait for it. A connection that a handler of a library caller upgrades
+  counts only until the upgrade.
 - An idle kept-alive connection and a TLS handshake in progress count too. A proxy in front holds many connections by
   design: set the limit well above what it keeps, or its requests wait.
 - The probes on the same listener wait too. Put them on an ops listener without a limit; the relay warns at the start
@@ -348,10 +351,11 @@ The key is read from `X-API-Key`, the bearer token or the query `apiKey`. With `
 bulk answers hold `eventStreams` with a URL that carries the key of the caller. `server.streams` also sets the caps of
 open streams and the reconnect window; `/info` of the ops listener shows the counts under `streams`.
 
-- Each client has at most one waiting event, the newest. A client that takes no write for 10 s is closed.
+- Each client has at most one event that the connection has not taken yet, the newest; what the connection has buffered
+  (several frames over HTTP/1.1) is still sent. A client that takes no write for 10 s is closed.
 - A stream whose key was removed gets no further event. A write to it that waits is ended by the write timeout. An
-  HTTP/2 change stream has no time limit of its own: one whose client grants no send window stays until the socket takes
-  no bytes for the write timeout or the connection closes, so such a listener should sit behind a load balancer.
+  HTTP/2 change stream has no time limit of its own. `hyper` does not poll a body that has no send window, so the task
+  of the stream also waits for the end of its slot and of its access, and is dropped (reset with `CANCEL`) there.
 
 `GET /stream/v1/ws/flag/change` sends the names of the changed flags over a WebSocket, as semaphore does. It is off by
 default; `server.streams.websocket.enabled: true` adds the route. semaphore's deprecated `/ws/v1/flag/change` is not

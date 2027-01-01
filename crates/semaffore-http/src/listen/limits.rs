@@ -14,8 +14,8 @@ use crate::tls::Identity;
 
 /// The time between two looks at the certificate files (`tlscert.DefaultInterval`).
 const DEFAULT_INTERVAL: Duration = Duration::from_secs(30);
-/// `ReadHeaderTimeout` of the Go relay (`defaultReadHeaderTimeout`). It bounds the TLS handshake here; a request head
-/// is under [`ListenLimits::idle`].
+/// `ReadHeaderTimeout` of the Go relay (`defaultReadHeaderTimeout`). It bounds the TLS handshake and the first HTTP/1.1
+/// head of a connection here, see [`ListenLimits::read_header`].
 pub const READ_HEADER_TIMEOUT: Duration = Duration::from_secs(10);
 /// `ReadTimeout` (`defaultReadTimeout`): the time the evaluation and collector routes give the read of a request body.
 pub const READ_TIMEOUT: Duration = Duration::from_secs(30);
@@ -35,14 +35,16 @@ pub const STREAM_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 /// The time limits and the protocols of one listener.
 #[derive(Debug, Clone, Copy)]
 pub struct ListenLimits {
-    /// Bounds the TLS handshake alone, see [`Self::tls_handshake_timeout`].
+    /// Bounds the TLS handshake, see [`Self::tls_handshake_timeout`], and the time from the accept to the end of the first
+    /// request head of a connection that speaks HTTP/1.1 alone (TLS without `h2`, cleartext without `h2c`); zero sets no
+    /// limit on that head.
     pub read_header: Duration,
     /// The write limit; none on the ops listener. A write to the socket that makes no progress for this long ends the
     /// connection: a client that takes something within each such time is not cut, however long the answer takes.
-    /// A handler that has not answered by then, counted from the end of the request headers, is dropped. On a listener
-    /// HTTP/2 stream that has not ended by then, for want of a send window too, is reset, unless it is a change stream.
+    /// A handler that has not answered by then, counted from the end of the request headers, is dropped. An HTTP/2
+    /// stream that has not ended by then, for want of a send window too, is reset, unless it is a change stream.
     pub write: Option<Duration>,
-    /// Time a connection may stay silent. HTTP/1.1: the time to send a whole request head, counted from when the
+    /// Time a connection may stay silent. HTTP/1.1: the time to send a whole later request head, counted from when the
     /// server starts to wait for it, so the time between two requests too. HTTP/2, and cleartext with `h2c`: the
     /// time from the accept to the first request, and the longest the socket may give no bytes; there is no limit on
     /// silence on a cleartext `h2c` listener with streams once the first request has arrived, nor on an HTTP/1.1
@@ -53,10 +55,10 @@ pub struct ListenLimits {
     /// Serve HTTP/2 over cleartext (prior knowledge) next to HTTP/1.1 (`protocols: [h2c]`).
     pub h2c: bool,
     /// Set, the listener serves streams, and this takes the place of `write` for the writes to the socket: a write that
-    /// makes no progress for this long ends the connection. An HTTP/2 change stream has no time limit, so one whose
-    /// client opens no send window stays as long as its connection. The listener also hands a connection over to the handler
-    /// that answers 101 over HTTP/1.1; the drain and `maxConnections` do not count it from then on. None: no connection
-    /// is handed over.
+    /// makes no progress for this long ends the connection. An HTTP/2 change stream has no time limit; it is reset when
+    /// it has to end and cannot send its end. The listener also hands a connection over to the handler that answers 101
+    /// over HTTP/1.1; the drain does not count it from then on, and `maxConnections` only for the WebSocket route of the
+    /// relay. None: no connection is handed over.
     pub stream_write: Option<Duration>,
 }
 
