@@ -78,6 +78,27 @@ mod spawn_signals {
         heard.task.abort();
     }
 
+    /// A task that is gone can hear no signal, so what waits for one goes on; no second signal came.
+    #[rstest]
+    #[tokio::test]
+    async fn an_aborted_task_says_signalled_and_drained_but_not_hard() {
+        let (_send, signals) = mpsc::channel(1);
+        let heard = spawn_signals(
+            Ok(Sent(signals)),
+            Drain {
+                status: Arc::new(Status::new()),
+                limiter: None,
+                delay: Duration::ZERO,
+                waiter: Arc::new(PanickingWaiter),
+            },
+        );
+        heard.task.abort();
+        told("the signal", &heard.signalled).await;
+        told("the drain ends", &heard.drained).await;
+        assert!(!heard.hard.is_cancelled());
+        assert!(!heard.lost.is_cancelled());
+    }
+
     #[rstest]
     #[tokio::test]
     async fn a_panic_in_the_drain_leaves_the_task_listening() {

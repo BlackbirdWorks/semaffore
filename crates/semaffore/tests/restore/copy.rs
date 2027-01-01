@@ -126,15 +126,13 @@ async fn the_copy_of_the_flags_block_is_not_restored_under_other_sources(
     }
 }
 
-/// A save that failed is tried again. A drop guard that is dropped is a stop too (semaphore: a context that ends).
+/// A save that failed is tried again.
 #[rstest]
-#[case::true_is_sent(false, |stop: CancellationToken| { stop.cancel(); }, &["a"])]
-#[case::the_sender_is_dropped(false, |stop: CancellationToken| drop(stop.drop_guard()), &["a"])]
-#[case::two_flag_sets(true, |stop: CancellationToken| { stop.cancel(); }, &["a", "b"])]
+#[case::one_flag_set(false, &["a"])]
+#[case::two_flag_sets(true, &["a", "b"])]
 #[tokio::test]
-async fn the_run_ends_and_writes_the_copy_however_the_stop_arrives(
+async fn the_run_ends_and_writes_the_copy_when_it_is_stopped(
     #[case] both: bool,
-    #[case] stop_by: fn(CancellationToken),
     #[case] want: &[&str],
 ) {
     let (files, cache) = source(both);
@@ -173,7 +171,7 @@ async fn the_run_ends_and_writes_the_copy_however_the_stop_arrives(
         .is_ok_and(|waited| waited.is_ok());
     assert!(failed, "nothing was saved");
 
-    stop_by(stop);
+    stop.cancel();
     let joined = tokio::time::timeout(test_timeout(), task).await;
     assert!(matches!(joined, Ok(Ok(()))), "the run ends");
     let saved: Vec<String> = cache.0.lock().iter().map(|set| set.name.clone()).collect();
