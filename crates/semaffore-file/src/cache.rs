@@ -25,8 +25,8 @@ const SNAPSHOT_FILE: &str = "snapshot.json";
 const OBJECTS_DIR: &str = "objects";
 const TMP_PREFIX: &str = ".tmp-";
 const VERSION_CONTENT: &[u8] = b"semaphore-snapshot-state 1\n";
-/// The version of `snapshot.json`: 1 did not say where a flag set was read from.
-const FORMAT: u32 = 2;
+/// The version of `snapshot.json`: 1 did not say where a flag set was read from, 2 held its documents as YAML.
+const FORMAT: u32 = 3;
 const MAX_SNAPSHOT: u64 = 16 << 20;
 const MAX_OBJECT: u64 = 16 << 20;
 const MAX_OBJECTS: usize = 100_000;
@@ -346,7 +346,7 @@ fn seal(sets: &[Arc<SetRecord>], last: Generation, clock: &dyn Clock) -> io::Res
         created_at: generation.created,
         objects: objects.into_values().collect(),
     };
-    let snapshot = yaml_serde::to_string(&document).map_err(io::Error::other)?;
+    let snapshot = serde_json::to_string(&document).map_err(io::Error::other)?;
     let refs: Vec<ObjectRef> = bodies
         .iter()
         .filter_map(|(sum, body)| {
@@ -569,7 +569,7 @@ fn verify(raw: &[u8]) -> Option<(Envelope, Document)> {
     {
         return None;
     }
-    let document: Document = yaml_serde::from_slice(&snapshot).ok()?;
+    let document: Document = serde_json::from_slice(&snapshot).ok()?;
     (document.api_version == "semaphore/v1" && document.channel == "computed")
         .then_some((envelope, document))
 }
@@ -679,7 +679,7 @@ fn add_set(
     if sources.is_empty() {
         return Ok(());
     }
-    let body = yaml_serde::to_string(&SetOut {
+    let body = serde_json::to_string(&SetOut {
         api_version: "semaphore/v1",
         kind: "FlagSet",
         flag_sets: [SetBody {

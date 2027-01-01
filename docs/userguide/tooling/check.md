@@ -53,6 +53,9 @@ Unlike startup (which stops at the first error in a file), `semaffore check` kee
 - Every flag set file (including `apiKeys` vs. `public: true`, duplicate names, conflicting API keys, conflicting public flag keys, and invalid entries).
 - Every flag file referenced by sound entries (variations, targeting queries, JsonLogic syntax, rule limits, progressive/scheduled rollouts, and unknown-key typo warnings).
 - Every segments file (duplicate segment names within a flag set, rules referencing undefined segments, and segment definitions pointing to connections that cannot serve them — reported as an error with exit code `1`).
+
+A segments file is read into typed fields. One that does not read is reported with its first fault, with line and column (a second bad value is told on the next run). One that reads has every broken rule reported, each with the line of its definition, and an unknown key is told by the path to its mapping, without a line.
+
 - Folders that hold `.json` or `.toml` files: a warning names the first few, because only YAML is read.
 
 Items that require a live store, secret resolution, or a host-only file are listed with a `not checked:` line. `semaffore check` cannot detect bind-address conflicts or unreachable stores.
