@@ -1,12 +1,14 @@
 //! The `golden-*` seeds of the structured fuzz targets are every rule of the golden files and every query of the other
 //! crates' flag fixtures, one file for each distinct rule. This test fails when the two differ; `SEMAFFORE_WRITE_SEEDS=1 cargo test -p semaffore-rules --test eval golden_seeds::`
-//! writes them again.
+//! writes them again. A flag fixture is a YAML or JSON file under a crate's `tests` or `fixtures` folder that reads as a
+//! flag file; another test fails when one with a query is not listed. A flag file held as text inside another file,
+//! as in the cases of `semaffore check`, is not one.
 //!
 //! The seeds compared are the ones embedded at compile time. A changed or removed seed rebuilds the test; a file added
 //! by hand is seen from the next build of this file on, as a clean build in CI is.
 
-use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 
 use include_dir::{Dir, include_dir};
 use rstest::rstest;
@@ -25,50 +27,60 @@ const FILES: &[&str] = &[
     include_str!("../fixtures/rule_text_rows.json"),
 ];
 
-/// The flag files of the other crates' tests: the queries of their rules seed the targets too.
-const FLAG_FILES: &[&str] = &[
-    include_str!("../../../semaffore-config/tests/fixtures/flags-basic.yaml"),
-    include_str!("../../../semaffore-config/tests/fixtures/flags-rollouts.yaml"),
-    include_str!("../../../semaffore-config/tests/fixtures/flags-s3-valkey.yaml"),
-    include_str!("../../../semaffore-core/tests/fixtures/pretag_flags.yaml"),
-    include_str!("../../../semaffore-core/tests/fixtures/rulefail_direct_rules.yaml"),
-    include_str!("../../../semaffore-core/tests/fixtures/rulefail_flags.yaml"),
-    include_str!("../../../semaffore-core/tests/fixtures/rulefail_step_rules.yaml"),
-    include_str!("../../../semaffore-core/tests/fixtures/scheduled_segment.yaml"),
-    include_str!("../../../semaffore-http/tests/fixtures/flag_routes_segment_flags.yaml"),
-    include_str!("../../../semaffore-http/tests/fixtures/pretag_flags.yaml"),
-    include_str!("../../../semaffore-http/tests/fixtures/pretag_large_flags.yaml"),
-    include_str!("../../../semaffore-http/tests/fixtures/pretag_outside_flags.yaml"),
-    include_str!("../../../semaffore-http/tests/fixtures/pretag_segment_flags.yaml"),
-    include_str!("../../../semaffore-http/tests/fixtures/pretag_two_sets_flags.yaml"),
-    include_str!("../../../semaffore-http/tests/fixtures/request_numbers_flags.yaml"),
-    include_str!("../../../semaffore/tests/fixtures/differential_flags.yaml"),
-    include_str!("../../../semaffore/tests/fixtures/differential_hunt_flags.yaml"),
-    include_str!("../../../semaffore/tests/fixtures/flags-a.yaml"),
-    include_str!("../../../semaffore/tests/fixtures/refs_flags.yaml"),
-    include_str!("../../../semaffore/tests/fixtures/valkey_usage_flags.yaml"),
-    include_str!("../../../semaffore-config/tests/fixtures/golden/flag_json.yaml"),
-    include_str!("../../../semaffore-core/tests/fixtures/golden_segments/flags.yaml"),
-    include_str!("../../../semaffore-eval/tests/fixtures/engine/broken_ramp.yaml"),
-    include_str!("../../../semaffore-eval/tests/fixtures/engine/empty_bucketing_key.yaml"),
-    include_str!("../../../semaffore-eval/tests/fixtures/engine/progressive.yaml"),
-    include_str!("../../../semaffore-eval/tests/fixtures/engine/ruled-split.yaml"),
-    include_str!("../../../semaffore-eval/tests/fixtures/engine/ruled.yaml"),
-    include_str!("../../../semaffore-eval/tests/fixtures/engine/shared_folds.yaml"),
-    include_str!("../../../semaffore-eval/tests/fixtures/engine/shared_metadata.yaml"),
-    include_str!("../../../semaffore-eval/tests/fixtures/enrichment/logic.yaml"),
-    include_str!("../../../semaffore-eval/tests/fixtures/enrichment/query.yaml"),
-    include_str!("../../../semaffore-eval/tests/fixtures/enrichment/segment.yaml"),
-    include_str!("../../../semaffore-eval/tests/fixtures/prepared/scheduled.yaml"),
-    include_str!("../../../semaffore-eval/tests/fixtures/schedule_stages/blank_query.yaml"),
-    include_str!("../../../semaffore-http/tests/fixtures/flag_routes_vectors/flags.yaml"),
-    include_str!("../../../semaffore/tests/relay/fixtures/enrichment_flags.yaml"),
-    include_str!("../../../semaffore/tests/relay/fixtures/metadata_flags.yaml"),
-    include_str!("../../../semaffore/tests/relay/fixtures/reload_tells_one.yaml"),
-    include_str!("../../../semaffore/tests/relay/fixtures/segments_flags.yaml"),
-    include_str!("../../../semaffore/tests/relay/fixtures/segments_hold_flags.yaml"),
-    include_str!("../../../semaffore/tests/relay/fixtures/segments_jsonlogic_flags.yaml"),
-    include_str!("../../../semaffore-testhelpers/fixtures/unknown_fields_flag.yaml"),
+/// Each listed flag file with its path below `crates/` and its text.
+macro_rules! flag_files {
+    ($($path:literal),* $(,)?) => {
+        &[$(($path, include_str!(concat!("../../../", $path)))),*]
+    };
+}
+
+/// The flag files of the other crates' tests: the queries of their rules seed the targets too. A row below fails when
+/// a flag file with a query is not listed.
+const FLAG_FILES: &[(&str, &str)] = flag_files![
+    "semaffore-config/tests/fixtures/flags-basic.yaml",
+    "semaffore-config/tests/fixtures/flags-rollouts.yaml",
+    "semaffore-config/tests/fixtures/flags-s3-valkey.yaml",
+    "semaffore-core/tests/fixtures/pretag_flags.yaml",
+    "semaffore-core/tests/fixtures/rulefail_direct_rules.yaml",
+    "semaffore-core/tests/fixtures/rulefail_flags.yaml",
+    "semaffore-core/tests/fixtures/rulefail_step_rules.yaml",
+    "semaffore-core/tests/fixtures/scheduled_segment.yaml",
+    "semaffore-http/tests/fixtures/flag_routes_segment_flags.yaml",
+    "semaffore-http/tests/fixtures/pretag_flags.yaml",
+    "semaffore-http/tests/fixtures/pretag_large_flags.yaml",
+    "semaffore-http/tests/fixtures/pretag_outside_flags.yaml",
+    "semaffore-http/tests/fixtures/pretag_segment_flags.yaml",
+    "semaffore-http/tests/fixtures/pretag_two_sets_flags.yaml",
+    "semaffore-http/tests/fixtures/request_numbers_flags.yaml",
+    "semaffore/tests/fixtures/differential_flags.yaml",
+    "semaffore/tests/fixtures/differential_hunt_flags.yaml",
+    "semaffore/tests/fixtures/flags-a.yaml",
+    "semaffore/tests/fixtures/refs_flags.yaml",
+    "semaffore/tests/fixtures/valkey_usage_flags.yaml",
+    "semaffore-config/tests/fixtures/golden/flag_json.yaml",
+    "semaffore-core/tests/fixtures/golden_segments/flags.yaml",
+    "semaffore-eval/tests/fixtures/engine/broken_ramp.yaml",
+    "semaffore-eval/tests/fixtures/engine/empty_bucketing_key.yaml",
+    "semaffore-eval/tests/fixtures/engine/progressive.yaml",
+    "semaffore-eval/tests/fixtures/engine/ruled-split.yaml",
+    "semaffore-eval/tests/fixtures/engine/ruled.yaml",
+    "semaffore-eval/tests/fixtures/engine/shared_folds.yaml",
+    "semaffore-eval/tests/fixtures/engine/shared_metadata.yaml",
+    "semaffore-eval/tests/fixtures/enrichment/logic.yaml",
+    "semaffore-eval/tests/fixtures/enrichment/query.yaml",
+    "semaffore-eval/tests/fixtures/enrichment/segment.yaml",
+    "semaffore-eval/tests/fixtures/prepared/scheduled.yaml",
+    "semaffore-eval/tests/fixtures/schedule_stages/blank_query.yaml",
+    "semaffore-http/tests/fixtures/flag_routes_vectors/flags.yaml",
+    "semaffore/tests/relay/fixtures/enrichment_flags.yaml",
+    "semaffore/tests/relay/fixtures/metadata_flags.yaml",
+    "semaffore/tests/relay/fixtures/reload_tells_one.yaml",
+    "semaffore/tests/relay/fixtures/segments_flags.yaml",
+    "semaffore/tests/relay/fixtures/segments_hold_flags.yaml",
+    "semaffore/tests/relay/fixtures/segments_jsonlogic_flags.yaml",
+    "semaffore-testhelpers/fixtures/unknown_fields_flag.yaml",
+    "semaffore-testhelpers/fixtures/golden/eval/flags.yaml",
+    "semaffore/tests/restore/fixtures/membership_flag.yaml",
 ];
 
 static JSONLOGIC_STRUCTURED: Dir<'static> =
@@ -114,13 +126,32 @@ fn flag_rows(text: &str) -> Vec<Value> {
     found
 }
 
+/// Every YAML and JSON file below `folder`.
+fn fixture_files(folder: &Path, found: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        let extension = path.extension().and_then(|extension| extension.to_str());
+        if path.is_dir() {
+            fixture_files(&path, found);
+        } else if matches!(extension, Some("yaml" | "yml" | "json")) {
+            found.push(path);
+        }
+    }
+}
+
+/// Whether `path` reads as a flag file that holds a query.
+fn holds_a_query(path: &Path) -> bool {
+    let text = std::fs::read_to_string(path).unwrap();
+    semaffore_testhelpers::flags(&text).is_ok() && !flag_rows(&text).is_empty()
+}
+
 /// The seeds of `jsonlogic_structured` and of `query_structured`: file name to content. A rule that is a JSON object is
 /// one of JSON Logic; its context is the one of the first row that has it.
 fn seeds() -> [(&'static str, BTreeMap<String, String>); 2] {
     let mut logic = BTreeMap::new();
     let mut query = BTreeMap::new();
     let golden = FILES.iter().flat_map(|text| rows(text));
-    for row in golden.chain(FLAG_FILES.iter().flat_map(|text| flag_rows(text))) {
+    for row in golden.chain(FLAG_FILES.iter().flat_map(|(_, text)| flag_rows(text))) {
         let Some(rule) = row.get("rule").or_else(|| row.get("query")) else {
             continue;
         };
@@ -180,6 +211,34 @@ fn assert_seeds(target: &str, want: &BTreeMap<String, String>, checked_in: &Dir<
         want.len(),
         have.len()
     );
+}
+
+#[rstest]
+#[cfg_attr(miri, ignore = "reads files, which Miri isolation refuses")]
+fn every_flag_fixture_with_a_query_is_listed() {
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(&crates).unwrap() {
+        let folder = entry.unwrap().path();
+        // this crate's rules are seeded by `FILES`
+        if folder.ends_with("semaffore-rules") {
+            continue;
+        }
+        for below in ["tests", "fixtures"] {
+            if folder.join(below).is_dir() {
+                fixture_files(&folder.join(below), &mut files);
+            }
+        }
+    }
+    let listed: BTreeSet<PathBuf> = FLAG_FILES
+        .iter()
+        .map(|(path, _)| crates.join(path))
+        .collect();
+    let unlisted: Vec<PathBuf> = files
+        .into_iter()
+        .filter(|path| !listed.contains(path) && holds_a_query(path))
+        .collect();
+    assert_eq!(unlisted, Vec::<PathBuf>::new(), "add them to FLAG_FILES");
 }
 
 #[rstest]
