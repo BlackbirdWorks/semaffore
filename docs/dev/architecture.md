@@ -644,7 +644,7 @@ lines to 1 s.
   which are removed.
 - `generation` of `config.flagSources` of a flag set source restored from `cacheDir` moves at its first pass over
   unchanged files; semaphore keeps it.
-- The write limit of semaphore is a total for each answer. Here it bounds a write that makes no progress, so a slow
+- The write limit of semaphore is a total for each answer. Here it bounds a write that makes no progress, so a slow HTTP/1.1
   client that keeps reading is not cut.
 - An HTTP/2 answer that has not ended after 60 s, for want of a send window too, is reset with `CANCEL`, where
   semaphore sends `INTERNAL_ERROR`. A change stream has no time limit; semaphore resets one whose client opens no send
