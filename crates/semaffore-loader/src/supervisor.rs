@@ -633,7 +633,9 @@ impl Supervisor {
         };
         let held = self.gather.answer_of(&key);
         let mut lane = template.lane_of(key.clone(), place);
-        lane.take_held(self.gather.served_by(&key));
+        let served = self.gather.served_by(&key);
+        lane.take_providers(&served);
+        lane.take_held(served);
         if let Some((_, kept)) = self.restored.iter().find(|(of, _)| *of == key) {
             lane.take_unconfirmed(kept, &self.gather.unconfirmed());
         }

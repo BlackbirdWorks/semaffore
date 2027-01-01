@@ -643,3 +643,32 @@ async fn the_loader_totals_leave_out_the_lane_of_a_keyed_block_that_became_publi
     assert!(never_down(before, after), "{before:?} then {after:?}");
     rig.stopped().await;
 }
+
+const SEGMENTED: &str =
+    "name: x\npublic: true\nflags:\n  - key: f.yaml\nsegments:\n  - key: seg/a.yaml\n";
+
+/// The segments of what was served stand in for a listing that fails, for the new lane as for the one before.
+#[rstest]
+#[case::the_lane_that_never_ended(false)]
+#[case::the_lane_that_was_started_again(true)]
+#[tokio::test]
+async fn a_segments_listing_that_fails_keeps_only_the_segments(#[case] ended: bool) {
+    let double = Double::new(SEGMENTED, ONE);
+    double.put("seg/a.yaml", SEGMENTS);
+    let rig = Rig::start(&[Arc::clone(&double)]);
+    rig.passes(1).await;
+    if ended {
+        rig.end_the_lane(&double, 2).await;
+    }
+    *double.denied.lock() = Some("seg/a.yaml");
+    double.put("f.yaml", TWO);
+    if ended {
+        rig.restart(&double);
+        rig.passes(3).await;
+    } else {
+        rig.schedule.tick();
+        rig.passes(2).await;
+    }
+    assert_eq!((rig.flags_of_x(), rig.segmented("x")), (Some(2), true));
+    rig.stopped().await;
+}

@@ -285,6 +285,24 @@ impl Loader {
         }
     }
 
+    /// Give a lane that is started again the segment providers of what is served: a listing of segments files that
+    /// fails keeps them, as for the lane before.
+    pub(crate) fn take_providers(&mut self, served: &[(Arc<LaneEntry>, Option<jiff::Timestamp>)]) {
+        let states = served.iter().filter_map(|(entry, _)| {
+            let state = entry.state.as_ref()?;
+            Some((entry, state, state.segments.as_ref()?))
+        });
+        for (entry, state, handle) in states {
+            let provider = Provider {
+                files: None,
+                handle: handle.clone(),
+                keyed: !state.api_keys.is_empty(),
+            };
+            let key = FileKey::of(entry.file.as_ref());
+            self.sets.hold(&entry.name, key).segments = Some(provider);
+        }
+    }
+
     /// Make a saved flag set what this lane served last: it stands in while its files cannot be given.
     pub(super) fn take_over(&mut self, record: &Arc<SetRecord>, rebuilt: &Rebuilt) {
         // a saved copy is of one file: a copy that names none of the place's is read by no definition
@@ -565,7 +583,7 @@ impl Loader {
             let ids = rebuilt.segment_ids.clone();
             self.sets.hold(name, key.clone()).segment_ids = Some(ids);
             let provider = Provider {
-                files: rebuilt.segment_keys.clone(),
+                files: Some(rebuilt.segment_keys.clone()),
                 handle: handle.clone(),
                 keyed,
             };
