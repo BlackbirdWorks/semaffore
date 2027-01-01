@@ -863,8 +863,9 @@ pub async fn evaluate_bulk(
     };
     note_count(&mut span, outcomes.len());
     drop(span);
-    count_usage(&state, set.as_deref(), &wanted);
     let ahead = texts_ahead(&outcomes, legacy_only).await;
+    // after the last await: a request that is given up before it has counted nothing
+    count_usage(&state, set.as_deref(), &wanted);
     let items = Items {
         outcomes: &outcomes,
         legacy_only,

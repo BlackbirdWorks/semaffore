@@ -58,12 +58,29 @@ fn flags() -> String {
     text
 }
 
-fn relay(events: &Events) -> MainService<Router> {
-    counted_relay(events, None)
+/// [`flags`] and `plain` flags of a default rule alone, after them in the bulk order.
+fn flags_and(plain: usize) -> String {
+    let mut text = flags();
+    for index in 0..plain {
+        write!(
+            text,
+            "plain-{index:03}:\n  variations: {{on: true}}\n  defaultRule: {{variation: on}}\n"
+        )
+        .unwrap();
+    }
+    text
 }
 
-fn counted_relay(events: &Events, usage: Option<Arc<UsageLedger>>) -> MainService<Router> {
-    let flags = semaffore_testhelpers::flags(&flags()).unwrap().0;
+fn relay(events: &Events) -> MainService<Router> {
+    counted_relay(events, None, 0)
+}
+
+fn counted_relay(
+    events: &Events,
+    usage: Option<Arc<UsageLedger>>,
+    plain: usize,
+) -> MainService<Router> {
+    let flags = semaffore_testhelpers::flags(&flags_and(plain)).unwrap().0;
     let queries = Queries::for_flags(flags.values());
     let key = sample_value(KEY);
     let set = semaffore_testhelpers::flag_set(
@@ -159,22 +176,27 @@ async fn a_bulk_that_yields_answers_each_flag_as_it_is_answered_alone() {
     assert_eq!(got, vec![(&Value::Bool(false), &Value::Null); HEAVY]);
 }
 
-/// semaphore counts no usage for a request that ended: no client received its answer.
+/// semaphore counts no usage for a request that ended: no client received its answer. A request that is given up is
+/// given up at its last wait, which for an answer of more than 256 flags is in the writing of its items.
 #[rstest]
-#[case::given_up(true, 0)]
-#[case::answered(false, HEAVY + 2)]
+#[case::given_up(true, 0, 0)]
+#[case::answered(false, 0, HEAVY + 2)]
+#[case::given_up_while_a_large_answer_is_written(true, 300, 0)]
+#[case::large_answer(false, 300, HEAVY + 302)]
 #[tokio::test]
 async fn a_bulk_that_is_given_up_in_progress_counts_no_usage(
     #[case] give_up: bool,
+    #[case] plain: usize,
     #[case] want: usize,
 ) {
     let events = Events::default();
     let usage = Arc::new(UsageLedger::new());
-    let relay = counted_relay(&events, Some(Arc::clone(&usage)));
+    let relay = counted_relay(&events, Some(Arc::clone(&usage)), plain);
     let mut bulk = Box::pin(relay.oneshot(request("", &[])));
     if give_up {
-        // the first poll ends at the first yield
-        assert!(poll_once(bulk.as_mut()).await.is_pending());
+        for _ in 0..waits(plain).await {
+            assert!(poll_once(bulk.as_mut()).await.is_pending());
+        }
         let seen = events.lock().clone();
         assert!(seen.contains(&"bulk evaluates"), "{seen:?}");
         drop(bulk);
@@ -182,6 +204,18 @@ async fn a_bulk_that_is_given_up_in_progress_counts_no_usage(
         assert_eq!(bulk.await.unwrap().status(), StatusCode::OK);
     }
     assert_eq!(usage.drain_at(i64::MAX).len(), want);
+}
+
+/// How many polls of the bulk request end in a wait before the one that answers.
+async fn waits(plain: usize) -> usize {
+    let relay = counted_relay(&Events::default(), None, plain);
+    let mut bulk = Box::pin(relay.oneshot(request("", &[])));
+    let mut count = 0;
+    while poll_once(bulk.as_mut()).await.is_pending() {
+        count += 1;
+    }
+    assert!(count > 0, "a heavy bulk yields");
+    count
 }
 
 /// What one poll of `future` gives.
