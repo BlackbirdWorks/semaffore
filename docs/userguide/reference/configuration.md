@@ -307,6 +307,12 @@ waiting to be taken: as many as a client can have open. One more ends the connec
 The log then has two `warn` lines: one names the limit, the other is `an HTTP/2 connection was ended with
 ENHANCE_YOUR_CALM, for too many reset streams or header frames`, with `in_flight_requests`.
 
+### Connections
+
+Fixed, as in semaphore: a TLS handshake that is not done after 10 seconds is closed, and every accepted connection has
+TCP keep-alive on (a probe after 15 seconds of silence, then one every 15 seconds; after 9 probes without an answer the
+connection is dropped).
+
 ### Requests and shutdown
 
 | Key | Type | Default | Meaning |

@@ -203,6 +203,20 @@ mod rows {
         server.end().await;
     }
 
+    /// Every accepted connection counts, and keeps counting once it is closed.
+    #[rstest]
+    #[case::one_client(1)]
+    #[case::three_clients(3)]
+    #[tokio::test]
+    async fn accepted_with_keep_alive(#[case] clients: usize) {
+        let (server, streams) = with_clients(0, clients).await;
+        assert_eq!(server.connections.accepted_with_keep_alive(), clients);
+        drop(streams);
+        assert!(server.becomes_open(0).await, "all are gone");
+        assert_eq!(server.connections.accepted_with_keep_alive(), clients);
+        server.end().await;
+    }
+
     /// The payload of a connection task that panicked is dropped where its panicking `Drop` is caught: while the
     /// listener serves, and while it drains.
     #[rstest]

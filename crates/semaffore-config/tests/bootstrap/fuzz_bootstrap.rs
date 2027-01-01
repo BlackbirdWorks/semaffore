@@ -92,19 +92,7 @@ fn damaged() -> impl Strategy<Value = String> {
         "---\n",
         "...\n",
     ];
-    (
-        prop::sample::select(seeds()),
-        prop::collection::vec(
-            (any::<usize>(), 0usize..12, prop::sample::select(pieces)),
-            1..4,
-        ),
-    )
-        .prop_map(|(mut text, edits)| {
-            for (at, len, piece) in edits {
-                text = gofuzz::damage(&text, at, len, piece);
-            }
-            text
-        })
+    semaffore_testhelpers::damaged_text!(prop::sample::select(seeds()), pieces)
 }
 
 proptest! {

@@ -17,3 +17,29 @@ macro_rules! proptest_config {
         }
     }};
 }
+
+/// The strategy of a damaged document: a text of `$base` with one to three of `$pieces` spliced in by
+/// [`damage`](crate::gofuzz::damage). The caller depends on `proptest` itself.
+#[macro_export]
+macro_rules! damaged_text {
+    ($base:expr, $pieces:expr) => {
+        ::proptest::strategy::Strategy::prop_map(
+            (
+                $base,
+                ::proptest::collection::vec(
+                    (
+                        ::proptest::arbitrary::any::<usize>(),
+                        0usize..12,
+                        ::proptest::sample::select($pieces),
+                    ),
+                    1..4,
+                ),
+            ),
+            |(seed, edits)| {
+                edits.into_iter().fold(seed, |text, (at, len, piece)| {
+                    $crate::gofuzz::damage(&text, at, len, piece)
+                })
+            },
+        )
+    };
+}

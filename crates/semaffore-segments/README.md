@@ -21,5 +21,6 @@ flowchart LR
 ## Module map
 
 - `watch.rs`: one watcher per connection; reads the metadata and pulls snapshots when they are due.
-- `holder.rs`: reads again the held sets of lookup segments.
+- `holder.rs`: reads again the held sets of lookup segments. A read that fails counts in `semaffore.segment.store_errors`
+  of its connection and marks its `segments hold refresh` span as an error.
 - `served.rs`: the bindings of the served flag sets and the state of a connection.

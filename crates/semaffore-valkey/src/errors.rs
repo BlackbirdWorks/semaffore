@@ -248,10 +248,12 @@ impl Failure {
     /// scan itself, or of its key, says nothing of them.
     pub(super) fn is_check_denied(err: &GlideError) -> bool {
         Self::is_denied(err)
-            && named_command(err.message()).map_or_else(
-                || Fault::of(err).says(Said::NoTransactions),
-                |name| matches!(name.as_str(), "multi" | "exec" | "info"),
-            )
+            && named_command(err.message())
+                .or_else(|| unknown_command(err.message()))
+                .map_or_else(
+                    || Fault::of(err).says(Said::NoTransactions),
+                    |name| matches!(name.as_str(), "multi" | "exec" | "info"),
+                )
     }
 
     pub(super) fn of(err: &GlideError) -> Self {
@@ -347,6 +349,13 @@ fn named_command(message: &str) -> Option<String> {
     let (before, _) = message.split_once("' command")?;
     let (_, name) = before.rsplit_once('\'')?;
     Some(name.to_ascii_lowercase())
+}
+
+/// The command of a server that does not know it: named after the words, not before.
+fn unknown_command(message: &str) -> Option<String> {
+    let lower = message.to_ascii_lowercase();
+    let (_, after) = lower.split_once("unknown command '")?;
+    after.split_once('\'').map(|(name, _)| name.to_owned())
 }
 
 /// Go `refusedForGood`.

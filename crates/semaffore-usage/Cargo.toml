@@ -8,9 +8,11 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+semaffore-config = { path = "../semaffore-config" }
 semaffore-core = { path = "../semaffore-core" }
 semaffore-eval = { path = "../semaffore-eval" }
 jiff.workspace = true
+thiserror.workspace = true
 # the channel and timer primitives (`sync`, `time`, `macros` for `select!`); no runtime is chosen here
 tokio = { workspace = true, features = ["macros", "sync", "time"] }
 tracing.workspace = true

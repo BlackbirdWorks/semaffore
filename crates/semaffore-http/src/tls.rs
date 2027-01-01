@@ -30,8 +30,8 @@ use rustls::server::{ClientHello, NoServerSessionStorage, ResolvesServerCert};
 use rustls::sign::CertifiedKey;
 use rustls::version::{TLS12, TLS13};
 use rustls::{ServerConfig, SupportedCipherSuite, SupportedProtocolVersion};
-use semaffore_config::is_dns_name;
-use semaffore_core::{Waiter, guarded, pause};
+use semaffore_config::{Secret, Tls, is_dns_name, shown_name};
+use semaffore_core::{Lookup, Waiter, decode_base64, guarded, pause};
 use semaffore_eval::Clock;
 use serde::Serialize;
 
@@ -194,6 +194,124 @@ pub enum CertSource {
     },
     /// No file and no secret: a generated certificate.
     SelfSigned(SelfSignedSpec),
+}
+
+/// A `tls.cert` or `tls.key` that cannot be resolved; the text names the key and the variable.
+///
+/// ```
+/// use semaffore_http::PemSecretError;
+///
+/// let error = PemSecretError { index: 0, key: "key", why: "not set".to_owned() };
+/// assert_eq!(error.to_string(), "server.listeners[0].tls: key: not set");
+/// ```
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+#[error("server.listeners[{index}].tls: {key}: {why}")]
+pub struct PemSecretError {
+    /// The position of the listener in the file.
+    pub index: usize,
+    /// `cert` or `key`.
+    pub key: &'static str,
+    /// What is wrong, naming the variable and never its value.
+    pub why: String,
+}
+
+impl CertSource {
+    /// Where the certificate of a `tls` block comes from: its pair of files, else its pair of secrets, else a generated
+    /// one for the bind host of `address`. `of_host` adds the name of the host, read from a file of the host: for a
+    /// certificate that is served, never for the offline rules.
+    ///
+    /// # Errors
+    /// [`PemSecretError`] for a secret that cannot be resolved; `index` is the listener's position in the file.
+    ///
+    /// ```
+    /// use semaffore_config::{Bootstrap, Role};
+    /// use semaffore_http::CertSource;
+    ///
+    /// # tokio::runtime::Builder::new_current_thread().enable_all().build()?.block_on(async {
+    /// let text = "version: 2\nserver: {listeners: [{name: main, address: ':1', protocols: [h2]}]}\nconnections: {fs: {type: file, path: .}}\nflags: {sources: [{connection: fs, key: a.json}]}\n";
+    /// let bootstrap = Bootstrap::from_yaml_with(text, &Default::default())?;
+    /// let block = bootstrap.server.listener(Role::Api).and_then(|(_, l)| l.tls_block());
+    /// let block = block.ok_or("no tls block")?;
+    /// let source = CertSource::from_tls(&block, 0, ":1", &|_| None, false).await?;
+    /// assert!(matches!(source, CertSource::SelfSigned(_)));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// # })?;
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub async fn from_tls(
+        block: &Tls,
+        index: usize,
+        address: &str,
+        var: &Lookup,
+        of_host: bool,
+    ) -> Result<Self, PemSecretError> {
+        if let (Some(cert_file), Some(key_file)) = (
+            block.cert_file.as_deref().filter(|f| !f.is_empty()),
+            block.key_file.as_deref().filter(|f| !f.is_empty()),
+        ) {
+            return Ok(Self::Files {
+                cert_file: cert_file.into(),
+                key_file: key_file.into(),
+            });
+        }
+        if let (Some(cert), Some(key)) = (&block.cert, &block.key) {
+            return Ok(Self::Pem {
+                cert: pem_secret(cert, index, "cert", var)?,
+                key: Redacted::new(pem_secret(key, index, "key", var)?),
+            });
+        }
+        let bind_host = address
+            .rsplit_once(':')
+            .map_or("", |(host, _)| {
+                host.trim_start_matches('[').trim_end_matches(']')
+            })
+            .to_owned();
+        let hostname = if of_host {
+            tokio::fs::read_to_string("/proc/sys/kernel/hostname")
+                .await
+                .ok()
+                .map(|name| name.trim().to_owned())
+        } else {
+            None
+        };
+        Ok(Self::SelfSigned(SelfSignedSpec {
+            bind_host,
+            hosts: block
+                .self_signed
+                .as_ref()
+                .map_or_else(Vec::new, |s| s.hosts.clone()),
+            hostname,
+        }))
+    }
+}
+
+/// The PEM text of `tls.cert` or `tls.key` (`fromEnv` or `fromEnvB64`); a file is refused by the validation.
+fn pem_secret(
+    secret: &Secret,
+    index: usize,
+    key: &'static str,
+    var: &Lookup,
+) -> Result<Vec<u8>, PemSecretError> {
+    let fail = |why: String| PemSecretError { index, key, why };
+    let (name, encoded) = match (&secret.from_env, &secret.from_env_b64) {
+        (Some(name), _) => (name, false),
+        (None, Some(name)) => (name, true),
+        (None, None) => return Err(fail("not set".to_owned())),
+    };
+    let shown = shown_name(name);
+    let value =
+        var(name).ok_or_else(|| fail(format!("environment variable {shown} is not set")))?;
+    let text = if encoded {
+        // semaphore `decodeBase64`: either alphabet, padded or not, white space anywhere (`base64` wraps its lines)
+        decode_base64(&value)
+            .ok_or_else(|| fail(format!("environment variable {shown} is not valid base64")))?
+    } else {
+        value
+    };
+    if text.trim().is_empty() {
+        return Err(fail(format!("environment variable {shown} is empty")));
+    }
+    Ok(text.into_bytes())
 }
 
 /// What a listener needs to serve TLS.

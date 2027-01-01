@@ -34,6 +34,7 @@ use crate::tls::TlsError;
 mod body;
 mod guarded;
 mod handshake;
+mod keepalive;
 mod limits;
 
 use body::{BodyLimit, EACH_WRITE, Enter, HANDED_OVER, HandedOver, Requests, Sent, watched};
@@ -41,6 +42,7 @@ use guarded::{Guarded, Socket};
 use handshake::{Entry, Handshake, Handshakes, Room, Slot, Wire, may_close, room, stopped};
 
 pub use handshake::{Prefixed, speaks_http};
+pub use keepalive::{KeepAlive, keep_alive};
 pub use limits::{
     Connections, Counted, DEFAULT_DRAIN, IDLE_TIMEOUT, ListenLimits, READ_HEADER_TIMEOUT,
     READ_TIMEOUT, STREAM_WRITE_TIMEOUT, TlsListener, WRITE_TIMEOUT,
@@ -118,7 +120,10 @@ where
     let entry = Arc::new(Entry {
         max_pending: tls.max_pending,
         negotiation,
-        timeout: tls.handshake_timeout,
+        timeout: tls
+            .handshake_timeout
+            .or_else(|| limits.tls_handshake_timeout())
+            .unwrap_or(Duration::MAX),
         failures: Arc::clone(&tls.failures),
     });
     let serving = accept_loop(listener.into(), service, Some(entry), limits, shutdown);
@@ -326,6 +331,17 @@ fn received(stream: TcpStream, peer: SocketAddr, count: &Connections) -> (TcpStr
     let peer = SocketAddr::new(peer.ip().to_canonical(), peer.port());
     if send_without_delay(&stream) {
         count.without_delay.fetch_add(1, Ordering::Relaxed);
+    }
+    // Go ignores the error too: the connection is served all the same
+    match keep_alive(&stream) {
+        Ok(_) => {
+            count.with_keep_alive.fetch_add(1, Ordering::Relaxed);
+        }
+        Err(error) => {
+            if !count.keep_alive_warned.swap(true, Ordering::Relaxed) {
+                tracing::warn!(error = %error, "setting TCP keep-alive failed");
+            }
+        }
     }
     (stream, peer)
 }

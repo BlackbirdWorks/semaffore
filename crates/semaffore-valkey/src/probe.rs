@@ -1,5 +1,6 @@
 //! The waits for the connection and the start check.
 
+use futures::stream::{FuturesUnordered, StreamExt};
 use glide::{GlideError, ValkeyValue, pipe};
 use semaffore_core::{BoxFuture, Check, Class, InitError};
 use std::sync::atomic::Ordering;
@@ -237,8 +238,29 @@ impl ValkeyStore {
         if class != Class::Timeout || matches!(self.cluster_link.login, Login::Without) {
             return class;
         }
+        // every address, as a client of the store would try them: the first that takes the login ends it
+        let mut tries: FuturesUnordered<_> = self
+            .cluster_link
+            .addresses
+            .iter()
+            .map(|address| self.check_login(address.clone()))
+            .collect();
+        let (mut failed, mut refused) = (0_usize, false);
+        while let Some(outcome) = tries.next().await {
+            let Some(failure) = outcome else {
+                return class;
+            };
+            failed = failed.saturating_add(1);
+            refused |= failure == Class::Auth;
+        }
+        tracing::warn!(connection = %self.name, failed, "the login check failed at every configured address");
+        if refused { Class::Auth } else { class }
+    }
+
+    /// One login at `address` with a client of its own, in a `valkey.dial` span; the class when it failed.
+    async fn check_login(&self, address: (String, u16)) -> Option<Class> {
         let mut link = self.cluster_link.clone();
-        link.addresses.truncate(1);
+        link.addresses = vec![address];
         // the static way tells a refused login as a timeout
         link.read_only_endpoint = false;
         let span = connector::dial_span(self.tracer.as_ref(), link.addresses.first());
@@ -250,11 +272,7 @@ impl ValkeyStore {
             Err(_) => Some(Class::Timeout),
         };
         connector::end_span(span, failed);
-        if failed == Some(Class::Auth) {
-            Class::Auth
-        } else {
-            class
-        }
+        failed
     }
 
     fn deny_meta(&self) -> Check {

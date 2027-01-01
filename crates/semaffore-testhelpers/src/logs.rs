@@ -171,6 +171,9 @@ pub fn install_logs() {
             .finish();
         // another subscriber already set in this binary only makes the rows below fail loudly, never silently
         drop(tracing::subscriber::set_global_default(subscriber));
+        // A subscriber is counted before it is the global one. An event that another thread tells first in between is
+        // cached as wanted by nobody, for good, and every capture then misses it; ask again now that it is global.
+        tracing::callsite::rebuild_interest_cache();
     });
 }
 

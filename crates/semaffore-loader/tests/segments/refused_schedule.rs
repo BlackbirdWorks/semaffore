@@ -8,14 +8,14 @@ use std::time::Duration;
 
 use rstest::rstest;
 use semaffore_core::{
-    Asked, Attr, BoxFuture, CallBound, Component, ConnStates, Elapsed, Normalize, Object,
-    ObjectInfo, Readiness, Registry, SegmentSetup, ServerStart, SetSource, Source, SourceError,
-    Span, SpanEnd, Spread, Status, SystemTicker, Trace, Tracer, Version, Waiter,
+    Asked, BoxFuture, CallBound, ConnStates, Elapsed, Normalize, Object, ObjectInfo, Readiness,
+    Registry, SegmentSetup, SetSource, Source, SourceError, Spread, Status, SystemTicker, Version,
+    Waiter,
 };
 use semaffore_loader::{
     Loader, LoaderConfig, Places, PollSettings, Polling, RefreshError, run_refreshable,
 };
-use semaffore_testhelpers::{ManualTicker, ManualWaiter};
+use semaffore_testhelpers::{ManualTicker, ManualWaiter, SpanStatuses};
 use tokio::sync::watch;
 
 const FLAG: &str = semaffore_testhelpers::fixtures::SINGLE_FLAG;
@@ -50,62 +50,6 @@ const AT_THE_INTERVAL: [u64; 4] = [60, 60, 60, 60];
 const BACKED_OFF: [u64; 4] = [120, 240, 300, 300];
 fn failed() -> SourceError {
     SourceError::failed("service")
-}
-
-/// Whether each poll span that ended was an error, in order.
-#[derive(Default)]
-struct Statuses(Arc<Mutex<Vec<bool>>>);
-
-struct Recorded {
-    into: Option<Arc<Mutex<Vec<bool>>>>,
-    failed: bool,
-}
-
-impl Tracer for Statuses {
-    fn trusted_caller(&self) -> bool {
-        false
-    }
-
-    fn skips(&self, _: &str) -> bool {
-        false
-    }
-
-    fn server(&self, _: &ServerStart<'_>) -> Box<dyn Span> {
-        self.background(Component::FlagSource, "server")
-    }
-
-    fn background(&self, _: Component, operation: &str) -> Box<dyn Span> {
-        Box::new(Recorded {
-            into: (operation == "poll").then(|| Arc::clone(&self.0)),
-            failed: false,
-        })
-    }
-}
-
-impl Span for Recorded {
-    fn finish(&mut self, _: SpanEnd) {}
-
-    fn trace(&self) -> Trace {
-        Trace::off()
-    }
-
-    fn set(&mut self, _: &'static str, _: Attr) {}
-
-    fn fail(&mut self, _: &str) {
-        self.failed = true;
-    }
-
-    fn ok(&mut self) {}
-}
-
-impl Drop for Recorded {
-    fn drop(&mut self) {
-        if let Some(into) = &self.into {
-            into.lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push(self.failed);
-        }
-    }
 }
 
 /// What is wrong with one place of the store.
@@ -266,7 +210,7 @@ impl Waiter for Waits {
 type Seen = (Vec<u64>, Option<(bool, bool, Readiness)>);
 
 async fn polled(of_s: &'static str, broken: Broken) -> Seen {
-    let statuses = Statuses::default();
+    let statuses = SpanStatuses::of("poll");
     polled_asked(of_s, broken, &statuses, None).await.0
 }
 
@@ -274,7 +218,7 @@ async fn polled(of_s: &'static str, broken: Broken) -> Seen {
 async fn polled_asked(
     of_s: &'static str,
     broken: Broken,
-    statuses: &Statuses,
+    statuses: &SpanStatuses,
     places: Option<Arc<Places>>,
 ) -> (Seen, Result<(), RefreshError>) {
     let (waits, checked) = run(of_s, broken, statuses, places).await;
@@ -286,7 +230,7 @@ async fn polled_asked(
 async fn run(
     of_s: &'static str,
     broken: Broken,
-    statuses: &Statuses,
+    statuses: &SpanStatuses,
     places: Option<Arc<Places>>,
 ) -> (Arc<Waits>, Result<(), RefreshError>) {
     let config = LoaderConfig {
@@ -323,7 +267,7 @@ async fn run(
         max_id: 0,
         normalize: Normalize::None,
     })
-    .with_tracer(Arc::new(Statuses(Arc::clone(&statuses.0))));
+    .with_tracer(Arc::new(statuses.clone()));
     let (stop, stopped) = watch::channel(false);
     let waits = Arc::new(Waits {
         store,
@@ -460,16 +404,12 @@ async fn a_refused_file_fails_neither_the_poll_span_nor_a_check(
     #[case] broken: Broken,
     #[case] fails: bool,
 ) {
-    let statuses = Statuses::default();
+    let statuses = SpanStatuses::of("poll");
     let clock: Arc<dyn Elapsed> = Arc::new(ManualTicker::default());
     let idle: Arc<dyn Waiter> = Arc::new(ManualWaiter::new());
     let places = Arc::new(Places::new(1, Duration::ZERO, &clock, &idle));
     let (_, checked) = polled_asked(WITH_FILE, broken, &statuses, Some(places)).await;
-    let spans = statuses
-        .0
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone();
+    let spans = statuses.ended();
     assert_eq!((spans.first(), checked.is_err()), (Some(&fails), fails));
 }
 
@@ -494,7 +434,7 @@ async fn a_refusal_and_an_asked_wait_in_one_pass(
     #[case] tells_the_code: bool,
 ) {
     let faults = Broken::Always(vec![refused, Broken::Throttled("segs/s.yaml")]);
-    let (lane, _) = run(of_s, faults, &Statuses::default(), None).await;
+    let (lane, _) = run(of_s, faults, &SpanStatuses::of("poll"), None).await;
     let (waits, keys) = lane
         .seen
         .lock()

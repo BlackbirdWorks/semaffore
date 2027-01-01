@@ -43,6 +43,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 use tokio::time::Instant;
 
 impl ValkeyStore {
@@ -77,6 +78,7 @@ impl ValkeyStore {
         &self,
         client: &Arc<Client>,
         result: &Result<Vec<ValkeyValue>, GlideError>,
+        waited: Duration,
     ) {
         let Err(err) = result else {
             return;
@@ -86,8 +88,7 @@ impl ValkeyStore {
             && !matches!(err, GlideError::Timeout(_))
             && reply_code(err).is_none()
         {
-            self.remake
-                .unanswered(client, self.lookup_timeout, self.lookup_timeout);
+            self.remake.refused(client, waited);
         }
     }
 
@@ -217,7 +218,7 @@ impl ValkeyStore {
             }
             _ => Self::run_on(&client, pipeline, inline).await,
         };
-        self.refused_redial(&client, &result);
+        self.refused_redial(&client, &result, call.sent.elapsed());
         if !matches!(result, Err(GlideError::Timeout(_))) {
             call.store = None;
         }

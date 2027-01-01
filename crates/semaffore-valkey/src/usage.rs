@@ -56,6 +56,24 @@ impl Layout {
         })
     }
 
+    /// The keys of a usage exporter, under its `keyPrefix`.
+    ///
+    /// # Errors
+    /// [`InvalidPrefix`] as [`Self::new`].
+    ///
+    /// ```
+    /// # let text = "version: 2\nconnections: {v: {type: valkey, addresses: ['localhost:6379']}, fs: {type: file, path: .}}\n\
+    /// #     exporters: {u: {kind: valkey, eventType: usage, connection: v, keyPrefix: mine}}\nflags: {sources: [{connection: fs, key: a.json}]}\n";
+    /// # let bootstrap = semaffore_config::Bootstrap::from_yaml_with(text, &Default::default())?;
+    /// use semaffore_valkey::Layout;
+    ///
+    /// assert_eq!(Layout::from_exporter(&bootstrap.exporters["u"])?, Layout::new("mine")?);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn from_exporter(exporter: &semaffore_config::Exporter) -> Result<Self, InvalidPrefix> {
+        Self::new(exporter.key_prefix.as_deref().unwrap_or_default())
+    }
+
     fn tag(&self, flag_set: &str) -> String {
         format!("{}:{VERSION}:{{{}}}:", self.prefix, escape(flag_set))
     }
@@ -120,6 +138,75 @@ impl Default for Retention {
             daily: Duration::from_hours(720),
             last_used: Duration::from_hours(8760),
         }
+    }
+}
+
+/// Both kinds of bucket turned off.
+///
+/// ```
+/// use semaffore_valkey::NoBuckets;
+///
+/// assert_eq!(NoBuckets.to_string(), NoBuckets::REASON);
+/// ```
+#[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
+#[error("{}", Self::REASON)]
+pub struct NoBuckets;
+
+impl NoBuckets {
+    /// What is wrong with the exporter entry.
+    pub const REASON: &'static str = "hourlyBuckets and dailyBuckets cannot both be false";
+}
+
+/// The retention of a kind of bucket: zero when it is off (Go `retentionOf`).
+fn bucket(
+    on: Option<bool>,
+    set: Option<semaffore_config::Duration>,
+    default: Duration,
+) -> Duration {
+    if on == Some(false) {
+        return Duration::ZERO;
+    }
+    set.map_or(default, semaffore_config::Duration::get)
+}
+
+impl Retention {
+    /// The buckets of a usage exporter: one of the two kinds at least.
+    ///
+    /// # Errors
+    /// [`NoBuckets`] when both are off.
+    ///
+    /// ```
+    /// use semaffore_valkey::{Layout, Retention};
+    ///
+    /// let text = "version: 2\nconnections: {v: {type: valkey, addresses: ['localhost:6379']}, fs: {type: file, path: .}}\n\
+    ///     exporters: {u: {kind: valkey, eventType: usage, connection: v}}\nflags: {sources: [{connection: fs, key: a.json}]}\n";
+    /// let bootstrap = semaffore_config::Bootstrap::from_yaml_with(text, &Default::default())?;
+    /// let exporter = &bootstrap.exporters["u"];
+    /// assert_eq!(Retention::from_exporter(exporter)?, Retention::default());
+    /// assert_eq!(Layout::from_exporter(exporter)?, Layout::new("")?);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn from_exporter(exporter: &semaffore_config::Exporter) -> Result<Self, NoBuckets> {
+        let defaults = Self::default();
+        let retention = Self {
+            hourly: bucket(
+                exporter.hourly_buckets,
+                exporter.hourly_retention,
+                defaults.hourly,
+            ),
+            daily: bucket(
+                exporter.daily_buckets,
+                exporter.daily_retention,
+                defaults.daily,
+            ),
+            last_used: exporter
+                .last_used_retention
+                .map_or(defaults.last_used, semaffore_config::DelayOrZero::get),
+        };
+        if retention.hourly.is_zero() && retention.daily.is_zero() {
+            return Err(NoBuckets);
+        }
+        Ok(retention)
     }
 }
 

@@ -133,22 +133,33 @@ pub trait UsageSink: Send + Sync {
 /// # Examples
 ///
 /// ```
-/// use std::sync::Arc;
+/// use std::collections::BTreeMap;
+/// use std::sync::{Arc, Mutex, PoisonError};
 ///
-/// use semaffore_core::{RetainCounters, SetCounters};
+/// use semaffore_core::{RetainCounters, SetCounters, UsageSlot};
 ///
-/// /// Counts each flag on its own, and keeps nothing between two publications.
-/// #[derive(Debug)]
-/// struct Fresh;
+/// /// Keeps one slot for each flag of each flag set, so a flag that stays across a reload keeps its counts.
+/// #[derive(Debug, Default)]
+/// struct Kept(Mutex<BTreeMap<(String, String), Arc<UsageSlot>>>);
 ///
-/// impl RetainCounters for Fresh {
+/// impl RetainCounters for Kept {
 ///     fn retain(&self, set: &str, flags: &mut dyn Iterator<Item = &str>) -> Arc<SetCounters> {
-///         Arc::new(SetCounters::new(set, flags, |_| Default::default()))
+///         let mut kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+///         Arc::new(SetCounters::new(set, flags, |flag| {
+///             Arc::clone(kept.entry((set.to_owned(), flag.to_owned())).or_default())
+///         }))
 ///     }
 /// }
 ///
-/// let counters = Fresh.retain("default", &mut ["a"].into_iter());
-/// assert_eq!(counters.flag_set(), "default");
+/// let kept = Kept::default();
+/// let before = kept.retain("default", &mut ["a", "b"].into_iter());
+/// before.count("a", 1_700_000_000);
+/// // a reload: `a` stays, `b` is gone, `c` is new
+/// let after = kept.retain("default", &mut ["a", "c"].into_iter());
+/// after.count("a", 1_700_000_001);
+/// let key = ("default".to_owned(), "a".to_owned());
+/// let slot = Arc::clone(&kept.0.lock().unwrap_or_else(PoisonError::into_inner)[&key]);
+/// assert_eq!(slot.take(0), (2, 1_700_000_001));
 /// ```
 pub trait RetainCounters: std::fmt::Debug + Send + Sync {
     /// The counters of the named flags of a flag set; the counter of a flag that an earlier generation held is the

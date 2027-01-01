@@ -23,8 +23,8 @@ defaults:
 env:
   # The toolkit release every toolkit action downloads, and the SHA-256 of its checksums.txt.
   # To update both: docs/dev/releasing.md, "The toolkit pin".
-  TOOLKIT_VERSION: v0.2.4
-  TOOLKIT_CHECKSUMS_SHA256: 497e8715b25b86ed061c344569c91953f29cc6a2477b484dc51e1ad83aeca4fd
+  TOOLKIT_VERSION: v0.3.1
+  TOOLKIT_CHECKSUMS_SHA256: d6068c1d23f08ac70cefb62810e4af62dc2ccce385995a80304232c7aa148d51
   # The one guard against a hang of the tests: docs/dev/development.md, "Test timeouts".
   TEST_TIMEOUT: 5m
 
@@ -45,7 +45,7 @@ jobs:
           persist-credentials: false
       - name: List fuzz targets
         id: plan
-        uses: BlackbirdWorks/toolkit/actions/fuzz-plan@8c6349c636b1f73b2ceb50a779798b39d3964c02ec4e0f7b0622d7bd00c65eb4 # v0.2.4
+        uses: BlackbirdWorks/toolkit/actions/fuzz-plan@d4fee7ed9ea09d4e47a0f6ae90217ce846c06b0214781ca65d26ad86035d4b51 # v0.3.1
         with:
           version: ${{ env.TOOLKIT_VERSION }}
           checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
@@ -94,7 +94,7 @@ jobs:
           shared-key: fuzz-weekly-target
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install cargo-fuzz
-        uses: BlackbirdWorks/toolkit/actions/tool-install@8c6349c636b1f73b2ceb50a779798b39d3964c02ec4e0f7b0622d7bd00c65eb4 # v0.2.4
+        uses: BlackbirdWorks/toolkit/actions/tool-install@d4fee7ed9ea09d4e47a0f6ae90217ce846c06b0214781ca65d26ad86035d4b51 # v0.3.1
         with:
           version: ${{ env.TOOLKIT_VERSION }}
           checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
@@ -111,23 +111,17 @@ jobs:
       # fuzz/ is an excluded workspace whose path dependencies track crates/*; omitting --locked avoids breaking
       # after workspace dependency changes, while fuzz/Cargo.lock stays checked in and updated by Dependabot.
       - name: Install toolkit
-        uses: BlackbirdWorks/toolkit/actions/setup@8c6349c636b1f73b2ceb50a779798b39d3964c02ec4e0f7b0622d7bd00c65eb4 # v0.2.4
+        uses: BlackbirdWorks/toolkit/actions/setup@d4fee7ed9ea09d4e47a0f6ae90217ce846c06b0214781ca65d26ad86035d4b51 # v0.3.1
         with:
           version: ${{ env.TOOLKIT_VERSION }}
           checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
           require-checksum: "true"
       # an empty time takes the target's own one from fuzz/targets.yaml; another one must be from 10s to 30m
       - name: Run fuzz target
-        # toolkit v0.2.4 does not fail when it cannot replace or bound the kept corpus: it only leaves out the
-        # "-> kept" line, so that line is required here.
         run: |
-          set -euo pipefail
           toolkit fuzz run --lang rust --config fuzz/targets.yaml \
             --target "$FUZZ_TARGET" --keep-dir fuzz/kept --minimise --max-kept-bytes 8MiB \
-            --min-seconds 10s --max-seconds 30m --seconds "$FUZZ_TIME" | tee "$RUNNER_TEMP/fuzz.log"
-          grep -q "^-> kept [0-9]* inputs of $FUZZ_TARGET," "$RUNNER_TEMP/fuzz.log" || {
-            echo "::error::the kept corpus of $FUZZ_TARGET was not minimised and bounded"; exit 1
-          }
+            --min-seconds 10s --max-seconds 30m --seconds "$FUZZ_TIME"
       # the library does not run inside the fuzz process: its answers for what was kept are recorded and compared here
       - name: Set up Go
         if: matrix.target == 'jsonlogic_differential'
@@ -187,7 +181,7 @@ jobs:
           path: fuzz/kept-new
           merge-multiple: true
       - name: Install toolkit
-        uses: BlackbirdWorks/toolkit/actions/setup@8c6349c636b1f73b2ceb50a779798b39d3964c02ec4e0f7b0622d7bd00c65eb4 # v0.2.4
+        uses: BlackbirdWorks/toolkit/actions/setup@d4fee7ed9ea09d4e47a0f6ae90217ce846c06b0214781ca65d26ad86035d4b51 # v0.3.1
         with:
           version: ${{ env.TOOLKIT_VERSION }}
           checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
@@ -218,7 +212,7 @@ jobs:
       - name: Install the pinned toolchain
         run: rustup toolchain install
       - name: Install toolkit
-        uses: BlackbirdWorks/toolkit/actions/setup@8c6349c636b1f73b2ceb50a779798b39d3964c02ec4e0f7b0622d7bd00c65eb4 # v0.2.4
+        uses: BlackbirdWorks/toolkit/actions/setup@d4fee7ed9ea09d4e47a0f6ae90217ce846c06b0214781ca65d26ad86035d4b51 # v0.3.1
         with:
           version: ${{ env.TOOLKIT_VERSION }}
           checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
@@ -252,7 +246,7 @@ jobs:
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
       - name: Install toolkit
-        uses: BlackbirdWorks/toolkit/actions/setup@8c6349c636b1f73b2ceb50a779798b39d3964c02ec4e0f7b0622d7bd00c65eb4 # v0.2.4
+        uses: BlackbirdWorks/toolkit/actions/setup@d4fee7ed9ea09d4e47a0f6ae90217ce846c06b0214781ca65d26ad86035d4b51 # v0.3.1
         with:
           version: ${{ env.TOOLKIT_VERSION }}
           checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}

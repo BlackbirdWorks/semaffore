@@ -3,6 +3,7 @@
 #![cfg(test)]
 
 mod conformance;
+mod from_connection;
 mod refused_folder;
 
 use std::os::unix::fs::{PermissionsExt as _, symlink};

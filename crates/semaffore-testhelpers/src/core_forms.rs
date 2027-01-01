@@ -1,9 +1,11 @@
 //! Short forms over `semaffore-core` that only tests call.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use jiff::Timestamp;
 use semaffore_core::{BulkEvaluation, Child, FlagSetState, Snapshot, evaluate_entry_in, stamp_of};
+use semaffore_eval::Queries;
 use semaffore_eval::{Clock, Context, Outcome};
 
 /// Evaluates one flag of a set; `None` when the set has no such flag.
@@ -106,4 +108,32 @@ pub fn snapshot_of(sets: Vec<FlagSetState>) -> Snapshot {
 #[must_use]
 pub fn stamp_at(set: &FlagSetState, at: Timestamp) -> Option<String> {
     set.last_date(at).map(stamp_of)
+}
+
+/// The flag set `one` of the flags of `yaml`, with the segment terms of each flag that asks a segment; no flags when the
+/// text cannot be read.
+///
+/// ```
+/// let set = semaffore_testhelpers::segment_flag_set("f: {variations: {a: 1}, defaultRule: {variation: a}}");
+/// assert_eq!(set.name, "one");
+/// ```
+#[must_use]
+pub fn segment_flag_set(yaml: &str) -> FlagSetState {
+    let flags = crate::flags(yaml).map_or_default(|flags| flags.0);
+    let queries = Queries::for_flags(flags.values());
+    let terms: BTreeMap<_, _> = flags
+        .iter()
+        .filter_map(|(key, flag)| {
+            let found = queries.segment_terms(flag);
+            (!found.is_empty()).then(|| (key.clone(), found))
+        })
+        .collect();
+    crate::flag_set(
+        "one".to_owned(),
+        Vec::new(),
+        (flags, queries),
+        "1".to_owned(),
+        Arc::default(),
+    )
+    .with_segments(terms, None)
 }

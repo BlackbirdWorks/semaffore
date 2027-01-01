@@ -1,6 +1,6 @@
 //! The connect: the settings of a connection and the client made from them.
 
-use arc_swap::ArcSwap;
+use arc_swap::{ArcSwap, ArcSwapOption};
 use glide::{
     BackoffStrategy, GlideClient, GlideClientConfiguration, GlideClusterClient,
     GlideClusterClientConfiguration, GlideError, ReadFrom, ServerCredentials, TlsConfig,
@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use thiserror::Error;
-use tokio::sync::OnceCell;
+use tokio::sync::{OnceCell, watch};
 use tokio::time::Instant;
 
 use super::Failure;
@@ -106,6 +106,28 @@ pub struct GlideOptions {
     pub dial_when_used: bool,
 }
 
+/// The settings the standalone and the cluster client share. Their builders have the same methods and no common trait.
+macro_rules! client_settings {
+    ($builder:expr, $options:expr, $lazy:expr, $credentials:expr) => {{
+        let mut cfg = $builder
+            .read_from($options.read_from.clone())
+            .request_timeout($options.io_timeout)
+            .connection_timeout($options.connect_timeout)
+            .reconnect_strategy(RECONNECT_STRATEGY)
+            .lazy_connect($lazy);
+        if let Some(pems) = &$options.tls {
+            cfg = cfg.tls(TlsConfig::SecureTls);
+            for pem in pems {
+                cfg = cfg.tls_ca_cert(pem.clone());
+            }
+        }
+        if let Some(creds) = $credentials {
+            cfg = cfg.credentials(creds);
+        }
+        cfg
+    }};
+}
+
 impl GlideOptions {
     /// The waiter of the connection's retries: the one given, else a timer.
     fn waiter(&self) -> Arc<dyn Waiter> {
@@ -121,7 +143,7 @@ impl GlideOptions {
 /// # Examples
 ///
 /// ```
-/// use std::sync::Arc;
+/// use std::sync::{Arc, PoisonError};
 /// use semaffore_core::TimerWaiter;
 /// use semaffore_valkey::{GlideOptions, RetryWaiter};
 ///
@@ -205,7 +227,115 @@ pub(super) enum Login {
     File {
         user: Option<String>,
         secret: Secret,
+        file: Arc<SecretFile>,
     },
+}
+
+/// How the password file is read again: one read at a time, which every caller in need of it shares. Only a client
+/// that is being made comes here, so a request on a working connection touches nothing of it.
+pub(super) struct SecretFile {
+    waiter: Arc<dyn Waiter>,
+    bound: Duration,
+    /// The one read under way, put here as it is spawned and taken out by its task when the file answers. A caller
+    /// that is dropped leaves it here, so no other read is started beside it.
+    under_way: Arc<ArcSwapOption<watch::Receiver<Reading>>>,
+    /// The task of the last read.
+    task: Owned,
+}
+
+/// What the read under way has to tell.
+#[derive(Clone)]
+enum Reading {
+    Pending,
+    /// It ran past the bound. It keeps its thread until the file answers, so no caller waits for it.
+    Overdue,
+    Done(Option<String>),
+}
+
+impl SecretFile {
+    fn new(waiter: Arc<dyn Waiter>, bound: Duration) -> Arc<Self> {
+        Arc::new(Self {
+            waiter,
+            bound,
+            under_way: Arc::default(),
+            task: Owned::default(),
+        })
+    }
+
+    /// The text of the file, `None` when it cannot be read or is not read in time.
+    async fn read(&self, secret: &Secret) -> Option<String> {
+        let mut read = self.join(secret);
+        let told = read
+            .wait_for(|state| !matches!(state, Reading::Pending))
+            .await
+            .ok()?;
+        match &*told {
+            Reading::Done(text) => text.clone(),
+            Reading::Pending | Reading::Overdue => None,
+        }
+    }
+
+    /// The read under way, else one that is started now.
+    fn join(&self, secret: &Secret) -> watch::Receiver<Reading> {
+        if let Some(other) = self.under_way.load_full() {
+            return watch::Receiver::clone(&other);
+        }
+        let (told, read) = watch::channel(Reading::Pending);
+        let previous = self.under_way.compare_and_swap(
+            &None::<Arc<watch::Receiver<Reading>>>,
+            Some(Arc::new(read.clone())),
+        );
+        if let Some(other) = previous.as_ref() {
+            return watch::Receiver::clone(other);
+        }
+        let slot = Arc::downgrade(&self.under_way);
+        let (waiter, bound) = (Arc::clone(&self.waiter), self.bound);
+        let secret = secret.clone();
+        self.task.keep(tokio::spawn(async move {
+            let text = semaffore_core::guarded(
+                "the read of the password file",
+                bounded_read(&secret, &told, waiter.as_ref(), bound),
+            );
+            tokio::select! {
+                biased;
+                text = text => {
+                    // taken out before the text is told: whoever asks after that reads the file again
+                    if let Some(under_way) = slot.upgrade() {
+                        under_way.store(None);
+                    }
+                    told.send_replace(Reading::Done(text.flatten()));
+                }
+                // the store is dropped and no caller waits
+                () = told.closed() => {}
+            }
+        }));
+        read
+    }
+}
+
+/// Reads the file to its end, and says when that takes longer than `bound`.
+async fn bounded_read(
+    secret: &Secret,
+    told: &watch::Sender<Reading>,
+    waiter: &dyn Waiter,
+    bound: Duration,
+) -> Option<String> {
+    let read = semaffore_core::resolve_secret_with(Some(secret), |_| None);
+    tokio::pin!(read);
+    let read_in_time = tokio::select! {
+        biased;
+        text = &mut read => Some(text),
+        () = waiter.wait(bound) => None,
+    };
+    let text = if let Some(text) = read_in_time {
+        text
+    } else {
+        let path = secret.from_file.as_deref().unwrap_or_default();
+        tracing::warn!(path, "the password file was not read in time");
+        told.send_replace(Reading::Overdue);
+        read.await
+    };
+    text.ok().flatten()
 }
 
 fn server_credentials(user: Option<&str>, password: String) -> ServerCredentials {
@@ -219,21 +349,26 @@ fn server_credentials(user: Option<&str>, password: String) -> ServerCredentials
 pub(super) const PASSWORD_UNREAD: &str = "password: the secret cannot be read or is empty";
 
 impl Login {
+    /// Ends the task that reads the password file and waits for its end. A read that the file never answers runs in
+    /// `spawn_blocking`, which cannot be cancelled: it keeps its thread until the file answers, and nothing waits for it.
+    pub(super) async fn end_read(&self) {
+        if let Self::File { file, .. } = self {
+            file.task.end().await;
+        }
+    }
+
     /// The credentials of a client that is made now. A file that cannot be read, or holds nothing, makes no client:
     /// never a login without the password.
     pub(super) async fn read(&self) -> Result<Option<ServerCredentials>, GlideError> {
         match self {
             Self::Without => Ok(None),
             Self::Fixed(credentials) => Ok(Some(credentials.clone())),
-            Self::File { user, secret } => {
-                semaffore_core::resolve_secret_with(Some(secret), |_| None)
-                    .await
-                    .ok()
-                    .flatten()
-                    .filter(|password| !password.trim().is_empty())
-                    .map(|password| Some(server_credentials(user.as_deref(), password)))
-                    .ok_or_else(|| GlideError::Configuration(PASSWORD_UNREAD.to_owned()))
-            }
+            Self::File { user, secret, file } => file
+                .read(secret)
+                .await
+                .filter(|password| !password.trim().is_empty())
+                .map(|password| Some(server_credentials(user.as_deref(), password)))
+                .ok_or_else(|| GlideError::Configuration(PASSWORD_UNREAD.to_owned())),
         }
     }
 }
@@ -261,30 +396,26 @@ impl Link {
         let Some(((host, port), rest)) = self.addresses.split_first() else {
             return Err(GlideError::Configuration("no address".to_owned()));
         };
-        let mut cfg = GlideClusterClientConfiguration::with_address(host.clone(), *port)
-            .read_from(self.read_from.clone())
-            .request_timeout(self.io_timeout)
-            .connection_timeout(self.connect_timeout)
-            .reconnect_strategy(RECONNECT_STRATEGY)
-            .lazy_connect(lazy);
+        let cfg = GlideClusterClientConfiguration::with_address(host.clone(), *port);
+        let mut cfg = client_settings!(cfg, self, lazy, credentials);
         for (host, port) in rest {
             cfg.addresses
                 .push(glide::NodeAddress::new(host.clone(), *port));
-        }
-        if let Some(pems) = &self.tls {
-            cfg = cfg.tls(TlsConfig::SecureTls);
-            for pem in pems {
-                cfg = cfg.tls_ca_cert(pem.clone());
-            }
-        }
-        if let Some(creds) = credentials {
-            cfg = cfg.credentials(creds);
         }
         Ok(cfg)
     }
 
     pub(super) async fn standalone(self, lazy: bool) -> Result<GlideClient, GlideError> {
         let credentials = self.login.read().await?;
+        Box::pin(self.standalone_with(credentials, lazy)).await
+    }
+
+    /// [`Self::standalone`] with credentials that are already read.
+    pub(super) async fn standalone_with(
+        self,
+        credentials: Option<ServerCredentials>,
+        lazy: bool,
+    ) -> Result<GlideClient, GlideError> {
         match GlideClient::connect(self.standalone_config(lazy, credentials.clone())?).await {
             // the client looks for the primary with `INFO REPLICATION`, which the user may not run; semaphore asks
             // nothing of the kind, so the one address is trusted as given
@@ -311,24 +442,10 @@ impl Link {
         let Some(((host, port), _)) = self.addresses.split_first() else {
             return Err(GlideError::Configuration("no address".to_owned()));
         };
-        let mut cfg = GlideClientConfiguration::with_address(host.clone(), *port)
-            .read_from(self.read_from.clone())
-            .request_timeout(self.io_timeout)
-            .connection_timeout(self.connect_timeout)
-            .reconnect_strategy(RECONNECT_STRATEGY)
-            .lazy_connect(lazy)
-            .database_id(self.db);
+        let cfg = GlideClientConfiguration::with_address(host.clone(), *port);
+        let mut cfg = client_settings!(cfg, self, lazy, credentials).database_id(self.db);
         if self.read_only_endpoint {
             cfg = cfg.node_discovery_mode(glide::NodeDiscoveryMode::Static);
-        }
-        if let Some(pems) = &self.tls {
-            cfg = cfg.tls(TlsConfig::SecureTls);
-            for pem in pems {
-                cfg = cfg.tls_ca_cert(pem.clone());
-            }
-        }
-        if let Some(creds) = credentials {
-            cfg = cfg.credentials(creds);
         }
         Ok(cfg)
     }
@@ -399,7 +516,8 @@ impl ValkeyStore {
             .map_or(DEFAULT_CONNECT_TIMEOUT, semaffore_config::Duration::get);
         let tls = conn.tls.as_ref().filter(|t| t.enable);
         let roots = Self::roots(name, tls, options).await?;
-        let login = Self::login(name, conn, var).await?;
+        let file = SecretFile::new(options.waiter(), connect_timeout);
+        let login = Self::login(name, conn, var, file).await?;
         let dial = dial::Dial::of(&addresses, roots.clone(), connect_timeout);
         let link = Link {
             addresses,
@@ -570,7 +688,7 @@ impl ValkeyStore {
                 tries: AtomicU64::new(0),
             }),
             dial,
-            plan: arc_swap::ArcSwapOption::empty(),
+            plan: ArcSwapOption::empty(),
             eager: waited,
             meta_denied: AtomicBool::new(false),
             hold_warned: AtomicBool::new(false),
@@ -626,6 +744,7 @@ impl ValkeyStore {
         name: &str,
         conn: &ValkeyConnection,
         var: &Lookup,
+        file: Arc<SecretFile>,
     ) -> Result<Login, ValkeyBuildError> {
         let Some(secret) = conn.password.as_ref() else {
             return Ok(Login::Without);
@@ -647,6 +766,7 @@ impl ValkeyStore {
         Ok(Login::File {
             user,
             secret: secret.clone(),
+            file,
         })
     }
 }

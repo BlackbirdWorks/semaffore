@@ -1,9 +1,5 @@
 //! From the bootstrap file to the parts of a running relay.
 
-mod settings;
-pub(crate) use settings::settings_of;
-pub(crate) use settings::span_entries;
-
 mod exporters;
 use exporters::ExporterTarget;
 use exporters::build_valkey_usage_sink;
@@ -19,17 +15,19 @@ use std::time::Duration;
 
 use semaffore_config::{
     AdminKey, ApiKey, Bootstrap, Connection, DEFAULT_CONFIG_SYNC_MIN_INTERVAL, FileConnection,
-    Listener, Protocol, Role, S3Connection, Secret, Startup, Tls, ValkeyConnection, shown_name,
+    Protocol, Role, S3Connection, Startup, ValkeyConnection,
 };
 use thiserror::Error;
 
 use semaffore_core::{
-    Awaited, Limited, Lookup, PassTrace, RequestLimit, SegmentSetup, SharedTracer, Source, Store,
+    Awaited, Lookup, Monotonic, PassTrace, RequestLimit, SegmentSetup, SharedTracer, Source, Store,
+    SystemTicker, TimerWaiter,
 };
-use semaffore_file::{FileSource, StateDir};
-use semaffore_http::Connections;
+use semaffore_file::{FileBuildError, FileSource, StateDir};
 use semaffore_http::Settings;
-use semaffore_http::{CertSource, Identity, Redacted, SelfSignedSpec, TlsError, TlsSettings};
+use semaffore_http::{
+    CertSource, Identity, PemSecretError, SettingsError, SpanEntries, TlsError, TlsSettings,
+};
 use semaffore_loader::{Loader, LoaderConfig, PollSettings};
 use semaffore_s3::{S3BuildError, S3Source, S3Stats};
 use semaffore_usage::{Flusher, UsageLedger};
@@ -90,6 +88,49 @@ pub enum WireError {
         /// What is wrong, naming the variable and never its value.
         why: String,
     },
+}
+
+impl From<FileBuildError> for WireError {
+    fn from(FileBuildError::NoPath(name): FileBuildError) -> Self {
+        Self::NoPath(name)
+    }
+}
+
+impl From<SettingsError> for WireError {
+    fn from(SettingsError::Enrichment: SettingsError) -> Self {
+        Self::Enrichment
+    }
+}
+
+impl From<PemSecretError> for WireError {
+    fn from(PemSecretError { index, key, why }: PemSecretError) -> Self {
+        Self::TlsSecret { index, key, why }
+    }
+}
+
+/// The settings of the HTTP surface from the bootstrap file.
+pub(crate) fn settings_of(
+    bootstrap: &Bootstrap,
+    usage: Option<Arc<UsageLedger>>,
+) -> Result<Settings, WireError> {
+    Ok(Settings::from_bootstrap(
+        bootstrap,
+        usage,
+        start_bound(bootstrap),
+        Arc::new(Monotonic::start()),
+    )?)
+}
+
+/// `startTimeout`, default [`DEFAULT_START_TIMEOUT`].
+fn start_bound(bootstrap: &Bootstrap) -> Duration {
+    bootstrap
+        .start_timeout
+        .map_or(DEFAULT_START_TIMEOUT, semaffore_config::Duration::get)
+}
+
+/// `observability.tracing.spanAttributes`, empty when unset.
+pub(crate) fn span_entries(bootstrap: &Bootstrap) -> SpanEntries {
+    SpanEntries::from_bootstrap(bootstrap)
 }
 
 /// The parts of a relay made from the bootstrap file.
@@ -252,18 +293,9 @@ async fn build(
     }
 }
 
-/// A `file` connection: a source, behind its request limit when it has one.
+/// A `file` connection: a source.
 fn build_file(name: &str, file: &FileConnection) -> Result<Built, WireError> {
-    let path = file
-        .path
-        .clone()
-        .ok_or_else(|| WireError::NoPath(name.to_owned()))?;
-    let source = FileSource::new(path);
-    let limit = RequestLimit::configured(name, file.max_requests_per_second);
-    let source: Arc<dyn Source> = match &limit {
-        Some(limit) => Arc::new(Limited::behind(source, Arc::clone(&limit.limit))),
-        None => Arc::new(source),
-    };
+    let (source, limit) = FileSource::from_connection(name, file, Arc::new(Monotonic::start()))?;
     Ok(Built {
         source: Some(source),
         limit,
@@ -278,15 +310,8 @@ async fn build_s3(
     pass_trace: &PassTrace,
     var: &Lookup,
 ) -> Result<Built, WireError> {
-    let mut source = S3Source::connect(name, s3, var)
-        .await?
-        .with_pass_trace(pass_trace.clone());
-    // the limit counts every page of a listing and every read of the connection
-    let limit = RequestLimit::configured(name, s3.max_requests_per_second);
-    if let Some(limit) = &limit {
-        source = source.with_limit(Arc::clone(&limit.limit));
-    }
-    let source = Arc::new(source);
+    let (source, limit) =
+        S3Source::from_connection(name, s3, pass_trace, var, Arc::new(Monotonic::start())).await?;
     Ok(Built {
         check: Some(Arc::<S3Source>::clone(&source)),
         s3: Some(source.stats()),
@@ -440,26 +465,18 @@ pub(crate) async fn offline_faults(bootstrap: &Bootstrap) -> Vec<WireError> {
     // is made here: the start logs the fingerprint of each one it makes, and makes only the one it serves
     for (role, address) in [(Role::Api, address), (Role::Ops, ops.flatten())] {
         if let Some(address) = address
-            && let Some((index, listener)) = listener_of(bootstrap, role)
-            && generates(listener)
-            && let Some(block) = tls_block(listener)
+            && let Some((index, listener)) = bootstrap.server.listener(role)
+            && listener.generates_certificate()
+            && let Some(block) = listener.tls_block()
         {
-            match cert_source(&block, index, &address, &|_| None, false).await {
+            match CertSource::from_tls(&block, index, &address, &|_| None, false).await {
                 Ok(CertSource::SelfSigned(spec)) => note(&mut faults, spec.check()),
                 Ok(_) => {}
-                Err(error) => faults.push(error),
+                Err(error) => faults.push(error.into()),
             }
         }
     }
     faults
-}
-
-/// Whether the certificate of a listener is generated: it names no pair of files and no pair of secrets.
-fn generates(listener: &Listener) -> bool {
-    listener.tls.as_ref().is_none_or(|tls| {
-        let file = |f: &Option<String>| f.as_deref().is_some_and(|f| !f.is_empty());
-        !(file(&tls.cert_file) && file(&tls.key_file)) && (tls.cert.is_none() || tls.key.is_none())
-    })
 }
 
 /// Look at the root of every `file` connection, as the start of the relay does.
@@ -580,9 +597,7 @@ pub async fn from_bootstrap(
         settings,
         address,
         ops_address: address_of_ops,
-        start_timeout: bootstrap
-            .start_timeout
-            .map_or(DEFAULT_START_TIMEOUT, semaffore_config::Duration::get),
+        start_timeout: start_bound(bootstrap),
         drain_delay: server
             .shutdown
             .and_then(|s| s.drain_delay)
@@ -591,7 +606,7 @@ pub async fn from_bootstrap(
             .shutdown
             .and_then(|s| s.timeout)
             .map_or(DEFAULT_SHUTDOWN_TIMEOUT, semaffore_config::Duration::get),
-        segment_setup: SegmentSetup::from_bootstrap(bootstrap, stores, prefixes),
+        segment_setup: segment_setup(bootstrap, stores, prefixes),
         waits: gates.waits,
         checks: gates.checks,
         exporter_connections: bootstrap
@@ -603,6 +618,21 @@ pub async fn from_bootstrap(
         flushers: usage.map_or_else(Vec::new, |(_, flushers)| flushers),
         admin_keys: Box::pin(admin_keys(bootstrap, var)).await?,
     })
+}
+
+/// The segment setup of the file, with the clock and the waiter of the machine.
+fn segment_setup(
+    bootstrap: &Bootstrap,
+    stores: BTreeMap<String, Arc<dyn Store>>,
+    prefixes: BTreeMap<String, String>,
+) -> SegmentSetup {
+    SegmentSetup::from_bootstrap(
+        bootstrap,
+        stores,
+        prefixes,
+        Arc::new(SystemTicker::start()),
+        Arc::new(TimerWaiter),
+    )
 }
 
 /// How many flag set files a place may hold (`flagSets.maxObjects`).
@@ -696,18 +726,11 @@ fn ops_address(bootstrap: &Bootstrap) -> Result<Option<String>, WireError> {
 
 /// The address of the api listener: one is served, so a second is refused and not left unbound.
 fn api_address(bootstrap: &Bootstrap) -> Result<String, WireError> {
-    let mut api = bootstrap
+    bootstrap
         .server
-        .listeners
-        .iter()
-        .filter(|l| l.role.unwrap_or(Role::Api) == Role::Api);
-    let first = api.next();
-    if api.next().is_some() {
-        return Err(WireError::Listeners("more than one api listener"));
-    }
-    Ok(first
-        .and_then(|l| l.address.clone())
-        .unwrap_or_else(|| DEFAULT_ADDRESS.to_owned()))
+        .api_address()
+        .map(str::to_owned)
+        .ok_or(WireError::Listeners("more than one api listener"))
 }
 
 /// The stores that have a start-up check, by what the connection's `startup` asks of the start.
@@ -778,43 +801,18 @@ async fn identities(
 
 /// Whether the listener of `role` lists the protocol `h2c`.
 fn speaks_h2c(bootstrap: &Bootstrap, role: Role) -> bool {
-    listener_of(bootstrap, role).is_some_and(|(_, l)| l.protocols.contains(&Protocol::H2c))
-}
-
-/// The connections of the listener of `role`, none open yet, with its `maxConnections`.
-fn connections_of(bootstrap: &Bootstrap, role: Role) -> Arc<Connections> {
-    Arc::new(Connections::new(cap_of(bootstrap, role)))
+    bootstrap
+        .server
+        .listener(role)
+        .is_some_and(|(_, l)| l.protocols.contains(&Protocol::H2c))
 }
 
 /// The connection cap of the listener of a role.
 pub(crate) fn cap_of(bootstrap: &Bootstrap, role: Role) -> Option<NonZeroUsize> {
-    listener_of(bootstrap, role).and_then(|(_, listener)| listener.connection_cap())
-}
-
-/// The listener of a role, with its position in the file: the api listener is the one without the role `ops`.
-fn listener_of(bootstrap: &Bootstrap, role: Role) -> Option<(usize, &Listener)> {
     bootstrap
         .server
-        .listeners
-        .iter()
-        .enumerate()
-        .find(|(_, l)| l.role.unwrap_or(Role::Api) == role)
-}
-
-/// The TLS settings of a listener, none for one that serves no TLS: `h2` alone asks for TLS with a generated
-/// certificate.
-fn tls_block(listener: &Listener) -> Option<Tls> {
-    if listener.tls.is_none() && !listener.protocols.contains(&Protocol::H2) {
-        return None;
-    }
-    Some(listener.tls.clone().unwrap_or(Tls {
-        self_signed: None,
-        cert_file: None,
-        key_file: None,
-        min_version: None,
-        cert: None,
-        key: None,
-    }))
+        .listener(role)
+        .and_then(|(_, listener)| listener.connection_cap())
 }
 
 /// The certificate of the listener of `role` when it serves TLS: it has a `tls` block or the protocol `h2`
@@ -826,17 +824,17 @@ async fn listener_identity(
     settings: &Settings,
     var: &Lookup,
 ) -> Result<Option<Identity>, WireError> {
-    let Some((index, listener)) = listener_of(bootstrap, role) else {
+    let Some((index, listener)) = bootstrap.server.listener(role) else {
         return Ok(None);
     };
-    let Some(block) = tls_block(listener) else {
+    let Some(block) = listener.tls_block() else {
         return Ok(None);
     };
     let name = match role {
         Role::Api => "api",
         Role::Ops => "ops",
     };
-    let source = cert_source(&block, index, address, var, true).await?;
+    let source = CertSource::from_tls(&block, index, address, var, true).await?;
     let tls = TlsSettings {
         name: name.to_owned(),
         source,
@@ -850,80 +848,4 @@ async fn listener_identity(
     )
     .await?;
     Ok(Some(identity))
-}
-
-async fn cert_source(
-    block: &Tls,
-    index: usize,
-    address: &str,
-    var: &Lookup,
-    of_host: bool,
-) -> Result<CertSource, WireError> {
-    if let (Some(cert_file), Some(key_file)) = (
-        block.cert_file.as_deref().filter(|f| !f.is_empty()),
-        block.key_file.as_deref().filter(|f| !f.is_empty()),
-    ) {
-        return Ok(CertSource::Files {
-            cert_file: cert_file.into(),
-            key_file: key_file.into(),
-        });
-    }
-    if let (Some(cert), Some(key)) = (&block.cert, &block.key) {
-        return Ok(CertSource::Pem {
-            cert: pem_secret(cert, index, "cert", var)?,
-            key: Redacted::new(pem_secret(key, index, "key", var)?),
-        });
-    }
-    let bind_host = address
-        .rsplit_once(':')
-        .map_or("", |(host, _)| {
-            host.trim_start_matches('[').trim_end_matches(']')
-        })
-        .to_owned();
-    // a file of the host: for a certificate that is served, never for the offline rules
-    let hostname = if of_host {
-        tokio::fs::read_to_string("/proc/sys/kernel/hostname")
-            .await
-            .ok()
-            .map(|name| name.trim().to_owned())
-    } else {
-        None
-    };
-    Ok(CertSource::SelfSigned(SelfSignedSpec {
-        bind_host,
-        hosts: block
-            .self_signed
-            .as_ref()
-            .map_or_else(Vec::new, |s| s.hosts.clone()),
-        hostname,
-    }))
-}
-
-/// The PEM text of `tls.cert` or `tls.key` (`fromEnv` or `fromEnvB64`); a file is refused by the validation.
-fn pem_secret(
-    secret: &Secret,
-    index: usize,
-    key: &'static str,
-    var: &Lookup,
-) -> Result<Vec<u8>, WireError> {
-    let fail = |why: String| WireError::TlsSecret { index, key, why };
-    let (name, encoded) = match (&secret.from_env, &secret.from_env_b64) {
-        (Some(name), _) => (name, false),
-        (None, Some(name)) => (name, true),
-        (None, None) => return Err(fail("not set".to_owned())),
-    };
-    let shown = shown_name(name);
-    let value =
-        var(name).ok_or_else(|| fail(format!("environment variable {shown} is not set")))?;
-    let text = if encoded {
-        // semaphore `decodeBase64`: either alphabet, padded or not, white space anywhere (`base64` wraps its lines)
-        semaffore_core::decode_base64(&value)
-            .ok_or_else(|| fail(format!("environment variable {shown} is not valid base64")))?
-    } else {
-        value
-    };
-    if text.trim().is_empty() {
-        return Err(fail(format!("environment variable {shown} is empty")));
-    }
-    Ok(text.into_bytes())
 }
