@@ -17,7 +17,14 @@ use aws_lc_rs::digest::{Context, SHA256};
 /// };
 /// assert_ne!(digest(["ab", "c"]), digest(["a", "bc"]));
 /// ```
-pub struct Framed(Context);
+pub struct Framed {
+    context: Context,
+    /// The parts not yet hashed: most parts are a few bytes, and each call into the hash has its own cost.
+    pending: [u8; PENDING],
+    filled: usize,
+}
+
+const PENDING: usize = 512;
 
 impl std::fmt::Debug for Framed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -29,20 +36,47 @@ impl Framed {
     /// A stream for one purpose: `domain` is its first part.
     #[must_use]
     pub fn new(domain: &str) -> Self {
-        let mut framed = Self(Context::new(&SHA256));
+        let mut framed = Self {
+            context: Context::new(&SHA256),
+            pending: [0; PENDING],
+            filled: 0,
+        };
         framed.text(domain);
         framed
     }
 
+    fn push(&mut self, bytes: &[u8]) {
+        let end = self.filled.saturating_add(bytes.len());
+        if let Some(room) = self.pending.get_mut(self.filled..end) {
+            room.copy_from_slice(bytes);
+            self.filled = end;
+            return;
+        }
+        self.flush();
+        if let Some(room) = self.pending.get_mut(..bytes.len()) {
+            room.copy_from_slice(bytes);
+            self.filled = bytes.len();
+        } else {
+            self.context.update(bytes);
+        }
+    }
+
+    fn flush(&mut self) {
+        if let Some(held) = self.pending.get(..self.filled) {
+            self.context.update(held);
+        }
+        self.filled = 0;
+    }
+
     /// The kind of what follows.
     pub fn tag(&mut self, tag: u8) {
-        self.0.update(&[tag]);
+        self.push(&[tag]);
     }
 
     /// A number of fixed size, big endian.
     pub fn number(&mut self, value: u64) {
         self.tag(b'u');
-        self.0.update(&value.to_be_bytes());
+        self.push(&value.to_be_bytes());
     }
 
     /// A count of the parts that follow.
@@ -53,7 +87,7 @@ impl Framed {
     /// A signed number of fixed size.
     pub fn signed(&mut self, value: i128) {
         self.tag(b'i');
-        self.0.update(&value.to_be_bytes());
+        self.push(&value.to_be_bytes());
     }
 
     /// A float by its bits. Every NaN is one value; the infinities and both zeros have their own.
@@ -64,7 +98,7 @@ impl Framed {
         } else {
             value.to_bits()
         };
-        self.0.update(&bits.to_be_bytes());
+        self.push(&bits.to_be_bytes());
     }
 
     /// A truth value.
@@ -76,7 +110,7 @@ impl Framed {
     pub fn bytes(&mut self, bytes: &[u8]) {
         self.tag(b'b');
         self.count(bytes.len());
-        self.0.update(bytes);
+        self.push(bytes);
     }
 
     /// Text, after its length.
@@ -146,9 +180,10 @@ impl Framed {
 
     /// The digest of the parts.
     #[must_use]
-    pub fn finish(self) -> [u8; 32] {
+    pub fn finish(mut self) -> [u8; 32] {
+        self.flush();
         let mut out = [0; 32];
-        out.copy_from_slice(self.0.finish().as_ref());
+        out.copy_from_slice(self.context.finish().as_ref());
         out
     }
 }

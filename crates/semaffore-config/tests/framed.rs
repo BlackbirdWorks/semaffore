@@ -137,6 +137,31 @@ fn option(#[case] first: Write, #[case] second: Write, #[case] want: bool) {
     assert_eq!(same(first, second), want);
 }
 
+/// Parts go into the hash in groups: a part around or beyond the size of a group loses no byte.
+#[rstest]
+#[case::empty(0)]
+#[case::one_byte(1)]
+#[case::just_under_a_group(490)]
+#[case::a_group(512)]
+#[case::over_a_group(513)]
+#[case::many_groups(5000)]
+#[cfg_attr(miri, ignore = "hashes with aws-lc, a C function Miri cannot call")]
+fn long_parts(#[case] size: usize) {
+    let part = "x".repeat(size);
+    let mut framed = Framed::new("parts");
+    framed.text(&part);
+    framed.text("end");
+
+    let mut stream = Vec::new();
+    for text in ["parts", part.as_str(), "end"] {
+        stream.extend_from_slice(b"bu");
+        stream.extend_from_slice(&u64::try_from(text.len()).unwrap().to_be_bytes());
+        stream.extend_from_slice(text.as_bytes());
+    }
+    let want = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, &stream);
+    assert_eq!(framed.finish().as_slice(), want.as_ref());
+}
+
 /// The digest is SHA-256 over the parts: it is the same however often it is made, and another for one more part.
 #[rstest]
 #[case::nothing_written(|_: &mut Framed| {})]
