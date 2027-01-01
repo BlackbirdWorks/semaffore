@@ -4,7 +4,7 @@
 //! whole call.
 #![cfg(test)]
 
-use futures::FutureExt as _;
+use futures_util::FutureExt as _;
 use rstest::rstest;
 use semaffore_testhelpers::NoSpan;
 use std::collections::VecDeque;
@@ -2293,7 +2293,7 @@ async fn many_lookups_at_once_on_a_connection_that_is_up_are_served() {
                 .map(|replies| replies.len())
         })
     });
-    for lookup in futures::future::join_all(lookups).await {
+    for lookup in futures_util::future::join_all(lookups).await {
         assert_eq!(lookup.unwrap(), Ok(1));
     }
 }

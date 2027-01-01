@@ -279,8 +279,9 @@ fn compare<'a>(
             let Operand::Str(have) = left else {
                 return None;
             };
-            let have = crate::version::Version::parse(have)?;
-            from_ordering(op, have.compare(want))
+            // build metadata takes no part in the order (semver 2.0 section 10); `Ord` would compare it
+            let have = semver::Version::parse(have).ok()?;
+            from_ordering(op, have.cmp_precedence(want))
         }
         Literal::Ints(_) | Literal::Floats(_) | Literal::Strs(_) => match op {
             CompareOp::In => member(left, right),

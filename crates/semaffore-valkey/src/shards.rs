@@ -15,8 +15,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use arc_swap::{ArcSwap, ArcSwapOption};
-use futures::future::BoxFuture;
-use futures::stream::{FuturesUnordered, StreamExt};
+use futures_util::future::BoxFuture;
+use futures_util::stream::{FuturesUnordered, StreamExt};
 use glide::PipelineExt;
 use semaffore_core::{Class, Waiter};
 use tokio::sync::watch;
@@ -464,7 +464,7 @@ impl Shards {
         let mut addresses: Vec<Address> = ranges.iter().map(|(_, _, a)| a.clone()).collect();
         addresses.sort_unstable();
         addresses.dedup();
-        let made = futures::future::join_all(addresses.into_iter().map(|address| {
+        let made = futures_util::future::join_all(addresses.into_iter().map(|address| {
             let kept = previous.and_then(|table| table.shards.get(&address).cloned());
             async move {
                 if let Some(shard) = kept {

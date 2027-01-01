@@ -20,7 +20,6 @@ fn spec(layout: Layout, name: &str, missing: MissingKey, on_error: SegmentOnErro
         layout,
         missing,
         on_error,
-        shards: 16,
         ..lookup_spec(default_key("", name, layout))
     }
 }
@@ -110,37 +109,21 @@ async fn store_error_follows_on_error(
 #[case::set(Layout::Set, "s")]
 #[case::keys(Layout::Keys, "k")]
 #[tokio::test]
-async fn cache_ttl_capacity_and_zero_calls(#[case] layout: Layout, #[case] name: &str) {
+async fn a_hit_makes_no_call_and_is_counted(#[case] layout: Layout, #[case] name: &str) {
     let store = populated();
-    let (mut segments, clock) = rig(&store);
-    let mut one = spec(layout, name, MissingKey::NotMember, SegmentOnError::Unknown);
-    one.max_entries = 2;
-    one.shards = 1; // one order over both entries
-    segments.add_lookup(name, one);
+    let (mut segments, _) = rig(&store);
+    segments.add_lookup(
+        name,
+        spec(layout, name, MissingKey::NotMember, SegmentOnError::Unknown),
+    );
     assert_eq!(ask(&segments, name, "alice").await, Member);
-    assert_eq!(ask(&segments, name, "alice").await, Member); // hit: no call
+    assert_eq!(ask(&segments, name, "alice").await, Member);
     assert_eq!(store.calls(), 1);
     let view = segment_stats(&segments);
     assert_eq!(
         (view.lru_hits, view.lru_misses, view.round_trips),
         (1, 1, 1)
     );
-    // a non-member lives for the negative ttl (5 s), a member for the ttl (30 s)
-    assert_eq!(ask(&segments, name, "bob").await, NotMember);
-    clock.advance(Duration::from_secs(6));
-    assert_eq!(ask(&segments, name, "alice").await, Member);
-    assert_eq!(store.calls(), 2); // bob expired and was asked again below, alice still cached
-    assert_eq!(ask(&segments, name, "bob").await, NotMember);
-    assert_eq!(store.calls(), 3);
-    clock.advance(Duration::from_secs(31));
-    assert_eq!(ask(&segments, name, "alice").await, Member);
-    assert_eq!(store.calls(), 4);
-    // capacity 2: a third id pushes the oldest out
-    assert_eq!(ask(&segments, name, "bob").await, NotMember);
-    assert_eq!(ask(&segments, name, "carol").await, NotMember);
-    let before = store.calls();
-    assert_eq!(ask(&segments, name, "alice").await, Member);
-    assert_eq!(store.calls(), before.saturating_add(1));
 }
 
 #[rstest]

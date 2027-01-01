@@ -219,7 +219,7 @@ async fn a_silent_store_costs_one_dial_not_one_for_each_request() {
     );
     assert_eq!(store.refused_while_dialing(), 0, "the first lookup waited");
     // another id for each, so that no two share a call of the store
-    let rows = futures::future::join_all((0..200).map(|n| {
+    let rows = futures_util::future::join_all((0..200).map(|n| {
         let segments = Arc::clone(&segments);
         async move { state(&segments, "s", &format!("u{n}")).await }
     }))

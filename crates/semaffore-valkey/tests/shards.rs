@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
-use futures::future::BoxFuture;
+use futures_util::future::BoxFuture;
 use glide::ValkeyValue;
 use rstest::rstest;
 use semaffore_core::{Class, Waiter};
@@ -232,7 +232,7 @@ async fn send_many_at_once(
 ) {
     let node = Double::new(behaviour);
     let shard = Shard::new(node.clone(), Arc::new(ManualWaiter::new()));
-    for got in futures::future::join_all((0..50).map(|_| asked(&shard))).await {
+    for got in futures_util::future::join_all((0..50).map(|_| asked(&shard))).await {
         assert_eq!(got, want);
     }
     assert_eq!(node.0.dials.load(Ordering::SeqCst), dials);

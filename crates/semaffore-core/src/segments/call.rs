@@ -22,7 +22,7 @@ use super::meta::UnknownReason;
 use super::request::{Decoded, Miss, Slot, after_call, decode, resolve};
 use super::{
     CallBound, CallOutcome, LookupOutcome, LookupSegment, Permit, Prefetched, Segments, Ticker,
-    ended, flight::Lead, flight::Told,
+    ended, flight::Lead, flight::Told, lru::Held,
 };
 use crate::{guarded, poll, trace::Trace};
 
@@ -54,6 +54,7 @@ struct Call {
     /// The place of this call under the cap of its connection; `None` with no cap.
     place: Option<OwnedSemaphorePermit>,
     bound: CallBound,
+    /// The instant the request read ahead of this call: an answer expires counted from it, not from the reply.
     now: Duration,
     /// Times the store call.
     clock: Arc<dyn Ticker>,
@@ -272,9 +273,18 @@ fn cache_answer(miss: &Asked, state: SegmentState, now: Duration) {
         seg.spec.negative_ttl
     };
     // a new generation since the lookup began: the answer is for those that waited only
-    seg.cache.put_if(&miss.id, state, (now, ttl), || {
-        seg.epoch.load(Ordering::Acquire) == miss.epoch
-    });
+    if seg.epoch.load(Ordering::Acquire) == miss.epoch {
+        let epoch = miss.epoch;
+        let expires = now.saturating_add(ttl);
+        seg.cache.put(
+            &miss.id,
+            Held {
+                state,
+                epoch,
+                expires,
+            },
+        );
+    }
 }
 
 /// Why a lookup of this call that failed is unknown.

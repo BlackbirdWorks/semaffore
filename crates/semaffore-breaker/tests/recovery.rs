@@ -9,14 +9,14 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::task::Poll;
 use std::time::Duration;
 
-use futures::FutureExt as _;
-use futures::channel::oneshot;
-use futures::future::Shared;
+use futures_util::FutureExt as _;
+use futures_util::future::Shared;
 use rstest::rstest;
 use semaffore_breaker::{
     Breaker, BreakerTuning, CallOutcome, Claim, Lifeline, Looked, Note, Pending, Probed,
     REVIVE_GAP, Recovery, Told, Wire,
 };
+use tokio::sync::oneshot;
 
 const LOST: Told = Told {
     lost: true,

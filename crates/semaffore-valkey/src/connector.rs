@@ -9,7 +9,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use futures::FutureExt;
+use futures_util::FutureExt;
 use semaffore_core::{Attr, Class, Span, Waiter};
 use tokio::sync::watch;
 use tokio::time::Instant;

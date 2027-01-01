@@ -25,7 +25,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use base64::Engine as _;
+use pem::{EncodeConfig, LineEnding, Pem};
 use rustls::CertificateError;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, ServerName};
@@ -52,20 +52,13 @@ impl Roots {
     /// The same set as PEM texts, the form the GLIDE client takes (`root_certs`): it trusts these and nothing else.
     #[must_use]
     pub fn pems(&self) -> Vec<Vec<u8>> {
-        let engine = base64::engine::general_purpose::STANDARD;
+        let lf = EncodeConfig::new().set_line_ending(LineEnding::LF);
         let mut all: Vec<Vec<u8>> = self
             .system
             .iter()
             .map(|cert| {
-                let text = engine.encode(cert.as_ref());
-                let letters: Vec<char> = text.chars().collect();
-                let mut pem = String::from("-----BEGIN CERTIFICATE-----\n");
-                for line in letters.chunks(64) {
-                    pem.extend(line);
-                    pem.push('\n');
-                }
-                pem.push_str("-----END CERTIFICATE-----\n");
-                pem.into_bytes()
+                let pem = Pem::new("CERTIFICATE", cert.as_ref());
+                pem::encode_config(&pem, lf).into_bytes()
             })
             .collect();
         all.extend(self.bundle.iter().cloned());

@@ -57,14 +57,15 @@ Values over 16 MiB requested at once are refused before allocation. Evaluations 
 | `src/jsonlogic/` | `compile.rs`, `evaluate.rs`, `budget.rs`, `value.rs` |
 | `src/inline.rs` | `inline_segments`, `is_writable`, `MemberList`, `NotWritable` |
 | `src/limits.rs` | Static load limits (`Limit`, `LimitError`) |
-| `src/num.rs`, `src/numbers.rs`, `src/version.rs`, `src/graphic.rs`, `src/trim.rs` | Go-parity numeric, semver, Unicode graphic, and trimming semantics |
+| `src/num.rs`, `src/numbers.rs`, `src/graphic.rs`, `src/trim.rs` | Go-parity numeric, Unicode graphic, and trimming semantics; versions are read by the `semver` crate |
 
 ## Differences from Semaphore
 
 - Enforces explicit JSON Logic runtime step (100,000) and value-size (16 MiB) budgets and reports costly-rule step/node counts; query language step execution remains unbounded as in Semaphore.
 - Refuses unsafe inlining cases listed above when producing rules for in-process evaluation.
+- A version whose pre-release has a number of 2^64 or more is read (the `semver` crate keeps it as text); the Go relay refuses it.
 
 ## Testing & links
 
-- Integration & differential tests: `tests/eval/chains.rs`, `tests/limits.rs`, `tests/fold.rs`, `tests/eval/fuzz_props.rs`, `tests/eval/go_corpus_rows.rs`, `tests/eval/go_number_rows.rs`, `tests/eval/go_rows.rs`, `tests/eval/golden_seeds.rs`, `tests/inline.rs`, `tests/jsonlogic/jsonlogic.rs`, `tests/jsonlogic/corpus.rs`, `tests/jsonlogic/differential.rs`, `tests/jsonlogic/generated.rs`, `tests/parse.rs`, `tests/ast/segment_subjects.rs`, `tests/query/` (the `Query` tables). One table per public item also in `tests/context.rs`, `tests/version.rs`, `tests/graphic.rs`, `tests/numbers.rs`, `tests/num.rs`, `tests/ast/lists.rs`.
+- Integration & differential tests: `tests/eval/chains.rs`, `tests/limits.rs`, `tests/fold.rs`, `tests/eval/fuzz_props.rs`, `tests/eval/go_corpus_rows.rs`, `tests/eval/go_number_rows.rs`, `tests/eval/go_rows.rs`, `tests/eval/golden_seeds.rs`, `tests/inline.rs`, `tests/jsonlogic/jsonlogic.rs`, `tests/jsonlogic/corpus.rs`, `tests/jsonlogic/differential.rs`, `tests/jsonlogic/generated.rs`, `tests/parse.rs`, `tests/ast/segment_subjects.rs`, `tests/query/` (the `Query` tables). One table per public item also in `tests/context.rs`, `tests/version.rs` (version rules), `tests/graphic.rs`, `tests/numbers.rs`, `tests/num.rs`, `tests/ast/lists.rs`.
 - Repo architecture docs: [docs/dev/architecture.md](../../docs/dev/architecture.md#limits-of-a-targeting-rule) · [docs/dev/README.md](../../docs/dev/README.md).

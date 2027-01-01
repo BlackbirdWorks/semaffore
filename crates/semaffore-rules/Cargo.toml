@@ -12,6 +12,8 @@ license.workspace = true
 icu_properties = { version = "2", default-features = false, features = ["compiled_data"] }
 # finds a segment() call in a rule that does not parse
 regex-lite = "0.1"
+# version literals of rules and their order
+semver.workspace = true
 # float to integer only where the value fits, without `as`
 num-traits.workspace = true
 serde_json.workspace = true
@@ -20,8 +22,6 @@ thiserror.workspace = true
 [dev-dependencies]
 # embeds the corpus directories that a test compares as a whole set
 include_dir.workspace = true
-# names a golden seed after its rule
-sha2.workspace = true
 proptest.workspace = true
 rstest.workspace = true
 semaffore-testhelpers = { path = "../semaffore-testhelpers" }

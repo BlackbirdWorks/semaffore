@@ -16,7 +16,6 @@ pub mod num;
 pub mod numbers;
 pub mod parse;
 pub mod trim;
-pub mod version;
 
 pub use ast::{CompareOp, IntList, Link, Literal, Node, Path, Query, SegmentTerm, StrList};
 pub use context::EvalContext;
@@ -24,7 +23,7 @@ pub use eval::{
     EvalError, Evaluated, Folds, Match, NoSegments, SegmentAnswer, SegmentLookup, SegmentState,
     SegmentStatus, Subject, subject_of, subject_ref,
 };
-pub use graphic::{go_quoted, is_printed};
+pub use graphic::{go_quoted, is_printed, is_unseen_format};
 pub use inline::{InlineError, MemberList, NotWritable, inline_segments, is_writable};
 pub use jsonlogic::{JsonLogic, JsonLogicError};
 pub use limits::{Limit, LimitError};

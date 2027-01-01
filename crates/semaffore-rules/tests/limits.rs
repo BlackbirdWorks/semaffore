@@ -53,11 +53,6 @@ proptest! {
             case.check();
         }
     }
-
-    #[test]
-    fn versions_order_as_the_semver_library_does(left in "[0-3.a+-]{1,3}|[0-2]\\.[0-2]\\.[0-2](-[0-2ab.-]{1,5})?(\\+[a0.]{1,3})?", right in "[0-2]\\.[0-2]\\.[0-2](-[0-2ab.-]{1,5})?") {
-        query::check_versions(&left, &right);
-    }
 }
 
 /// The seeds of the structured fuzz targets hold here too, without the nightly toolchain: one case per corpus file,

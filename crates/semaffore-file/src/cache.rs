@@ -11,12 +11,12 @@ use std::os::fd::AsRawFd as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use aws_lc_rs::digest;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use semaffore_config::{ApiKey, FlagSetDocument};
 use semaffore_core::{BoxFuture, Clock, ObjectRecord, SetRecord, SnapshotCache};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest as _, Sha256};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 const VERSION_FILE: &str = "VERSION";
@@ -326,12 +326,12 @@ fn seal(sets: &[Arc<SetRecord>], last: Generation, clock: &dyn Clock) -> io::Res
     for set in sets {
         add_set(set, &mut objects, &mut bodies)?;
     }
-    let mut content = Sha256::new();
+    let mut content = digest::Context::new(&digest::SHA256);
     for object in objects.values() {
         content.update(object.name.as_bytes());
         content.update(object.checksum.value.as_bytes());
     }
-    let content = hex(&content.finalize());
+    let content = hex(content.finish().as_ref());
     let mut generation = last;
     if content != generation.content {
         generation.number = generation.number.saturating_add(1);
@@ -497,11 +497,12 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 fn sum_of(bytes: &[u8]) -> String {
-    hex(&Sha256::digest(bytes))
+    hex(digest::digest(&digest::SHA256, bytes).as_ref())
 }
 
 fn short(text: &str) -> String {
-    hex(Sha256::digest(text.as_bytes()).get(..6).unwrap_or_default())
+    let sum = digest::digest(&digest::SHA256, text.as_bytes());
+    hex(sum.as_ref().get(..6).unwrap_or_default())
 }
 
 fn is_sum(name: &str) -> bool {
@@ -516,9 +517,9 @@ fn is_our_tmp(name: &str) -> bool {
 
 /// The sha256 over the length-prefixed parts, so no part can shift into another.
 fn digest(etag: &str, snapshot: &[u8], objects: &[ObjectRef], stale: &[StaleRef]) -> String {
-    let mut hash = Sha256::new();
+    let mut hash = digest::Context::new(&digest::SHA256);
     let mut part = |bytes: &[u8]| {
-        hash.update(format!("{}:", bytes.len()));
+        hash.update(format!("{}:", bytes.len()).as_bytes());
         hash.update(bytes);
     };
     part(etag.as_bytes());
@@ -534,7 +535,7 @@ fn digest(etag: &str, snapshot: &[u8], objects: &[ObjectRef], stale: &[StaleRef]
                 .as_bytes(),
         );
     }
-    hex(&hash.finalize())
+    hex(hash.finish().as_ref())
 }
 
 /// Is `raw` a `snapshot.json` of an earlier format?

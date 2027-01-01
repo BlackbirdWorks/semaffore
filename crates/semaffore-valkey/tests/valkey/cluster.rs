@@ -1744,7 +1744,7 @@ async fn every_segment_answers_after_a_failover_without_the_cool_down(
     };
     let failing = async || {
         let calls = (0..requests).map(|_| call());
-        futures::future::join_all(calls)
+        futures_util::future::join_all(calls)
             .await
             .into_iter()
             .sum::<usize>()

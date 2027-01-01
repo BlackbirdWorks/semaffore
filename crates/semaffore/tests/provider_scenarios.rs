@@ -13,7 +13,6 @@ use relay_process::{Relay, bootstrap, http_client};
 use semaffore_testhelpers::joined;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::Write as _;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -24,7 +23,6 @@ use semaffore_testhelpers::wait_until;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
-use sha2::{Digest, Sha256};
 
 /// The public test key of the scenario files, which hold [`PLACEHOLDER`] in its place.
 const SCENARIO_KEY_WORDS: &str = "authorized _ tok en";
@@ -191,10 +189,7 @@ fn copied_files_are_as_source_json_records_them() {
     let key = scenario_key();
     for (path, want) in &source.files {
         let text = read(path);
-        let mut digest = String::new();
-        for byte in Sha256::digest(text.as_bytes()) {
-            write!(digest, "{byte:02x}").unwrap();
-        }
+        let digest = semaffore_testhelpers::sha256_hex(&text);
         assert_eq!(&digest, want, "{path} was edited: copy it again");
         assert!(!text.contains(&key), "{path} holds the plain test key");
     }
