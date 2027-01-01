@@ -29,6 +29,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 use tokio::task::{JoinError, JoinSet};
 use tokio::time::Instant;
 use tokio_io_timeout::TimeoutStream;
+use tokio_rustls::TlsAcceptor;
 use tower_service::Service;
 
 use crate::tls::TlsError;
@@ -114,9 +115,9 @@ where
     S: Service<Request, Response = Response, Error = Infallible> + Clone + Send + 'static,
     S::Future: Send,
 {
-    let negotiation = tls.identity.negotiation()?;
+    let acceptor = TlsAcceptor::from(tls.identity.server_config()?);
     let entry = Arc::new(Entry {
-        negotiation,
+        acceptor,
         timeout: tls
             .handshake_timeout
             .or_else(|| limits.tls_handshake_timeout())

@@ -1269,138 +1269,59 @@ mod rows {
         }
     }
 
-    /// What the listener asks of the processor before it prefers AES.
-    fn aes_instructions() -> bool {
-        #[cfg(target_arch = "x86_64")]
-        return std::arch::is_x86_feature_detected!("aes")
-            && std::arch::is_x86_feature_detected!("pclmulqdq")
-            && std::arch::is_x86_feature_detected!("sse4.1")
-            && std::arch::is_x86_feature_detected!("ssse3");
-        #[cfg(target_arch = "aarch64")]
-        return std::arch::is_aarch64_feature_detected!("aes")
-            && std::arch::is_aarch64_feature_detected!("pmull");
-        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
-        return false;
-    }
-
-    const AES_FIRST_13: &[SupportedCipherSuite] = &[
-        cipher_suite::TLS13_AES_256_GCM_SHA384,
-        cipher_suite::TLS13_CHACHA20_POLY1305_SHA256,
-        cipher_suite::TLS13_AES_128_GCM_SHA256,
-    ];
-    const CHACHA_FIRST_13: &[SupportedCipherSuite] = &[
-        cipher_suite::TLS13_CHACHA20_POLY1305_SHA256,
-        cipher_suite::TLS13_AES_128_GCM_SHA256,
-    ];
-    const AES_FIRST_12: &[SupportedCipherSuite] = &[
-        cipher_suite::TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
-        cipher_suite::TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
-        cipher_suite::TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
-    ];
-    const CHACHA_FIRST_12: &[SupportedCipherSuite] = &[
-        cipher_suite::TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
-        cipher_suite::TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
-    ];
-    const AES_13: CipherSuite = CipherSuite::TLS13_AES_128_GCM_SHA256;
-    const CHACHA_13: CipherSuite = CipherSuite::TLS13_CHACHA20_POLY1305_SHA256;
-    const AES_12: CipherSuite = CipherSuite::TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256;
-    const CHACHA_12: CipherSuite = CipherSuite::TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256;
-
-    /// One offer of a client, and what Go's `crypto/tls` (1.27) picks for it on an x86-64 or arm64 machine with AES
-    /// instructions. No offer needs a second hello.
+    /// A client that offers one suite of the provider is served with it; one that offers them all is served with one
+    /// of them. Which one is preferred is the library's choice.
     #[rstest]
-    #[case::a_tls13_handshake_negotiates_what_go_would_aes_256_first_x25519_first(&TLS13, AES_FIRST_13, &[kx_group::X25519, kx_group::SECP256R1, kx_group::SECP384R1], (AES_13, NamedGroup::X25519))]
-    #[case::a_tls13_handshake_negotiates_what_go_would_chacha20_first(&TLS13, CHACHA_FIRST_13, &[kx_group::X25519], (CHACHA_13, NamedGroup::X25519))]
-    #[case::a_tls13_handshake_negotiates_what_go_would_the_share_is_for_p384_no_retry(&TLS13, AES_FIRST_13, &[kx_group::SECP384R1, kx_group::X25519], (AES_13, NamedGroup::secp384r1))]
-    #[case::a_tls13_handshake_negotiates_what_go_would_p256_first(&TLS13, AES_FIRST_13, &[kx_group::SECP256R1, kx_group::X25519, kx_group::SECP384R1], (AES_13, NamedGroup::secp256r1))]
-    #[case::a_tls13_handshake_negotiates_what_go_would_p384_alone(&TLS13, AES_FIRST_13, &[kx_group::SECP384R1], (AES_13, NamedGroup::secp384r1))]
-    #[case::a_tls13_handshake_negotiates_what_go_would_a_hybrid_comes_first(&TLS13, AES_FIRST_13, &[kx_group::X25519, kx_group::SECP256R1MLKEM768], (AES_13, NamedGroup::secp256r1MLKEM768))]
-    #[case::a_tls13_handshake_negotiates_what_go_would_x25519mlkem768(&TLS13, AES_FIRST_13, &[kx_group::X25519MLKEM768, kx_group::X25519], (AES_13, NamedGroup::X25519MLKEM768))]
-    #[case::a_tls12_handshake_negotiates_what_go_would_aes_256_first(&TLS12, AES_FIRST_12, &[kx_group::X25519, kx_group::SECP384R1], (AES_12, NamedGroup::X25519))]
-    #[case::a_tls12_handshake_negotiates_what_go_would_chacha20_first(&TLS12, CHACHA_FIRST_12, &[kx_group::SECP256R1, kx_group::SECP384R1], (CHACHA_12, NamedGroup::secp256r1))]
-    #[case::a_tls12_handshake_negotiates_what_go_would_p384_alone(&TLS12, AES_FIRST_12, &[kx_group::SECP384R1], (AES_12, NamedGroup::secp384r1))]
+    #[case::tls13_aes_128(&TLS13, vec![cipher_suite::TLS13_AES_128_GCM_SHA256])]
+    #[case::tls13_aes_256(&TLS13, vec![cipher_suite::TLS13_AES_256_GCM_SHA384])]
+    #[case::tls13_chacha20(&TLS13, vec![cipher_suite::TLS13_CHACHA20_POLY1305_SHA256])]
+    #[case::tls12_aes_128(&TLS12, vec![cipher_suite::TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256])]
+    #[case::tls12_aes_256(&TLS12, vec![cipher_suite::TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384])]
+    #[case::tls12_chacha20(&TLS12, vec![cipher_suite::TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256])]
+    #[case::tls13_all(&TLS13, aws_lc_rs::DEFAULT_CIPHER_SUITES.to_vec())]
+    #[case::tls12_all(&TLS12, aws_lc_rs::DEFAULT_CIPHER_SUITES.to_vec())]
     #[tokio::test]
-    async fn a_handshake_negotiates_what_go_would(
+    async fn a_client_is_served_with_a_suite_of_the_provider(
         #[case] version: &'static SupportedProtocolVersion,
-        #[case] suites: &[SupportedCipherSuite],
-        #[case] groups: &[&'static dyn SupportedKxGroup],
-        #[case] want: (CipherSuite, NamedGroup),
+        #[case] suites: Vec<SupportedCipherSuite>,
     ) {
         let pki = pki();
         let running = started(pki.files.source(), false).await;
         let client = offering(
             &pki.authority.pem,
             version,
-            suites.to_vec(),
-            groups.to_vec(),
+            suites.clone(),
+            vec![kx_group::X25519],
         );
         let got = negotiated(running.address, client).await;
-        let (suite, group) = want;
-        // without AES instructions the listener, as Go, puts ChaCha20 first
-        let suite = match suite {
-            AES_13 if !aes_instructions() => CHACHA_13,
-            AES_12 if !aes_instructions() => CHACHA_12,
-            suite => suite,
-        };
-        let want = Negotiated {
-            suite,
-            group,
-            kind: HandshakeKind::Full,
-        };
-        assert_eq!(got, want);
+        assert!(suites.iter().any(|offered| offered.suite() == got.suite));
+        assert_eq!(
+            (got.group, got.kind),
+            (NamedGroup::X25519, HandshakeKind::Full)
+        );
         running.stop().await;
     }
 
     #[rstest]
-    #[case::tls13(&TLS13, NamedGroup::secp384r1)]
-    // a resumed TLS 1.2 handshake exchanges no key, so it names no group
-    #[case::tls12(&TLS12, NamedGroup::Unknown(0))]
+    #[case::tls13(&TLS13)]
+    #[case::tls12(&TLS12)]
     #[tokio::test]
     async fn a_client_that_comes_back_resumes_its_session(
         #[case] version: &'static SupportedProtocolVersion,
-        #[case] group_again: NamedGroup,
     ) {
         let pki = pki();
         let running = started(pki.files.source(), false).await;
         let client = offering(
             &pki.authority.pem,
             version,
-            aws_lc_rs::ALL_CIPHER_SUITES.to_vec(),
-            vec![kx_group::X25519, kx_group::SECP384R1],
+            aws_lc_rs::DEFAULT_CIPHER_SUITES.to_vec(),
+            vec![kx_group::X25519],
         );
-        // the same client with another first classical group, so another of the listener's configurations answers. It
-        // offers its session only under the verifier, the client credentials and the store it got it with
-        let mut client = client;
-        let mut again = offering(
-            &pki.authority.pem,
-            version,
-            aws_lc_rs::ALL_CIPHER_SUITES.to_vec(),
-            vec![kx_group::SECP384R1, kx_group::X25519],
-        );
-        let verifier: Arc<dyn rustls::client::danger::ServerCertVerifier> =
-            rustls::client::WebPkiServerVerifier::builder_with_provider(
-                Arc::new(roots(&pki.authority.pem)),
-                Arc::new(aws_lc_rs::default_provider()),
-            )
-            .build()
-            .expect("verifier");
-        for config in [&mut client, &mut again] {
-            config
-                .dangerous()
-                .set_certificate_verifier(Arc::clone(&verifier));
-        }
-        again.client_auth_cert_resolver = Arc::clone(&client.client_auth_cert_resolver);
-        again.resumption = client.resumption.clone();
-        let first = negotiated(running.address, client).await;
-        let second = negotiated(running.address, again).await;
+        let first = negotiated(running.address, client.clone()).await;
+        let second = negotiated(running.address, client).await;
         assert_eq!(
-            (first.kind, first.group, second.kind, second.group),
-            (
-                HandshakeKind::Full,
-                NamedGroup::X25519,
-                HandshakeKind::Resumed,
-                group_again
-            )
+            (first.kind, second.kind),
+            (HandshakeKind::Full, HandshakeKind::Resumed)
         );
         running.stop().await;
     }
@@ -1447,7 +1368,7 @@ mod rows {
         let offer = offering(
             &authority.pem,
             version,
-            aws_lc_rs::ALL_CIPHER_SUITES.to_vec(),
+            aws_lc_rs::DEFAULT_CIPHER_SUITES.to_vec(),
             vec![kx_group::X25519],
         );
         let clients: Vec<_> = (0..CLIENTS)

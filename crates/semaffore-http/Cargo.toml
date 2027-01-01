@@ -15,6 +15,7 @@ futures-util = { version = "0.3", default-features = false, features = ["sink", 
 http-body-util = "0.1"
 hyper = { version = "1", default-features = false, features = ["http1", "http2", "server"] }
 hyper-util = { version = "0.1", default-features = false, features = ["http1", "http2", "server-auto", "tokio"] }
+pem.workspace = true
 rcgen.workspace = true
 rustls = { workspace = true, features = ["aws_lc_rs", "std", "tls12"] }
 semaffore-config = { path = "../semaffore-config" }
