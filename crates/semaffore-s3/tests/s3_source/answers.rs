@@ -6,8 +6,8 @@ use std::time::{Duration, UNIX_EPOCH};
 use crate::common::{STATIC, answer, connection, server, source, source_of};
 use rstest::rstest;
 use semaffore_core::{
-    CallTimer, Limit, MAX_OBJECT_BYTES, Monotonic, ObjectInfo, PassTrace, Source, SourceError,
-    TimedCall, Version,
+    Awaited, CallTimer, Check, Class, Limit, MAX_OBJECT_BYTES, Monotonic, ObjectInfo, PassTrace,
+    Source, SourceError, TimedCall, TlsFault, Version,
 };
 use semaffore_s3::S3Source;
 
@@ -360,4 +360,75 @@ async fn an_exchange_that_is_given_up_is_timed() {
         _stream = asked => {}
     }
     assert_eq!(*told.0.lock(), [exchange(None, port)]);
+}
+
+/// How a server gives no answer to a request.
+#[derive(Clone, Copy)]
+enum Unanswered {
+    /// A host name that never resolves (RFC 6761).
+    UnknownHost,
+    /// A port that nothing listens on.
+    ClosedPort,
+    /// A server that takes the connection and says nothing.
+    Silent,
+    /// A server that speaks plain HTTP to a TLS client.
+    NotTls,
+}
+
+impl Unanswered {
+    /// The endpoint of the server, which is there until the task ends with the runtime of the test.
+    async fn serve(self) -> String {
+        if matches!(self, Self::UnknownHost) {
+            return "http://no-such-host.invalid".to_owned();
+        }
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        match self {
+            Self::UnknownHost | Self::ClosedPort => drop(listener),
+            Self::Silent => {
+                tokio::spawn(async move {
+                    while let Ok((mut stream, _)) = listener.accept().await {
+                        // open until the client hangs up
+                        tokio::spawn(async move {
+                            let mut heard = Vec::new();
+                            drop(
+                                tokio::io::AsyncReadExt::read_to_end(&mut stream, &mut heard).await,
+                            );
+                        });
+                    }
+                });
+            }
+            Self::NotTls => {
+                tokio::spawn(async move {
+                    while let Ok((mut stream, _)) = listener.accept().await {
+                        let plain = b"HTTP/1.1 400 X\r\nConnection: close\r\n\r\n";
+                        // the client may hang up at the first bytes
+                        drop(tokio::io::AsyncWriteExt::write_all(&mut stream, plain).await);
+                        let mut rest = Vec::new();
+                        drop(tokio::io::AsyncReadExt::read_to_end(&mut stream, &mut rest).await);
+                    }
+                });
+                return format!("https://{address}");
+            }
+        }
+        format!("http://{address}")
+    }
+}
+
+/// Go `s3store.classOf`: a request that got no answer is told by what stopped it, by the start-up check as a class and
+/// by a read as the kind of the failure.
+#[rstest]
+#[case::the_host_name_does_not_resolve(Unanswered::UnknownHost, Class::Dns, "connect")]
+#[case::the_connection_is_refused(Unanswered::ClosedPort, Class::Refused, "connect")]
+#[case::no_answer_in_time(Unanswered::Silent, Class::Timeout, "timeout")]
+#[case::the_tls_handshake_fails(Unanswered::NotTls, Class::Tls(TlsFault::Other), "connect")]
+#[tokio::test]
+async fn check(#[case] server: Unanswered, #[case] class: Class, #[case] read: &'static str) {
+    let endpoint = server.serve().await;
+    let settings = "    timeouts: {request: 500ms}\n    retry: {maxAttempts: 1}\n";
+    let store = source(&endpoint, settings).await;
+    assert_eq!(
+        (store.check().await, store.read("f.json").await.err()),
+        (Check::Failed(class, ""), Some(SourceError::failed(read)))
+    );
 }
