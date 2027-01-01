@@ -30,7 +30,11 @@ fn read(reader: &Reader, input: &str) -> String {
     match reader {
         Reader::ApiKeys => match semaffore_config::SetFile::from_yaml(input) {
             Ok(file) => {
-                let keys: Vec<&str> = file.api_keys.iter().map(|key| key.expose()).collect();
+                let keys: Vec<&str> = file
+                    .api_keys
+                    .iter()
+                    .map(semaffore_config::ApiKey::expose)
+                    .collect();
                 keys.join(" ")
             }
             Err(error) => format!("refused: {error}"),
