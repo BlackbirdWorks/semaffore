@@ -418,7 +418,7 @@ fn looks_like_address(part: &str) -> bool {
         return true;
     }
     match part.rsplit_once(':') {
-        Some((host, port)) => port.parse::<u16>().is_ok() && is_name(host),
+        Some((host, number)) => number.parse::<u16>().is_ok() && is_name(host),
         None => is_dotted_name(part),
     }
 }
