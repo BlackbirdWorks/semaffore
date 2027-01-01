@@ -205,8 +205,8 @@ the test lists each row that it judges unlike semaphore under a named reason.
 
 ## Drift
 
-`toolkit golden drift --config differential.yaml --only differential` compares the engine with the library on the inputs
-of the fuzz target `jsonlogic_differential`, and `toolkit golden refresh --config differential.yaml --only record` writes
+`toolkit golden drift --config tools/golden/differential.yaml --only differential` compares the engine with the library on the inputs
+of the fuzz target `jsonlogic_differential`, and `toolkit golden refresh --config tools/golden/differential.yaml --only record` writes
 `crates/semaffore-rules/tests/fixtures/jsonlogic_fuzz_rows.jsonl` again (see `fuzz/README.md`).
 
 `toolkit golden drift --config tools/golden/golden.yaml`, run from the repository root, records every row that a tool of
