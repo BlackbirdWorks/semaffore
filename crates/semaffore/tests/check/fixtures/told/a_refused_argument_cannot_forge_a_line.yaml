@@ -1,4 +1,4 @@
-files:
+files: {}
 args:
   - "boot.yaml"
   - "--connection-folder"
