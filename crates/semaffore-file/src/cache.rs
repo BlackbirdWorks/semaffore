@@ -150,7 +150,7 @@ pub struct StateDir {
     dir: PathBuf,
     clock: Arc<dyn Clock + Send + Sync>,
     /// Held while the directory is ours.
-    owned: Option<Owned>,
+    owned: Option<Arc<Owned>>,
     refused: bool,
     generation: u64,
     /// The content checksum of what the generation stands for.
@@ -187,19 +187,19 @@ impl StateDir {
         }
     }
 
-    /// The path of the directory that is held; none when it is refused.
-    async fn open(&mut self) -> Option<PathBuf> {
+    /// The directory that is held; none when it is refused.
+    async fn open(&mut self) -> Option<Arc<Owned>> {
         if let Some(owned) = &self.owned {
-            return Some(owned.path());
+            return Some(Arc::clone(owned));
         }
         if self.refused {
             return None;
         }
         match open_owned(&self.dir).await {
             Ok(owned) => {
-                let path = owned.path();
-                self.owned = Some(owned);
-                Some(path)
+                let owned = Arc::new(owned);
+                self.owned = Some(Arc::clone(&owned));
+                Some(owned)
             }
             Err(reason) => {
                 tracing::error!(
@@ -213,7 +213,7 @@ impl StateDir {
     }
 
     async fn load(&mut self) -> Vec<Arc<SetRecord>> {
-        let Some(dir) = self.open().await else {
+        let Some(dir) = self.open().await.map(|owned| owned.path()) else {
             return Vec::new();
         };
         let raw = match read_regular(&dir.join(SNAPSHOT_FILE), MAX_ENVELOPE).await {
@@ -273,7 +273,7 @@ impl StateDir {
         records
     }
 
-    async fn store(&mut self, dir: &Path, sets: &[Arc<SetRecord>]) -> io::Result<()> {
+    async fn store(&mut self, owned: &Arc<Owned>, sets: &[Arc<SetRecord>]) -> io::Result<()> {
         self.over_bound = false;
         let sets = sets.to_vec();
         let before = Generation {
@@ -302,7 +302,7 @@ impl StateDir {
             self.over_bound = true;
             return Err(ErrorKind::FileTooLarge.into());
         }
-        write(dir, &sealed.envelope, &sealed.bodies).await
+        write(owned, &sealed.envelope, &sealed.bodies).await
     }
 }
 
@@ -378,11 +378,12 @@ fn seal(sets: &[Arc<SetRecord>], last: Generation, clock: &dyn Clock) -> io::Res
 
 /// The objects that are not there yet, each name noted in `added`, then the snapshot that names them.
 async fn publish<'a>(
-    dir: &Path,
+    owned: &Arc<Owned>,
     envelope: &Envelope,
     bodies: &'a BTreeMap<String, Arc<[u8]>>,
     added: &mut Vec<&'a str>,
 ) -> io::Result<()> {
+    let dir = owned.path();
     let objects = dir.join(OBJECTS_DIR);
     for (sum, body) in bodies {
         let path = objects.join(sum);
@@ -397,45 +398,47 @@ async fn publish<'a>(
             added.push(sum);
         }
         unblock(&path).await?;
-        write_atomic(&objects, sum, Arc::clone(body)).await?;
+        write_atomic(owned, &objects, sum, Arc::clone(body)).await?;
     }
     sync_dir(&objects).await?;
     let raw = serde_json::to_vec(envelope).map_err(io::Error::other)?;
     unblock(&dir.join(SNAPSHOT_FILE)).await?;
-    write_atomic(dir, SNAPSHOT_FILE, raw.into()).await
+    write_atomic(owned, &dir, SNAPSHOT_FILE, raw.into()).await
 }
 
 /// Objects first and the snapshot last, so the snapshot on disk never names an object that is not there; what it
 /// does not name goes afterwards.
 async fn write(
-    dir: &Path,
+    owned: &Arc<Owned>,
     envelope: &Envelope,
     bodies: &BTreeMap<String, Arc<[u8]>>,
 ) -> io::Result<()> {
-    let objects = prepare(dir).await?;
+    let objects = prepare(owned).await?;
     let mut added = Vec::new();
-    if let Err(err) = publish(dir, envelope, bodies, &mut added).await {
+    if let Err(err) = publish(owned, envelope, bodies, &mut added).await {
         // no snapshot names what this save added: it goes, so a save that keeps failing does not fill the disk
         for name in added {
             let _ = tokio::fs::remove_file(objects.join(name)).await;
         }
         return Err(err);
     }
-    sync_dir(dir).await?;
-    remove_leftovers(dir, &objects, bodies).await;
+    let dir = owned.path();
+    sync_dir(&dir).await?;
+    remove_leftovers(&dir, &objects, bodies).await;
     Ok(())
 }
 
 /// Make the cache directory fit to be written; the directory of the objects in it.
-async fn prepare(dir: &Path) -> io::Result<PathBuf> {
-    inspect(dir)
+async fn prepare(owned: &Arc<Owned>) -> io::Result<PathBuf> {
+    let dir = owned.path();
+    inspect(&dir)
         .await
         .map_err(|reason| io::Error::new(ErrorKind::PermissionDenied, reason))?;
     if tokio::fs::symlink_metadata(dir.join(VERSION_FILE))
         .await
         .is_err()
     {
-        write_atomic(dir, VERSION_FILE, VERSION_CONTENT.into()).await?;
+        write_atomic(owned, &dir, VERSION_FILE, VERSION_CONTENT.into()).await?;
     }
     let objects = dir.join(OBJECTS_DIR);
     private_dir(&objects).await?;
@@ -470,10 +473,10 @@ impl SnapshotCache for StateDir {
 
     fn save<'a>(&'a mut self, sets: &'a [Arc<SetRecord>]) -> BoxFuture<'a, bool> {
         Box::pin(async move {
-            let Some(dir) = self.open().await else {
+            let Some(owned) = self.open().await else {
                 return false;
             };
-            if let Err(err) = self.store(&dir, sets).await {
+            if let Err(err) = self.store(&owned, sets).await {
                 let reason = match err.kind() {
                     ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem => "denied",
                     ErrorKind::DirectoryNotEmpty => "unsafe",
@@ -841,9 +844,18 @@ async fn unblock(path: &Path) -> io::Result<()> {
 
 /// Write a temporary file beside `name`, flush it and rename it over `name`. It has mode 0600, and it is removed
 /// when any step fails.
-async fn write_atomic(dir: &Path, name: &str, content: Arc<[u8]>) -> io::Result<()> {
+async fn write_atomic(
+    owned: &Arc<Owned>,
+    dir: &Path,
+    name: &str,
+    content: Arc<[u8]>,
+) -> io::Result<()> {
     let (dir, path) = (dir.to_path_buf(), dir.join(name));
+    let owned = Arc::clone(owned);
     tokio::task::spawn_blocking(move || {
+        // a save that is cancelled leaves this closure running: the lock and the handle that `dir` goes through stay
+        // until it ends
+        let _owned = owned;
         let mut file = tempfile::Builder::new()
             .prefix(TMP_PREFIX)
             .rand_bytes(TMP_RANDOM)
