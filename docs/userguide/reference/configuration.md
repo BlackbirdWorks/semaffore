@@ -316,8 +316,8 @@ Fixed, as in semaphore: a TLS handshake that is not done after 10 seconds is clo
 TCP keep-alive on (a probe after 15 seconds of silence, then one every 15 seconds; after 9 probes without an answer the
 connection is dropped).
 
-The first request head of an HTTP/1.1 connection has 10 seconds from the accept, the TLS handshake included; a
-connection that has not sent it by then is closed with no status. This holds where HTTP/1.1 is chosen at the accept: on a
+The first request head of an HTTP/1.1 connection has 10 seconds from the end of the TLS handshake (in cleartext, from
+the accept); a connection that has not sent it by then is closed with no status. This holds where HTTP/1.1 is chosen at the accept: on a
 TLS connection that has not agreed on HTTP/2, and in cleartext without `h2c`.
 
 After that, and on every other connection, one that stays silent is closed after 120 seconds, with no status:
@@ -350,8 +350,7 @@ ended within 60 seconds is reset, also while the client keeps reading or opens n
 time limit; it is reset when it has to end (the shutdown, or its key or flag set taken away) and its client has not
 let it end on its own. The `ops` listener has neither limit.
 
-A WebSocket connection counts against `maxConnections` until it ends; `open` in `/info` does not include upgraded
-ones. The shutdown of the listeners does not wait for them. The [stream limits](stream-limits.md) bound the open streams. The shutdown closes them, and the process
+A WebSocket connection counts against `maxConnections`, and in `open` of `/info`, until it ends. The shutdown of the listeners does not wait for them. The [stream limits](stream-limits.md) bound the open streams. The shutdown closes them, and the process
 waits for their close frames within `server.shutdown.timeout`.
 
 At shutdown a connection that has sent no request yet has until it is 5 seconds old to send one, which is answered with

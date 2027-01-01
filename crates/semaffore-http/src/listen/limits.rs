@@ -35,9 +35,9 @@ pub const STREAM_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 /// The time limits and the protocols of one listener.
 #[derive(Debug, Clone, Copy)]
 pub struct ListenLimits {
-    /// Bounds the TLS handshake, see [`Self::tls_handshake_timeout`], and the time from the accept to the end of the first
-    /// request head of a connection that speaks HTTP/1.1 alone (TLS without `h2`, cleartext without `h2c`); zero sets no
-    /// limit on that head.
+    /// Bounds the TLS handshake, see [`Self::tls_handshake_timeout`], and, separately, the time to the end of the first
+    /// request head of a connection that speaks HTTP/1.1 alone (TLS without `h2`, cleartext without `h2c`), counted from
+    /// the end of the handshake (cleartext: from the accept); zero sets no limit on that head.
     pub read_header: Duration,
     /// The write limit; none on the ops listener. A write to the socket that makes no progress for this long ends the
     /// connection: a client that takes something within each such time is not cut, however long the answer takes.
@@ -122,10 +122,10 @@ impl ListenLimits {
     }
 }
 
-/// The open connections of one listener and the most it takes. The accept loop writes the count, `/info` reads it.
+/// The open connections of one listener and the most it takes. Each connection counts itself, `/info` reads the count.
 ///
-/// A connection counts from the moment it is accepted, its TLS handshake included, until it is closed. At the limit the
-/// listener accepts none: a new one waits in the kernel queue until another closes.
+/// A connection counts from the moment it is accepted, its TLS handshake included, until it is closed; a WebSocket of
+/// the relay until it ends. At the limit the listener accepts none: a new one waits in the kernel queue until another closes.
 ///
 /// # Examples
 ///

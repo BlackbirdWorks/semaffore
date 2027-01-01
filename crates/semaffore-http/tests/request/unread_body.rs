@@ -299,8 +299,8 @@ mod rows {
     #[case::a_flag_configuration_of_another_content_type(
         text(post("/v1/flag/configuration", UNDER)),
         400,
-        true,
-        false
+        false,
+        true
     )]
     #[tokio::test]
     async fn the_header_is_on_an_answer_exactly_when_the_connection_closes(

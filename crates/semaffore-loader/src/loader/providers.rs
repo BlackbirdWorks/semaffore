@@ -2,7 +2,7 @@
 
 use super::{
     Child, Good, Lacks, Loader, Made, NotListed, Owner, Provider, SegmentCopy, SetDef,
-    UnknownFields, UsedSegments, build::BuildState, date_of, modified_of, parse_of,
+    UnknownFields, UsedSegments, build::BuildState, date_of, label, modified_of, parse_of,
     parsing::parse_segments, problems::ProblemKind, problems::invalid, publish::Pending,
     segments_key,
 };
@@ -111,6 +111,13 @@ impl Loader {
                     &id,
                     UnknownFields::of("segments", &id, &object.body, unknown),
                 );
+                if let Some(key) = doc.ignored_key() {
+                    tracing::warn!(
+                        file = %label(&id),
+                        keys = %key,
+                        "segments file keys not supported by this relay are ignored"
+                    );
+                }
                 let doc = Arc::new(doc);
                 self.objects.accept_segments(&id);
                 let body = self

@@ -2,7 +2,7 @@
 
 use std::process::ExitCode;
 
-use super::{BOOTSTRAP, FLAG, PUBLIC};
+use super::{BOOTSTRAP, FLAG, PUBLIC, run};
 use rstest::rstest;
 use semaffore::check;
 use semaffore_config::Overrides;
@@ -39,4 +39,29 @@ fn command(#[case] args: &[&str], #[case] valid: bool, #[case] want: u8) {
     let got = check::command(&args, &Overrides::default(), &Variables::default());
     // `ExitCode` has no equality: its debug form is the code
     assert_eq!(format!("{got:?}"), format!("{:?}", ExitCode::from(want)));
+}
+
+#[rstest]
+#[case::of_a_valid_configuration(true)]
+#[case::of_a_refused_one_that_reads(false)]
+fn a_refused_name_given_twice_is_told_once(#[case] valid: bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let text = if valid {
+        BOOTSTRAP
+    } else {
+        "version: 2\nbogus: true\n"
+    };
+    write_file(dir.path(), "bootstrap.yaml", text);
+    let file = dir.path().join("bootstrap.yaml");
+
+    let ran = run(&[
+        file.to_str().unwrap(),
+        "--connection-folder",
+        "A=x",
+        "--connection-folder",
+        "A=y",
+    ]);
+
+    assert_eq!(ran.code, Some(2), "{}", ran.err);
+    assert_eq!(ran.err.matches("given twice").count(), 1, "{}", ran.err);
 }

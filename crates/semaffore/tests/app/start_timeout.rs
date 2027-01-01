@@ -2,6 +2,7 @@
 //! semaphore's does. The line names the bound that was in force, so a configured value that is ignored shows.
 
 use base64::Engine as _;
+use futures_util::StreamExt as _;
 use parking_lot::Mutex;
 use semaffore_testhelpers::word_of;
 use std::fmt::Debug;
@@ -16,7 +17,11 @@ use rstest::rstest;
 use semaffore::app::{Bounds, RunError, run_with, tell_bounds};
 use semaffore_config::Overrides;
 use semaffore_otel::Variables;
-use semaffore_testhelpers::{capture_logs, install_logs, wait_until};
+use semaffore_testhelpers::{capture_logs, install_logs, wait_until, within_test_timeout};
+use tokio::net::TcpStream;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
+use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tracing::field::{Field, Visit};
 use tracing::{Event, Subscriber};
 use tracing_subscriber::Layer;
@@ -121,6 +126,76 @@ async fn a_flag_source_that_never_answers_fails_the_start_at_the_timeout() {
     let lines: Vec<&str> = text.lines().filter(|line| line.contains(LINE)).collect();
     assert_eq!(lines.len(), 1, "{text}");
     assert!(lines[0].contains(FIELD), "{text}");
+}
+
+/// An embedded run leaves its caller's runtime running, so a socket it took before its start failed has to be ended
+/// by the run itself.
+#[rstest]
+#[tokio::test]
+async fn a_failed_start_of_an_embedded_run_ends_the_websockets_it_took() {
+    let port = semaffore_testhelpers::free_port();
+    let dir = tempfile::tempdir().unwrap();
+    for folder in ["flags", "flagsets"] {
+        std::fs::create_dir(dir.path().join(folder)).unwrap();
+    }
+    let flag = "f:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n";
+    std::fs::write(dir.path().join("flags/main.yaml"), flag).unwrap();
+    let key = word_of(MARKER_KEY);
+    let set = format!("name: a\napiKeys: [{key}]\nflags:\n  - key: flags/main.yaml\n");
+    std::fs::write(dir.path().join("flagsets/a.yaml"), set).unwrap();
+    let named = format!(
+        "  c: {{type: file, path: {}}}\nflagSets: {{sources: [{{connection: s, prefix: sets/}}, \
+         {{connection: c, prefix: flagsets/}}]}}",
+        dir.path().display()
+    );
+    let silent = Silent::naming(&format!("127.0.0.1:{port}"), "3s", &named);
+    let text = std::fs::read_to_string(silent.config()).unwrap().replace(
+        "server:\n",
+        "server:\n  streams: {websocket: {enabled: true}}\n",
+    );
+    std::fs::write(silent.config(), text).unwrap();
+    let var = |name: &str| {
+        let words = if name == "AK" {
+            ACCESS_KEY
+        } else {
+            PLAIN_SAMPLE
+        };
+        Some(encoded(words))
+    };
+    let config = silent.config();
+    let (overrides, variables) = (Overrides::default(), Variables::default());
+    let run = run_with(&config, &overrides, &variables, Arc::new(var));
+    let (ran, closed) = tokio::join!(
+        run,
+        within_test_timeout("the close frame", close_code_of_a_socket(port, &key))
+    );
+    assert!(matches!(ran, Err(RunError::StartTimeout)), "{ran:?}");
+    assert_eq!(closed.unwrap(), Some(CloseCode::Away));
+}
+
+/// Open a change stream as soon as the relay takes one, and give the code it is closed with.
+async fn close_code_of_a_socket(port: u16, key: &str) -> Option<CloseCode> {
+    let mut open = None;
+    let opened = wait_until(Duration::from_millis(20), async || {
+        let url = format!("ws://127.0.0.1:{port}/stream/v1/ws/flag/change");
+        let mut request = url.into_client_request().unwrap();
+        request
+            .headers_mut()
+            .insert("x-api-key", key.parse().unwrap());
+        let Ok(stream) = TcpStream::connect(("127.0.0.1", port)).await else {
+            return false;
+        };
+        open = tokio_tungstenite::client_async(request, stream).await.ok();
+        open.is_some()
+    });
+    assert!(opened.await, "no stream was taken");
+    let (mut socket, _) = open.unwrap();
+    while let Some(Ok(message)) = socket.next().await {
+        if let Message::Close(frame) = message {
+            return frame.map(|frame| frame.code);
+        }
+    }
+    None
 }
 
 /// Run the relay on `silent` until it ends by itself and give its exit code and log.
