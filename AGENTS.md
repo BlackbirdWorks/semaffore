@@ -12,9 +12,9 @@ Working rules of this repository.
   structure that `std` or a maintained open-source crate provides is taken from there, with its settings, and never
   written by hand: JSON is written by `serde` (`Serialize` through `serde_json`, with the Go formatter for Go's forms), a
   request span is entered with `tracing`'s `Instrument`. This holds for performance work too: a faster hand-written form
-  is not taken. Where the crate differs from the Go relay on unusual input, the difference is listed once on the
-  differences page and no own code reproduces it. Own code of this kind needs the owner's accept, named in the pull
-  request.
+  is not taken. Own code of this kind needs the owner's accept, named in the pull request. Accepted so far, both kept
+  for parity with the Go relay: the Go forms of JSON strings and numbers behind `serde_json`'s formatter hook
+  (`semaffore-config/src/gojson.rs`) and the flag date reader (`semaffore-config/src/date.rs`).
 - Reading a document: unknown keys are errors where semaphore's reader is strict. A bootstrap key that semaphore knows
   and semaffore does not implement is ignored, the relay starts, and one `warn` line names it. Refused all the same: what
   the relay cannot run without or what would widen exposure (flags, segments or usage counts through a connection with
