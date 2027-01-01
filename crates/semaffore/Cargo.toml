@@ -53,7 +53,7 @@ futures-util = { version = "0.3", default-features = false, features = ["std"] }
 axum = { workspace = true, features = ["http1", "tokio"] }
 # the answers against the pinned OFREP document (`provider_scenarios.rs`)
 jsonschema = { version = "0.61", default-features = false }
-yaml_serde.workspace = true
+serde-saphyr.workspace = true
 # the fenced examples of the documents (`examples.rs`)
 pulldown-cmark = { version = "0.13", default-features = false }
 # the scan of the tracked documents for key names (`repository_keys.rs`)

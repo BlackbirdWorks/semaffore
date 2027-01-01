@@ -62,7 +62,6 @@ proptest.workspace = true
 reqwest = { workspace = true, features = ["rustls", "http2"] }
 rstest.workspace = true
 tempfile = "3"
-yaml_serde.workspace = true
 semaffore-testhelpers = { path = "../semaffore-testhelpers" }
 tokio = { workspace = true, features = ["macros", "rt", "test-util"] }
 tower = { version = "0.5", default-features = false, features = ["util"] }

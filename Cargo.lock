@@ -3630,6 +3630,7 @@ dependencies = [
  "semaffore-usage",
  "semaffore-valkey",
  "serde",
+ "serde-saphyr",
  "serde_json",
  "sha2",
  "socket2",
@@ -3643,7 +3644,6 @@ dependencies = [
  "tracing-appender",
  "tracing-subscriber",
  "url",
- "yaml_serde",
 ]
 
 [[package]]
@@ -3820,7 +3820,6 @@ dependencies = [
  "utoipa-axum",
  "utoipa-swagger-ui",
  "x509-parser",
- "yaml_serde",
 ]
 
 [[package]]
@@ -3919,7 +3918,6 @@ dependencies = [
  "semaffore-otel",
  "thiserror 2.0.21",
  "tokio",
- "yaml_serde",
 ]
 
 [[package]]
@@ -3954,7 +3952,6 @@ dependencies = [
  "serde_json",
  "tokio",
  "tracing",
- "yaml_serde",
 ]
 
 [[package]]

@@ -164,7 +164,8 @@ const TYPED_FLAGS: &str = include_str!("fixtures/typed_flags.yaml");
 
 /// The flags of [`TYPED_FLAGS`] disabled, each named `off-` and its type.
 fn disabled_typed_flags() -> String {
-    let flags: serde_json::Map<String, Value> = yaml_serde::from_str(TYPED_FLAGS).unwrap();
+    let flags: serde_json::Map<String, Value> =
+        semaffore_config::yaml::from_str(TYPED_FLAGS).unwrap();
     let disabled: serde_json::Map<String, Value> = flags
         .into_iter()
         .map(|(name, mut flag)| {
@@ -172,7 +173,7 @@ fn disabled_typed_flags() -> String {
             (format!("off-{name}"), flag)
         })
         .collect();
-    yaml_serde::to_string(&disabled).unwrap()
+    serde_json::to_string(&disabled).unwrap()
 }
 
 const TYPES: [(&str, Type); 5] = [
