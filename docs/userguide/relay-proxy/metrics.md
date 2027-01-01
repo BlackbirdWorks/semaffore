@@ -118,7 +118,7 @@ One series for each S3 connection. `semaphore.flagsource.connection` is its name
 | --- | --- | --- | --- | --- | --- |
 | `semaffore.segment.lookups` | counter | `{lookup}` | `semaphore.segment.connection` | Ids looked up in lookup segments. | A served flag set uses segments |
 | `semaffore.segment.cache_hits` | counter | `{lookup}` | `semaphore.segment.connection` | Lookups answered from memory. | A served flag set uses segments |
-| `semaffore.segment.store_errors` | counter | `{error}` | `semaphore.segment.connection` | Failed lookups and failed snapshot reads. | A served flag set uses segments |
+| `semaffore.segment.store_errors` | counter | `{error}` | `semaphore.segment.connection` | Failed lookups, failed snapshot reads and failed background reads of held sets; a failed background read also marks its `segments hold refresh` span as an error. | A served flag set uses segments |
 | `semaffore.segment.unsupported_format` | gauge | `{segment}` | `semaphore.segment.connection` | Segments whose data is in a format this relay cannot read. | A served flag set uses segments |
 | `semaffore.segment.breakers` | gauge | `{segment}` | `semaphore.segment.connection`, `semaphore.segment.breaker.state`: `closed`, `open`, `half_open` | Lookup segments in each circuit breaker state. `open` means the store is not being asked. | A served flag set uses segments |
 | `semaffore.segment.breaker.transitions` | counter | `{transition}` | `semaphore.segment.connection`, `semaphore.segment.breaker.state`: `closed`, `open`, `half_open` | Times a breaker moved into that state. | After the first change |
