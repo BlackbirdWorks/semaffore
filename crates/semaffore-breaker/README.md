@@ -27,6 +27,7 @@ flowchart LR
 | --- | --- |
 | `src/breaker.rs` | `Breaker`, `BreakerTuning`, `BreakerState`, `CallOutcome`, `Refusal`, `Turn` |
 | `src/recovery.rs` | `Recovery`, `Claim`, `Lifeline`, `Wire`, `Looked`, `Probed`, `Note` |
+| `src/sync.rs` | the sync types, swapped for loom's in a model build (`docs/dev/model-checking.md`) |
 
 ## Differences from Semaphore
 

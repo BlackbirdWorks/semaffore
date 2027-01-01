@@ -74,6 +74,10 @@ tasks:
     desc: Short cargo-fuzz smoke run across every target (CI job fuzz; needs the nightly of fuzz/nightly-toolchain, cargo-fuzz and toolkit v0.3.1)
     cmds:
       - RUSTUP_TOOLCHAIN="$(grep -v '^#' fuzz/nightly-toolchain)" toolkit fuzz run --lang rust --config fuzz/targets.yaml --keep-dir fuzz/kept --seconds 10
+  loom:
+    desc: Model checks of semaffore-breaker (CI job loom). RUSTFLAGS="--cfg loom" is for this model build only, never for a build that ships; it has a target directory of its own
+    cmds:
+      - CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-target}/loom" RUSTFLAGS="--cfg loom" cargo test --locked --release -p semaffore-breaker --test loom
   complexity:
     desc: Functions, tests included, over cognitive complexity 15 by the published definition (lists them; CI fails on any)
     cmds:

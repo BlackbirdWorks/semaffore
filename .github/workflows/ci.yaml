@@ -504,6 +504,30 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+  # the models of semaffore-breaker (docs/dev/model-checking.md); not in ci-ok until it has been stable for a week
+  loom:
+    name: loom
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: rustup toolchain install --target x86_64-unknown-linux-gnu
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: loom
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: loom - run the models
+        env:
+          RUSTFLAGS: --cfg loom
+        run: cargo test --locked --release -p semaffore-breaker --test loom
+
   # The one required check: every required job succeeded (skipped or cancelled counts as failed). Then, in the same job
   # so that it takes no runner of its own, the coverage floor:
   # Runs no test. `toolkit coverage` merges the lcov file of each job that runs tests and fails under the floor of line
