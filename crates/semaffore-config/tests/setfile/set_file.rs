@@ -85,6 +85,8 @@ fn without_keys(#[case] first: &str, #[case] second: &str, #[case] same: bool) {
 #[case::an_open_public_list("name: a\npublic: [", Err("yaml"))]
 #[case::a_bad_entry_before_an_open_list("{K}: [5]\nflags: [", Err("yaml"))]
 #[case::a_bad_entry_beside_a_repeated_key("name: a\n{K}: [5]\nname: a\n", Err("yaml"))]
+// YAML 1.2 has no dates: one is the text that is written, and it is the key. The Go relay refuses it.
+#[case::a_date_is_a_key("{K}: [2030-01-01]\n", Ok(None))]
 #[case::no_document("", Err("invalid"))]
 fn from_yaml_set_file(#[case] text: &str, #[case] want: Result<Option<&str>, &str>) {
     let got = SetFile::from_yaml(&written(text))

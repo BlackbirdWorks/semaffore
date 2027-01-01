@@ -162,11 +162,7 @@ fn good_and_bad() -> Vec<(&'static str, String)> {
 )]
 #[case::a_bad_date_is_told_with_its_path_the_expected_form_and_the_line(
     bad_set(include_str!("../fixtures/reload_tells_two.yaml")),
-    &["the object is not a valid document: f.scheduledRollout[0].date: expected a timestamp: RFC 3339 such as 2030-01-01T12:00:00Z or 2030-01-01T12:00:00+02:00, or without a zone (UTC) such as 2030-01-01T12:00:00, 2030-01-01 12:00:00 or 2030-01-01 at line 8"],
-)]
-#[case::a_date_as_a_variation_value_names_the_flag(
-    bad_set("f:\n  variations:\n    a: 2001-01-01\n  defaultRule:\n    variation: a\n"),
-    &["the object is not valid: 1 problems, first problem: invalid-value, in flags \"f\""],
+    &["the object is not a valid document: expected a timestamp: RFC 3339 such as 2030-01-01T12:00:00Z or 2030-01-01T12:00:00+02:00, or without a zone (UTC) such as 2030-01-01T12:00:00, 2030-01-01 12:00:00 or 2030-01-01 at line 8"],
 )]
 #[case::a_repeated_key(
     keys_set("k1, k1"),

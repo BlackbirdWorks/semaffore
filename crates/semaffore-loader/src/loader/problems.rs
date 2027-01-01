@@ -9,6 +9,8 @@ use super::{
 };
 use crate::loader::ObjectId;
 use semaffore_config::ConfigError;
+use semaffore_config::ScalarError;
+use semaffore_config::YamlError;
 use semaffore_core::InvalidFile;
 use semaffore_eval::FindingKind;
 use std::collections::BTreeMap;
@@ -119,6 +121,26 @@ pub(super) fn note_twice(
     }
 }
 
+/// A document that does not decode: the line, and the reason only of a date, whose text is fixed (semaphore
+/// `redactDecode`).
+fn redact_decode(yaml: &YamlError) -> String {
+    let date = ScalarError::Date.to_string();
+    let why = if yaml.to_string().contains(&date) {
+        date.as_str()
+    } else {
+        "decode error"
+    };
+    yaml.location().map_or_else(
+        || format!("the object is not a valid document: {why}"),
+        |at| {
+            format!(
+                "the object is not a valid document: {why} at line {}",
+                at.line()
+            )
+        },
+    )
+}
+
 /// The reason of a refused document as the log tells it: its class, the line for a document that does not decode, and
 /// for a rule that is broken the count of problems and the first one, never what the text says (a reader's message
 /// can repeat a value or a key). Semaphore: `redact`, `redactDecode`. Differences, none of them a value: semaffore's
@@ -127,15 +149,7 @@ pub(super) fn note_twice(
 /// and does not refuse the document.
 pub(super) fn redact(err: &ConfigError) -> String {
     match err {
-        ConfigError::Yaml(yaml) => yaml.location().map_or_else(
-            || "the object is not a valid document: decode error".to_owned(),
-            |at| {
-                format!(
-                    "the object is not a valid document: decode error at line {}",
-                    at.line()
-                )
-            },
-        ),
+        ConfigError::Yaml(yaml) => redact_decode(yaml),
         ConfigError::Invalid { path, reason } => {
             format!("the object is not valid: 1 problems, first problem: {path}: {reason}")
         }

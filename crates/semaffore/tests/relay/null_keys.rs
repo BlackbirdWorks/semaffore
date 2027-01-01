@@ -86,7 +86,6 @@ const NOT_SERVED: [u16; 3] = [401, 401, 401];
 #[case::an_empty_text("apiKeys: [\"\"]\n", NOT_SERVED, Some(EMPTY))]
 #[case::a_blank_text("apiKeys: [KEY, \"  \"]\n", NOT_SERVED, Some(EMPTY))]
 #[case::a_number("apiKeys: [KEY, 12]\n", NOT_SERVED, Some(NOT_TEXT))]
-#[case::a_date("apiKeys: [2030-01-01]\n", NOT_SERVED, Some(NOT_TEXT))]
 #[case::a_boolean("apiKeys: [true]\n", NOT_SERVED, Some(NOT_TEXT))]
 #[case::a_list("apiKeys: [[KEY]]\n", NOT_SERVED, Some(NOT_TEXT))]
 #[tokio::test]
