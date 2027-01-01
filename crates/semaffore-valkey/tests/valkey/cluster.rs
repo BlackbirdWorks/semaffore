@@ -172,7 +172,7 @@ async fn a_failed_slot_group_leaves_only_its_own_lookups_unknown(
     assert_eq!(
         segment_stats(&segments).round_trips,
         u64::from(calls),
-        ": calls"
+        "the round trips are not the failed calls"
     );
 }
 
@@ -542,7 +542,30 @@ async fn a_node_hung_at_the_first_connect_holds_only_itself() {
         state(&bounded, &hung, "alice").await,
         (SegmentState::Unknown, true)
     );
-    servers.get(1).unwrap().signal("unpause");
+    // one batch of hung and healthy keys: the hung node fails its own key only. No bound ends its node group: the
+    // end of the node does, once the batch is sent, so no healthy node is given a short time to answer
+    // (new segments: those above would join the hung key to a lookup still waiting, and leave it out of the batch)
+    let mixed = Arc::new(segments_bounded(Arc::clone(&store), &defs, far_call()));
+    let mut wanted = only_healthy.clone();
+    wanted.push((hung.as_str(), "alice"));
+    let sent = store.lookup_sends();
+    let trace = Trace::off();
+    let (got, ()) = tokio::join!(mixed.prefetch_traced(&wanted, &trace), async {
+        let asked = wait_until(Duration::from_millis(5), async || {
+            store.lookup_sends() > sent
+        })
+        .await;
+        servers.get(1).unwrap().signal("kill");
+        assert!(asked, "the batch is not sent");
+    });
+    let subject = Value::String("alice".to_owned());
+    let states: Vec<SegmentState> = wanted
+        .iter()
+        .map(|(segment, _)| got.state(segment, Some(&subject)))
+        .collect();
+    let mut want = vec![SegmentState::Member; only_healthy.len()];
+    want.push(SegmentState::Unknown);
+    assert_eq!(states, want);
 }
 
 /// A cluster of three primaries with a replica each, every node behind a proxy that the clients are told to use.
