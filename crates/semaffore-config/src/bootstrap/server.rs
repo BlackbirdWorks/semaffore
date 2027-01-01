@@ -35,7 +35,7 @@ pub enum Protocol {
 
 /// Self-signed certificate hosts.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct SelfSigned {
     /// Hosts.
@@ -45,7 +45,7 @@ pub struct SelfSigned {
 
 /// TLS of a listener.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[serde(rename_all = "camelCase")]
 pub struct Tls {
     /// Self-signed.
     pub self_signed: Option<SelfSigned>,
@@ -65,7 +65,7 @@ pub struct Tls {
 
 /// One listener.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct Listener {
     /// TLS.
@@ -86,7 +86,7 @@ pub struct Listener {
 
 /// Shutdown tuning.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct Shutdown {
     /// Delay before the hard stop (may be `0`).
@@ -97,7 +97,7 @@ pub struct Shutdown {
 
 /// pprof settings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct Pprof {
     /// On the ops listener.
@@ -107,7 +107,7 @@ pub struct Pprof {
 
 /// The `OpenAPI` document and the Swagger UI of the ops listener (semaphore `Swagger`).
 #[derive(Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct Swagger {
     /// Serve them on the ops listener; never on the api listener.
@@ -130,7 +130,7 @@ impl std::fmt::Debug for Swagger {
 
 /// Ops listener tuning.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct Ops {
     /// pprof.
@@ -141,7 +141,7 @@ pub struct Ops {
 
 /// Body limit of the evaluation endpoints.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct EvaluationEndpoints {
     /// Largest body.
@@ -151,7 +151,7 @@ pub struct EvaluationEndpoints {
 
 /// Config sync limits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct ConfigSync {
     /// Shortest time between two syncs asked by clients.
@@ -160,7 +160,7 @@ pub struct ConfigSync {
 
 /// The `server` block.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct Server {
     /// In-process evaluation: read and checked, not served yet.

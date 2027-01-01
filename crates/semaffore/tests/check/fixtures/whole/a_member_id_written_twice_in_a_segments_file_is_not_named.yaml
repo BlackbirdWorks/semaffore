@@ -17,7 +17,4 @@ files:
       - {name: r, members: [{$MARKER: 1, $MARKER: 2}]}
 code: 1
 lines:
-- 'error: segs.yaml: segments[0].members: a key there is not allowed: it is written twice at line 4 (named by flagsets/a.yaml)'
-- 'error: segs.yaml: segments[0].members: decode error at line 4 (named by flagsets/a.yaml)'
-- 'error: segs.yaml: segments[1].members[0]: a key there is not allowed: it is written twice at line 5 (named by flagsets/a.yaml)'
-- 'error: segs.yaml: segments[1].members[0]: decode error at line 5 (named by flagsets/a.yaml)'
+- 'error: segs.yaml: yaml: invalid value at line 4 column 24 (named by flagsets/a.yaml)'

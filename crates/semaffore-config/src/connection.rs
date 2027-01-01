@@ -1,14 +1,13 @@
 //! The connections of the bootstrap file: one module per kind and the one place that tells them apart.
 
-use crate::Place;
 use std::collections::BTreeMap;
 
 use serde::Deserialize;
-use yaml_serde::Value;
+use serde_json::Value;
 
 use crate::error::ConfigError;
 use crate::rules::SourceEntry;
-use crate::{Names, Told};
+use crate::{Place, Told};
 
 mod file;
 mod s3;
@@ -50,16 +49,14 @@ pub struct Serves {
 /// told by where it stands ([`Told::at`]).
 ///
 /// ```
-/// let block: semaffore_config::ClientBlock = yaml_serde::from_str("{Password: ~}")?;
+/// let block: semaffore_config::ClientBlock = semaffore_config::yaml::from_str("{Password: ~}")?;
 /// assert!(block.contains_key("Password"));
 /// assert_eq!(format!("{block:?}"), r#"{"<name not shown>"}"#);
-/// # Ok::<(), yaml_serde::Error>(())
+/// # Ok::<(), semaffore_config::ConfigError>(())
 /// ```
 #[derive(Clone, Default)]
 pub struct ClientBlock {
     values: BTreeMap<String, Value>,
-    /// Where the file writes each key: a key that is not told is named by its line.
-    written: BTreeMap<String, Place>,
 }
 
 /// As Go compares a map: the order of the keys is no part of what the block says.
@@ -70,20 +67,6 @@ impl PartialEq for ClientBlock {
 }
 
 impl Eq for ClientBlock {}
-
-impl ClientBlock {
-    /// Where `key` of the block stands.
-    pub(crate) fn place(&self, key: &str) -> Place {
-        self.written.get(key).copied().unwrap_or_default()
-    }
-
-    /// Take the places of `keys`, every key of the block as the file writes it. Of a repeated key the first stays, as
-    /// its value does.
-    pub(crate) fn as_written(&mut self, keys: &[(String, Place)]) {
-        // the last one collected wins
-        self.written = keys.iter().rev().cloned().collect();
-    }
-}
 
 impl<'de> Deserialize<'de> for ClientBlock {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -130,7 +113,7 @@ impl std::fmt::Debug for ClientBlock {
             .entries(
                 self.values
                     .keys()
-                    .map(|key| Told::at(self.place(key)).to_string()),
+                    .map(|_| Told::at(Place::Unknown).to_string()),
             )
             .finish()
     }
@@ -176,8 +159,8 @@ impl Connection {
     }
 
     /// The refused `startup` keys of the connections of [`Self::unusable`].
-    pub(crate) fn unusable_startup(root: &Value, names: &Names) -> Vec<ConfigError> {
-        unsupported::startup_faults(root, names)
+    pub(crate) fn unusable_startup(root: &Value) -> Vec<ConfigError> {
+        unsupported::startup_faults(root)
     }
 
     /// What its adapter can be used for; none for a type with no adapter.
@@ -230,15 +213,6 @@ impl Connection {
             Self::Valkey(valkey) => valkey.ignored_keys(),
             Self::Unsupported => vec!["type"],
             Self::File(_) | Self::S3(_) => Vec::new(),
-        }
-    }
-
-    /// The `client` block, for the reader of a refused file to count its places.
-    pub(crate) const fn client_block_mut(&mut self) -> Option<&mut ClientBlock> {
-        match self {
-            Self::S3(s3) => Some(&mut s3.client),
-            Self::Valkey(valkey) => Some(&mut valkey.client),
-            Self::File(_) | Self::Unsupported => None,
         }
     }
 

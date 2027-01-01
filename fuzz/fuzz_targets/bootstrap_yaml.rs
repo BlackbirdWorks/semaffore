@@ -16,8 +16,7 @@ fuzz_target!(|data: &[u8]| {
         return;
     };
     // what `check` reads of a file the start refuses
-    let checked = Bootstrap::check_rules(text, &Overrides::default());
-    let _ = checked.written("flagSets.sources[0]");
+    let _ = Bootstrap::check_rules(text, &Overrides::default());
     let first = Bootstrap::from_yaml_with(text, &Overrides::default());
     let second = Bootstrap::from_yaml_with(text, &Overrides::default());
     assert_eq!(first.is_ok(), second.is_ok());

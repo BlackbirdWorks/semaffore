@@ -34,7 +34,7 @@ mod switch_store;
 mod timeout;
 
 pub use body::read_json;
-pub use config_forms::{metadata_value, set_file_from_yaml, sound_entries};
+pub use config_forms::metadata_value;
 pub use core_forms::{evaluate_many_in, evaluate_one_in, segment_flag_set, snapshot_of, stamp_at};
 pub use corpus::{corpus_sample, corpus_sample_from, same_json};
 pub use delay_proxy::DelayProxy;

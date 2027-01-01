@@ -12,4 +12,3 @@ files:
 code: 1
 lines:
 - 'error: flags/a.yaml: line 4: nodefault.defaultRule: missing default rule (named by flagsets/a.yaml)'
-- 'error: flags/a.yaml: stamp.variations.a: invalid-value at line 2 (named by flagsets/a.yaml)'

@@ -204,16 +204,16 @@ const UNKNOWN_F2: &str = "g:\n  variations: {a: 1}\n  defaultRule: {variation: a
 const UNKNOWN_F1_FILE: &str = "control/flags.yaml";
 const UNKNOWN_F2_FILE: &str = "control/a/flags2.yaml";
 
-/// The paths the Go relay logged for `UNKNOWN_F1`, each with its file here.
+/// The paths of `UNKNOWN_F1`, each with its file here: the mapping of each unknown key, never its name.
 fn f1_paths() -> Vec<String> {
     [
-        "f.<name on line 4 column 3>",
-        "f.defaultRule.<name on line 3 column 31>",
-        "f.targeting[0].<name on line 6 column 48>",
-        "f.targeting[1].<name on line 7 column 56>",
-        "f.targeting[1].<name on line 7 column 49>",
+        "f.defaultRule",
+        "f",
+        "f.targeting[0]",
+        "f.targeting[1]",
+        "f.targeting[1]",
     ]
-    .map(|path| format!("{UNKNOWN_F1_FILE}: {path}"))
+    .map(|path| format!("{UNKNOWN_F1_FILE}: {path}.<name not shown>"))
     .to_vec()
 }
 
@@ -256,11 +256,12 @@ const CLEARED: &str = "unknown fields cleared in flag files and segments files";
 /// One source: the flag set file names two flag files.
 fn one_source() -> Telling {
     let both_files = format!("{UNKNOWN_F1_FILE}, {UNKNOWN_F2_FILE}");
-    let with_f2 = |lines: &[usize]| -> Vec<String> {
-        let f2 = lines
-            .iter()
-            .map(|line| format!("{UNKNOWN_F2_FILE}: g.<name on line {line} column 3>"));
-        f1_paths().into_iter().chain(f2).collect()
+    let with_f2 = |unknown: usize| -> Vec<String> {
+        let f2 = format!("{UNKNOWN_F2_FILE}: g.<name not shown>");
+        f1_paths()
+            .into_iter()
+            .chain(std::iter::repeat_n(f2, unknown))
+            .collect()
     };
     let many_file = format!(
         "g:\n  variations: {{a: 1}}\n  defaultRule: {{variation: a}}\n{}",
@@ -277,13 +278,13 @@ fn one_source() -> Telling {
             ("a/flags2.yaml", UNKNOWN_F2.to_owned()),
         ],
         passes: vec![
-            (vec![], warned(6, &both_files, &with_f2(&[4]))),
+            (vec![], warned(6, &both_files, &with_f2(1))),
             // the same content again
             (vec![("flags.yaml", UNKNOWN_F1.to_owned())], vec![]),
             // a path changes and the count stays
             (
                 vec![("a/flags2.yaml", UNKNOWN_F2.replace("zzz", "yyy"))],
-                warned(6, &both_files, &with_f2(&[4])),
+                warned(6, &both_files, &with_f2(1)),
             ),
             // the flag files are clean
             (
@@ -299,7 +300,7 @@ fn one_source() -> Telling {
                     ("a/flags2.yaml", many_file),
                     ("flags.yaml", UNKNOWN_F1.to_owned()),
                 ],
-                warned(19, &both_files, &with_f2(&[4, 5, 6, 7, 8])),
+                warned(19, &both_files, &with_f2(5)),
             ),
         ],
     }
@@ -315,14 +316,7 @@ fn two_sources() -> Telling {
         )
     };
     let logged = |file: &str, key: &str, count: usize| -> Vec<String> {
-        (0..count)
-            .map(|n| {
-                format!(
-                    "control/{file}: {key}.<name on line {} column 3>",
-                    n.saturating_add(4)
-                )
-            })
-            .collect()
+        vec![format!("control/{file}: {key}.<name not shown>"); count]
     };
     let both = [logged("flags2.yaml", "g", 8), logged("flags1.yaml", "f", 2)].concat();
     Telling {

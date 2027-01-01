@@ -3,8 +3,8 @@
 
 use std::fmt;
 
-use serde::{Deserialize, Deserializer, de::IgnoredAny};
-use yaml_serde::Value;
+use serde::{Deserialize, Deserializer};
+use serde_json::Value;
 
 use crate::bootstrap::{Bootstrap, OverflowPolicy};
 use crate::streaming::Collector;
@@ -16,7 +16,8 @@ pub struct Unread;
 
 impl<'de> Deserialize<'de> for Unread {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        IgnoredAny::deserialize(deserializer).map(|_| Self)
+        // not `IgnoredAny`: the keys it passes over would be told as unknown
+        Value::deserialize(deserializer).map(|_| Self)
     }
 }
 
@@ -58,7 +59,7 @@ pub enum IgnoredKey {
 
 impl IgnoredKey {
     pub(crate) fn get<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
-        value.as_mapping()?.get(key).filter(|v| !v.is_null())
+        value.as_object()?.get(key).filter(|v| !v.is_null())
     }
 
     pub(crate) fn unserved_exporter(exporter: &Value) -> bool {
@@ -82,24 +83,6 @@ impl IgnoredKey {
         exporters(tree, file, &mut out);
         settings(file, &mut out);
         out
-    }
-}
-
-impl IgnoredKey {
-    /// Keep its names only as they are told.
-    pub(crate) fn drop_written(&mut self) {
-        let told = |name: &mut Name| {
-            let text = name.to_string();
-            *name = Name::of(Told::accepted(&text));
-        };
-        match self {
-            Self::Connection { name, .. } | Self::Exporter { name, .. } => told(name),
-            Self::Client { name, key } => {
-                told(name);
-                told(key);
-            }
-            Self::Setting(_) | Self::CollectorOff | Self::StreamsOff | Self::StreamUnused(_) => {}
-        }
     }
 }
 
@@ -166,19 +149,17 @@ fn connections(file: &Bootstrap, out: &mut Vec<IgnoredKey>) {
         let Some((client, applied)) = connection.client_block() else {
             continue;
         };
-        out.extend(
-            client
-                .keys()
-                .filter(|key| !applied.contains(&key.as_str()))
-                .map(|key| IgnoredKey::Client {
-                    name: Name::of(file.connection_name(name)),
-                    key: Name::of(if connection.documents_option(key) {
-                        Told::accepted(key)
-                    } else {
-                        Told::at(client.place(key))
-                    }),
-                }),
-        );
+        let ignored = client.keys().filter(|key| !applied.contains(&key.as_str()));
+        let (documented, unknown): (Vec<_>, Vec<_>) =
+            ignored.partition(|key| connection.documents_option(key));
+        // a key the library does not document is free text: it is told by its ordinal
+        let total = unknown.len();
+        let numbered = (1..=total).map(|which| format!("(unknown key {which} of {total})"));
+        let keys = documented.into_iter().cloned().chain(numbered);
+        out.extend(keys.map(|key| IgnoredKey::Client {
+            name: Name::of(file.connection_name(name)),
+            key: Name::of(Told::accepted(&key)),
+        }));
     }
 }
 
@@ -190,11 +171,11 @@ fn exporters(tree: &Value, file: &Bootstrap, out: &mut Vec<IgnoredKey>) {
     };
     out.extend(
         IgnoredKey::get(tree, "exporters")
-            .and_then(Value::as_mapping)
+            .and_then(Value::as_object)
             .into_iter()
             .flatten()
             .filter(|(_, exporter)| IgnoredKey::unserved_exporter(exporter))
-            .filter_map(|(name, _)| name.as_str())
+            .map(|(name, _)| name.as_str())
             .map(whole),
     );
     for (name, exporter) in &file.exporters {

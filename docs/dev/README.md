@@ -18,7 +18,6 @@ Each workspace crate has its own root `README.md` with dependency boundaries, Me
 
 | Group | Crate | Scope |
 | --- | --- | --- |
-| Core | [`semaffore-yaml`](../../crates/semaffore-yaml/README.md) | Safe pull parser over `libyaml-rs` (single `unsafe` boundary) |
 | Core | [`semaffore-rules`](../../crates/semaffore-rules/README.md) | Targeting query language, JSON Logic budgets, and segment inliner |
 | Core | [`semaffore-config`](../../crates/semaffore-config/README.md) | Document model, validators, env overrides, and reflective schema |
 | Core | [`semaffore-eval`](../../crates/semaffore-eval/README.md) | Single-flag evaluation, bucketing, schedules, and flag validation |

@@ -7,7 +7,7 @@ Working rules of this repository.
 - No function, in product code, tests, benches, fuzz targets or test support, is over cognitive complexity 15 by the
   published definition, which counts nesting (`crates/semaffore/tests/complexity.rs`, `task complexity`); a function
   over it is split by meaning, never excused.
-- No `#[allow]` or `#[expect]` anywhere; the only exception is `unsafe_code` in `crates/semaffore-yaml`.
+- No `#[allow]` or `#[expect]` anywhere.
 - Reading a document: unknown keys are errors where semaphore's reader is strict. A bootstrap key that semaphore knows
   and semaffore does not implement is ignored, the relay starts, and one `warn` line names it. Refused all the same: what
   the relay cannot run without or what would widen exposure (flags, segments or usage counts through a connection with
@@ -36,8 +36,7 @@ Hexagonal: the core owns the ports, adapters implement them, only the binary wir
 the crate graph (a core crate does not depend on an adapter, so a wrong import does not compile).
 
 - Core, no store, HTTP or AWS client: `semaffore-config` (documents), `semaffore-rules` (query language),
-  `semaffore-eval` (flag evaluation), `semaffore-yaml` (safe pull parser over `libyaml-rs`, used by
-  `semaffore-config`), `semaffore-core` (ports `Source`, `Store`, `Ticker`, `Waiter`;
+  `semaffore-eval` (flag evaluation), `semaffore-core` (ports `Source`, `Store`, `Ticker`, `Waiter`;
   segment resolver with LRU, readiness, snapshot swap; tokio only for `sync`, `time`, `fs`, `rt`, `select!`),
   `semaffore-usage` (usage ledger and flush),
   `semaffore-segments` (segment watcher and held-set refresh),
@@ -83,7 +82,7 @@ Clippy's `redundant_pub_crate` is off for the workspace; rustc's `unreachable_pu
 
 ## Rust rules
 
-Each rule: the rule, then how it is checked. Typed structs for known keys; `yaml_serde::Value` or maps only for user
+Each rule: the rule, then how it is checked. Typed structs for known keys; `serde_json::Value` or maps only for user
 data (flag variations, metadata, evaluation context) and free-form `client` blocks.
 
 1. Make invalid states unrepresentable: enums with data, not flag fields or optional pairs; newtypes for identifiers
@@ -94,9 +93,7 @@ data (flag variations, metadata, evaluation context) and free-form `client` bloc
    Check: clippy `unwrap_used`, `expect_used`, `panic`; the 401 bodies are fixed texts (replayed fixtures).
 3. Borrow by default, own at boundaries: parameters `&str`/`&[T]`/`impl AsRef`, returns owned, no clone to quiet the
    borrow checker. Check: review of `.clone()`/`.to_owned()` on the request path.
-4. No `unsafe`. Check: `unsafe_code = "forbid"`. The one exception is `semaffore-yaml`, which wraps the C-derived YAML
-   library (`libyaml-rs`) and has `unsafe_code = "deny"` with an `expect` and a `SAFETY` comment at each use; nothing
-   else may use `unsafe`.
+4. No `unsafe`. Check: `unsafe_code = "forbid"`.
 5. Small traits at the consumer, concrete types on hot paths, `dyn`/generics only where a second implementation exists
    (a test double counts). Check: review of every `trait` and `dyn`.
 6. Immutable shared state: an `Arc` of a snapshot swapped whole (`ArcSwap`), no lock around a mutable map on the request
@@ -147,9 +144,9 @@ data (flag variations, metadata, evaluation context) and free-form `client` bloc
 20. Axum: handlers are `async` and return a `Result` with one central error type that renders the response; shared state
     is a state struct, not a global; CPU-bound or blocking work goes through `tokio::task::spawn_blocking`; tower layers
     carry timeouts and panic catching. Check: review.
-21. Data shapes: typed structs for known keys, `yaml_serde::Value` or maps only for user metadata and evaluation
+21. Data shapes: typed structs for known keys, `serde_json::Value` or maps only for user metadata and evaluation
     context. Dependencies: AWS access through the official AWS SDK, Valkey through `valkey-glide`; unknown git dependencies
-    are denied (`unknown-git = "deny"`, only the pinned `libyaml-rs` fork is allowlisted in `deny.toml`); a new crate must pass `cargo deny`. Check: `task deny`.
+    are denied (`unknown-git = "deny"`); a new crate must pass `cargo deny`. Check: `task deny`.
 22. Time: UTC everywhere. Code that waits or compares time takes the injected clock (`Clock`, `Ticker`, `Elapsed`, `Waiter`), not
     `Instant::now()` or `sleep`. Check: grep `std::thread::sleep`, `SystemTime::now`.
 23. Secrets and logs: no secret, key, id, targeting key, user data or key fragment in a log line, error text or span. The

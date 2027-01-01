@@ -32,8 +32,6 @@ files:
     g:
       disable: [1]
 told:
-- unknown key f.<name on line 23 column 3> is ignored
-- 2 more unknown keys are not told
+- 'error: flags/a.yaml: yaml: a key is written twice at line 4 column 16'
 untold:
-- written twice
 - 'unknown key f.<name on line 24 '

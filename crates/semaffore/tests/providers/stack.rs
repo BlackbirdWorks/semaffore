@@ -243,7 +243,7 @@ fn s3_client(endpoint: &str) -> aws_sdk_s3::Client {
 
 /// Start every image of the compose file at once.
 fn start_drivers() -> BTreeMap<String, Container> {
-    let compose: Compose = yaml_serde::from_str(COMPOSE).unwrap();
+    let compose: Compose = semaffore_config::yaml::from_str(COMPOSE).unwrap();
     std::thread::scope(|scope| {
         let mut started = Vec::new();
         for (name, service) in &compose.services {

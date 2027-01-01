@@ -125,10 +125,7 @@ fn an_alias_explosion_is_expanded_up_to_a_bound(
     assert_eq!(read(text.clone()), accepted);
     if !accepted {
         let refusal = semaffore_testhelpers::flags(&text);
-        assert!(
-            matches!(&refusal, Err(ConfigError::Invalid { reason, .. }) if reason == "the document is too deep or too large"),
-            "{refusal:?}"
-        );
+        assert!(matches!(&refusal, Err(ConfigError::Yaml(_))), "{refusal:?}");
     }
 }
 

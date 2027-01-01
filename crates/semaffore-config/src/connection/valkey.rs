@@ -4,7 +4,6 @@ use crate::Told;
 use std::time;
 
 use serde::Deserialize;
-use yaml_serde::Value;
 
 use super::{ClientBlock, Serves, valkey_options};
 use crate::bootstrap::{
@@ -180,10 +179,7 @@ impl ValkeyConnection {
         self.check_own_settings(name, errs);
         valkey_options::check(
             &format!("connections.{name}.client"),
-            self.client
-                .iter()
-                .map(|(key, value)| (self.client.place(key), key.as_str(), value)),
-            &self.client,
+            self.client.iter().map(|(key, value)| (key.as_str(), value)),
             errs,
         );
         self.check_dialer_timeout(name, errs);
@@ -220,12 +216,12 @@ impl ValkeyConnection {
         let dialers = self
             .client
             .iter()
-            .filter_map(|(dialer, value)| Some((dialer, value.as_mapping()?)))
+            .filter_map(|(dialer, value)| Some((dialer, value.as_object()?)))
             .filter(|(dialer, _)| dialer.eq_ignore_ascii_case("Dialer"));
         for (dialer, options) in dialers {
             for key in options
                 .keys()
-                .filter_map(Value::as_str)
+                .map(String::as_str)
                 .filter(|key| key.eq_ignore_ascii_case("Timeout"))
             {
                 // both are options of the client library, however their letters are cased

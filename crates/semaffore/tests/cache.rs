@@ -846,19 +846,19 @@ fn recorded(name: &str) -> &'static RecordedSet {
     CACHE_GO_SETS.iter().find(|set| set.name == name).unwrap()
 }
 
-/// The manifest of a snapshot file, without what differs between two runs.
-fn manifest(snapshot: &str, keep: &[&str]) -> Vec<String> {
+/// The kind of the manifest of a snapshot file and the name and kind of each object it lists.
+fn manifest(snapshot: &str) -> (String, Vec<String>) {
     let (_, rest) = snapshot.split_once("\"snapshot\":\"").unwrap();
     let (encoded, _) = rest.split_once('"').unwrap();
-    String::from_utf8(BASE64_STANDARD.decode(encoded).unwrap())
-        .unwrap()
-        .lines()
-        .filter(|line| {
-            keep.iter()
-                .any(|start| line.trim_start().starts_with(start))
-        })
-        .map(|line| line.trim().to_owned())
-        .collect()
+    let document: serde_json::Value =
+        serde_json::from_slice(&BASE64_STANDARD.decode(encoded).unwrap()).unwrap();
+    let text = |value: &serde_json::Value| value.as_str().unwrap().to_owned();
+    let objects = document["objects"].as_array().unwrap();
+    let listed = objects
+        .iter()
+        .map(|object| format!("{} {}", text(&object["kind"]), text(&object["name"])))
+        .collect();
+    (text(&document["kind"]), listed)
 }
 
 /// With the source down: the state, and the status each key gets.
@@ -879,20 +879,16 @@ fn served_while_down(site: &Site, state: &str) -> [String; 2] {
     answers
 }
 
-/// The lines of the manifest both relays write alike.
-const SETS: &[&str] = &["- name:", "kind:", "connection:"];
-const NO_SETS: &[&str] = &["apiVersion:", "kind:", "channel:", "objects:"];
-
 #[rstest]
-#[case::two("two", &[], "degraded", ["200", "200"], SETS)]
-#[case::removed("removed", &["a"], "degraded", ["401", "200"], SETS)]
-#[case::empty("empty", &["a", "b"], "flag-source-unread", ["401", "401"], NO_SETS)]
-fn the_copy_written_here_serves_as_semaphore_after_a_removal(
+#[case::two("two", &[], "degraded", ["200", "200"], &["flags f-9646d8b9dc59-e71297d2", "flagSets s-b25a0fb5f0af", "flagSets s-f6de497cb3dd"])]
+#[case::removed("removed", &["a"], "degraded", ["401", "200"], &["flags f-9646d8b9dc59-e71297d2", "flagSets s-f6de497cb3dd"])]
+#[case::empty("empty", &["a", "b"], "flag-source-unread", ["401", "401"], &[])]
+fn the_copy_written_here_serves_after_a_removal(
     #[case] directory: &str,
     #[case] removed: &[&str],
     #[case] state: &str,
     #[case] want: [&str; 2],
-    #[case] alike: &[&str],
+    #[case] listed: &[&str],
 ) {
     if modes_are_not_enforced() {
         return;
@@ -907,7 +903,6 @@ fn the_copy_written_here_serves_as_semaphore_after_a_removal(
         let body = BASE64_STANDARD.decode(encoded).unwrap();
         std::fs::write(site.path(&format!("cache/objects/{name}")), body).unwrap();
     }
-    let theirs = site.snapshot();
     assert_eq!(
         served_while_down(&site, "flag-source-unread"),
         ["401", "401"],
@@ -930,9 +925,13 @@ fn the_copy_written_here_serves_as_semaphore_after_a_removal(
         );
     }
     relay.stop();
+    let (kind, objects) = manifest(&site.snapshot());
     assert_eq!(
-        manifest(&site.snapshot(), alike),
-        manifest(&theirs, alike),
+        (kind.as_str(), objects),
+        (
+            "Manifest",
+            listed.iter().copied().map(str::to_owned).collect()
+        ),
         "written here"
     );
     assert_eq!(served_while_down(&site, state), want, "written here");

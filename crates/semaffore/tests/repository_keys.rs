@@ -620,7 +620,7 @@ struct Entry {
 /// The files that the manifest of the recorders lists as recorded; `*` stays within a folder and `**` does not.
 fn recorded() -> RegexSet {
     let text = std::fs::read_to_string(root().join("tools/golden/manifest.yaml")).unwrap();
-    let manifest: Manifest = yaml_serde::from_str(&text).unwrap();
+    let manifest: Manifest = semaffore_config::yaml::from_str(&text).unwrap();
     let patterns = manifest
         .entries
         .into_iter()

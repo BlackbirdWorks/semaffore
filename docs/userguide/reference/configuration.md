@@ -438,7 +438,7 @@ Metrics and traces are sent over OTLP when an endpoint or exporter is set, here 
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `evaluation.contextEnrichment` | mapping | none | Added to the context of every evaluation. A number that JSON cannot hold (`.inf`, `.nan`) is refused at the start; quote it to send a text. |
+| `evaluation.contextEnrichment` | mapping | none | Added to the context of every evaluation. A number that JSON cannot hold (`.inf`, `.nan`) reads as a null; quote it to send a text. |
 | `evaluation.environment` | text | none | Added to the context as `env`. |
 | `evaluation.disableSemaphoreMetadata` | boolean | `false` | Leaves `semaphore_cacheable` out of the answers. |
 | `auth.adminKeys` | list | none | Texts or secret references. This relay has no admin route: a flag set key equal to one is disabled. |

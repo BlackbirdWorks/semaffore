@@ -188,7 +188,7 @@ impl FlagSet {
 
     /// The type of the variations of `flag`; text for a flag that is not there.
     pub(crate) fn kind(&self, assets: &Assets, flag: &str) -> Type {
-        let flags: Value = yaml_serde::from_str(self.flags(assets)).unwrap();
+        let flags: Value = semaffore_config::yaml::from_str(self.flags(assets)).unwrap();
         let variations = flags[flag]["variations"].as_object();
         let first = variations.and_then(|map| map.values().next());
         first.map_or(Type::String, type_of)

@@ -13,7 +13,6 @@ use serde as _;
 use serde_json as _;
 use thiserror as _;
 use url as _;
-use yaml_serde as _;
 
 /// What `told` says, as its `Display` and its `Debug`.
 fn both(told: Told<'_>) -> (String, String) {

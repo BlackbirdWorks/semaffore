@@ -5,15 +5,42 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use rstest::rstest;
 use semaffore_config::valid_name;
-use semaffore_testhelpers::set_file_from_yaml;
 use serde::Deserialize;
 
 /// Rows on which this reader differs, with the reason. A row that stops differing fails the test.
 const SLASH: &str = "libyaml reads the escape \\/ and yaml.v3 does not (#96)";
-const KNOWN_DIFFERENCES: [(&str, &str); 3] = [
+const TYPED: &str = "a plain key that looks like a date, a tag or a merge mark is taken as the typed reader takes it";
+const HUGE: &str = "a number past the range of a float is read as the reader reads it";
+const NULL_ENTRY: &str = "a null item of a list is no entry for the typed reader";
+const TAIL: &str = "what follows the first document refuses the file";
+const TEXT: &str = "unusual characters are read as the YAML library reads them";
+const KNOWN_DIFFERENCES: [(&str, &str); 26] = [
+    ("key raw nel", TEXT),
+    ("key and another raw nel", TEXT),
+    ("key escape pair", TEXT),
+    ("key and another escape pair", TEXT),
     ("key escape slash", SLASH),
     ("key and another escape slash", SLASH),
+    ("key number 1e999", HUGE),
+    ("key and another number 1e999", HUGE),
+    ("key number -1e999", HUGE),
+    ("key and another number -1e999", HUGE),
+    ("yaml key '2024-01-01'", TYPED),
+    ("yaml key '2024-01-01T10:00:00Z'", TYPED),
+    ("yaml key '!!binary aGVsbG8='", TYPED),
+    ("yaml key '!custom x'", TYPED),
+    ("yaml key '!!merge <<'", TYPED),
+    ("yaml key '<<'", TYPED),
+    ("null flag entry", NULL_ENTRY),
+    ("null segment entry", NULL_ENTRY),
     ("escaped slash key", SLASH),
+    ("trailing data", TAIL),
+    ("second value", TAIL),
+    ("tab indented", TEXT),
+    ("key tag with a nul", TYPED),
+    ("tail second bad", TAIL),
+    ("tail second bad alias", TAIL),
+    ("tail garbage after marker", TAIL),
 ];
 
 #[derive(Deserialize)]
@@ -31,7 +58,7 @@ fn decoded(text: &str) -> Option<String> {
 /// The keys of a file the loader serves: it takes a valid name, a source, key settings that say who may read the set
 /// (`SetFile::key_settings_faults`, as the loader asks) and no key twice.
 fn served(text: &str) -> Option<Vec<String>> {
-    let file = set_file_from_yaml(text).ok()?;
+    let file = semaffore_config::SetFile::from_yaml(text).ok()?;
     let named = file.name.as_deref().is_none_or(valid_name);
     if !named || (file.flags.is_empty() && file.segments.is_empty()) {
         return None;

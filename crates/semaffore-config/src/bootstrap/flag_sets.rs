@@ -8,7 +8,7 @@ use crate::scalar::Duration;
 
 /// A flag or segments entry of the default flag set.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct FlagEntry {
     /// Connection name.
@@ -22,7 +22,7 @@ pub struct FlagEntry {
 
 /// The `flags` block: the flag set named `default`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct DefaultFlagSet {
     /// Flag files.
@@ -37,7 +37,7 @@ pub struct DefaultFlagSet {
 
 /// A place that holds flag set files.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct FlagSetSource {
     /// Connection name.
@@ -51,7 +51,7 @@ pub struct FlagSetSource {
 
 /// The `flagSets` block.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct FlagSets {
     /// Time between two looks at the sources.

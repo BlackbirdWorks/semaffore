@@ -1,3 +1,4 @@
+# a file that does not read is told by its first fault alone
 files:
   flagsets/a.yaml: |
     public: true
@@ -18,7 +19,4 @@ files:
       disable: {x: $MARKER}
 code: 1
 told:
-- 'f.targeting: decode error at line 3'
-- 'g.targeting[0].disable: decode error at line 7'
-- 'g.targeting[1].percentage: decode error at line 9'
-- 'h.disable: decode error at line 12'
+- 'error: flags/a.yaml: yaml: invalid value at line 3 column 14'

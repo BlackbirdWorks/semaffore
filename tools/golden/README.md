@@ -238,7 +238,6 @@ that directory with `GOWORK=off go run ./<name>`.
 
 - `live/flag_rows` (a built Go relay): `flag_file_rows.jsonl`, `variation_rows.jsonl` and
   `flag_file_faults.jsonl`. The recorded file gives the cases; a new case is a new row with any answer.
-- `after_document/main.go` (run inside the semaphore tree): `after_document_rows.jsonl`, the same way.
 - `live/info_config` (a built Go relay, and Docker for a Valkey server): `info_config/*.json` and
   `info_otel_*.json`.
 - `live/cache` (a built Go relay): the cache directories `cache-go` and `cache-go-sets`.
@@ -253,7 +252,7 @@ vector fails the `vectors` steps of the CI job `build`, except in what the recor
   and, in a `flagSets` document, of `checksum`, `checksumHeld`, `checksumListed` and `size`.
 - `cache-go` and `cache-go-sets`: the `generation`, `createdAt` and `modified` lines of the manifest, and the `etag`
   and `digest` values of `snapshot.json`.
-- In the files above and in the rows of `flag_rows/` and `after_document/`: layout that reads the same (spacing, the
+- In the files above and in the rows of `flag_rows/`: layout that reads the same (spacing, the
   order of JSON members).
 - In every file: a line that starts `{"semaphore":`, which `golden drift` does not compare.
 

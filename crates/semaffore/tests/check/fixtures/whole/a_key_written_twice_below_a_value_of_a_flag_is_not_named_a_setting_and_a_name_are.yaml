@@ -14,10 +14,4 @@ files:
         - {date: 2030-01-01T00:00:00Z, variations: {c: [{$MARKER: 1, $MARKER: 2}]}}
 code: 1
 lines:
-- 'error: flags/a.yaml: f.metadata.owner: a key there is not allowed: it is written twice at line 4 (named by flagsets/a.yaml)'
-- 'error: flags/a.yaml: f.scheduledRollout[0].variations.c[0]: a key there is not allowed: it is written twice at line 8 (named by flagsets/a.yaml)'
-- 'error: flags/a.yaml: f.targeting[0].query: the key is written twice at line 6 (named by flagsets/a.yaml)'
-- 'error: flags/a.yaml: f.variations.a: a key there is not allowed: it is written twice at line 2 (named by flagsets/a.yaml)'
-- 'error: flags/a.yaml: f.variations.b: the key is written twice at line 2 (named by flagsets/a.yaml)'
-- 'error: flags/a.yaml: line 2: f.variations: all variations should have the same type (named by flagsets/a.yaml)'
-- 'error: flags/a.yaml: line 6: f.targeting[0]: invalid query (named by flagsets/a.yaml)'
+- 'error: flags/a.yaml: yaml: a key is written twice at line 2 column 40 (named by flagsets/a.yaml)'

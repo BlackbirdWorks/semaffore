@@ -12,4 +12,4 @@ files:
         - {date: 2020-02-01T00:00:00Z, targeting: [{name: r, progressiveRollout: {end: {variation: off, percentage: 100, date: 2020-03-01T00:00:00Z}}}]}
 code: 1
 lines:
-- 'error: flags/a.yaml: f.scheduledRollout[0].date: expected a timestamp: RFC 3339 such as 2030-01-01T12:00:00Z or 2030-01-01T12:00:00+02:00, or without a zone (UTC) such as 2030-01-01T12:00:00, 2030-01-01 12:00:00 or 2030-01-01 at line 5 (named by flagsets/a.yaml)'
+- 'error: flags/a.yaml: yaml: expected a timestamp: RFC 3339 such as 2030-01-01T12:00:00Z or 2030-01-01T12:00:00+02:00, or without a zone (UTC) such as 2030-01-01T12:00:00, 2030-01-01 12:00:00 or 2030-01-01 at line 5 column 14 (named by flagsets/a.yaml)'

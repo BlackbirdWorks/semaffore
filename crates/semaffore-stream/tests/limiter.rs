@@ -39,7 +39,7 @@ mod rows {
 
     /// The limits of a `server.streams` block.
     fn caps_of(yaml: &str) -> Caps {
-        Caps::from(&yaml_serde::from_str::<Streams>(yaml).expect("a streams block"))
+        Caps::from(&semaffore_config::yaml::from_str::<Streams>(yaml).expect("a streams block"))
     }
 
     fn limiter(yaml: &str) -> Arc<Limiter> {

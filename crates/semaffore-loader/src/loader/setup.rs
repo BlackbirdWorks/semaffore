@@ -70,7 +70,6 @@ impl Loader {
             max_objects: DEFAULT_MAX_OBJECTS,
             refused_span_headers: Arc::from([]),
             connections_declared: Arc::default(),
-            told_connections: Arc::default(),
             cache: None,
             recording: false,
             restored: HashMap::new(),
@@ -182,7 +181,6 @@ impl Loader {
         lane.max_objects = self.max_objects;
         lane.refused_span_headers = Arc::clone(&self.refused_span_headers);
         lane.connections_declared = Arc::clone(&self.connections_declared);
-        lane.told_connections = Arc::clone(&self.told_connections);
         lane.clock.clone_from(&self.clock);
         lane.segment_setup.clone_from(&self.segment_setup);
         lane.publishing.follow(LaneLink::new(key, place));
@@ -492,14 +490,6 @@ impl Loader {
     #[must_use]
     pub fn with_declared_connections(mut self, names: impl IntoIterator<Item = String>) -> Self {
         self.connections_declared = Arc::new(names.into_iter().collect());
-        self
-    }
-
-    /// The names of the bootstrap file that are not to be shown, written to told: a flag set file that writes one
-    /// names that connection, under the told form. A check of a refused file needs it; the relay does not start on one.
-    #[must_use]
-    pub fn with_told_connections(mut self, told: BTreeMap<String, String>) -> Self {
-        self.told_connections = Arc::new(told);
         self
     }
 

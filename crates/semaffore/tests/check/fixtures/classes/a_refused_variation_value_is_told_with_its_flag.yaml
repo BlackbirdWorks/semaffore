@@ -5,8 +5,8 @@ files:
       - key: flags/a.yaml
   flags/a.yaml: |
     f:
-      variations: {a: 2030-01-01, b: x}
+      variations: {a: .inf, b: x}
       defaultRule: {variation: a}
 code: 1
 told:
-- 'error: flags/a.yaml: f.variations.a: invalid-value at line 2'
+- 'error: flags/a.yaml: line 1: f.variations: nil value for variation a'

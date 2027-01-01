@@ -5,7 +5,7 @@ use semaffore_config::{ConfigError, SetFile, YamlError, YamlFault};
 
 /// The error that the reader of a flag set file gives for `text`.
 fn yaml_error(text: &str) -> Option<YamlError> {
-    match SetFile::from_yaml_told(text, &std::collections::BTreeMap::default()) {
+    match SetFile::from_yaml(text) {
         Err(ConfigError::Yaml(yaml)) => Some(yaml),
         _ => None,
     }

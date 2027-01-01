@@ -332,12 +332,9 @@ impl Loader {
         let parse_of = parse_of(&id, &object);
         let key = info.key.clone();
         let declared = self.declared_names();
-        let told = Arc::clone(&self.told_connections);
         let (object, (parsed, claims_only)) = self
             .set_parsing
-            .run(parse_of, move || {
-                parse_set_told(object, &key, &declared, &told)
-            })
+            .run(parse_of, move || parse_set_told(object, &key, &declared))
             .await;
         // only now: a pass dropped while the parse runs keeps the reason
         self.objects.accept_set(&id);

@@ -1,4 +1,4 @@
-files:
+files: {}
 args:
   - "$ROOT/bootstrap.yaml"
   - "$ROOT/none"

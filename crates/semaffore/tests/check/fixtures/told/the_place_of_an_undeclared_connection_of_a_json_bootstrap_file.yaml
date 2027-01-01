@@ -1,6 +1,0 @@
-files:
-  "bootstrap.json": "{\"version\": 2, \"connections\": {\"control\": {\"type\": \"file\", \"path\": \".\"}},\n        \"flagSets\": {\"sources\": [{\"connection\": \"control\"}, {\"connection\": \"nowhere\", \"prefix\": \"a/\"}]}}"
-args:
-  - "$ROOT/bootstrap.json"
-told:
-  - "\"<name on line 2 column 76>\" is not a connection of the file (flagSets.sources[1].connection, line 2)"

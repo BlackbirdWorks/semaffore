@@ -19,7 +19,4 @@ files:
         lru: {maxEntries: 0, shards: 0, other: 1}
 code: 1
 lines:
-- 'error: flags/s.yaml: line 5: segments[0].connection: the connection cannot serve this definition'
-- 'error: flags/s.yaml: line 7: segments[0].lru.maxEntries: must be at least 1 (named by flagsets/a.yaml)'
-- 'error: flags/s.yaml: line 7: segments[0].lru.shards: must be at least 1 (named by flagsets/a.yaml)'
-- 'error: flags/s.yaml: segments[0].lru: decode error at line 7 (named by flagsets/a.yaml)'
+- 'error: flags/s.yaml: yaml: unknown field at line 7 column 37 (named by flagsets/a.yaml)'

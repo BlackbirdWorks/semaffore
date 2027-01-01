@@ -14,7 +14,7 @@ use semaffore_s3::{S3BuildError, S3Source};
 #[case::what_connect_refuses("{region: r, bucket: b, caBundleFile: c}", None)]
 #[tokio::test]
 async fn from_connection(#[case] yaml: &str, #[case] want: Option<bool>) {
-    let connection: S3Connection = yaml_serde::from_str(yaml).unwrap();
+    let connection: S3Connection = semaffore_config::yaml::from_str(yaml).unwrap();
     let got = S3Source::from_connection(
         "one",
         &connection,

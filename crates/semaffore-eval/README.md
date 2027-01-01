@@ -4,7 +4,7 @@ Single-flag evaluation engine, deterministic bucketing, scheduled rollout mergin
 
 ## Dependency boundary
 
-- **Depends on**: `semaffore-config`, `semaffore-rules`, `yaml_serde`.
+- **Depends on**: `semaffore-config`, `semaffore-rules`, `serde_json`.
 - **Depended on by**: `semaffore-core`, `semaffore-http`, `semaffore-otel`, `semaffore`.
 - **Excludes**: HTTP transport, flag loading, segment stores, caching, async runtime. Evaluation time is injected through the UTC `Clock` trait, and segment answers come through `SegmentLookup`.
 

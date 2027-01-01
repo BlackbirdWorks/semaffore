@@ -18,17 +18,17 @@ files:
         - {name: ops, role: ops, address: ':2', protocols: [h2c, h2c, h2]}
 code: 1
 lines:
-- 'warning: bootstrap.yaml: not checked: server.listeners[0].address: the address is not bound'
-- 'warning: bootstrap.yaml: not checked: server.listeners[1].address: the address is not bound'
-- 'error: bootstrap.yaml: bootstrap file: observability.tracing.skipPaths[0]: expected a path that starts with /, an entry ending in * is a prefix (line 10)'
-- 'error: bootstrap.yaml: observability.tracing.otlpEndpoint: expected an http or https URL with a host and no user name or password (line 9)'
-- 'error: bootstrap.yaml: observability.tracing.skipPaths[1]: expected a path that starts with /, an entry ending in * is a prefix (line 10)'
-- 'error: bootstrap.yaml: server.listeners[0].tls.keyFile: certFile and keyFile go together (line 15)'
-- 'error: bootstrap.yaml: server.listeners[0].tls.minVersion: expected one of: 1.2, 1.3 (line 15)'
-- 'error: bootstrap.yaml: server.listeners[1].protocols[0]: h2c is HTTP/2 over cleartext: not with tls or h2 (use h2) (line 16)'
-- 'error: bootstrap.yaml: server.listeners[1].protocols[1]: h2c is HTTP/2 over cleartext: not with tls or h2 (use h2) (line 16)'
-- 'error: bootstrap.yaml: server.listeners[1].protocols[1]: same protocol as protocols[0] (line 16)'
-- 'error: bootstrap.yaml: server.unixSocketMode: not supported by semaffore (line 13)'
-- 'error: bootstrap.yaml: server.unixSocketPath: not supported by semaffore (line 12)'
-- 'warning: bootstrap.yaml: not checked: server.listeners[0].tls: the certificate and the key are loaded by the start'
-- 'warning: bootstrap: no flag set file was found under flagSets.sources'
+  - "error: bootstrap.yaml: bootstrap file: observability.tracing.skipPaths[0]: expected a path that starts with /, an entry ending in * is a prefix"
+  - "error: bootstrap.yaml: observability.tracing.otlpEndpoint: expected an http or https URL with a host and no user name or password"
+  - "error: bootstrap.yaml: observability.tracing.skipPaths[1]: expected a path that starts with /, an entry ending in * is a prefix"
+  - "error: bootstrap.yaml: server.listeners[0].tls.keyFile: certFile and keyFile go together"
+  - "error: bootstrap.yaml: server.listeners[0].tls.minVersion: expected one of: 1.2, 1.3"
+  - "error: bootstrap.yaml: server.listeners[1].protocols[0]: h2c is HTTP/2 over cleartext: not with tls or h2 (use h2)"
+  - "error: bootstrap.yaml: server.listeners[1].protocols[1]: h2c is HTTP/2 over cleartext: not with tls or h2 (use h2)"
+  - "error: bootstrap.yaml: server.listeners[1].protocols[1]: same protocol as protocols[0]"
+  - "error: bootstrap.yaml: server.unixSocketMode: not supported by semaffore"
+  - "error: bootstrap.yaml: server.unixSocketPath: not supported by semaffore"
+  - "warning: bootstrap.yaml: not checked: server.listeners[0].address: the address is not bound"
+  - "warning: bootstrap.yaml: not checked: server.listeners[0].tls: the certificate and the key are loaded by the start"
+  - "warning: bootstrap.yaml: not checked: server.listeners[1].address: the address is not bound"
+  - "warning: bootstrap: no flag set file was found under flagSets.sources"

@@ -30,12 +30,8 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-pub(super) fn parse_set(
-    object: Object,
-    key: &str,
-    told: &BTreeMap<String, String>,
-) -> (Object, SetParsed) {
-    let parsed = read_set_file(&object.body, key, told);
+pub(super) fn parse_set(object: Object, key: &str) -> (Object, SetParsed) {
+    let parsed = read_set_file(&object.body, key);
     (object, parsed)
 }
 
@@ -271,48 +267,38 @@ fn set_file_problem(error: &ConfigError) -> String {
     )
 }
 
-/// [`SetFile::tell_undeclared`] for every entry of `file`, read from `body`.
-pub(super) fn tell_undeclared(body: &[u8], file: &mut SetFile, declared: impl Fn(&str) -> bool) {
-    let Some(text) = semaffore_core::document(body) else {
-        return;
-    };
-    let flags = file.flags.iter_mut().enumerate();
-    let segments = file.segments.iter_mut().enumerate();
-    let entries = flags
-        .map(|(at, entry)| ("flags", at, entry))
-        .chain(segments.map(|(at, entry)| ("segments", at, entry)));
-    SetFile::tell_undeclared(&text, entries, declared);
+/// [`SetFile::tell_undeclared`] for every entry of `file`.
+pub(super) fn tell_undeclared(file: &mut SetFile, declared: impl Fn(&str) -> bool) {
+    let entries = file.flags.iter_mut().chain(&mut file.segments);
+    SetFile::tell_undeclared(entries, declared);
 }
 
-/// [`parse_set`], the connections that `declared` lacks told by place. A second read of the text may be needed for
-/// that, so it is done here too, off the async workers.
+/// [`parse_set`], the connections that `declared` lacks not told.
 pub(super) fn parse_set_told(
     object: Object,
     key: &str,
     declared: &BTreeSet<String>,
-    told: &BTreeMap<String, String>,
 ) -> (Object, SetParsed) {
-    let (object, (mut parsed, mut claims_only)) = parse_set(object, key, told);
+    let (object, (mut parsed, mut claims_only)) = parse_set(object, key);
     let known = |name: &str| declared.contains(name);
     if let Ok(file) = &mut parsed {
-        tell_undeclared(&object.body, file, known);
+        tell_undeclared(file, known);
     }
     if let Some(file) = &mut claims_only {
-        tell_undeclared(&object.body, Arc::make_mut(file), known);
+        tell_undeclared(Arc::make_mut(file), known);
     }
     (object, (parsed, claims_only))
 }
 
 /// The flag set file in `body`, or why it is refused. The second value is the file itself when only its API keys are
 /// refused: it claims them still.
-pub(super) fn read_set_file(body: &[u8], key: &str, told: &BTreeMap<String, String>) -> SetParsed {
+pub(super) fn read_set_file(body: &[u8], key: &str) -> SetParsed {
     let decoded = semaffore_core::document(body)
         .ok_or(Refusal::NotUtf8)
         .and_then(|text| {
-            SetFile::from_yaml_told(&text, told).map_err(|error| match error {
+            SetFile::from_yaml(&text).map_err(|error| match error {
                 ConfigError::SetFileKeys { .. } => Refusal::KeySettings(error.to_string()),
                 ConfigError::Yaml(_)
-                | ConfigError::Read(_)
                 | ConfigError::NotSupported { .. }
                 | ConfigError::Invalid { .. }
                 | ConfigError::Many(_) => Refusal::Document(set_file_problem(&error)),

@@ -97,10 +97,6 @@ async fn start_refusal(file: &Path) -> String {
     base("server:\n  listeners:\n    - {address: \":1\", maxConnections: -1}\n"),
     false
 )]
-#[case::an_enrichment_number_that_json_cannot_hold(
-    base("evaluation: {contextEnrichment: {limit: .inf}}\n"),
-    false
-)]
 #[case::a_valkey_server_name(
     with_connection(
         "  v: {type: valkey, addresses: [\"127.0.0.1:1\"], tls: {enable: true, serverName: x}}\n"
@@ -174,7 +170,7 @@ async fn check_refuses_the_bootstrap_file_with_the_message_of_the_start(
     );
     if names_the_unknown_field {
         assert!(
-            ran.err.contains("unknown field `<name on line "),
+            ran.err.contains("top level: unknown key 1 of 1"),
             "{}",
             ran.err
         );

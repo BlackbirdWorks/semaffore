@@ -262,7 +262,7 @@ fn run_fixture(text: &str) -> (Fixture, Ran, tempfile::TempDir) {
         .replace("$MARKER", &marker())
         .replace("$KEY_A", &word_of(KEY_A_WORDS))
         .replace("$KEY_B", &word_of(KEY_B_WORDS));
-    let fixture: Fixture = yaml_serde::from_str(&text).unwrap();
+    let fixture: Fixture = semaffore_config::yaml::from_str(&text).unwrap();
     write_file(dir.path(), "bootstrap.yaml", BOOTSTRAP);
     for (name, content) in &fixture.files {
         write_file(dir.path(), name, content);

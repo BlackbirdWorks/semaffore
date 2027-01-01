@@ -2,7 +2,6 @@
 resolver = "3"
 members = [
     "crates/semaffore-config",
-    "crates/semaffore-yaml",
     "crates/semaffore-rules",
     "crates/semaffore-eval",
     "crates/semaffore-breaker",
@@ -58,11 +57,9 @@ opentelemetry-propagator-b3 = "=0.33.1"
 opentelemetry-semantic-conventions = "=0.33.1"
 jiff = { version = "1", default-features = false, features = ["std"] }
 serde = { version = "1", features = ["derive"] }
-yaml_serde = "0.10"
-# the parser events of a flag file keep tag, style and text of each scalar, which yaml_serde drops: variation values
-# resolve as yaml.v3 resolves them (semaphore). The libyaml port of the YAML organisation (yaml.v3 is a port of libyaml
-# too); it has the C API, so only `semaffore-yaml` uses it
-libyaml-rs = "=0.3.0"
+serde-saphyr = { version = "=3.2.0", default-features = false, features = ["deserialize"] }
+# names the keys of a document that no field of the typed model takes
+serde_ignored = "0.1"
 thiserror = "2"
 # the segment answer cache: bounded, least recently used out first, a time to live of each entry; `sync` only
 moka = { version = "0.12", default-features = false, features = ["sync"] }
@@ -155,8 +152,3 @@ strip = true
 lto = "fat"
 codegen-units = 1
 trim-paths = "object"
-
-# Pin libyaml-rs to our fork with the O(1)-amortized simple_keys scanner fix (closes #123; upstream yaml/yaml-serde#1).
-# Patching crates-io ensures both semaffore-yaml and yaml_serde share the single fixed libyaml-rs crate.
-[patch.crates-io]
-libyaml-rs = { git = "https://github.com/BlackbirdWorks/libyaml-rs", rev = "4d6873d8e8084547e8c6ac62cd0fe7d7033e99e9" }

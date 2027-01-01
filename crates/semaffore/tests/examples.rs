@@ -9,8 +9,7 @@ use std::process::Command;
 use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag, TagEnd};
 use rstest::rstest;
 use semaffore_testhelpers::{clear_environment, write_file};
-use serde::Deserialize;
-use yaml_serde::{Mapping, Value};
+use serde_json::{Map, Value};
 
 /// The connections that the examples of flag set files and of segments name.
 const BASE: &str = "version: 2\nconnections:\n  files: {type: file, path: .}\n  main: {type: valkey, addresses: [\"127.0.0.1:6379\"]}\n  audiences: {type: valkey, addresses: [\"127.0.0.1:6379\"]}\n";
@@ -42,8 +41,8 @@ struct Block {
     text: String,
 }
 
-fn has_key(map: &Mapping, key: &str) -> bool {
-    map.iter().any(|(name, _)| name.as_str() == Some(key))
+fn has_key(map: &Map<String, Value>, key: &str) -> bool {
+    map.contains_key(key)
 }
 
 fn is_k8s_resource(value: &Value) -> bool {
@@ -67,8 +66,8 @@ fn is_k8s_resource(value: &Value) -> bool {
 }
 
 /// The kind of a document with a `segments` key alone: a section of the bootstrap when its value is a mapping.
-fn segments_kind(map: &Mapping) -> Kind {
-    if map.get("segments").is_some_and(Value::is_mapping) {
+fn segments_kind(map: &Map<String, Value>) -> Kind {
+    if map.get("segments").is_some_and(Value::is_object) {
         Kind::Section
     } else {
         Kind::SegmentList
@@ -76,7 +75,7 @@ fn segments_kind(map: &Mapping) -> Kind {
 }
 
 /// Whether the document holds sections of a bootstrap and nothing else.
-fn is_section(map: &Mapping) -> bool {
+fn is_section(map: &Map<String, Value>) -> bool {
     (has_key(map, "exporters")
         || has_key(map, "observability")
         || has_key(map, "auth")
@@ -84,12 +83,12 @@ fn is_section(map: &Mapping) -> bool {
         && map.iter().all(|(k, _)| {
             matches!(
                 k.as_str(),
-                Some("version" | "exporters" | "observability" | "auth" | "evaluation")
+                "version" | "exporters" | "observability" | "auth" | "evaluation"
             )
         })
 }
 
-fn classify_section(at: &str, map: &Mapping) -> Kind {
+fn classify_section(at: &str, map: &Map<String, Value>) -> Kind {
     if has_key(map, "connections") && has_key(map, "version") {
         Kind::Bootstrap
     } else if has_key(map, "connections") && map.len() == 1 {
@@ -113,12 +112,8 @@ fn classify_section(at: &str, map: &Mapping) -> Kind {
 }
 
 fn parse_blocks(at: String, text: String) -> Vec<Block> {
-    let mut docs = Vec::new();
-    for doc in yaml_serde::Deserializer::from_str(&text) {
-        let value =
-            Value::deserialize(doc).unwrap_or_else(|error| panic!("{at}: not YAML: {error}"));
-        docs.push(value);
-    }
+    let docs: Vec<Value> = serde_saphyr::from_multiple(&text)
+        .unwrap_or_else(|error| panic!("{at}: not YAML: {error}"));
     assert!(!docs.is_empty(), "{at}: empty YAML block");
     if docs.iter().all(is_k8s_resource) {
         return docs
@@ -145,7 +140,7 @@ fn parse_blocks(at: String, text: String) -> Vec<Block> {
     );
     let value = docs.into_iter().next().unwrap();
     let map = value
-        .as_mapping()
+        .as_object()
         .unwrap_or_else(|| panic!("{at}: an example is a mapping"));
     let kind = classify_section(&at, map);
     vec![Block { at, kind, text }]
@@ -255,7 +250,7 @@ fn markdown(dir: &Path, found: &mut Vec<PathBuf>) {
 /// The objects that the entries of `section` of a flag set file name.
 fn keys<'a>(set: &'a Value, section: &str) -> impl Iterator<Item = &'a str> {
     set.get(section)
-        .and_then(Value::as_sequence)
+        .and_then(Value::as_array)
         .into_iter()
         .flatten()
         .filter_map(|entry| entry.get("key").and_then(Value::as_str))
@@ -297,7 +292,7 @@ fn world(dir: &Path, block: &Block, segments: Option<&str>) {
             write_file(&folder, "flagsets/stub.yaml", public);
         }
         Kind::SetFile => {
-            let set: Value = yaml_serde::from_str(&block.text).unwrap();
+            let set: Value = semaffore_config::yaml::from_str(&block.text).unwrap();
             write_file(&folder, "flagsets/example.yaml", &block.text);
             for key in keys(&set, "flags") {
                 write_file(&folder, key, FLAG);

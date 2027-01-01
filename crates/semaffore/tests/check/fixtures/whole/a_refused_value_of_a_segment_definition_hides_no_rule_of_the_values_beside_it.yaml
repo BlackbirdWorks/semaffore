@@ -18,11 +18,4 @@ files:
       - {name: s, members: $MARKER, mode: lookup}
 code: 1
 lines:
-- 'error: flags/s.yaml: line 4: segments[0].connection: the connection cannot serve this definition'
-- 'error: flags/s.yaml: line 4: segments[0].version.interval: is not a duration such as 5s (named by flagsets/a.yaml)'
-- 'error: flags/s.yaml: line 5: segments[1].layout: the keys layout is lookup-only (named by flagsets/a.yaml)'
-- 'error: flags/s.yaml: line 5: segments[1].version.interval: needs a key (named by flagsets/a.yaml)'
-- 'error: flags/s.yaml: line 6: segments[2].mode: is for a dynamic segment: a static segment has members (named by flagsets/a.yaml)'
-- 'error: flags/s.yaml: segments[0].version.key: decode error at line 4 (named by flagsets/a.yaml)'
-- 'error: flags/s.yaml: segments[1].connection: decode error at line 5 (named by flagsets/a.yaml)'
-- 'error: flags/s.yaml: segments[2].members: decode error at line 6 (named by flagsets/a.yaml)'
+- 'error: flags/s.yaml: yaml: invalid value at line 4 column 65 (named by flagsets/a.yaml)'

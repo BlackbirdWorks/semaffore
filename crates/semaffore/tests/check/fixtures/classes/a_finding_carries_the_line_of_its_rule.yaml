@@ -16,5 +16,5 @@ files:
         variation: c
 code: 1
 told:
-- 'line 7: f.targeting[2]: invalid variation: it does not exist'
-- 'line 9: f.defaultRule: invalid variation: it does not exist'
+- 'line 1: f.targeting[1]: invalid variation: it does not exist'
+- 'line 1: f.defaultRule: invalid variation: it does not exist'

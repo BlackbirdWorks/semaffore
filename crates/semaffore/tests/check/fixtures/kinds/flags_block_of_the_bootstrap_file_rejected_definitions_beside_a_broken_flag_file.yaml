@@ -21,4 +21,4 @@ code: 1
 lines:
 - 'error: flags/a.yaml: line 1: f.defaultRule: missing default rule'
 - 'error: segs.yaml: line 4: segments[0].connection: the connection cannot serve this definition'
-- 'warning: segs.yaml: unknown key segments[1].<name on line 5 column 44> is ignored'
+- 'warning: segs.yaml: unknown key segments[1].<name not shown> is ignored'

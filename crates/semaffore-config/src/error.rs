@@ -8,9 +8,6 @@ pub enum ConfigError {
     /// The text is not YAML or does not fit the typed model (unknown key, wrong type, bad value).
     #[error("yaml: {0}")]
     Yaml(YamlError),
-    /// A flag file that does not read, told as far as the operator log may tell it (no value of the file).
-    #[error("{0}")]
-    Read(ReadFault),
     /// `apiKeys` or `public` of a flag set file does not read: semaphore never serves such a file, not from its last
     /// good content either.
     #[error("not a flag set file: {}{reason}", line_prefix(*.line))]
@@ -39,48 +36,6 @@ pub enum ConfigError {
     Many(Vec<Self>),
 }
 
-/// Why a flag file is refused, with the place `semaphore` reports for the same fault.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ReadFault {
-    /// The decoder refuses a node: the line it starts on, when known.
-    Decode {
-        /// Line of the node, 1-based.
-        line: Option<usize>,
-    },
-    /// A date that does not read: the path to it, the fixed reason, and the line.
-    Date {
-        /// Path such as `f.scheduledRollout[0].date`.
-        path: String,
-        /// The fixed reason text of the date reader.
-        reason: String,
-        /// Line of the node, 1-based.
-        line: Option<usize>,
-    },
-    /// A variation value the flag check refuses (a timestamp or an unsigned integer): the flag it belongs to.
-    Value {
-        /// The key of the flag, when known.
-        flag: Option<String>,
-    },
-    /// A fault that only the decode of the flag check finds: an alias chain without end (an alias inside its own
-    /// anchor among them), or a value of a step inside a scheduled step. `semaphore` tells neither a line nor a path.
-    Unchecked,
-}
-
-impl std::fmt::Display for ReadFault {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Decode { line: Some(line) } => write!(f, "decode error at line {line}"),
-            Self::Decode { line: None } => f.write_str("decode error"),
-            Self::Date { path, reason, line } => {
-                write!(f, "{path}: {reason}")?;
-                line.map_or(Ok(()), |line| write!(f, " at line {line}"))
-            }
-            Self::Value { .. } => f.write_str("invalid-value"),
-            Self::Unchecked => f.write_str("invalid flag file"),
-        }
-    }
-}
-
 /// Where in a document something went wrong, both from 1.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Location {
@@ -107,7 +62,7 @@ const BESIDE_SECRETS: [&str; 2] = ["one of `fromEnv`, `fromEnvB64`, `fromFile`",
 /// ```
 /// use semaffore_config::{ConfigError, SetFile, YamlFault};
 ///
-/// let fault = |text| match SetFile::from_yaml_told(text, &Default::default()) {
+/// let fault = |text| match SetFile::from_yaml(text) {
 ///     Err(ConfigError::Yaml(yaml)) => Some(yaml.fault()),
 ///     _ => None,
 /// };
@@ -134,9 +89,6 @@ pub struct YamlError {
 }
 
 impl YamlError {
-    /// What a finding says in place of a key below a secret setting.
-    pub(crate) const KEY_NOT_ALLOWED: &str = "a key there is not allowed";
-
     /// `message` holds no value: a fixed text, or one that went through [`YamlError::without_value`].
     pub(crate) fn new(message: &str, at: Option<(usize, usize)>) -> Self {
         Self {
@@ -169,28 +121,6 @@ impl YamlError {
     #[must_use]
     pub const fn location(&self) -> Option<Location> {
         self.location
-    }
-
-    /// [`YamlError::without_value`] for the value at `path`: the blocks of streams, in-process evaluation and the
-    /// collector are held to semaphore's words for a value of another kind.
-    pub(crate) fn told(path: &str, message: &str, at: Place) -> String {
-        const BLOCKS: [&str; 3] = [
-            "server.streams",
-            "server.inProcessEvaluation",
-            "server.collector",
-        ];
-        let told = Self::without_value(message, at);
-        if !BLOCKS.iter().any(|block| path.starts_with(block)) {
-            return told;
-        }
-        match told.strip_prefix("invalid value, expected ") {
-            Some("a string") => "expected a string".to_owned(),
-            Some("a sequence") => "invalid YAML: expected a list".to_owned(),
-            Some(kind) if kind.starts_with("struct ") => {
-                "invalid YAML: expected a mapping".to_owned()
-            }
-            _ => told,
-        }
     }
 
     /// The part of a decode message that holds no value: where an unknown field stands (`at`) or what was expected. The reader's own texts quote

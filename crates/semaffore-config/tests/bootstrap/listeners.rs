@@ -5,7 +5,7 @@ use semaffore_config::{Listener, Role, Server};
 
 /// The block alone: a load refuses some of what a row asks about.
 fn server(listeners: &str) -> Server {
-    yaml_serde::from_str(&format!("{{listeners: [{listeners}]}}")).unwrap()
+    semaffore_config::yaml::from_str(&format!("{{listeners: [{listeners}]}}")).unwrap()
 }
 
 fn listener(keys: &str) -> Listener {

@@ -2,7 +2,7 @@
 
 use semaffore_config::schema::{BOOTSTRAP, Node, Step};
 use semaffore_config::{Bootstrap, Overrides};
-use yaml_serde::{Mapping, Value};
+use serde_json::{Map, Value};
 
 use crate::marker::{MARKER, Marked, document};
 
@@ -15,9 +15,7 @@ use crate::marker::{MARKER, Marked, document};
 pub(crate) fn check_markers(case: &str, text: &str) {
     if let Some(marked) = nested_key(text) {
         let checked = Bootstrap::check_rules(&marked.text, &Overrides::default());
-        for lines in [&checked.faults, &checked.rules, &checked.lost] {
-            check_told(case, &marked, &lines.join(" "));
-        }
+        check_told(case, &marked, &checked.rules.join(" "));
         if let Err(error) = Bootstrap::from_yaml_with(&marked.text, &Overrides::default()) {
             check_told(case, &marked, &format!("{error} {error:?}"));
         }
@@ -29,7 +27,7 @@ pub(crate) fn check_markers(case: &str, text: &str) {
         let read = Bootstrap::from_yaml_with(&marked.text, &Overrides::default());
         marked.check(case, &read);
         let checked = Bootstrap::check_rules(&marked.text, &Overrides::default());
-        check_told(case, &marked, &checked.faults.join(" "));
+        check_told(case, &marked, &checked.rules.join(" "));
         // the reader writes no log; the relay logs the error and the names of the ignored keys
         if let Ok(read) = &read {
             let ignored: Vec<String> = read.ignored.iter().map(ToString::to_string).collect();
@@ -56,7 +54,7 @@ pub(crate) fn secret_setting(text: &str) -> Option<Marked> {
         }
         at = at.saturating_add(1);
     });
-    let text = yaml_serde::to_string(&document).ok()?;
+    let text = serde_json::to_string(&document).ok()?;
     Some(Marked { text, secret: true })
 }
 
@@ -78,22 +76,17 @@ pub(crate) fn nested_key(text: &str) -> Option<Marked> {
             } else {
                 format!("[{MARKER}]")
             };
-            let keyed = |inner: Value| {
-                Value::Mapping(Mapping::from_iter([(Value::String(name.clone()), inner)]))
-            };
+            let keyed = |inner: Value| Value::Object(Map::from_iter([(name.clone(), inner)]));
             *value = match form % 4 {
                 0 => keyed(Value::Null),
                 1 => keyed(keyed(Value::Null)),
-                2 => Value::Sequence(vec![keyed(Value::Null)]),
-                _ => Value::Mapping(Mapping::from_iter([(
-                    Value::String("a".to_owned()),
-                    keyed(Value::Null),
-                )])),
+                2 => Value::Array(vec![keyed(Value::Null)]),
+                _ => Value::Object(Map::from_iter([("a".to_owned(), keyed(Value::Null))])),
             };
         }
         at = at.saturating_add(1);
     });
-    let text = yaml_serde::to_string(&document).ok()?;
+    let text = serde_json::to_string(&document).ok()?;
     Some(Marked { text, secret: true })
 }
 
@@ -104,11 +97,11 @@ fn values(value: &mut Value, node: &'static Node, visit: &mut impl FnMut(&mut Va
         return 1;
     }
     match value {
-        Value::Mapping(map) => map
+        Value::Object(map) => map
             .iter_mut()
-            .filter(|(key, _)| key.as_str() != Some("<<"))
-            .filter_map(|(key, item)| {
-                let name = key.as_str()?;
+            .filter(|(key, _)| *key != "<<")
+            .filter_map(|(name, item)| {
+                let name = name.as_str();
                 Some((name, node.below(Step::Key(name))?, item))
             })
             .map(|(name, below, item)| match name {
@@ -117,7 +110,7 @@ fn values(value: &mut Value, node: &'static Node, visit: &mut impl FnMut(&mut Va
                 _ => values(item, below, visit),
             })
             .sum(),
-        Value::Sequence(items) => node.below(Step::Item).map_or(0, |below| {
+        Value::Array(items) => node.below(Step::Item).map_or(0, |below| {
             items
                 .iter_mut()
                 .map(|item| values(item, below, visit))
@@ -134,18 +127,18 @@ const CLIENT_BLOCKS: [&str; 4] = ["Dialer", "Resolver", "KeepAliveConfig", "Clus
 /// but its keys are settings of the client library and an unknown one is told by name, as semaphore tells it, so the
 /// marker goes below a setting and never into the block or a block within it.
 fn client_values(block: &mut Value, visit: &mut impl FnMut(&mut Value)) -> usize {
-    let Value::Mapping(map) = block else {
+    let Value::Object(map) = block else {
         return 0;
     };
     map.iter_mut()
-        .filter(|(key, _)| key.as_str() != Some("<<"))
+        .filter(|(key, _)| *key != "<<")
         .map(|(key, item)| {
-            if item.is_mapping() {
+            if item.is_object() {
                 client_values(item, visit)
-            } else if CLIENT_BLOCKS.iter().any(|name| {
-                key.as_str()
-                    .is_some_and(|key| name.eq_ignore_ascii_case(key))
-            }) {
+            } else if CLIENT_BLOCKS
+                .iter()
+                .any(|name| name.eq_ignore_ascii_case(key))
+            {
                 0
             } else {
                 visit(item);
@@ -173,23 +166,23 @@ enum Setting<'a> {
     /// An address, which can carry user information.
     Address(&'a mut Value),
     /// `auth`, where a mis-indented admin key is a key.
-    Auth(&'a mut Mapping),
+    Auth(&'a mut Map<String, Value>),
     /// A `client` block, free-form.
-    Client(&'a mut Mapping),
+    Client(&'a mut Map<String, Value>),
 }
 
 impl Setting<'_> {
     fn write(self, form: usize) {
         let marker = || Value::String(MARKER.to_owned());
-        let keyed = |value: Value| Value::Mapping(Mapping::from_iter([(marker(), value)]));
+        let keyed = |value: Value| Value::Object(Map::from_iter([(MARKER.to_owned(), value)]));
         match self {
             Self::Secret(value) => {
                 *value = match form % 6 {
                     0 => marker(),
-                    1 => Value::Sequence(vec![marker()]),
+                    1 => Value::Array(vec![marker()]),
                     2 => keyed(Value::Null),
                     3 => keyed(marker()),
-                    4 => Value::Sequence(vec![keyed(Value::Null)]),
+                    4 => Value::Array(vec![keyed(Value::Null)]),
                     _ => Value::String(format!("x, expected {MARKER}")),
                 };
             }
@@ -200,17 +193,17 @@ impl Setting<'_> {
                     _ => format!("u:{MARKER}@h:1"),
                 };
                 let text = Value::String(text);
-                *value = if value.is_sequence() {
-                    Value::Sequence(vec![text])
+                *value = if value.is_array() {
+                    Value::Array(vec![text])
                 } else {
                     text
                 };
             }
             Self::Auth(map) => {
-                map.insert(marker(), marker());
+                map.insert(MARKER.to_owned(), marker());
             }
             Self::Client(map) => {
-                map.insert(Value::String("Password".to_owned()), marker());
+                map.insert("Password".to_owned(), marker());
             }
         }
     }
@@ -219,13 +212,13 @@ impl Setting<'_> {
 /// Visit every secret-bearing setting, in the order of the document; how many there are. User data is left alone.
 fn settings(value: &mut Value, parent: &str, visit: &mut impl FnMut(Setting<'_>)) -> usize {
     match value {
-        Value::Sequence(items) => items
+        Value::Array(items) => items
             .iter_mut()
             .map(|item| settings(item, parent, visit))
             .sum(),
-        Value::Mapping(map) => map
+        Value::Object(map) => map
             .iter_mut()
-            .map(|(key, item)| match key.as_str().unwrap_or_default() {
+            .map(|(key, item)| match key.as_str() {
                 "contextEnrichment" | "meta" => 0,
                 "apiKeys" | "adminKeys" | "password" | "accessKeyId" | "secretAccessKey"
                 | "sessionToken" | "externalId" => {
@@ -241,7 +234,7 @@ fn settings(value: &mut Value, parent: &str, visit: &mut impl FnMut(Setting<'_>)
                     1
                 }
                 name @ ("auth" | "client") => {
-                    let Value::Mapping(inner) = item else {
+                    let Value::Object(inner) = item else {
                         return 0;
                     };
                     visit(if name == "auth" {
@@ -254,7 +247,6 @@ fn settings(value: &mut Value, parent: &str, visit: &mut impl FnMut(Setting<'_>)
                 name => settings(item, name, visit),
             })
             .sum(),
-        Value::Tagged(tagged) => settings(&mut tagged.value, parent, visit),
         Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => 0,
     }
 }

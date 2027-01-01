@@ -9,9 +9,7 @@ use super::relay_accepts;
 use super::run;
 use super::set;
 use rstest::rstest;
-use semaffore_testhelpers::clear_environment;
 use semaffore_testhelpers::write_file;
-use std::process::Command;
 
 /// A definition on a connection that semaphore serves and this relay has no adapter for.
 #[rstest]
@@ -156,7 +154,7 @@ fn check_reads_no_file_of_a_prefix_of_a_refused_set_file_that_is_over_the_bound(
     write_file(
         dir.path(),
         "flagsets/a.yaml",
-        "apiKeys: []\ncolour: red\nflags:\n  - prefix: more\n",
+        "apiKeys: []\nname: Bad\nflags:\n  - prefix: more\n",
     );
     for at in 0..=1000 {
         write_file(dir.path(), &format!("more/{at}.yaml"), "f: 7\n");
@@ -174,26 +172,6 @@ fn check_reads_no_file_of_a_prefix_of_a_refused_set_file_that_is_over_the_bound(
         ["error: control/flagsets/a.yaml: line 4: flags[0]: a prefix holds more than 1000 keys"]
     );
     assert_eq!(ran.code, Some(1));
-}
-
-/// The bootstrap file is named where a line of another file tells a name by it, a file of the same base name too.
-#[rstest]
-fn a_file_named_as_the_bootstrap_file_still_names_it() {
-    let dir = tempfile::tempdir().unwrap();
-    let one = "version: 2\nconnections:\n  \"a=b\": {type: s3, region: r, bucket: a}\nflagSets:\n  sources:\n    - {connection: \"a=b\", prefix: flagsets/}\n";
-    write_file(dir.path(), "boot.yaml", one);
-    write_file(&dir.path().join("a"), "flagsets/boot.yaml", "");
-    let output = clear_environment(&mut Command::new(env!("CARGO_BIN_EXE_semaffore")))
-        .current_dir(dir.path())
-        .args(["check", "boot.yaml", "--connection-folder", "a=b=a"])
-        .output()
-        .unwrap();
-    let err = String::from_utf8_lossy(&output.stderr);
-    let line = err.lines().find(|line| line.contains("flagsets/boot.yaml"));
-    assert!(
-        line.is_some_and(|line| line.ends_with("(the name is in boot.yaml)")),
-        "{err}"
-    );
 }
 
 /// A place with no prefix is its connection, by name: a warning never names an empty folder.

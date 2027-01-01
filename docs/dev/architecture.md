@@ -45,11 +45,10 @@ flowchart TB
   Core --> Config["semaffore-config"]
   Eval --> Config
   Eval --> Rules["semaffore-rules"]
-  Config --> Yaml["semaffore-yaml (libyaml-rs)"]
   Config --> Rules
 ```
 
-- **Core**: [`semaffore-yaml`](../../crates/semaffore-yaml/README.md), [`semaffore-rules`](../../crates/semaffore-rules/README.md), [`semaffore-config`](../../crates/semaffore-config/README.md), [`semaffore-eval`](../../crates/semaffore-eval/README.md), [`semaffore-breaker`](../../crates/semaffore-breaker/README.md), [`semaffore-core`](../../crates/semaffore-core/README.md), [`semaffore-usage`](../../crates/semaffore-usage/README.md), [`semaffore-segments`](../../crates/semaffore-segments/README.md), [`semaffore-loader`](../../crates/semaffore-loader/README.md), [`semaffore-stream`](../../crates/semaffore-stream/README.md)
+- **Core**: [`semaffore-rules`](../../crates/semaffore-rules/README.md), [`semaffore-config`](../../crates/semaffore-config/README.md), [`semaffore-eval`](../../crates/semaffore-eval/README.md), [`semaffore-breaker`](../../crates/semaffore-breaker/README.md), [`semaffore-core`](../../crates/semaffore-core/README.md), [`semaffore-usage`](../../crates/semaffore-usage/README.md), [`semaffore-segments`](../../crates/semaffore-segments/README.md), [`semaffore-loader`](../../crates/semaffore-loader/README.md), [`semaffore-stream`](../../crates/semaffore-stream/README.md)
 - **Adapters**: [`semaffore-file`](../../crates/semaffore-file/README.md), [`semaffore-s3`](../../crates/semaffore-s3/README.md), [`semaffore-valkey`](../../crates/semaffore-valkey/README.md), [`semaffore-http`](../../crates/semaffore-http/README.md), [`semaffore-otel`](../../crates/semaffore-otel/README.md)
 - **Binary & testing**: [`semaffore`](../../crates/semaffore/README.md), [`semaffore-testhelpers`](../../crates/semaffore-testhelpers/README.md)
 
@@ -581,10 +580,8 @@ lines to 1 s.
 - There is no manifest route, no pprof and no API that reads the usage counts.
 - An evaluation context nested deeper than about 125 levels is refused with 400: the limit of the JSON library, which
   protects the stack. semaphore reads 10000 levels.
-- A bootstrap file that does not read is told as `yaml: <path>: <reason> at line N column M`; semaphore puts the line
-  and a class around the path and the reason. In `server.streams`,
-  `server.inProcessEvaluation` and `server.collector` every fault of reading is told at once, as semaphore tells them;
-  elsewhere in the file only the first. A key holding `:` is named up to it, since a value can be written there.
+- A bootstrap file that does not read is told with its first fault, as `yaml: <reason> at line N column M`; semaphore
+  words it otherwise.
 - A read of a flag file, segments file or flag set file that passes its time bound is left running, as in semaphore:
   the last good version stays, the pass goes on and `slowReads` of `config.flagSources` in `/info` counts it. The
   first pass of a place that begins before the start deadline (`startTimeout`), also of one restored from `cacheDir`,
@@ -820,13 +817,11 @@ file are shown escaped. All that reads names and places from a document shares o
 document that is refused for its aliases, which are also held to a bound on the bytes they copy. The
 `SEMAPHORE_*` overrides apply as at a start.
 
-The bootstrap file is judged by the same rules as at a start, with the same words. A file the start refuses is read
-field by field: a refused value, an unknown key or a repeated key costs only its own field, so every other field and
-list element is still read and judged, with the place it has in the file. Every value that does not decode and every
-required field that is missing is told, and beside them every broken rule of what does decode, the rules of the
-listeners, connections and usage exporter that only the wiring knows among them, and the warnings. The flag files are
-checked with what reads of the file. What could not be checked for a fault elsewhere, and what needs a secret, a store
-or a file of the relay's host, is named in a `not checked:` warning. A start can also still fail on a listen address
+The bootstrap file is judged by the same rules as at a start, with the same words. It is read by `serde-saphyr` into the
+typed structs: a file that does not read has one line, the first fault. Of a file that reads, every broken rule is told,
+the rules that only the wiring knows and the warnings among them, and the files of the folders are checked. A refused
+connection or exporter name is told alone. Keys of the bootstrap file have no line numbers: an unknown key is told by its
+mapping and ordinal. What needs a secret, a store or a file of the relay's host is named in a `not checked:` warning. A start can also still fail on a listen address
 that cannot be bound or a store that does not answer.
 
 Flags, segment definitions, the entries of a flag set file and the key settings of one are judged in the same way: a

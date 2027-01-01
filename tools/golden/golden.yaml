@@ -243,10 +243,3 @@ commands:
     outputs:
       - {"path": "crates/semaffore/tests/fixtures/cache-go/", "exclude": ["**README.md"]}
       - {"path": "crates/semaffore/tests/fixtures/cache-go-sets/", "exclude": ["**README.md"]}
-  - name: after_document
-    copy:
-      - {"from": "tools/golden/after_document", "to": "{work}/semaphore/zz_golden/after_document"}
-    steps:
-      - {"run": ["go", "run", "./zz_golden/after_document", "{root}/crates/semaffore-config/tests/fixtures/golden/after_document_rows.jsonl"], "dir": "{work}/semaphore", "stdout": "{out}/after_document_rows.jsonl"}
-    outputs:
-      - {"path": "crates/semaffore-config/tests/fixtures/golden/after_document_rows.jsonl"}

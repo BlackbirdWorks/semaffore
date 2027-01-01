@@ -4,4 +4,4 @@ files:
       q, expected $MARKER
 code: 1
 told:
-- 'error: control/flagsets/a.yaml: yaml: apiKeys: wrong type at line 1'
+- 'error: control/flagsets/a.yaml: not a flag set file: line 2: wrong type'

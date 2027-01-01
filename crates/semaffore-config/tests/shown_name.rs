@@ -13,7 +13,6 @@ use serde as _;
 use serde_json as _;
 use thiserror as _;
 use url as _;
-use yaml_serde as _;
 
 #[rstest]
 #[case::a_right_to_left_override("a\u{202e}b", "a\\u{202e}b")]

@@ -13,5 +13,4 @@ files:
         - 7
 code: 1
 lines:
-- 'error: flags/a.yaml: line 6: n.scheduledRollout[1]: invalid variation: it does not exist (named by flagsets/a.yaml)'
-- 'error: flags/a.yaml: n.scheduledRollout[2]: decode error at line 7 (named by flagsets/a.yaml)'
+- 'error: flags/a.yaml: yaml: invalid value at line 5 column 7 (named by flagsets/a.yaml)'

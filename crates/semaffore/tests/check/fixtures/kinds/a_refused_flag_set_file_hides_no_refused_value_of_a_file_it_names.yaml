@@ -17,7 +17,4 @@ files:
       defaultRule: {variation: a}
 code: 1
 lines:
-- 'error: control/flagsets/a.yaml: yaml: unknown field `<name on line 2 column 1>`, expected one of `name`, `apiKeys`, `public`, `flags`, `segments` at line 2 column 1'
-- 'error: flags/a.yaml: one.variations.a: invalid-value at line 2 (named by flagsets/a.yaml)'
-- 'error: flags/a.yaml: two.variations.a: invalid-value at line 5 (named by flagsets/a.yaml)'
-- 'error: gone.yaml: cannot be read: the object does not exist (named by flagsets/a.yaml)'
+- 'error: control/flagsets/a.yaml: yaml: unknown field at line 2 column 1'

@@ -3,7 +3,6 @@
 //! run becomes a row of `REGRESSIONS`.
 
 use rstest::rstest;
-use semaffore_testhelpers::set_file_from_yaml;
 use std::collections::BTreeSet;
 use std::time::Duration;
 
@@ -47,10 +46,10 @@ fn seeds() -> Vec<String> {
 /// Read `text` with both readers, twice each.
 fn read(text: String) {
     gofuzz::bounded(LIMIT, STACK, move || {
-        let file = set_file_from_yaml(&text).ok();
+        let file = SetFile::from_yaml(&text).ok();
         assert_eq!(
             file,
-            set_file_from_yaml(&text).ok(),
+            SetFile::from_yaml(&text).ok(),
             "unstable for {text:?}"
         );
         let document = FlagSetDocument::from_yaml(&text).ok();
@@ -158,23 +157,23 @@ proptest! {
         // a connection name that no bootstrap file may declare is held as the line it stands in
         let unnamed = |mut file: SetFile| {
             file.name = file.name.take().map(|name| {
-                if name.is_empty() || valid_name(&name) { name } else { "refused".to_owned() }
+                if name.is_empty() || valid_name(&name) { name } else { "<name not shown>".to_owned() }
             });
             for entry in file.flags.iter_mut().chain(&mut file.segments) {
                 entry.connection = entry.connection.take().map(|name| {
                     if name.is_empty() || valid_name(&name) {
                         name
                     } else {
-                        "refused".to_owned()
+                        "<name not shown>".to_owned()
                     }
                 });
             }
             file
         };
-        let read = set_file_from_yaml(&text).ok();
+        let read = SetFile::from_yaml(&text).ok();
         for entry in read.iter().flat_map(|read| read.flags.iter().chain(&read.segments)) {
             let held = entry.connection.as_deref().unwrap_or_default();
-            prop_assert!(held.is_empty() || valid_name(held) || held.starts_with("<name on line "), "{}", held);
+            prop_assert!(held.is_empty() || valid_name(held) || held == "<name not shown>", "{}", held);
         }
         prop_assert_eq!(read.map(unnamed), Some(unnamed(file)));
     }
@@ -182,7 +181,7 @@ proptest! {
     #[test]
     fn a_set_file_with_an_unknown_key_is_refused(file in set_file(), extra in "x-[a-z]{0,6}") {
         let text = format!("{}{extra}: 1\n", written(&file));
-        let read = set_file_from_yaml(&text);
+        let read = SetFile::from_yaml(&text);
         prop_assert!(matches!(read, Err(ConfigError::Yaml(_))), "{text:?}: {read:?}");
     }
 
@@ -200,7 +199,6 @@ proptest! {
             .map_err(|error| match error {
                 ConfigError::Invalid { path, .. } => path,
                 other @ (ConfigError::Yaml(_)
-                | ConfigError::Read(_)
                 | ConfigError::NotSupported { .. }
                 | ConfigError::SetFileKeys { .. }
                 | ConfigError::Many(_)) => format!("{other:?}"),

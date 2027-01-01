@@ -27,6 +27,6 @@ files:
       - {name: a, members: [v]}
 code: 1
 lines:
-- 'error: bootstrap.yaml: bootstrap file: auth.adminKeys[0]: an admin key is not empty (line 9)'
-- 'warning: a: segment a, kept control/flags/s.yaml, skipped control/flags/s.yaml: a segment name is defined twice: the first definition stands, the later one is not loaded'
-- 'warning: bootstrap.yaml: ignored: notifiers'
+  - "error: bootstrap.yaml: bootstrap file: auth.adminKeys[0]: an admin key is not empty"
+  - "warning: a: segment a, kept control/flags/s.yaml, skipped control/flags/s.yaml: a segment name is defined twice: the first definition stands, the later one is not loaded"
+  - "warning: bootstrap.yaml: ignored: notifiers"
