@@ -27,9 +27,9 @@ const LETTER: &str = "k";
 const CONTEXT: &str = r#"{"context":{"targetingKey":"user-7","plan":"pro","country":"se","email":"seven@example.com","age":31,"beta":true,"company":{"name":"acme","seats":40}}}"#;
 
 /// Flag `n` is of kind `n % 5`: plain, targeting, JSON Logic, percentage rollout, segment.
-fn flags_yaml() -> Result<String, fmt::Error> {
+fn flags_yaml(count: usize) -> Result<String, fmt::Error> {
     let mut out = String::new();
-    for n in 0..FLAG_COUNT {
+    for n in 0..count {
         let rule = match n % 5 {
             0 => "  defaultRule: {variation: on}\n",
             1 => {
@@ -78,7 +78,7 @@ fn app(beta: Beta) -> Result<MainService<Router>, Box<dyn Error>> {
         Beta::Lookup => "segments:\n  - {name: beta, connection: v, mode: lookup}\n",
         Beta::Static => "segments:\n  - {name: beta, members: [user-7]}\n",
     }))?;
-    let flags = semaffore_testhelpers::flags(&flags_yaml()?)?.0;
+    let flags = semaffore_testhelpers::flags(&flags_yaml(FLAG_COUNT)?)?.0;
     let queries = Queries::for_flags(flags.values());
     let terms: BTreeMap<_, _> = flags
         .iter()
@@ -111,13 +111,22 @@ async fn send(
     path: &'static str,
     tag: Option<&str>,
 ) -> http::Result<(StatusCode, Option<String>)> {
+    send_body(app, path, tag, CONTEXT).await
+}
+
+async fn send_body(
+    app: MainService<Router>,
+    path: &'static str,
+    tag: Option<&str>,
+    body: &'static str,
+) -> http::Result<(StatusCode, Option<String>)> {
     let mut request = Request::post(path)
         .header(header::CONTENT_TYPE, "application/json")
         .header("x-api-key", LETTER.repeat(24));
     if let Some(tag) = tag {
         request = request.header(header::IF_NONE_MATCH, tag);
     }
-    let request = request.body(Body::from(CONTEXT))?;
+    let request = request.body(Body::from(body))?;
     let Ok(response) = app.oneshot(request).await;
     let tag = response
         .headers()
@@ -186,9 +195,65 @@ fn bulk_304(
     Ok(())
 }
 
+/// A context of at least `size` bytes: many attributes, each with a long text.
+fn large_context(size: usize) -> Result<&'static str, fmt::Error> {
+    let mut out =
+        String::from(r#"{"context":{"targetingKey":"user-7","plan":"pro","country":"se""#);
+    let text = "abcdefghij".repeat(10);
+    for n in 0_u32.. {
+        if out.len() >= size {
+            break;
+        }
+        write!(out, r#","attribute-{n:04}":"{text}""#)?;
+    }
+    out.push_str("}}");
+    Ok(out.leak())
+}
+
+/// The bulk 304 of a client with a large context, and the load of one flag set file.
+fn large_inputs(c: &mut Criterion) -> Result<(), Box<dyn Error>> {
+    let runtime = Runtime::new()?;
+    let app = app(Beta::Lookup)?;
+    let bulk = "/ofrep/v1/evaluate/flags";
+    for (label, size) in [
+        ("request_bulk_200_304_context_2k", 2 * 1024),
+        ("request_bulk_200_304_context_16k", 16 * 1024),
+    ] {
+        let body = large_context(size)?;
+        let (_, tag) = runtime.block_on(send_body(app.clone(), bulk, None, body))?;
+        let (status, _) = runtime.block_on(send_body(app.clone(), bulk, tag.as_deref(), body))?;
+        assert_eq!(status, StatusCode::NOT_MODIFIED, "{label}");
+        c.bench_function(label, |b| {
+            b.to_async(&runtime)
+                .iter(|| send_body(app.clone(), bulk, tag.as_deref(), body));
+        });
+    }
+    for (label, count) in [("flag_set_reload_71", 71), ("flag_set_reload_1000", 1000)] {
+        let text = flags_yaml(count)?;
+        load(&text)?;
+        c.bench_function(label, |b| b.iter(|| load(&text)));
+    }
+    Ok(())
+}
+
+/// One flag set file read, prepared and published into a snapshot, which makes its digests.
+fn load(text: &str) -> Result<semaffore_core::Snapshot, Box<dyn Error>> {
+    let flags = semaffore_testhelpers::flags(text)?.0;
+    let queries = Queries::for_flags(flags.values());
+    let set = semaffore_testhelpers::flag_set(
+        "bench".to_owned(),
+        vec![ApiKey::from("k".repeat(24))],
+        (flags, queries),
+        "bench".to_owned(),
+        Arc::default(),
+    );
+    Ok(snapshot_of(vec![set]))
+}
+
 fn main() -> Result<(), Box<dyn Error>> {
     let mut criterion = Criterion::default().configure_from_args();
     requests(&mut criterion)?;
+    large_inputs(&mut criterion)?;
     criterion.final_summary();
     drop(criterion);
     Ok(())
