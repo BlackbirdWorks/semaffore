@@ -1,0 +1,9 @@
+{"name":"zero","seconds":0,"nanos":0,"want":"0"}
+{"name":"minus_one","seconds":-1,"nanos":0,"want":"-gjdgxs"}
+{"name":"near_future","seconds":1893499200,"nanos":0,"want":"edw5g3wjf9c0"}
+{"name":"year_2600","seconds":19880942400,"nanos":0,"want":"~94sllc0.0"}
+{"name":"year_1","seconds":-62135596800,"nanos":0,"want":"~-sjlxhc0.0"}
+{"name":"year_9999_with_nanos","seconds":253402300799,"nanos":500000000,"want":"~38et6qnz.89oqgw"}
+{"name":"before_1600","seconds":-11662963200,"nanos":7,"want":"~-5cvts00.7"}
+{"name":"last_short_nanos","seconds":9223372036,"nanos":854775807,"want":"1y2p0ij32e8e7"}
+{"name":"first_long_nanos","seconds":9223372036,"nanos":854775808,"want":"~48jcves.e4wt8g"}

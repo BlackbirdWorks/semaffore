@@ -5,6 +5,7 @@
 
 use semaffore_testhelpers::FixedClock;
 use semaffore_testhelpers::prepare_flag;
+use std::borrow::Cow;
 use std::fmt::Write as _;
 
 use jiff::Timestamp;
@@ -324,4 +325,44 @@ fn boundaries(#[case] kind: &str, #[case] want: &[i64]) {
 fn changed_between(#[case] earlier: i64, #[case] later: i64, #[case] want: bool) {
     let got = schedule::changed_between(&stepped(), second(earlier), second(later));
     assert_eq!(got, want);
+}
+
+/// The value object that an answer at the date of `step` borrows from the ready stage of that date.
+fn borrowed_value(flag: &PreparedFlag, step: usize) -> Option<*const serde_json::Value> {
+    let at = Timestamp::from_second(date_of(step)).unwrap();
+    let ctx = Context {
+        key: "u1".into(),
+        attributes: serde_json::from_str(&format!(
+            r#"{{"semaphore":{{"currentDateTime":"{at}"}}}}"#
+        ))
+        .unwrap(),
+        ..Context::default()
+    };
+    let got = evaluate(
+        flag,
+        "f",
+        &ctx,
+        EvalInputs::new(
+            &FixedClock(Timestamp::UNIX_EPOCH),
+            &semaffore_rules::NoSegments,
+        ),
+    );
+    match got.value {
+        Some(Cow::Borrowed(value)) => Some(std::ptr::from_ref(value)),
+        _ => None,
+    }
+}
+
+/// Advancing keeps the stages already ready and builds only the later ones: no step is applied to them again.
+#[rstest]
+#[case::the_current_date(2)]
+#[case::the_last_date_already_ready(2 + 1)]
+fn an_advanced_flag_keeps_the_ready_stages(#[case] step: usize) {
+    let flag = scheduled();
+    let queries = Queries::for_flags([&flag]);
+    let loaded = PreparedFlag::new_at(flag, &queries, second(date_of(1)));
+    let advanced = loaded.advanced(second(date_of(2))).unwrap();
+    let want = borrowed_value(&loaded, step);
+    assert!(want.is_some(), "the date has a ready stage");
+    assert_eq!(borrowed_value(&advanced, step), want);
 }

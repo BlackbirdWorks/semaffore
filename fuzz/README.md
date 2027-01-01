@@ -13,6 +13,10 @@ $run --target flag_file --seconds 60   # one target, 60 seconds
 task fuzz-smoke              # every target, 10 seconds each, as a pull request does
 ```
 
+Bound a local run by `--seconds` (libFuzzer's `-max_total_time`) alone, with no outer `timeout` or signal: libFuzzer
+reports an interrupt from inside its signal handler, and a process can then hang there (`run interrupted; exiting`,
+seen once with `flag_file`).
+
 | path | holds |
 |---|---|
 | `fuzz_targets/` | the targets |

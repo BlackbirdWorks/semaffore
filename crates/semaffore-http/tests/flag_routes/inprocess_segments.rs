@@ -523,6 +523,11 @@ async fn unlike_the_relay(case: &Case, names: &[&str], contexts: &[Value]) -> Ve
 async fn a_rule_over_lines_is_served_as_the_relay_answers_it() {
     const MEMBER: &str = r#"targetingKey in segment("small")"#;
     const PLAN: &str = r#"plan eq "pro""#;
+    // the flag is on, for the contexts in their order below, in semaphore's `want` lists
+    const ALICE: [bool; 5] = [true, false, false, true, false];
+    const ANY_OF: [bool; 5] = [true, false, true, true, false];
+    const PRO_MEMBER: [bool; 5] = [false, false, false, true, false];
+    const NOTE: [bool; 5] = [true, false, false, true, true];
     let shapes = [
         ("single-line", format!("'{MEMBER}'")),
         (
@@ -597,6 +602,16 @@ async fn a_rule_over_lines_is_served_as_the_relay_answers_it() {
         .chain(["scheduled"])
         .collect();
     assert_eq!(names.len(), 18);
+    let want: Vec<(&str, Vec<Value>)> = names
+        .iter()
+        .copied()
+        .zip([
+            ALICE, ANY_OF, ALICE, ALICE, ANY_OF, ANY_OF, ANY_OF, PRO_MEMBER, ANY_OF, PRO_MEMBER,
+            ALICE, ANY_OF, ANY_OF, ALICE, ALICE, NOTE, ANY_OF, // `scheduled`
+            ANY_OF,
+        ])
+        .map(|(name, on)| (name, on.into_iter().map(Value::from).collect()))
+        .collect();
     let case = Case {
         flags,
         ..Case::of("  - {name: small, members: [alice, bob]}\n")
@@ -608,6 +623,14 @@ async fn a_rule_over_lines_is_served_as_the_relay_answers_it() {
         json!({"targetingKey": "alice", "plan": "pro"}),
         json!({"targetingKey": "mallory", "note": "two words"}),
     ];
+    let relay = Relay::new(&case, Some(InProcess::default()));
+    relay.load().await;
+    let mut answers = Vec::new();
+    for name in &names {
+        let values = evaluated(&relay, name, &contexts).await;
+        answers.push((*name, values.into_iter().map(|(value, _)| value).collect()));
+    }
+    assert_eq!(answers, want, "the relay");
     let unlike = unlike_the_relay(&case, &names, &contexts).await;
     assert!(unlike.is_empty(), "{} of 18: {unlike:#?}", unlike.len());
 }

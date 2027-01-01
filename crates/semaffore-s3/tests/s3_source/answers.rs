@@ -373,6 +373,8 @@ enum Unanswered {
     Silent,
     /// A server that speaks plain HTTP to a TLS client.
     NotTls,
+    /// A server that takes the connection of a TLS client and says nothing, so the handshake never ends.
+    SilentTls,
 }
 
 impl Unanswered {
@@ -385,7 +387,7 @@ impl Unanswered {
         let address = listener.local_addr().unwrap();
         match self {
             Self::UnknownHost | Self::ClosedPort => drop(listener),
-            Self::Silent => {
+            Self::Silent | Self::SilentTls => {
                 tokio::spawn(async move {
                     while let Ok((mut stream, _)) = listener.accept().await {
                         // open until the client hangs up
@@ -397,6 +399,9 @@ impl Unanswered {
                         });
                     }
                 });
+                if matches!(self, Self::SilentTls) {
+                    return format!("https://{address}");
+                }
             }
             Self::NotTls => {
                 tokio::spawn(async move {
@@ -424,9 +429,22 @@ impl Unanswered {
 #[case::the_tls_handshake_fails(Unanswered::NotTls, Class::Tls(TlsFault::Other), "connect")]
 #[tokio::test]
 async fn check(#[case] server: Unanswered, #[case] class: Class, #[case] read: &'static str) {
+    // the read timeout and the attempt timeout end together: either one may end the request
+    checked(server, "{request: 500ms}", class, read).await;
+}
+
+/// The connect timeout ends the request as a failed dispatch, never as the timeout of the attempt.
+#[rstest]
+#[tokio::test]
+async fn check_of_a_connection_not_made_in_time() {
+    let settings = "{connect: 500ms, request: 60s}";
+    checked(Unanswered::SilentTls, settings, Class::Timeout, "timeout").await;
+}
+
+async fn checked(server: Unanswered, timeouts: &str, class: Class, read: &'static str) {
     let endpoint = server.serve().await;
-    let settings = "    timeouts: {request: 500ms}\n    retry: {maxAttempts: 1}\n";
-    let store = source(&endpoint, settings).await;
+    let settings = format!("    timeouts: {timeouts}\n    retry: {{maxAttempts: 1}}\n");
+    let store = source(&endpoint, &settings).await;
     assert_eq!(
         (store.check().await, store.read("f.json").await.err()),
         (Check::Failed(class, ""), Some(SourceError::failed(read)))

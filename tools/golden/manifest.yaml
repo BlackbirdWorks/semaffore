@@ -1,6 +1,17 @@
-# Every file under crates/*/tests and crates/semaffore-testhelpers/fixtures/golden that is no Rust source: its recorder
+# Every file under crates/*/tests and crates/semaffore-testhelpers/fixtures/golden that is no Rust source, and the copies
+# in provider_tests that are compared with semaphore's: its recorder
 # (under tools/golden), or the reason it has none. Read by toolkit golden manifest and by tests/repository_keys.rs.
 entries:
+  - path: "provider_tests/ofrep-scenarios/provider-answers.json"
+    recorder: "golden.yaml"
+  - path: "provider_tests/ofrep-scenarios/scenarios.json"
+    recorder: "golden.yaml"
+  - path: "provider_tests/ofrep-scenarios/sequences.json"
+    recorder: "golden.yaml"
+  - path: "provider_tests/ofrep-scenarios/flags.yaml"
+    recorder: "golden.yaml"
+  - path: "provider_tests/ofrep-scenarios/store/flags/integration.yaml"
+    recorder: "golden.yaml"
   - path: "crates/semaffore/tests/fixtures/segment_ids/ids.jsonl"
     recorder: "segment_ids/main.go"
   - path: "crates/semaffore/tests/fixtures/segment_ids/code_points.jsonl"
@@ -39,6 +50,8 @@ entries:
     recorder: "flag_json/main.go"
   - path: "crates/semaffore-config/tests/fixtures/golden/after_document_rows.jsonl"
     recorder: "after_document/main.go"
+  - path: "crates/semaffore-core/tests/fixtures/golden/stamps.jsonl"
+    recorder: "stamps/record_test.go"
   - path: "crates/semaffore-config/tests/fixtures/golden/flag_documents.jsonl"
     recorder: "flag_json/main.go"
   - path: "crates/semaffore-http/tests/fixtures/flag_routes_vectors/inprocess_segments.jsonl"

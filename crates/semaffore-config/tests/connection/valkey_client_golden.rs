@@ -48,16 +48,21 @@ fn agrees(told: Option<&str>, go: &str) -> bool {
     if go.is_empty() {
         return false;
     }
-    // these two are refused in any block of YAML before the block is looked at
+    // a key that is no string is refused here by the reading of the document, before the block is looked at;
+    // semaphore says so of the key, or, at the top of the block, calls it unknown
     if told.starts_with("yaml: invalid value, expected a string") {
-        return true;
-    }
-    // semaphore's loader refuses it before the block is read, in other words than these
-    if go.starts_with("bootstrap: ") {
-        return told.contains("connections.v.client");
+        let of_loader =
+            go.starts_with("bootstrap: ") && go.ends_with(": invalid value: expected a string key");
+        return of_loader || go.starts_with("valkey client: client.1: ");
     }
     let by_name = go.contains(": refused: ");
-    (by_name || told.matches("connections.v.client").count() == go.lines().count())
+    // the second spelling of an option that is refused by name may be told on its own line or with the first one
+    let second = go
+        .lines()
+        .filter(|line| by_name && line.contains(": names the same field as "))
+        .count();
+    let lines = go.lines().count();
+    (lines.saturating_sub(second)..=lines).contains(&told.matches("connections.v.client").count())
         && go.lines().all(|line| said(told, line, by_name))
 }
 

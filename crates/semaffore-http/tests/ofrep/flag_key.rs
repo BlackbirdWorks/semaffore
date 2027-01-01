@@ -124,6 +124,8 @@ mod rows {
     #[case::in_a_name(br#"{"first":1}"#, true)]
     #[case::deep_in_a_list(br#"{"flags":[{"metadata":{"a":["first"]}}]}"#, true)]
     #[case::written_with_an_escape(br#"{"key":"\u0066irst"}"#, true)]
+    #[case::under_the_first_of_a_repeated_name(br#"{"a":"first","a":1}"#, true)]
+    #[case::in_a_body_that_goes_on_after_json(br"{} first", true)]
     #[case::in_a_body_that_is_not_json(b"refused: first", true)]
     #[case::spelled_by_an_escape(br#"{"key":"\u001first"}"#, false)]
     #[case::in_no_body(b"", false)]

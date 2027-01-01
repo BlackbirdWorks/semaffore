@@ -278,6 +278,11 @@ tool copied to `zz_golden/valkey_client`:
 
     GOWORK=off go run ./zz_golden/valkey_client <commit of the tree> > <semaffore>/crates/semaffore-config/tests/fixtures/golden/valkey_client.jsonl
 
+## Schedule stamps
+
+`stamps/record_test.go` writes what semaphore's `stampOf` gives for each date of
+`crates/semaffore-core/tests/fixtures/golden/stamps.jsonl`; `golden.yaml` copies it into semaphore's tree and runs it.
+
 ## Shared scenario files
 
 `toolkit golden copy` (`tools/golden/scenarios.yaml`) copies semaphore's scenario files and the OFREP document into
@@ -288,3 +293,7 @@ SHA-256 of each file). Usage, from the repository root, with a clean checkout of
     toolkit golden copy --config tools/golden/scenarios.yaml --source <semaphore>
 
 `cargo test -p semaffore --test provider_scenarios` checks the hashes: never edit a copy by hand.
+
+The drift script compares the scenarios and their recorded answers with semaphore's at the pin
+(`provider_scenarios` in `golden.yaml`). A compared file outside `crates/*/tests` is also named in `files` of `golden.yaml`
+and in `manifest.yaml`, else the full drift run fails.

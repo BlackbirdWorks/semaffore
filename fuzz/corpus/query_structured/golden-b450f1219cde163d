@@ -1,0 +1,1 @@
+{"context":{},"rule":"(beta eq true or plan eq \"free\") and not (country eq \"JP\")"}

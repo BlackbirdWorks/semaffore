@@ -35,7 +35,8 @@ fn cases() -> Vec<(Value, Value)> {
 #[case::jsonlogic_generated_rows(include_str!("../fixtures/jsonlogic_generated_rows.jsonl"))]
 #[cfg_attr(miri, ignore = "writes a file, which Miri isolation refuses")]
 fn generated_expressions_answer_as_the_library(#[case] text: &str) {
-    let inputs: Vec<String> = cases()
+    let generated = cases();
+    let inputs: Vec<String> = generated
         .iter()
         .map(|(rule, context)| json!({ "rule": rule, "context": context }).to_string())
         .collect();
@@ -51,8 +52,19 @@ fn generated_expressions_answer_as_the_library(#[case] text: &str) {
     let rows: Vec<Value> = lines
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
-    // each row is replayed from its own rule and context: what the generator gives now only writes the input file
-    assert!(rows.len() > 1000, "{} recorded rows", rows.len());
+    let stale: Vec<usize> = (0..generated.len().max(rows.len()))
+        .filter(|&at| {
+            let now = generated.get(at).map(|(rule, context)| (rule, context));
+            now != rows.get(at).map(|row| (&row["rule"], &row["context"]))
+        })
+        .collect();
+    assert!(
+        stale.is_empty(),
+        "the generator no longer gives {} of the recorded cases (first at {:?}): record them again from {}",
+        stale.len(),
+        stale.first(),
+        written.display()
+    );
 
     let mut failures = Vec::new();
     for row in semaffore_testhelpers::sample(rows, 30) {
