@@ -97,19 +97,30 @@ fn values(value: &mut Value, node: &'static Node, visit: &mut impl FnMut(&mut Va
         return 1;
     }
     match value {
-        Value::Object(map) => map
-            .iter_mut()
-            .filter(|(key, _)| *key != "<<")
-            .filter_map(|(name, item)| {
-                let name = name.as_str();
-                Some((name, node.below(Step::Key(name))?, item))
-            })
-            .map(|(name, below, item)| match name {
-                // by its node too: `client` is also a name an owner gives a connection
-                "client" if matches!(below, Node::Value) => client_values(item, visit),
-                _ => values(item, below, visit),
-            })
-            .sum(),
+        Value::Object(map) => {
+            // not an entry that the user named `client` in a free map
+            let of_connection = matches!(
+                node,
+                Node::Struct {
+                    tag: Some("type"),
+                    ..
+                }
+            );
+            map.iter_mut()
+                .filter(|(key, _)| *key != "<<")
+                .filter_map(|(name, item)| {
+                    let name = name.as_str();
+                    Some((name, node.below(Step::Key(name))?, item))
+                })
+                .map(|(name, below, item)| match name {
+                    // by its node too: `client` is also a name an owner gives a connection
+                    "client" if of_connection && matches!(below, Node::Value) => {
+                        client_values(item, visit)
+                    }
+                    _ => values(item, below, visit),
+                })
+                .sum()
+        }
         Value::Array(items) => node.below(Step::Item).map_or(0, |below| {
             items
                 .iter_mut()

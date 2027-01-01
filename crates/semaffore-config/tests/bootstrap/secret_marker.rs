@@ -493,3 +493,15 @@ fn an_unknown_key_is_told_below_its_mapping(#[case] rest: &str, #[case] want: &s
     assert!(told.contains(want), "{told}");
     assert!(!told.contains(MARKER), "{told}");
 }
+
+/// An entry that a user named `client` in a free map is a setting like any other for the fuzz helper: the marker is
+/// written below it. Only a `client` block of a connection is walked by its settings.
+#[rstest]
+#[case::an_entry_named_client_in_a_free_map(
+    r#"{"exporters":{"e":{"kind":"s3","meta":{"client":"x"}}}}"#,
+    r#"{"exporters":{"e":{"kind":"s3","meta":{"client":[{"zqmarkerqz":null}]}}}}"#
+)]
+fn nested_key_writes_the_marker(#[case] text: &str, #[case] want: &str) {
+    let got = crate::secrets::nested_key(text).map(|marked| marked.text);
+    assert_eq!(got.as_deref(), Some(want));
+}
