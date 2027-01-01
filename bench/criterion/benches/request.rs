@@ -59,10 +59,26 @@ enum Beta {
 }
 
 fn app(beta: Beta) -> Result<MainService<Router>, Box<dyn Error>> {
+    let segments = segments_file(match beta {
+        Beta::Lookup => "segments:\n  - {name: beta, connection: v, mode: lookup}\n",
+        Beta::Static => "segments:\n  - {name: beta, members: [user-7]}\n",
+    });
+    app_of(&flags_yaml(FLAG_COUNT)?, &segments, &["beta"])
+}
+
+/// The relay with the flags of `flags_text` and the segments document `segments_text`; `stored` names the sets of the
+/// store, each with a thousand members.
+fn app_of(
+    flags_text: &str,
+    segments_text: &str,
+    stored: &[&str],
+) -> Result<MainService<Router>, Box<dyn Error>> {
     let memory = MemoryStore::new();
     let members: Vec<String> = (0..1000).map(|n| format!("user-{n}")).collect();
     let members: Vec<&str> = members.iter().map(String::as_str).collect();
-    memory.put_set(&default_key("", "beta", Layout::Set), &members);
+    for name in stored {
+        memory.put_set(&default_key("", name, Layout::Set), &members);
+    }
     let store: Arc<dyn Store> = Arc::new(memory);
     let setup = SegmentSetup {
         call: CallBound::default(),
@@ -74,11 +90,8 @@ fn app(beta: Beta) -> Result<MainService<Router>, Box<dyn Error>> {
         max_id: 0,
         normalize: semaffore_core::Normalize::None,
     };
-    let document = semaffore_testhelpers::segments_document(&segments_file(match beta {
-        Beta::Lookup => "segments:\n  - {name: beta, connection: v, mode: lookup}\n",
-        Beta::Static => "segments:\n  - {name: beta, members: [user-7]}\n",
-    }))?;
-    let flags = semaffore_testhelpers::flags(&flags_yaml(FLAG_COUNT)?)?.0;
+    let document = semaffore_testhelpers::segments_document(segments_text)?;
+    let flags = semaffore_testhelpers::flags(flags_text)?.0;
     let queries = Queries::for_flags(flags.values());
     let terms: BTreeMap<_, _> = flags
         .iter()
@@ -236,6 +249,49 @@ fn large_inputs(c: &mut Criterion) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// Twelve flags, each naming a lookup segment of its own: twelve answers of the cache for each bulk request.
+fn many_segments() -> Result<MainService<Router>, Box<dyn Error>> {
+    let mut flags = String::new();
+    let mut segments = String::from("segments:\n");
+    let names: Vec<String> = (0..12).map(|n| format!("group-{n:02}")).collect();
+    for (n, name) in names.iter().enumerate() {
+        write!(
+            flags,
+            "flag-{n:03}:\n  variations: {{on: true, off: false}}\n  targeting:\n    - query: 'targetingKey in segment(\"{name}\")'\n      variation: on\n  defaultRule: {{variation: off}}\n"
+        )?;
+        writeln!(
+            segments,
+            "  - {{name: {name}, connection: v, mode: lookup}}"
+        )?;
+    }
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    app_of(&flags, &segments_file(&segments), &names)
+}
+
+/// The bulk 304 with twelve cached segment answers, and the refusal of an unknown key.
+fn lookups(c: &mut Criterion) -> Result<(), Box<dyn Error>> {
+    let runtime = Runtime::new()?;
+    let app = many_segments()?;
+    bulk_304(c, &runtime, &app, "request_bulk_segments_12_304")?;
+    let refused = || {
+        let request = Request::post("/ofrep/v1/evaluate/flags/flag-000")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("x-api-key", "q".repeat(24))
+            .body(Body::from(CONTEXT));
+        let app = app.clone();
+        async move {
+            let Ok(response) = app.oneshot(request?).await;
+            Ok::<_, http::Error>(response.status())
+        }
+    };
+    let status = runtime.block_on(refused())?;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "request_refused_key");
+    c.bench_function("request_refused_key", |b| {
+        b.to_async(&runtime).iter(refused);
+    });
+    Ok(())
+}
+
 /// One flag set file read, prepared and published into a snapshot, which makes its digests.
 fn load(text: &str) -> Result<semaffore_core::Snapshot, Box<dyn Error>> {
     let flags = semaffore_testhelpers::flags(text)?.0;
@@ -254,6 +310,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut criterion = Criterion::default().configure_from_args();
     requests(&mut criterion)?;
     large_inputs(&mut criterion)?;
+    lookups(&mut criterion)?;
     criterion.final_summary();
     drop(criterion);
     Ok(())
