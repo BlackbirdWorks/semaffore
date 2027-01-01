@@ -51,6 +51,7 @@ opentelemetry-semantic-conventions = "=0.33.1"
 jiff = { version = "1", default-features = false, features = ["std"] }
 serde = { version = "1", features = ["derive"] }
 yaml_serde = "0.10"
+serde-saphyr = { version = "=3.2.0", default-features = false, features = ["deserialize"] }
 # the parser events of a flag file keep tag, style and text of each scalar, which yaml_serde drops: variation values
 # resolve as yaml.v3 resolves them (semaphore). The libyaml port of the YAML organisation (yaml.v3 is a port of libyaml
 # too); it has the C API, so only `semaffore-yaml` uses it

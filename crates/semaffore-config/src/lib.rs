@@ -20,6 +20,7 @@ mod spanattr;
 mod streaming;
 mod told;
 mod weborigin;
+pub mod yaml;
 
 /// The newtype a segment member is read as: the tree reader takes only a string for it.
 const MEMBER: &str = "$member";

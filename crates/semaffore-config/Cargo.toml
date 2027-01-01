@@ -19,6 +19,7 @@ semaffore-rules = { path = "../semaffore-rules" }
 constant_time_eq = "0.6"
 serde.workspace = true
 yaml_serde.workspace = true
+serde-saphyr.workspace = true
 # whether a URL setting is a URL; already in the tree through the S3 client
 url = "2"
 # the host and port of an origin as written; already in the tree through axum
