@@ -114,6 +114,11 @@ fn class(err: &ConfigError, out: &mut Vec<String>) -> bool {
             }
             out_of_scope
         }
+        // an unknown key is told by its mapping, never by its name
+        ConfigError::Invalid { path, reason } if reason.starts_with("unknown key ") => {
+            out.push(format!("{UNDER}{path}"));
+            false
+        }
         ConfigError::Invalid { path, .. } => {
             out.push(path.clone());
             false
@@ -216,6 +221,17 @@ fn compare(
 }
 
 /// The line for a refused row whose key paths are not those of semaphore and are not listed, or are and are listed.
+const UNDER: &str = "unknown under ";
+
+/// semaphore's path of a key of a mapping where an unknown one is told here, as it is told here.
+fn under(path: String, keys: &[String]) -> String {
+    let mapping = path
+        .rsplit_once('.')
+        .map_or("top level", |(above, _)| above);
+    let told = format!("{UNDER}{mapping}");
+    if keys.contains(&told) { told } else { path }
+}
+
 fn other_key_paths(
     row: &Value,
     name: &str,
@@ -227,7 +243,7 @@ fn other_key_paths(
         .into_iter()
         .flatten()
         .filter_map(Value::as_str)
-        .map(str::to_owned)
+        .map(|path| under(path.to_owned(), &keys))
         .collect();
     go_paths.sort();
     go_paths.dedup();
@@ -345,7 +361,7 @@ fn startup_of_a_connection_is_judged_as_semaphore_judges_it(
         Some(told) => {
             // the retired `fail` is told at the connection, every other refusal at its `startup` key
             let at = if told == FAIL_TOLD {
-                "connections.c"
+                "line 4"
             } else {
                 "connections.c.startup"
             };

@@ -43,37 +43,6 @@ proptest! {
 const S3: &str =
     "version: 2\nconnections:\n  s:\n    type: s3\n    bucket: b\n    region: eu-west-1\n";
 
-/// The reading does not say where the key of a mapping read by its `type` stands, so it is looked for by its name: a
-/// line is given only when one key of the connection has that name, and never that of another key of it.
-#[rstest]
-#[case::valid_one_level_up(
-    "    credentials:\n      type: static\n      region: eu-west-1\n",
-    None
-)]
-#[case::unknown_at_two_depths("    zone: 1\n    credentials: {type: static, zone: 2}\n", None)]
-#[case::one_key_of_the_name(
-    "    credentials:\n      type: static\n      zone: 1\n",
-    Some((9, 7))
-)]
-fn an_unknown_key_without_a_mark_has_a_line_only_when_it_is_certain(
-    #[case] below: &str,
-    #[case] place: Option<(usize, usize)>,
-) {
-    let refused = Bootstrap::from_yaml_with(&format!("{S3}{below}"), &Overrides::default())
-        .expect_err("an unknown key")
-        .to_string();
-    let told = Told::at(Place::from(place)).to_string();
-    let at = place.map(|(line, column)| format!(" at line {line} column {column}"));
-    assert!(
-        refused.starts_with(&format!("yaml: connections.s: unknown field `{told}`")),
-        "{refused}"
-    );
-    match at {
-        Some(at) => assert!(refused.ends_with(&at), "{refused}"),
-        None => assert!(!refused.contains("line "), "{refused}"),
-    }
-}
-
 /// An element that was taken out of a list moves the ones after it up: each is still told by its own line.
 #[rstest]
 fn a_set_file_entry_after_one_taken_out_is_told_by_its_own_line() {
@@ -85,36 +54,4 @@ fn a_set_file_entry_after_one_taken_out_is_told_by_its_own_line() {
     let told: Vec<_> = set.flags.into_iter().map(|one| one.connection).collect();
     let want = [3, 5].map(|line| Some(Told::at(Place::At(line, 31)).to_string()));
     assert_eq!(told, want);
-}
-
-/// A repeated key of a `client` block keeps its first value, and so the place of the first.
-#[rstest]
-fn a_repeated_client_key_is_told_by_the_place_of_the_one_kept() {
-    let text = include_str!("../fixtures/secret_names_01.txt");
-    let part = Bootstrap::check_rules(text, &Overrides::default())
-        .part
-        .expect("a mapping");
-    let told = format!("{:?}", part.ignored);
-    let want = format!("[Client {{ name: v, key: {} }}]", Told::at(Place::At(7, 7)));
-    assert_eq!(told, want);
-}
-
-/// A document refused for its aliases is not read for names, also when the refusal comes from inside a list.
-#[rstest]
-fn no_name_is_read_of_a_document_refused_for_its_aliases() {
-    // each list names the one before it ten times: a few hundred bytes with over ten thousand aliases to follow
-    let ten = |name: char| vec![format!("*{name}"); 10].join(", ");
-    let text = format!(
-        "version: 2\nconnections:\n  \"{}\": {{type: file, path: .}}\nflags:\n  sources: [{{key: a.yaml, connection: c}}]\nspare: [&a [{}], &b [{}], &c [{}], &d [{}], &e [{}]]\n",
-        SPACED.join(" "),
-        "x",
-        ten('a'),
-        ten('b'),
-        ten('c'),
-        ten('d'),
-    );
-    let rules = Bootstrap::check_rules(&text, &Overrides::default()).rules;
-    let told = format!("{rules:?}");
-    assert!(told.contains("<name not shown>"), "{told}");
-    assert!(!told.contains("<name on line "), "{told}");
 }

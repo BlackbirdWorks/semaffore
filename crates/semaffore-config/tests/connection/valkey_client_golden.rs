@@ -17,47 +17,22 @@ use thiserror as _;
 use url as _;
 use yaml_serde as _;
 
-/// `told` with each key that is told by where it stands put back from `document`, so that the keys are compared too:
-/// semaphore names them.
-fn named(told: &str, document: &str) -> String {
-    const MARK: &str = "<name on line ";
-    let mut out = String::new();
-    let mut rest = told;
-    while let Some((before, after)) = rest.split_once(MARK) {
-        let (mark, after) = after.split_once('>').unwrap_or_default();
-        let (line, column) = mark.split_once(" column ").unwrap_or_default();
-        let line: usize = line.parse().unwrap_or_default();
-        let column: usize = column.parse().unwrap_or_default();
-        let text = document
-            .lines()
-            .nth(line.saturating_sub(1))
-            .unwrap_or_default();
-        let key: String = text.chars().skip(column.saturating_sub(1)).collect();
-        let quote = key.chars().next().filter(|c| matches!(c, '"' | '\''));
-        let unquoted = || {
-            let ends = [": ", ",", "}"];
-            let end = ends.iter().filter_map(|end| key.find(end)).min();
-            key.get(..end.unwrap_or(key.len())).unwrap_or_default()
-        };
-        let key = quote.map_or_else(unquoted, |quote| {
-            key.split(quote).nth(1).unwrap_or_default()
-        });
-        out.push_str(before);
-        out.push_str(key);
-        rest = after;
-    }
-    out.push_str(rest);
-    out
-}
-
 /// Is the line of semaphore's refusal said here? The whole line without its class, or, when an option of the block is
-/// refused by name, the key and the hint, since the reason here may name the client library.
+/// refused by name, the key and the hint, since the reason here may name the client library. An unknown key is told
+/// by its block and its ordinal, never by its name.
 fn said(told: &str, line: &str, by_name: bool) -> bool {
     let line = line.strip_prefix("valkey client: ").unwrap_or(line);
     let Some((path, reason)) = line.split_once(": invalid client setting: ") else {
         return false;
     };
     let path = format!("connections.v.{path}");
+    if let Some(hint) = reason.strip_prefix("unknown key") {
+        let block = path.rsplit_once('.').map_or("", |(block, _)| block);
+        let of_block = format!("{block}: unknown key ");
+        return told
+            .lines()
+            .any(|line| line.contains(&of_block) && line.ends_with(hint));
+    }
     let not_supported = told.contains(&format!("{path} ("));
     match reason.strip_prefix("refused: ") {
         Some(hint) => not_supported || told.contains(&format!("{path}: {hint}")),
@@ -83,7 +58,7 @@ fn agrees(told: Option<&str>, go: &str) -> bool {
         return told.contains("connections.v.client");
     }
     let by_name = go.contains(": refused: ");
-    (by_name || told.matches("connections.v.client.").count() == go.lines().count())
+    (by_name || told.matches("connections.v.client").count() == go.lines().count())
         && go.lines().all(|line| said(told, line, by_name))
 }
 
@@ -153,7 +128,7 @@ fn the_client_block_is_read_as_semaphore_reads_it(#[case] rows_text: &str) {
             );
             let told = Bootstrap::from_yaml_with(&text, &Overrides::default())
                 .err()
-                .map(|error| named(&error.to_string(), &text));
+                .map(|error| error.to_string());
             (!agrees(told.as_deref(), go))
                 .then(|| format!("{client}\n    go:   {go:?}\n    here: {told:?}"))
         })

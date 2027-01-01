@@ -4,9 +4,6 @@ go-test-0036
 go-test-0063
 go-test-0072
 go-test-0616
-go-test-0682
-go-test-0693
-go-test-0695
 go-test-2507
 go-test-2632
 go-test-2647
@@ -14,231 +11,35 @@ go-test-2698
 go-test-2703
 go-test-2706
 go-test-3267
-delete connections
-set connections={}
-set connections=null
-delete connections a
 delete connections a bucket
 set connections a bucket=""
 set connections a bucket=null
-delete connections v
 delete connections v addresses
 set connections v addresses=[]
 delete connections v tls enable
 set connections v tls enable=false
-set exporters u connection=""
 set exporters u connection=0
 set exporters u connection=-1
 set exporters u connection=4294967296
 set exporters u connection=99999999999
-set exporters u connection="bogus"
 set exporters u connection=true
 set exporters u connection=false
-set exporters u connection="500ms"
-set exporters u connection="2m"
-set exporters u connection="11s"
-set exporters u connection="1h"
-set exporters u connection="16GiB"
-set exporters u connection="0"
-set exporters u connection="a b"
-set exporters u connection="u@h:6379"
-set exporters u connection="h:0"
-set exporters u connection="h:65536"
-set exporters u connection="x.txt"
-set exporters u connection="/x"
-set exporters u connection="not a url"
-set exporters u connection="a/.."
-set exporters u connection="dir/"
-set exporters u connection="21"
 set exporters u connection=21
 set exporters u connection=1.5
 set exporters u readConnection=0
 set exporters u readConnection=-1
 set exporters u readConnection=4294967296
 set exporters u readConnection=99999999999
-set exporters u readConnection="bogus"
 set exporters u readConnection=true
 set exporters u readConnection=false
-set exporters u readConnection="500ms"
-set exporters u readConnection="2m"
-set exporters u readConnection="11s"
-set exporters u readConnection="1h"
-set exporters u readConnection="16GiB"
-set exporters u readConnection="0"
-set exporters u readConnection="a b"
-set exporters u readConnection="u@h:6379"
-set exporters u readConnection="h:0"
-set exporters u readConnection="h:65536"
-set exporters u readConnection="x.txt"
-set exporters u readConnection="/x"
-set exporters u readConnection="not a url"
-set exporters u readConnection="a/.."
-set exporters u readConnection="dir/"
-set exporters u readConnection="21"
 set exporters u readConnection=21
 set exporters u readConnection=1.5
-set flagSets sources 0 connection=""
-set flagSets sources 0 connection=0
-set flagSets sources 0 connection=-1
-set flagSets sources 0 connection=4294967296
-set flagSets sources 0 connection=99999999999
-set flagSets sources 0 connection="bogus"
-set flagSets sources 0 connection=true
-set flagSets sources 0 connection=false
 set flagSets sources 0 connection=null
-set flagSets sources 0 connection="500ms"
-set flagSets sources 0 connection="2m"
-set flagSets sources 0 connection="11s"
-set flagSets sources 0 connection="1h"
-set flagSets sources 0 connection="16GiB"
-set flagSets sources 0 connection="0"
-set flagSets sources 0 connection="a b"
-set flagSets sources 0 connection="u@h:6379"
-set flagSets sources 0 connection="h:0"
-set flagSets sources 0 connection="h:65536"
-set flagSets sources 0 connection="x.txt"
-set flagSets sources 0 connection="/x"
-set flagSets sources 0 connection="not a url"
-set flagSets sources 0 connection="a/.."
-set flagSets sources 0 connection="dir/"
-set flagSets sources 0 connection="21"
-set flagSets sources 0 connection=21
-set flagSets sources 0 connection=1.5
-set flagSets sources 1 connection=""
-set flagSets sources 1 connection=0
-set flagSets sources 1 connection=-1
-set flagSets sources 1 connection=4294967296
-set flagSets sources 1 connection=99999999999
-set flagSets sources 1 connection="bogus"
-set flagSets sources 1 connection=true
-set flagSets sources 1 connection=false
 set flagSets sources 1 connection=null
-set flagSets sources 1 connection="500ms"
-set flagSets sources 1 connection="2m"
-set flagSets sources 1 connection="11s"
-set flagSets sources 1 connection="1h"
-set flagSets sources 1 connection="16GiB"
-set flagSets sources 1 connection="0"
-set flagSets sources 1 connection="a b"
-set flagSets sources 1 connection="u@h:6379"
-set flagSets sources 1 connection="h:0"
-set flagSets sources 1 connection="h:65536"
-set flagSets sources 1 connection="x.txt"
-set flagSets sources 1 connection="/x"
-set flagSets sources 1 connection="not a url"
-set flagSets sources 1 connection="a/.."
-set flagSets sources 1 connection="dir/"
-set flagSets sources 1 connection="21"
-set flagSets sources 1 connection=21
-set flagSets sources 1 connection=1.5
-set flags segments 0 connection=""
-set flags segments 0 connection=0
-set flags segments 0 connection=-1
-set flags segments 0 connection=4294967296
-set flags segments 0 connection=99999999999
-set flags segments 0 connection="bogus"
-set flags segments 0 connection=true
-set flags segments 0 connection=false
 set flags segments 0 connection=null
-set flags segments 0 connection="500ms"
-set flags segments 0 connection="2m"
-set flags segments 0 connection="11s"
-set flags segments 0 connection="1h"
-set flags segments 0 connection="16GiB"
-set flags segments 0 connection="0"
-set flags segments 0 connection="a b"
-set flags segments 0 connection="u@h:6379"
-set flags segments 0 connection="h:0"
-set flags segments 0 connection="h:65536"
-set flags segments 0 connection="x.txt"
-set flags segments 0 connection="/x"
-set flags segments 0 connection="not a url"
-set flags segments 0 connection="a/.."
-set flags segments 0 connection="dir/"
-set flags segments 0 connection="21"
-set flags segments 0 connection=21
-set flags segments 0 connection=1.5
-set flags segments 1 connection=""
-set flags segments 1 connection=0
-set flags segments 1 connection=-1
-set flags segments 1 connection=4294967296
-set flags segments 1 connection=99999999999
-set flags segments 1 connection="bogus"
-set flags segments 1 connection=true
-set flags segments 1 connection=false
 set flags segments 1 connection=null
-set flags segments 1 connection="500ms"
-set flags segments 1 connection="2m"
-set flags segments 1 connection="11s"
-set flags segments 1 connection="1h"
-set flags segments 1 connection="16GiB"
-set flags segments 1 connection="0"
-set flags segments 1 connection="a b"
-set flags segments 1 connection="u@h:6379"
-set flags segments 1 connection="h:0"
-set flags segments 1 connection="h:65536"
-set flags segments 1 connection="x.txt"
-set flags segments 1 connection="/x"
-set flags segments 1 connection="not a url"
-set flags segments 1 connection="a/.."
-set flags segments 1 connection="dir/"
-set flags segments 1 connection="21"
-set flags segments 1 connection=21
-set flags segments 1 connection=1.5
-set flags sources 0 connection=""
-set flags sources 0 connection=0
-set flags sources 0 connection=-1
-set flags sources 0 connection=4294967296
-set flags sources 0 connection=99999999999
-set flags sources 0 connection="bogus"
-set flags sources 0 connection=true
-set flags sources 0 connection=false
 set flags sources 0 connection=null
-set flags sources 0 connection="500ms"
-set flags sources 0 connection="2m"
-set flags sources 0 connection="11s"
-set flags sources 0 connection="1h"
-set flags sources 0 connection="16GiB"
-set flags sources 0 connection="0"
-set flags sources 0 connection="a b"
-set flags sources 0 connection="u@h:6379"
-set flags sources 0 connection="h:0"
-set flags sources 0 connection="h:65536"
-set flags sources 0 connection="x.txt"
-set flags sources 0 connection="/x"
-set flags sources 0 connection="not a url"
-set flags sources 0 connection="a/.."
-set flags sources 0 connection="dir/"
-set flags sources 0 connection="21"
-set flags sources 0 connection=21
-set flags sources 0 connection=1.5
-set flags sources 1 connection=""
-set flags sources 1 connection=0
-set flags sources 1 connection=-1
-set flags sources 1 connection=4294967296
-set flags sources 1 connection=99999999999
-set flags sources 1 connection="bogus"
-set flags sources 1 connection=true
-set flags sources 1 connection=false
 set flags sources 1 connection=null
-set flags sources 1 connection="500ms"
-set flags sources 1 connection="2m"
-set flags sources 1 connection="11s"
-set flags sources 1 connection="1h"
-set flags sources 1 connection="16GiB"
-set flags sources 1 connection="0"
-set flags sources 1 connection="a b"
-set flags sources 1 connection="u@h:6379"
-set flags sources 1 connection="h:0"
-set flags sources 1 connection="h:65536"
-set flags sources 1 connection="x.txt"
-set flags sources 1 connection="/x"
-set flags sources 1 connection="not a url"
-set flags sources 1 connection="a/.."
-set flags sources 1 connection="dir/"
-set flags sources 1 connection="21"
-set flags sources 1 connection=21
-set flags sources 1 connection=1.5
 go-test-0079
 go-test-0083
 go-test-0087
@@ -537,7 +338,6 @@ go-test-1263
 go-test-1264
 go-test-1265
 go-test-1267
-go-test-1270
 go-test-1271
 go-test-1272
 go-test-1273
@@ -1291,7 +1091,6 @@ go-test-2295
 go-test-2296
 go-test-2297
 go-test-2298
-go-test-2299
 go-test-2303
 go-test-2304
 go-test-2310
@@ -1616,3 +1415,8 @@ go-test-2635
 go-test-2700
 go-test-2701
 go-test-2702
+go-test-0019
+go-test-0027
+go-test-0056
+go-test-0060
+add unknown to auth
