@@ -172,9 +172,9 @@ async fn wanted(headers: &HeaderMap, body: Body) -> Result<Vec<String>, Response
                 },
             )));
         }
-        Err(error @ (ReadError::Unsupported | ReadError::Bad | ReadError::Late)) => {
-            return Err(error.closing(invalid(&error)));
-        }
+        // `read_raw` looks at the type once the body is whole, so the connection stays
+        Err(error @ (ReadError::Unsupported | ReadError::Bad)) => return Err(invalid(&error)),
+        Err(error @ ReadError::Late) => return Err(error.closing(invalid(&error))),
     };
     decode_flag_list(&bytes).map_err(|_| invalid(&ReadError::Bad))
 }
