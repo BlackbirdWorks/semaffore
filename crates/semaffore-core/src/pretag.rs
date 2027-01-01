@@ -1,9 +1,10 @@
 //! What a bulk evaluation needs of a flag set to tag its answer before it evaluates a flag (port of semaphore
 //! `flagruntime/pretag.go`).
 
-use crate::{FlagEntry, TagInputs};
+use crate::{FlagEntry, SegmentsHandle, TagInputs};
 use semaffore_config::Framed;
-use std::collections::{BTreeSet, HashSet};
+use semaffore_rules::SegmentTerm;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::OnceLock;
 
@@ -17,6 +18,13 @@ use crate::state::FlagSetState;
 #[derive(Debug, Default)]
 pub(crate) struct PreTags(Arc<OnceLock<Table>>);
 
+/// The distinct dynamic segment terms of a whole-set bulk evaluation and the order in which each flag asks them.
+#[derive(Debug)]
+pub(crate) struct WholeLookedUp {
+    pub(crate) unique: Box<[(Option<SegmentsHandle>, SegmentTerm)]>,
+    pub(crate) order: Box<[u32]>,
+}
+
 /// What [`FlagSetState::pre_tag`] computes once for a flag set.
 #[derive(Debug)]
 struct Table {
@@ -28,6 +36,8 @@ struct Table {
     never: HashSet<Box<str>, foldhash::fast::RandomState>,
     /// The flags with a segment term that the files do not answer: its members live in a store, or nothing defines it.
     looked_up: HashSet<Box<str>, foldhash::fast::RandomState>,
+    /// Pre-deduplicated dynamic terms for whole-set bulk evaluations.
+    whole_looked_up: Option<WholeLookedUp>,
 }
 
 impl PreTags {
@@ -66,6 +76,11 @@ impl FlagSetState {
     /// Make the digests and the table of this flag set, so that no request does.
     pub(crate) fn prepare_tags(&self) {
         self.pre_tag_table();
+    }
+
+    /// The pre-deduplicated dynamic segment terms for a whole-set bulk evaluation.
+    pub(crate) fn whole_looked_up(&self) -> Option<&WholeLookedUp> {
+        self.pre_tag_table().whole_looked_up.as_ref()
     }
 
     /// The digest of all that the flag set says to a client: every flag, and the members of the static segments each
@@ -201,11 +216,44 @@ impl FlagSetState {
             .filter(|key| self.is_looked_up(key))
             .map(|key| key.as_str().into())
             .collect();
+        let whole_looked_up = (!looked_up.is_empty()).then(|| self.build_whole_looked_up());
         Table {
             all: all.finish(),
             flags,
             never,
             looked_up,
+            whole_looked_up,
+        }
+    }
+
+    fn build_whole_looked_up(&self) -> WholeLookedUp {
+        let mut seen: HashMap<(Option<usize>, &SegmentTerm), u32, foldhash::fast::RandomState> =
+            HashMap::default();
+        let mut unique = Vec::new();
+        let mut order = Vec::new();
+        for (_, entry) in self.flags.iter().filter(|(_, entry)| !entry.never_asks()) {
+            let segments = self.segments_for(entry);
+            let seg_addr = segments.map(|seg| Arc::as_ptr(seg).addr());
+            let terms = entry.segment_terms().iter().filter(|term| {
+                segments.is_none_or(|segments| segments.static_digest(&term.name).is_none())
+            });
+            for term in terms {
+                let idx = if let Some(&idx) = seen.get(&(seg_addr, term)) {
+                    idx
+                } else {
+                    let Ok(idx) = u32::try_from(unique.len()) else {
+                        continue;
+                    };
+                    seen.insert((seg_addr, term), idx);
+                    unique.push((segments.cloned().map(SegmentsHandle), term.clone()));
+                    idx
+                };
+                order.push(idx);
+            }
+        }
+        WholeLookedUp {
+            unique: unique.into_boxed_slice(),
+            order: order.into_boxed_slice(),
         }
     }
 

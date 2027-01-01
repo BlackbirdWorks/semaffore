@@ -97,6 +97,22 @@ async fn a_bulk_over_300_segments_asks_each_once_in_one_round_trip(
     );
 }
 
+#[tokio::test]
+async fn the_tag_of_a_whole_set_with_more_terms_than_are_shared_holds_each_answer() {
+    let (snapshot, _) = published();
+    let set = snapshot.public().unwrap();
+    let context = Context {
+        key: "alice".to_owned(),
+        ..Context::default()
+    };
+    let wanted = BTreeSet::new();
+    let bulk =
+        semaffore_core::BulkEvaluation::prepare(&set, &wanted, &context, &mut Child::default())
+            .await;
+
+    assert_eq!(bulk.tag_inputs().unwrap().answers, "mhnh".repeat(150));
+}
+
 const RETIRED: &str = r#"
 on: {variations: {on: true, off: false}, targeting: [{query: 'targetingKey in segment("live")', variation: on}], defaultRule: {variation: off}}
 retired: {disable: true, variations: {on: true, off: false}, targeting: [{query: 'targetingKey in segment("old")', variation: on}], defaultRule: {variation: off}}
