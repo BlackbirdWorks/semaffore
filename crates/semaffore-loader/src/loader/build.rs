@@ -672,9 +672,10 @@ impl Loader {
         let Some((Provider { files, handle, .. }, rejected)) = made.provider.take() else {
             return;
         };
-        if self.declared.get(set) == Some(&files) {
+        // only a provider that a build made or matched by its files is declared
+        let Some(files) = files.filter(|files| self.declared.get(set) != Some(files)) else {
             return;
-        }
+        };
         if rejected > 0 {
             // no segment name: it is user data
             tracing::warn!(flag_set = %set, rejected, "{REJECTED_DEFINITIONS}");

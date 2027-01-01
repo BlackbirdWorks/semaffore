@@ -20,7 +20,7 @@ flowchart LR
 
 ## Architecture decisions & module map
 
-- **I/O passed in**: the time of a breaker is a value of the caller; everything a reconnect does is a method of `Lifeline`, and the node and probe of a lookup are functions (`Wire`).
+- **I/O passed in**: the time of a breaker, and of the ageing of a reconnect's counts, is a value of the caller; everything a reconnect does is a method of `Lifeline`, and the node and probe of a lookup are functions (`Wire`).
 - **State in one place**: the breaker state is one value swapped whole; the recovery state is `Recovery`.
 
 | Module | Responsibility |

@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use glide::{GlideError, ValkeyValue};
 use semaffore_breaker::{Lifeline, Looked, Note, Pending, Probed, Wire};
-use semaffore_core::{Command, StoreError, Waiter};
+use semaffore_core::{Command, Elapsed as _, StoreError, Waiter};
 use tokio::sync::Notify;
 use tokio::time::Instant;
 
@@ -128,6 +128,7 @@ impl ValkeyStore {
                 }
             },
             ask: probe_of,
+            now: || self.clock.elapsed(),
         };
         let lookups = commands
             .iter()

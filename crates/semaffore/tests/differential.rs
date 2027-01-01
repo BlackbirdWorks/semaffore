@@ -3708,7 +3708,10 @@ impl Behind {
                 return false;
             }
             let seen = self.look(side).await;
-            let held = seen.shows() == expected(&sources) && same_moment(&sources, &seen.sources);
+            // `/info` tells of a pass before the readiness does: a body that changed after the look was of before it
+            let held = seen.shows() == expected(&sources)
+                && same_moment(&sources, &seen.sources)
+                && self.readyz(side).await == (seen.readyz, seen.body.clone());
             moment = held.then_some(seen);
             held
         })
@@ -3716,12 +3719,17 @@ impl Behind {
         moment.unwrap_or_else(|| panic!("{what}: nothing seen"))
     }
 
-    /// `/readyz`, the answer for the flag of the block, then `/info`.
-    async fn look(&self, side: &Side) -> Moment {
+    /// The status and the body of `/readyz`.
+    async fn readyz(&self, side: &Side) -> (u16, String) {
         let url = format!("http://127.0.0.1:{}/readyz", side.api);
         let ready = self.http.get(url).send().await.unwrap();
-        let readyz = ready.status().as_u16();
-        let body = ready.text().await.unwrap();
+        let status = ready.status().as_u16();
+        (status, ready.text().await.unwrap())
+    }
+
+    /// `/readyz`, the answer for the flag of the block, then `/info`.
+    async fn look(&self, side: &Side) -> Moment {
+        let (readyz, body) = self.readyz(side).await;
         let (eval, answer) = self.flag(side).await;
         Moment {
             readyz,

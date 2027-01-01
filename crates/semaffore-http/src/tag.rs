@@ -11,10 +11,7 @@ use semaffore_config::Framed;
 use semaffore_core::{FlagSetState, PUBLIC_NAME, TagInputs};
 use semaffore_eval::Context;
 
-/// Raise this when a change outside the hashed sources, such as a dependency, changes an answer for the same inputs.
-const BULK_TAG_EPOCH: u64 = 1;
-
-/// The hash of the sources that decide the bytes of an answer (`build.rs`).
+/// The hash of the sources, dependencies, toolchain and release version of this build (`build.rs`).
 const BEHAVIOUR: &str = env!("SEMAFFORE_BEHAVIOUR");
 
 /// Sets apart an input tag from the tag of a body, which starts with its length.
@@ -54,7 +51,6 @@ impl Asked<'_> {
         let attributes = serde_json::to_vec(&self.ctx.merged_attributes()).ok()?;
         let mut framed = Framed::new("semaffore bulk tag");
         framed.text(BEHAVIOUR);
-        framed.number(BULK_TAG_EPOCH);
         framed.tag(match self.set {
             None => b'0',
             Some(set) if set.name == PUBLIC_NAME => b'@',
