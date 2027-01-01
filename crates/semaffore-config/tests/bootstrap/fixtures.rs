@@ -109,7 +109,7 @@ fn flags_keep_source_text_keys_and_utc_dates() {
     let rollouts = semaffore_testhelpers::flags(fixture!("flags-rollouts.yaml")).unwrap();
     let flag = rollouts.0.get("rollout-flag").unwrap();
     assert_eq!(flag.version.as_deref(), Some("1.2"));
-    let start = flag.experimentation.unwrap().start.unwrap();
+    let start = flag.experimentation.as_deref().unwrap().start.unwrap();
     assert_eq!(
         start.unix_nanos(),
         "2026-01-01T00:00:00Z"

@@ -45,8 +45,8 @@ pub use connection::{
 pub use date::{UtcTime, parse_current_date_time};
 pub use error::{ConfigError, Location, YamlError, YamlFault};
 pub use flags::{
-    Experimentation, Flag, FlagSpanAttributes, Flags, Metadata, OnError, ProgressiveRollout,
-    ProgressiveRolloutStep, Rule, ScheduledStep, Variations,
+    Experimentation, Flag, FlagSpanAttributes, Flags, Metadata, OnError, Percentages,
+    ProgressiveRollout, ProgressiveRolloutStep, Rule, ScheduledStep, Variations,
 };
 pub use framed::Framed;
 pub use ignored::{IgnoredKey, Unread};

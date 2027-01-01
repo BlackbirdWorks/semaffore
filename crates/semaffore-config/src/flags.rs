@@ -14,6 +14,8 @@ use crate::error::ConfigError;
 use crate::{UnknownKeys, yaml};
 mod digest;
 mod json;
+mod percentages;
+pub use percentages::Percentages;
 
 /// What a rule does when its query fails.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,16 +61,16 @@ pub struct ProgressiveRollout {
 pub struct Rule {
     /// Name.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
+    pub name: Option<Box<str>>,
     /// Query in the rule language, kept as text until the parser exists.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub query: Option<String>,
+    pub query: Option<Box<str>>,
     /// Fixed variation.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub variation: Option<String>,
+    pub variation: Option<Box<str>>,
     /// Percentages by variation.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub percentage: Option<BTreeMap<String, f64>>,
+    pub percentage: Option<Percentages>,
     /// Progressive rollout.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub progressive_rollout: Option<Box<ProgressiveRollout>>,
@@ -103,19 +105,19 @@ pub struct ScheduledStep {
     /// Targeting.
     #[serde(default, deserialize_with = "rules")]
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub targeting: Option<Vec<Rule>>,
+    pub targeting: Option<Box<[Rule]>>,
     /// Bucketing key.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub bucketing_key: Option<String>,
+    pub bucketing_key: Option<Box<str>>,
     /// Default rule.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_rule: Option<Rule>,
     /// Experimentation.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub experimentation: Option<Experimentation>,
+    pub experimentation: Option<Box<Experimentation>>,
     /// Steps written inside a step: semaphore reads them and writes them back, and no evaluation uses them.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub scheduled_rollout: Option<Vec<Self>>,
+    pub scheduled_rollout: Option<Box<[Self]>>,
     /// Track events.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub track_events: Option<bool>,
@@ -124,13 +126,13 @@ pub struct ScheduledStep {
     pub disable: Option<bool>,
     /// Version.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub version: Option<String>,
+    pub version: Option<Box<str>>,
     /// Metadata (user data by nature).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub metadata: Option<Metadata>,
     /// A step cannot change the span attributes of a flag: one that has the block is refused.
     #[serde(skip_serializing)]
-    pub span_attributes: Option<FlagSpanAttributes>,
+    pub span_attributes: Option<Box<FlagSpanAttributes>>,
     /// When it applies.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub date: Option<UtcTime>,
@@ -174,19 +176,19 @@ pub struct Flag {
     /// Targeting rules.
     #[serde(default, deserialize_with = "rules")]
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub targeting: Option<Vec<Rule>>,
+    pub targeting: Option<Box<[Rule]>>,
     /// Bucketing key.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub bucketing_key: Option<String>,
+    pub bucketing_key: Option<Box<str>>,
     /// Default rule.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_rule: Option<Rule>,
     /// Experimentation window.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub experimentation: Option<Experimentation>,
+    pub experimentation: Option<Box<Experimentation>>,
     /// Scheduled steps.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub scheduled_rollout: Option<Vec<ScheduledStep>>,
+    pub scheduled_rollout: Option<Box<[ScheduledStep]>>,
     /// Track events.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub track_events: Option<bool>,
@@ -195,16 +197,16 @@ pub struct Flag {
     pub disable: Option<bool>,
     /// Version.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub version: Option<String>,
+    pub version: Option<Box<str>>,
     /// Metadata (user data by nature).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub metadata: Option<Metadata>,
     /// Converter.
     #[serde(skip_serializing)]
-    pub converter: Option<String>,
+    pub converter: Option<Box<str>>,
     /// Span attributes.
     #[serde(skip_serializing)]
-    pub span_attributes: Option<FlagSpanAttributes>,
+    pub span_attributes: Option<Box<FlagSpanAttributes>>,
 }
 
 impl Flag {
@@ -661,13 +663,10 @@ impl Flags {
 
 /// The rules of a list: a null item is no rule (the list of semaphore keeps no zero rule for it, a flag whose only rule is
 /// null has no rules).
-fn rules<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<Vec<Rule>>, D::Error> {
-    Ok(
-        Option::<Vec<Option<Rule>>>::deserialize(deserializer)?.map(|items| {
-            let mut rules: Vec<Rule> = items.into_iter().flatten().collect();
-            // kept as long as the flag is served: one rule must not hold the room of four
-            rules.shrink_to_fit();
-            rules
-        }),
-    )
+fn rules<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Box<[Rule]>>, D::Error> {
+    // the boxed slice is held as long as the flag is served, with no room to spare
+    Ok(Option::<Vec<Option<Rule>>>::deserialize(deserializer)?
+        .map(|items| items.into_iter().flatten().collect()))
 }
