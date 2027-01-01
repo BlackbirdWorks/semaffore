@@ -1,10 +1,11 @@
 use rstest::rstest;
-use semaffore_testhelpers::word_of;
+use semaffore_testhelpers::{capture_logs, word_of};
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use semaffore_core::{Readiness, SetSource, SourceError};
 
-use crate::common::{BY_PREFIX, Double, ONE, OTHER_KEY, Rig, SERVED_KEY, SET};
+use crate::common::{BY_PREFIX, Double, ONE, OTHER_KEY, Rig, SERVED_KEY, SET, TWO};
 
 struct Clash {
     /// The second flag set file; `$KEY` is the API key of the first, `$OTHER` another one. None: there is none.
@@ -445,5 +446,26 @@ async fn a_segments_key_that_the_set_holds_nothing_of_is_told(#[case] case: Segm
         .any(|file| file.file == case.told);
     assert!(told);
     assert_eq!(rig.status.readiness(), Readiness::Ready("degraded"));
+    rig.stopped().await;
+}
+
+/// Semaphore serves a flag set as its own place loads, and `claimOrder` gives a claim to the earlier source: a later
+/// place that loads first serves the name until the earlier one has loaded, and the move is told once (`noteMoves`).
+#[rstest]
+#[tokio::test]
+async fn a_later_place_that_loads_first_gives_way_to_the_earlier_one() {
+    let logs = capture_logs();
+    let doubles = [Double::new(SET, ONE), Double::new(SET, TWO)];
+    doubles[0].gated.store(true, Ordering::SeqCst);
+    let rig = Rig::start(&doubles);
+    rig.tick_until("the later place serves", || rig.serves("x") == Some(2))
+        .await;
+    doubles[0].gated.store(false, Ordering::SeqCst);
+    doubles[0].gate.add_permits(1);
+    rig.tick_until("the earlier place wins", || rig.serves("x") == Some(1))
+        .await;
+    let moved = "a claim moved to the file of an earlier source";
+    rig.tick_until("the move is told", || logs.lines_with(moved) > 0)
+        .await;
     rig.stopped().await;
 }
