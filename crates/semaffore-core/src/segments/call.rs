@@ -54,6 +54,8 @@ struct Call {
     /// The place of this call under the cap of its connection; `None` with no cap.
     place: Option<OwnedSemaphorePermit>,
     bound: CallBound,
+    /// The instant the request read ahead of this call: an answer expires counted from it, not from the reply.
+    now: Duration,
     /// Times the store call.
     clock: Arc<dyn Ticker>,
     trace: Trace,
@@ -66,6 +68,7 @@ impl Segments {
         &self,
         misses: Vec<Miss<'w>>,
         admitted: Admitted,
+        now: Duration,
         trace: &Trace,
     ) -> impl Future<Output = Prefetched> + use<'w> {
         let (commands, slots) = self.plan(&misses);
@@ -108,6 +111,7 @@ impl Segments {
             permits: admitted.permits,
             place: admitted.place,
             bound: self.call.clone(),
+            now,
             clock: Arc::clone(&self.clock),
             trace: trace.clone(),
         };
@@ -233,7 +237,7 @@ impl Call {
             let seg = &miss.segment;
             let state = states.get(at).copied().unwrap_or(SegmentState::Unknown);
             if cacheable.get(at).copied().unwrap_or(false) {
-                cache_answer(miss, state, self.clock.elapsed());
+                cache_answer(miss, state, self.now);
             }
             let missing = note_absent(&miss.name, seg, state, absent.get(at));
             // a missing set is a healthy answer only while its call succeeded (semaphore `deliver`)

@@ -278,7 +278,7 @@ impl Segments {
             match place(gate, full, connection, now) {
                 Ok(place) => {
                     let admitted = Admitted { permits, place };
-                    calls.push(self.start(misses, admitted, trace));
+                    calls.push(self.start(misses, admitted, now, trace));
                 }
                 // the permits of the breakers drop with nothing recorded: a refusal here is no failure of the store
                 Err(limit) => self.refuse_capped(misses, limit, out, trace.is_on()),
