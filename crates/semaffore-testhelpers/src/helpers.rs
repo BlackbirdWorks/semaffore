@@ -228,8 +228,18 @@ pub async fn yield_until(what: &str, mut done: impl FnMut() -> bool) -> bool {
 /// ```
 #[must_use]
 pub fn make_fifo(path: &Path) -> bool {
-    use rustix::fs::{CWD, FileType, Mode, mknodat};
-    mknodat(CWD, path, FileType::Fifo, Mode::RUSR | Mode::WUSR, 0).is_ok()
+    #[cfg(not(target_vendor = "apple"))]
+    {
+        use rustix::fs::{CWD, FileType, Mode, mknodat};
+        mknodat(CWD, path, FileType::Fifo, Mode::RUSR | Mode::WUSR, 0).is_ok()
+    }
+    #[cfg(target_vendor = "apple")]
+    {
+        std::process::Command::new("mkfifo")
+            .arg(path)
+            .status()
+            .is_ok_and(|status| status.success())
+    }
 }
 
 /// Makes a unix socket file at `path`; whether one was made.
