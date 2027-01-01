@@ -348,8 +348,8 @@ A WebSocket connection counts against `maxConnections` until it is upgraded, and
 wait for it. The [stream limits](stream-limits.md) bound the open streams. The shutdown closes them, and the process
 waits for their close frames within `server.shutdown.timeout`.
 
-At shutdown a connection that has sent no request yet is closed at once, or, before its TLS handshake is done and over
-HTTP/1.1 with no byte read, at the latest after `server.shutdown.timeout`.
+At shutdown a connection that has sent no request yet is closed at once. One still in its TLS handshake is closed when
+the handshake ends, and at the latest after `server.shutdown.timeout`.
 
 ### Requests and shutdown
 
