@@ -113,6 +113,13 @@ commands:
       - {"path": "crates/semaffore-http/tests/fixtures/flag_routes_vectors/flag_configuration_all.json"}
       - {"path": "crates/semaffore-http/tests/fixtures/flag_routes_vectors/flag_configuration_some.json"}
       - {"path": "crates/semaffore-http/tests/fixtures/flag_routes_vectors/tags.txt"}
+  - name: stamps
+    copy:
+      - {"from": "tools/golden/stamps/record_test.go", "to": "{work}/semaphore/internal/relay/flagruntime/zz_record_test.go"}
+    steps:
+      - {"run": ["go", "test", "-count=1", "-run", "TestRecordStamps", "./internal/relay/flagruntime"], "dir": "{work}/semaphore", "env": ["DATES={root}/crates/semaffore-core/tests/fixtures/golden/stamps.jsonl", "ROWS={out}/stamps.jsonl"]}
+    outputs:
+      - {"path": "crates/semaffore-core/tests/fixtures/golden/stamps.jsonl"}
   - name: change_feed
     copy:
       - {"from": "tools/golden/change_feed/record_test.go", "to": "{work}/semaphore/internal/relay/flagruntime/zz_record_test.go"}

@@ -278,6 +278,11 @@ tool copied to `zz_golden/valkey_client`:
 
     GOWORK=off go run ./zz_golden/valkey_client <commit of the tree> > <semaffore>/crates/semaffore-config/tests/fixtures/golden/valkey_client.jsonl
 
+## Schedule stamps
+
+`stamps/record_test.go` writes what semaphore's `stampOf` gives for each date of
+`crates/semaffore-core/tests/fixtures/golden/stamps.jsonl`; `golden.yaml` copies it into semaphore's tree and runs it.
+
 ## Shared scenario files
 
 `toolkit golden copy` (`tools/golden/scenarios.yaml`) copies semaphore's scenario files and the OFREP document into
