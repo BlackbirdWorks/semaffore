@@ -4,7 +4,7 @@ The circuit breaker of a lookup segment and the recovery of a lost store connect
 
 ## Dependency boundary
 
-- **Depends on**: `arc-swap`, `futures` (combinators only).
+- **Depends on**: `arc-swap`, `futures-util` (combinators only).
 - **Depended on by**: `semaffore-core` (the breaker), `semaffore-valkey` (the recovery).
 - **Excludes**: store clients, sockets, task spawns, clocks and waits of its own, and logging.
 

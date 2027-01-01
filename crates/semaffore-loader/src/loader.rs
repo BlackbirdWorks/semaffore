@@ -50,6 +50,7 @@ mod served;
 mod slow;
 
 use crate::{lanes::Gather, lanes::LaneKey, refresh::PlaceMap, round::Round};
+use aws_lc_rs::digest;
 use build::BuildState;
 use files::{fetch, is_set_file};
 use flags_entry::FlagsEntry;
@@ -94,9 +95,6 @@ use semaffore_eval::Clock;
 use semaffore_eval::Queries;
 use served::Sets;
 use set_file::SetFiles;
-use sha1::Digest;
-use sha1::Sha1;
-use sha2::Sha256;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
@@ -303,12 +301,13 @@ impl UnknownFields {
     /// `kind` is `flags` or `segments`. The name is the one semaphore gives an object (`flagdata.objectName`): a hash
     /// of its place and a hash of its content, so the order of the objects in the log is semaphore's.
     fn of(kind: &'static str, id: &ObjectId, body: &[u8], keys: UnknownKeys) -> Self {
-        let place = Sha256::digest(format!("{kind}\0{}\0{}", id.0, id.1).as_bytes());
-        let content = Sha256::digest(body);
+        let placed = format!("{kind}\0{}\0{}", id.0, id.1);
+        let place = digest::digest(&digest::SHA256, placed.as_bytes());
+        let content = digest::digest(&digest::SHA256, body);
         let name = format!(
             "f-{}-{}",
-            semaffore_core::hex(place.get(..6).unwrap_or_default()),
-            semaffore_core::hex(content.get(..4).unwrap_or_default())
+            semaffore_core::hex(place.as_ref().get(..6).unwrap_or_default()),
+            semaffore_core::hex(content.as_ref().get(..4).unwrap_or_default())
         );
         Self {
             kind,
@@ -602,9 +601,13 @@ impl From<SetRead> for Standing {
 /// The version of a flag set: what it was built from.
 fn version_of(versions: &[String]) -> String {
     semaffore_core::hex(
-        Sha1::digest(versions.join("\n").as_bytes())
-            .get(..8)
-            .unwrap_or_default(),
+        digest::digest(
+            &digest::SHA1_FOR_LEGACY_USE_ONLY,
+            versions.join("\n").as_bytes(),
+        )
+        .as_ref()
+        .get(..8)
+        .unwrap_or_default(),
     )
 }
 

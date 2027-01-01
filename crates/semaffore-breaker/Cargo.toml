@@ -10,11 +10,11 @@ license.workspace = true
 [dependencies]
 arc-swap.workspace = true
 # the combinators that race a probe against its time; no runtime and no I/O
-futures = "0.3"
+futures-util = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
 rstest.workspace = true
-tokio = { workspace = true, features = ["macros", "rt"] }
+tokio = { workspace = true, features = ["macros", "rt", "sync"] }
 
 [lints]
 workspace = true

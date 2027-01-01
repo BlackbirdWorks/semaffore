@@ -6,13 +6,11 @@
 //! by hand is seen from the next build of this file on, as a clean build in CI is.
 
 use std::collections::BTreeMap;
-use std::fmt::Write as _;
 use std::path::PathBuf;
 
 use include_dir::{Dir, include_dir};
 use rstest::rstest;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
 /// The golden files of this crate that hold rules: an array of rows, or a row on each line.
 const FILES: &[&str] = &[
@@ -41,13 +39,8 @@ fn rows(text: &str) -> Vec<Value> {
 }
 
 fn file_name(rule: &str) -> String {
-    Sha256::digest(rule)
-        .iter()
-        .take(8)
-        .fold("golden-".to_owned(), |mut name, byte| {
-            write!(name, "{byte:02x}").unwrap();
-            name
-        })
+    let digest = semaffore_testhelpers::sha256_hex(rule);
+    format!("golden-{}", digest.get(..16).unwrap())
 }
 
 /// The seeds of `jsonlogic_structured` and of `query_structured`: file name to content. A rule that is a JSON object is

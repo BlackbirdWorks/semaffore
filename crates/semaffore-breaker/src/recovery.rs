@@ -15,8 +15,8 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use futures::future::{Either, select};
-use futures::stream::{FuturesUnordered, Stream, StreamExt as _};
+use futures_util::future::{Either, select};
+use futures_util::stream::{FuturesUnordered, Stream, StreamExt as _};
 
 /// The lookups in a row that fail for a store that does not answer before a reconnect starts (semaphore
 /// `reviveAfterFailures`). A cluster needs one: the answers of the other nodes start a count again, and a breaker

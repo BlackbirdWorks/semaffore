@@ -9,8 +9,8 @@ use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use semaffore_config::{
-    BreakerSettings, Layout, LruSettings, MissingKey, Mode, SegmentDefinition, SegmentLru,
-    SegmentOnError, SegmentsDocument,
+    BreakerSettings, Layout, LruSettings, MissingKey, Mode, SegmentDefinition, SegmentOnError,
+    SegmentsDocument,
 };
 
 use crate::poll::{TimerWaiter, Waiter};
@@ -19,7 +19,7 @@ use super::Guard;
 use super::{
     BreakerTuning, DEFAULT_VERSION_INTERVAL, FileId, LookupSegment, LookupSpec, NameMap, Normalize,
     SegmentConflict, Segments, SnapshotSegment, SnapshotSpec, SnapshotVersion, StaticMembers,
-    StoreCheck, Ticker, default_key, lru::DEFAULT_SHARDS, meta_key,
+    StoreCheck, Ticker, default_key, meta_key,
 };
 use crate::inprocess::Definition;
 
@@ -470,7 +470,6 @@ impl SegmentSetup {
                     .or_else(|| base.and_then(|l| l.max_entries))
                     .and_then(|n| usize::try_from(n).ok())
                     .unwrap_or(DEFAULT_ENTRIES);
-                let shards = shard_count(own, base);
                 let enabled = own.and_then(|l| l.enabled).unwrap_or(true);
                 let hold = own.and_then(|l| l.hold).unwrap_or(true);
                 // a segment that declares a version keeps it; the format of its set is read all the same (semaphore reads
@@ -495,7 +494,6 @@ impl SegmentSetup {
                         ttl,
                         negative_ttl,
                         max_entries: if enabled { entries } else { 0 },
-                        shards,
                         hold,
                         meta_key: Some(meta_key(prefix, &def.name)),
                         version_key: def
@@ -553,14 +551,6 @@ fn snapshot_identity(
         version.interval = None;
     }
     same
-}
-
-/// `lru.shards` of the definition, then of the bootstrap file, then semaphore's default.
-fn shard_count(own: Option<SegmentLru>, base: Option<LruSettings>) -> usize {
-    own.and_then(|l| l.shards)
-        .or_else(|| base.and_then(|l| l.shards))
-        .and_then(|n| usize::try_from(n).ok())
-        .unwrap_or(DEFAULT_SHARDS)
 }
 
 /// The unit of each file, in the order of the files.

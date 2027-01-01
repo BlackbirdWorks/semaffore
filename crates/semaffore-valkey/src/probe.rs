@@ -1,6 +1,6 @@
 //! The waits for the connection and the start check.
 
-use futures::stream::{FuturesUnordered, StreamExt};
+use futures_util::stream::{FuturesUnordered, StreamExt};
 use glide::{GlideError, ValkeyValue, pipe};
 use semaffore_core::{BoxFuture, Check, Class, InitError};
 use std::sync::atomic::Ordering;
@@ -336,7 +336,7 @@ impl ValkeyStore {
             self.reported(&listed, true, 0, send).await
         });
         let mut denied = false;
-        for answer in futures::future::join_all(calls).await {
+        for answer in futures_util::future::join_all(calls).await {
             match answer {
                 Ok(Ok(_)) => {}
                 Ok(Err(err)) if Failure::is_transaction_denied(&err) => denied = true,

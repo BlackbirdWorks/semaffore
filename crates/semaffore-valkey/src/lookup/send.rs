@@ -23,7 +23,7 @@ use super::{
 };
 use crate::connect::Login;
 use crate::connector;
-use futures::{FutureExt, StreamExt, TryStreamExt};
+use futures_util::{FutureExt, StreamExt, TryStreamExt};
 use glide::GlideError;
 use glide::PipelineExt;
 use glide::PipelineOptions;
@@ -267,7 +267,7 @@ impl ValkeyStore {
             each.push(one.boxed());
         }
         // no more at once than the lookups of a call send; the replies keep the order of the commands
-        let replies: Vec<_> = futures::stream::iter(each)
+        let replies: Vec<_> = futures_util::stream::iter(each)
             .buffered(MAX_CLUSTER_CONCURRENCY)
             .try_collect()
             .await?;
@@ -493,8 +493,8 @@ impl ValkeyStore {
         // At most this many at once, so a call with many slots never opens one transaction for each together. A batch
         // that ended makes room at once, whatever came before it (`buffered` would keep it until the slower ones ended,
         // and the later groups would miss the deadline unsent): each answer carries its own indexes.
-        let (mut answers, rest): (Vec<_>, Vec<_>) = futures::join!(
-            futures::stream::iter(calls)
+        let (mut answers, rest): (Vec<_>, Vec<_>) = futures_util::join!(
+            futures_util::stream::iter(calls)
                 .buffer_unordered(MAX_CLUSTER_CONCURRENCY)
                 .collect(),
             self.plain_groups(commands, plain, call)
@@ -577,7 +577,7 @@ impl ValkeyStore {
             let answer = self.batch_retry(&chosen, true, call, Via::Cluster).await;
             (indexes, answer)
         });
-        let mut out = futures::future::join_all(again).await;
+        let mut out = futures_util::future::join_all(again).await;
         out.push((kept, Ok(replies)));
         out
     }
@@ -619,7 +619,7 @@ impl ValkeyStore {
                 None => nodes.push((owner, indexes)),
             }
         }
-        let answers: Vec<Group> = futures::future::join_all(
+        let answers: Vec<Group> = futures_util::future::join_all(
             nodes
                 .into_iter()
                 .map(|batch| self.node_group(commands, batch, unspanned)),

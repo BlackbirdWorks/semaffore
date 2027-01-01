@@ -110,6 +110,8 @@ const UNREAD_PATHS: &[&str] = &[
     "server.validateFlags",
     "server.collector.maxInFlightSize",
     "server.ops.pprof.enabled",
+    // the answer cache has no shards; files written for semaphore set the key
+    "segments.lru.shards",
 ];
 
 /// The exporter kinds of semaphore that this relay has no adapter for.

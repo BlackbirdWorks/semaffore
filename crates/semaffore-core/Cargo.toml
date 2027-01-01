@@ -12,13 +12,14 @@ license.workspace = true
 semaffore-breaker = { path = "../semaffore-breaker" }
 # the schema of an answer that this crate writes, for the OpenAPI document
 utoipa = "6"
-lru.workspace = true
+moka.workspace = true
 arc-swap.workspace = true
 base64.workspace = true
-dashmap = "6"
+dashmap.workspace = true
+governor.workspace = true
 # the 64-bit FNV-1a that semaphore names a flag configuration with
 fnv = "1"
-# a faster hasher than SipHash, only for maps whose keys come from configuration (already in the tree through `lru`)
+# a faster hasher than SipHash, only for maps whose keys come from configuration (already in the tree through the AWS SDK)
 foldhash = "0.2"
 # the table of `Members`, which holds places in a text instead of keys: std has no such table (already in the tree)
 hashbrown = { version = "0.17", default-features = false }
@@ -29,13 +30,12 @@ semaffore-eval = { path = "../semaffore-eval" }
 semaffore-rules = { path = "../semaffore-rules" }
 serde.workspace = true
 serde_json.workspace = true
-sha1 = "0.11"
-sha2.workspace = true
+aws-lc-rs.workspace = true
 thiserror.workspace = true
 # the channel and timer primitives (`sync`, `time`, `macros` for `select!`) and `rt` for `JoinSet` and `spawn_blocking`; no runtime is chosen here
 tokio = { workspace = true, features = ["fs", "macros", "rt", "sync", "time"] }
 tokio-util = { workspace = true, features = ["rt"] }
-futures-util = { version = "0.3", default-features = false, features = ["std"] }
+futures-util = { workspace = true, features = ["std"] }
 tracing.workspace = true
 
 [dev-dependencies]
@@ -43,8 +43,8 @@ proptest.workspace = true
 rstest.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "test-util", "time"] }
 semaffore-testhelpers = { path = "../semaffore-testhelpers" }
-tempfile = "3"
-tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
+tempfile.workspace = true
+tracing-subscriber = { workspace = true, features = ["fmt", "std"] }
 
 [lints]
 workspace = true

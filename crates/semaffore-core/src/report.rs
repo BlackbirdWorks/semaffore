@@ -74,9 +74,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::sync::Arc;
 
+use aws_lc_rs::digest;
 use jiff::Timestamp;
 use semaffore_config::ApiKey;
-use sha2::{Digest, Sha256};
 
 use crate::{
     Elapsed,
@@ -116,12 +116,13 @@ pub struct Counter {
 /// The SHA-256 of `bytes` in lower case hexadecimal.
 #[must_use]
 fn sha256_hex(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .fold(String::with_capacity(64), |mut text, byte| {
+    digest::digest(&digest::SHA256, bytes).as_ref().iter().fold(
+        String::with_capacity(64),
+        |mut text, byte| {
             let _ = write!(text, "{byte:02x}");
             text
-        })
+        },
+    )
 }
 
 /// What a served object is (semaphore's object kinds).

@@ -12,9 +12,7 @@ license.workspace = true
 arbitrary = { version = "1", features = ["derive"] }
 # the golden corpora that the repository holds as base64
 base64.workspace = true
-sha2.workspace = true
-# the order of versions as an independent library sees it
-semver = { version = "1", default-features = false, features = ["std"] }
+aws-lc-rs.workspace = true
 # the parser of the cognitive complexity checker (`complexity.rs`)
 syn = { version = "3", features = ["full", "visit"] }
 semaffore-rules = { path = "../semaffore-rules" }
@@ -32,13 +30,13 @@ semaffore-eval = { path = "../semaffore-eval" }
 semaffore-usage = { path = "../semaffore-usage" }
 tokio = { workspace = true, features = ["sync", "rt", "net", "io-util", "time", "process", "macros"] }
 tracing.workspace = true
-tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
+tracing-subscriber = { workspace = true, features = ["fmt", "std"] }
 
 [dev-dependencies]
 # the paused clock of the rows of the doubles
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "time", "test-util"] }
 rstest.workspace = true
-tempfile = "3"
+tempfile.workspace = true
 
 [lints]
 workspace = true

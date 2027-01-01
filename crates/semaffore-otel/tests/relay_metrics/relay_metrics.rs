@@ -464,7 +464,6 @@ async fn the_segment_counts_are_exported_by_connection() {
             ttl: Duration::from_secs(30),
             negative_ttl: Duration::from_secs(5),
             max_entries: 10,
-            shards: 1,
             hold: false,
             meta_key: None,
             version_key: None,

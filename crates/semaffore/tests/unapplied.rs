@@ -69,7 +69,7 @@ async fn keys_that_ask_for_nothing_are_not_named(#[case] extra: String, #[case] 
                 "server.ops.pprof.enabled",
             ])]
 #[case::observability("observability: {metrics: {perFlagLabels: true}, tracing: {spanAttributes: {requestHeaders: [a]}}}\n".to_owned(), &["observability.metrics"])]
-#[case::segments("segments: {waitForStores: true, lru: {shards: 4}, resolver: {maxOverdue: 3, callTimeout: 1s, shutdownGrace: 1s, default: {breaker: {failures: 2, cooldown: 1s}}}}\n".to_owned(), &["segments.resolver.maxOverdue", "segments.resolver.shutdownGrace"])]
+#[case::segments("segments: {waitForStores: true, lru: {shards: 4}, resolver: {maxOverdue: 3, callTimeout: 1s, shutdownGrace: 1s, default: {breaker: {failures: 2, cooldown: 1s}}}}\n".to_owned(), &["segments.lru.shards", "segments.resolver.maxOverdue", "segments.resolver.shutdownGrace"])]
 #[case::exporters(valkey("", "exporters:\n  a: {kind: valkey, connection: v, readConnection: v, eventType: usage, maxBytes: 1MiB, blockTimeout: 1s, overflowPolicy: block}\n  b: {kind: valkey, connection: v, eventType: usage}\n  l: {kind: log, logFormat: x}\n"), &[
                 "exporters.l",
                 "exporters.a.readConnection",

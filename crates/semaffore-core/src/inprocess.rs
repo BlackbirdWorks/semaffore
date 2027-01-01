@@ -21,12 +21,12 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::{Arc, OnceLock};
 
+use aws_lc_rs::digest;
 use semaffore_config::{Flag, Mode, Rule, ScheduledStep, Variations, gojson};
 use semaffore_eval::schedule::with_due_steps;
 use semaffore_rules::{go_quoted, number_literals};
 use serde::Serialize;
 use serde_json::{Map, Value};
-use sha1::{Digest as _, Sha1};
 use thiserror::Error;
 use tokio::sync::watch;
 use tokio_util::task::TaskTracker;
@@ -735,7 +735,11 @@ fn change_of(set: &FlagSetState, held: &Held) -> Result<FlagChange, EncodeError>
     }
     let mut body = encode(&ChangeBody { flags, hash: table })?;
     body.push(b'\n');
-    let tag = format!("\"{}-{}\"", body.len(), hex(&Sha1::digest(&body)));
+    let tag = format!(
+        "\"{}-{}\"",
+        body.len(),
+        hex(digest::digest(&digest::SHA1_FOR_LEGACY_USE_ONLY, &body).as_ref())
+    );
     Ok(FlagChange {
         body: body.into(),
         tag,

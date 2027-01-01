@@ -32,12 +32,12 @@ tokio = { workspace = true, features = ["fs", "macros", "net", "rt-multi-thread"
 tracing.workspace = true
 serde_json.workspace = true
 # the endpoint that `/info` and the start line show; already in the tree through the S3 client
-url = "2"
+url.workspace = true
 # which header names and values the OTLP exporters send, for the start line; already in the tree through axum
-http = "1"
+http.workspace = true
 # the dual-stack wildcard socket (`IPV6_V6ONLY` off), which std and tokio can not set; already in the tree through tokio
-socket2 = "0.6"
-tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "json", "registry", "std", "tracing-log"] }
+socket2.workspace = true
+tracing-subscriber = { workspace = true, features = ["fmt", "json", "registry", "std", "tracing-log"] }
 tracing-appender = "0.2"
 
 [features]
@@ -49,7 +49,7 @@ rstest.workspace = true
 # the numbers of the system calls in which `log_exit.rs` looks for a waiting thread; already in the tree through tokio
 libc = "0.2"
 base64.workspace = true
-futures-util = { version = "0.3", default-features = false, features = ["std"] }
+futures-util = { workspace = true, features = ["std"] }
 axum = { workspace = true, features = ["http1", "tokio"] }
 # the answers against the pinned OFREP document (`provider_scenarios.rs`)
 jsonschema = { version = "0.61", default-features = false }
@@ -78,10 +78,9 @@ semaffore-rules = { path = "../semaffore-rules" }
 semaffore-testhelpers = { path = "../semaffore-testhelpers" }
 rcgen.workspace = true
 rustls = { workspace = true, features = ["aws_lc_rs", "std", "tls12"] }
-sha2.workspace = true
-tempfile = "3"
-tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect"] }
-tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
+tempfile.workspace = true
+tokio-tungstenite = { workspace = true, features = ["connect"] }
+tokio-rustls = { workspace = true, features = ["aws_lc_rs", "tls12"] }
 tokio = { workspace = true, features = ["io-util", "process", "test-util"] }
 
 [lints]

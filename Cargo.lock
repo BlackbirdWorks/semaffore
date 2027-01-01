@@ -285,7 +285,7 @@ dependencies = [
  "hmac",
  "http",
  "http-body",
- "lru 0.18.5",
+ "lru",
  "percent-encoding",
  "regex-lite",
  "sha2",
@@ -1076,6 +1076,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "crossbeam-epoch"
+version = "0.9.21"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dc74980687109a3b14c72fd458107bf0baa1da1a1a805e178d15501ba9b86d9d"
+dependencies = [
+ "crossbeam-utils",
+]
+
+[[package]]
 name = "crossbeam-utils"
 version = "0.8.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1447,6 +1456,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cd417de3d1d015fc3bfd2b1ea46dfc7bab72ef86f1cc7cc9c78e728b34a6d1fd"
 
 [[package]]
+name = "futures-timer"
+version = "3.0.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "af43fadb8a98512d547e37b4e92e0ced13e205c061b87b4623eff01d918d6968"
+
+[[package]]
 name = "futures-util"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1575,7 +1590,7 @@ dependencies = [
  "glide-telemetry",
  "itoa",
  "lazy_static",
- "lru 0.18.5",
+ "lru",
  "num-bigint",
  "parking_lot",
  "percent-encoding",
@@ -1635,6 +1650,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
 
 [[package]]
+name = "governor"
+version = "0.10.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9efcab3c1958580ff1f25a2a41be1668f7603d849bb63af523b208a3cc1223b8"
+dependencies = [
+ "cfg-if",
+ "futures-sink",
+ "futures-timer",
+ "futures-util",
+ "hashbrown 0.16.1",
+ "nonzero_ext",
+ "parking_lot",
+ "portable-atomic",
+ "smallvec",
+ "spinning_top",
+ "web-time",
+]
+
+[[package]]
 name = "granit-parser"
 version = "3.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1678,6 +1712,17 @@ name = "hashbrown"
 version = "0.14.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e5274423e17b7c9fc20b6e7e208532f9b19825d82dfd615708b70edd83df41f1"
+
+[[package]]
+name = "hashbrown"
+version = "0.16.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "841d1cc9bed7f9236f321df977030373f4a4163ae1a7dbfe1a51a2c1a51d9100"
+dependencies = [
+ "allocator-api2",
+ "equivalent",
+ "foldhash",
+]
 
 [[package]]
 name = "hashbrown"
@@ -2291,15 +2336,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "lru"
-version = "0.19.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d4e2a1b977b42ee8b53a2a4adbd1183431c493f1d1960b7ccd893e2f0b9407ba"
-dependencies = [
- "hashbrown 0.17.2",
-]
-
-[[package]]
 name = "lru-slab"
 version = "0.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2402,6 +2438,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "moka"
+version = "0.12.16"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4293f18e7567a1caf3c584855554377025c65e0aa445344d04171f5ad63d19b9"
+dependencies = [
+ "crossbeam-channel",
+ "crossbeam-epoch",
+ "crossbeam-utils",
+ "equivalent",
+ "parking_lot",
+ "portable-atomic",
+ "smallvec",
+ "tagptr",
+ "uuid",
+]
+
+[[package]]
 name = "multiversion_no_op"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2446,6 +2499,12 @@ checksum = "df9761775871bdef83bee530e60050f7e54b1105350d6884eb0fb4f46c2f9405"
 dependencies = [
  "memchr",
 ]
+
+[[package]]
+name = "nonzero_ext"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "38bf9645c8b145698bb0b18a4637dcacbc421ea49bef2317e4fd8065a387cf21"
 
 [[package]]
 name = "nu-ansi-term"
@@ -3627,7 +3686,6 @@ dependencies = [
  "serde",
  "serde-saphyr",
  "serde_json",
- "sha2",
  "socket2",
  "tempfile",
  "thiserror 2.0.21",
@@ -3663,7 +3721,7 @@ name = "semaffore-breaker"
 version = "0.1.0"
 dependencies = [
  "arc-swap",
- "futures",
+ "futures-util",
  "rstest",
  "tokio",
 ]
@@ -3687,7 +3745,6 @@ dependencies = [
  "serde_json",
  "strsim",
  "thiserror 2.0.21",
- "unicode-general-category",
  "url",
 ]
 
@@ -3696,14 +3753,16 @@ name = "semaffore-core"
 version = "0.1.0"
 dependencies = [
  "arc-swap",
+ "aws-lc-rs",
  "base64 0.23.1",
  "dashmap",
  "fnv",
  "foldhash",
  "futures-util",
+ "governor",
  "hashbrown 0.17.2",
  "jiff",
- "lru 0.19.2",
+ "moka",
  "proptest",
  "radix_fmt",
  "rstest",
@@ -3714,8 +3773,6 @@ dependencies = [
  "semaffore-testhelpers",
  "serde",
  "serde_json",
- "sha1 0.11.0",
- "sha2",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -3746,6 +3803,7 @@ dependencies = [
 name = "semaffore-file"
 version = "0.1.0"
 dependencies = [
+ "aws-lc-rs",
  "base64 0.23.1",
  "cap-std",
  "jiff",
@@ -3758,7 +3816,6 @@ dependencies = [
  "semaffore-testhelpers",
  "serde",
  "serde_json",
- "sha2",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -3822,6 +3879,7 @@ name = "semaffore-loader"
 version = "0.1.0"
 dependencies = [
  "arc-swap",
+ "aws-lc-rs",
  "dashmap",
  "futures-util",
  "jiff",
@@ -3832,8 +3890,6 @@ dependencies = [
  "semaffore-rules",
  "semaffore-testhelpers",
  "serde_json",
- "sha1 0.11.0",
- "sha2",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -3886,8 +3942,8 @@ dependencies = [
  "regex-lite",
  "rstest",
  "semaffore-testhelpers",
+ "semver",
  "serde_json",
- "sha2",
  "thiserror 2.0.21",
 ]
 
@@ -3954,6 +4010,7 @@ name = "semaffore-testhelpers"
 version = "0.1.0"
 dependencies = [
  "arbitrary",
+ "aws-lc-rs",
  "axum",
  "base64 0.23.1",
  "jiff",
@@ -3966,10 +4023,8 @@ dependencies = [
  "semaffore-loader",
  "semaffore-rules",
  "semaffore-usage",
- "semver",
  "serde",
  "serde_json",
- "sha2",
  "syn 3.0.10",
  "tempfile",
  "thiserror 2.0.21",
@@ -3998,9 +4053,9 @@ name = "semaffore-valkey"
 version = "0.1.0"
 dependencies = [
  "arc-swap",
- "base64 0.23.1",
- "futures",
+ "futures-util",
  "jiff",
+ "pem",
  "rcgen",
  "rstest",
  "rustls",
@@ -4209,6 +4264,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "023a211cb3138dbc438680b32560ad89f699977624c9f8dbb95a47d5b4c07dd3"
 
 [[package]]
+name = "spinning_top"
+version = "0.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9cf02766a1eb909bc7653557c66b384e44edc3ad979e6257c6173c65ea51bc7d"
+dependencies = [
+ "lock_api",
+]
+
+[[package]]
 name = "stable_deref_trait"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4305,6 +4369,12 @@ dependencies = [
  "quote",
  "syn 3.0.10",
 ]
+
+[[package]]
+name = "tagptr"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7b2093cf4c8eb1e67749a6762251bc9cd836b6fc171623bd0a9d324d37af2417"
 
 [[package]]
 name = "tempfile"

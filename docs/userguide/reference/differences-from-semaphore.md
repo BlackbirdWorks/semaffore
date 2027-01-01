@@ -76,6 +76,7 @@ Rewrite `.json` and `.toml` flag set, flag and segments files as `.yaml` before 
 - **`If-None-Match` on spans**: the header sends a bulk tag back, which can be derived from an API key. Semaffore refuses to start when `observability.tracing.spanAttributes.requestHeaders` names it; a flag that names it in its own `spanAttributes` is served, and the header is left out of its spans. Semaphore records it in both cases.
 - **Content checksums**: `contentChecksum` moves whenever served content changes, using a different hash recipe than Semaphore.
 - **Rule size limits**: Semaffore refuses at load a JSON Logic rule of more than 10,000 nodes (every reference to a variable counts as one), or one that compiles to more than 4 times the length of its text plus 1,024 units. Semaphore has neither limit and serves such a rule. Real rules have tens of nodes.
+- **Very large version numbers**: a version whose pre-release has a number of 2^64 or more is compared as a version in a rule; Semaphore refuses such a version, so the rule does not match there.
 
 ## Reading bootstrap files
 

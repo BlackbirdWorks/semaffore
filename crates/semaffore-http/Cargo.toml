@@ -9,9 +9,9 @@ license.workspace = true
 
 [dependencies]
 arc-swap.workspace = true
-aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
+aws-lc-rs.workspace = true
 axum = { workspace = true, features = ["http1", "tokio", "ws"] }
-futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+futures-util = { workspace = true, features = ["sink", "std"] }
 http-body-util = "0.1"
 hyper = { version = "1", default-features = false, features = ["http1", "http2", "server"] }
 tokio-util = { workspace = true, features = ["rt"] }
@@ -28,10 +28,10 @@ semaffore-stream = { path = "../semaffore-stream" }
 serde.workspace = true
 serde_json.workspace = true
 # `all`: the getters of the keep-alive values and its probe count
-socket2 = { version = "0.6", features = ["all"] }
+socket2 = { workspace = true, features = ["all"] }
 thiserror.workspace = true
 time = { version = "0.3", default-features = false }
-tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
+tokio-rustls = { workspace = true, features = ["aws_lc_rs", "tls12"] }
 x509-parser = { version = "0.18", default-features = false }
 tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "rt", "sync", "time"] }
 tower-service = "0.3"
@@ -39,10 +39,10 @@ tracing.workspace = true
 jiff = { workspace = true, features = ["serde"] }
 percent-encoding = "2"
 base64.workspace = true
-dashmap = "6"
+dashmap.workspace = true
 # the error of a connection that hyper ended, to tell a client that sent too much (the version hyper uses)
 h2 = "0.4"
-tokio-tungstenite = { version = "0.29", default-features = false }
+tokio-tungstenite.workspace = true
 # the OpenAPI document of the ops port, derived from the handlers and the types they serialize
 utoipa = "6"
 utoipa-axum = "0.3"
@@ -59,12 +59,12 @@ sha2.workspace = true
 
 [dev-dependencies]
 semaffore-loader = { path = "../semaffore-loader" }
-futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+futures-util = { workspace = true, features = ["sink", "std"] }
 jsonschema = { version = "0.61", default-features = false }
 proptest.workspace = true
 reqwest = { workspace = true, features = ["rustls", "http2"] }
 rstest.workspace = true
-tempfile = "3"
+tempfile.workspace = true
 semaffore-testhelpers = { path = "../semaffore-testhelpers" }
 tokio = { workspace = true, features = ["macros", "rt", "test-util"] }
 tower = { version = "0.5", default-features = false, features = ["util"] }
