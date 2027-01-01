@@ -33,6 +33,24 @@ use serde_json::{Map, Value, json};
     "\u{130}",
     true
 )]
+// all ASCII, compared without a folded copy
+#[case::ascii_eq_capitals_on_both_sides(r#"x eq "aBc""#, "AbC", true)]
+#[case::ascii_ne_capitals(r#"x ne "abc""#, "ABC", false)]
+#[case::ascii_ne_another_text(r#"x ne "abc""#, "ABD", true)]
+#[case::ascii_sw_capitals(r#"x sw "ab""#, "ABcd", true)]
+#[case::ascii_sw_literal_longer_than_the_text(r#"x sw "abcd""#, "ABC", false)]
+#[case::ascii_ew_literal_longer_than_the_text(r#"x ew "abcd""#, "BCD", false)]
+#[case::ascii_ew_empty_literal(r#"x ew """#, "a", true)]
+#[case::ascii_text_and_a_literal_that_is_not("x eq \"\u{e9}\"", "e", false)]
+#[case::ascii_text_shorter_than_a_character_of_the_literal("x sw \"\u{e9}\"", "ee", false)]
+// ordered by the bytes of the lower-cased texts, as Go compares `strings.ToLower(left)` with the literal: "C" is
+// before "b" as written and after it folded
+#[case::gt_orders_the_folded_texts(r#"x gt "b""#, "C", true)]
+#[case::lt_orders_the_folded_texts(r#"x lt "b""#, "C", false)]
+#[case::ge_equal_but_for_case(r#"x ge "abc""#, "ABC", true)]
+#[case::le_equal_but_for_case(r#"x le "abc""#, "ABC", true)]
+#[case::gt_a_text_that_is_not_ascii("x gt \"z\"", "\u{c9}", true)]
+#[case::lt_a_literal_that_is_not_ascii("x lt \"\u{e9}\"", "Z", true)]
 fn matches_folds_per_character_as_go_does(#[case] rule: &str, #[case] x: &str, #[case] want: bool) {
     let attrs: Map<String, Value> = json!({"x": x, "y": "B"})
         .as_object()

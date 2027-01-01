@@ -143,6 +143,46 @@ async fn tag_inputs(
     assert_eq!((got.dynamic, got.answers.as_str()), want);
 }
 
+// Flags that share a segment term: the term is looked up once for the whole set, and the tag still has the letters of
+// each term of each flag, in the order of the flags, as a list of every flag gives them. `ann` is a member of `s` only.
+#[rstest]
+#[case::the_whole_set(&[])]
+#[case::every_flag_listed(&["a", "b", "c", "d"])]
+#[tokio::test]
+async fn tag_inputs_of_flags_that_share_terms(#[case] names: &[&str]) {
+    const FLAG_FILE: &str = "a:\n  variations: {on: true}\n  targeting:\n    - {query: 'targetingKey in segment(\"s\")', variation: on}\n  defaultRule: {variation: on}\nb:\n  variations: {on: true}\n  targeting:\n    - {query: 'targetingKey in segment(\"t\")', variation: on}\n  defaultRule: {variation: on}\nc:\n  variations: {on: true}\n  targeting:\n    - {query: 'targetingKey in segment(\"s\")', variation: on}\n  defaultRule: {variation: on}\nd:\n  variations: {on: true}\n  targeting:\n    - {query: 'targetingKey in segment(\"t\") or targetingKey in segment(\"s\")', variation: on}\n  defaultRule: {variation: on}\n";
+    let flags = semaffore_testhelpers::flags(FLAG_FILE).unwrap().0;
+    let queries = Queries::for_flags(flags.values());
+    let terms: BTreeMap<_, _> = flags
+        .iter()
+        .map(|(key, flag)| (key.clone(), queries.segment_terms(flag)))
+        .collect();
+    let store = Arc::new(MemoryStore::new());
+    store.put_set("s", &["ann"]);
+    store.put_set("t", &["bob"]);
+    let mut segments = Segments::new(Arc::new(ManualTicker::default()), 0);
+    segments.add_store("v", Arc::<MemoryStore>::clone(&store));
+    for name in ["s", "t"] {
+        segments.add_lookup(name, semaffore_testhelpers::lookup_spec(name.to_owned()));
+    }
+    let set = semaffore_testhelpers::flag_set(
+        "a".to_owned(),
+        Vec::new(),
+        (flags, queries),
+        "1".to_owned(),
+        Arc::default(),
+    )
+    .with_segments(terms, Some(SegmentsHandle(Arc::new(segments))));
+    // the table of the whole set is made when a set goes into a snapshot
+    let set = semaffore_testhelpers::snapshot_of(vec![set])
+        .public()
+        .unwrap();
+    let wanted = keys(names);
+    let context = user("ann");
+    let bulk = BulkEvaluation::prepare(&set, &wanted, &context, &mut Child::default()).await;
+    assert_eq!(bulk.tag_inputs().unwrap().answers, "mhnhmhnhmh");
+}
+
 // `want`: the flags answered with their variations.
 #[rstest]
 #[case::all_for_a_member("ann", &[], &[("asks", "on"), ("plain", "on")])]
