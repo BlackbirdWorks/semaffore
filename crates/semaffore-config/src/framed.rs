@@ -1,8 +1,7 @@
 //! Domain-separated framing over SHA-256: every part is told by a type tag, and every part of variable size by its
 //! length, so two different inputs never give one stream of bytes.
 
-use std::io::{BufWriter, Write};
-
+use arrayvec::ArrayVec;
 use aws_lc_rs::digest::{Context, SHA256};
 
 /// The SHA-256 of a sequence of typed, length-prefixed parts.
@@ -20,25 +19,12 @@ use aws_lc_rs::digest::{Context, SHA256};
 /// assert_ne!(digest(["ab", "c"]), digest(["a", "bc"]));
 /// ```
 pub struct Framed {
-    /// Buffered because most parts are a few bytes and each call into the hash has its own cost.
-    out: BufWriter<Hash>,
+    hash: Context,
+    /// Most parts are a few bytes and each call into the hash has its own cost. On the stack: a request makes one.
+    held: ArrayVec<u8, HELD>,
 }
 
-const PENDING: usize = 512;
-
-/// The hash as a writer, which is what [`BufWriter`] buffers for.
-struct Hash(Context);
-
-impl Write for Hash {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.update(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
+const HELD: usize = 512;
 
 impl std::fmt::Debug for Framed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -51,15 +37,27 @@ impl Framed {
     #[must_use]
     pub fn new(domain: &str) -> Self {
         let mut framed = Self {
-            out: BufWriter::with_capacity(PENDING, Hash(Context::new(&SHA256))),
+            hash: Context::new(&SHA256),
+            held: ArrayVec::new(),
         };
         framed.text(domain);
         framed
     }
 
     fn push(&mut self, bytes: &[u8]) {
-        // `Hash` refuses no write, so there is no error to pass on
-        let _ = self.out.write_all(bytes);
+        if self.held.try_extend_from_slice(bytes).is_err() {
+            self.flush();
+            // what is longer than the whole buffer goes straight in
+            if self.held.try_extend_from_slice(bytes).is_err() {
+                self.hash.update(bytes);
+            }
+        }
+    }
+
+    /// Hands what is held to the hash: no buffer of `std` or of a crate does that step without a heap allocation.
+    fn flush(&mut self) {
+        self.hash.update(&self.held);
+        self.held.clear();
     }
 
     /// The kind of what follows.
@@ -174,14 +172,10 @@ impl Framed {
 
     /// The digest of the parts.
     #[must_use]
-    pub fn finish(self) -> [u8; 32] {
-        let (mut hash, held) = self.out.into_parts();
-        // the buffer is lost only after a panic inside a write
-        if let Ok(held) = held {
-            hash.0.update(&held);
-        }
+    pub fn finish(mut self) -> [u8; 32] {
+        self.flush();
         let mut out = [0; 32];
-        out.copy_from_slice(hash.0.finish().as_ref());
+        out.copy_from_slice(self.hash.finish().as_ref());
         out
     }
 }
