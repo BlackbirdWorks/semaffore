@@ -145,7 +145,7 @@ impl Segments {
         let table = self.meta.lock();
         table.unsupported.get(name).map(|&(format, pending)| {
             let label = format.map_or_else(|| "invalid".to_owned(), |n| n.to_string());
-            (label, table.failed.contains(name), pending)
+            (label, table.failed.contains_key(name), pending)
         })
     }
 
@@ -157,7 +157,7 @@ impl Segments {
         let table = self.meta.lock();
         table.seen.get(name).map(|meta| MetaStatus {
             meta: meta.clone(),
-            stale: table.failed.contains(name),
+            stale: table.failed.contains_key(name),
         })
     }
 
@@ -165,7 +165,7 @@ impl Segments {
     /// when the read of the last pass failed (what was read before is never a fresh token).
     pub(super) fn meta_version(&self, name: &str) -> Result<Option<String>, StoreError> {
         let table = self.meta.lock();
-        if table.failed.contains(name) {
+        if table.failed.contains_key(name) {
             return Err(StoreError::Unavailable);
         }
         Ok(table.seen.get(name).and_then(SdkMeta::token))

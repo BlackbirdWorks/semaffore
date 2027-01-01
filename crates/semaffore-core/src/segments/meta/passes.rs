@@ -462,8 +462,8 @@ impl Segments {
             matches!(snap.spec.version, SnapshotVersion::Always) && snap.spec.meta_key.is_some();
         // in its own statement: the guard is gone before `meta` is taken (the lock order at `Segments`)
         let versioned = snap.seen_version.lock().is_some();
-        let own =
-            follows && (class.is_some() || (versioned && !self.meta.lock().failed.contains(name)));
+        let own = follows
+            && (class.is_some() || (versioned && !self.meta.lock().failed.contains_key(name)));
         (!own).then_some(Taken(class))
     }
 

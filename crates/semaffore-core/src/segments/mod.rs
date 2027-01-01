@@ -834,8 +834,8 @@ struct Probe {
 #[derive(Default)]
 struct MetaTable {
     seen: HashMap<String, SdkMeta>,
-    /// Segments whose read of the last pass failed: `seen` is the last good read.
-    failed: HashSet<String>,
+    /// Segments whose last read failed, with that failure: `seen` is the last good read.
+    failed: HashMap<String, StoreError>,
     bad: HashMap<String, MetaFault>,
     /// The formats told as not read, to tell each change once.
     unsupported: HashMap<String, (Option<u64>, bool)>,
