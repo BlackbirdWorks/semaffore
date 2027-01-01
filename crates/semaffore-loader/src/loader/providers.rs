@@ -239,7 +239,7 @@ impl Loader {
             .and_then(|entry| entry.segments.as_ref())
             .into_iter()
             .chain(unkept)
-            .find(|built| built.files == files && owner.may_take(built.keyed))
+            .find(|built| built.files.as_deref() == Some(files) && owner.may_take(built.keyed))
             .cloned()
     }
 
@@ -514,7 +514,7 @@ impl Loader {
         Box::pin(built.follow_meta()).await;
         let handle = SegmentsHandle(Arc::new(built));
         let provider = Provider {
-            files: key,
+            files: Some(key),
             handle: handle.clone(),
             keyed,
         };
@@ -561,9 +561,8 @@ fn records_of_good(
     // name stands, also in a relay restored from the copy
     if let Some(records) = records.get_mut(first..) {
         records.sort_by_key(|o| {
-            provider
-                .files
-                .find(&format!("{}\n{}:", o.connection, o.key))
+            let files = provider.files.as_deref()?;
+            files.find(&format!("{}\n{}:", o.connection, o.key))
         });
     }
 }

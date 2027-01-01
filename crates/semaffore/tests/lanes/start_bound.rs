@@ -1374,3 +1374,32 @@ async fn a_failed_first_pass_leaves_no_start_phase() {
     assert_eq!(rig.schedule.delays().get(1), Some(&good));
     rig.stopped().await;
 }
+
+/// semaphore `waitingFor`: the start bound ends the wait for a `flags` block that a restored copy serves too, with no
+/// later pass to say so.
+#[rstest]
+#[tokio::test(flavor = "multi_thread")]
+async fn info_names_a_restored_flags_block_only_until_the_start_bound() {
+    let (block, cache) = restored_block().await;
+    block.hang.store(true, Ordering::SeqCst);
+    let set = Double::new(
+        "name: y\npublic: true\nflags:\n  - key: f.yaml\n",
+        "bee:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n",
+    );
+    let rig = Rig::start_from(
+        &[Arc::clone(&block), set],
+        &[1],
+        Some(Box::new(cache)),
+        Some(block_of_one_file()),
+    );
+    rig.status.bootstrapped();
+    rig.passes(1).await;
+    let waiting = || rig.status.report().place.waiting_for.clone();
+    assert_eq!(
+        (waiting(), rig.serves("default")),
+        (vec!["$bootstrap/".to_owned()], Some(1))
+    );
+    assert!(!start_bound_falls(&rig.status));
+    assert_eq!((waiting(), rig.serves("default")), (Vec::new(), Some(1)));
+    rig.stopped().await;
+}
