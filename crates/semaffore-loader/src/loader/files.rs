@@ -260,6 +260,14 @@ impl Loader {
             && !self.lost_files.contains(&format!("{}/{}", id.0, id.1))
     }
 
+    /// [`Self::serves_from`] for the flag set file of this label.
+    pub(super) fn serves_label(&self, file: &str) -> bool {
+        self.pass
+            .served_from
+            .iter()
+            .any(|id| label(id) == file && self.serves_from(id))
+    }
+
     pub(super) async fn set_file(
         &mut self,
         spec: &SetSource,
