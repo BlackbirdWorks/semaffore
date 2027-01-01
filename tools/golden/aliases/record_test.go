@@ -20,10 +20,10 @@ import (
 )
 
 type aliasRow struct {
-	Name   string  `json:"name"`
-	Reader string  `json:"reader"`
-	Input  string  `json:"input"`
-	Want   string  `json:"want"`
+	Name   string `json:"name"`
+	Reader string `json:"reader"`
+	Input  string `json:"input"`
+	Want   string `json:"want"`
 }
 
 // lookup gives the one variable that the documents name.
