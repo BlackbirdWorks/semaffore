@@ -2838,6 +2838,77 @@ async fn a_password_file_that_is_never_read_is_given_up_at_the_bound() {
     check.abort();
 }
 
+/// A waiter that says how many of its waits of one minute, the bound of the read of the password file here, are still
+/// held by somebody.
+struct Held {
+    waiter: Arc<ManualWaiter>,
+    of_a_minute: Arc<AtomicUsize>,
+}
+
+struct Counted(Arc<AtomicUsize>);
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+impl semaffore_core::Waiter for Held {
+    fn wait(&self, delay: Duration) -> semaffore_core::BoxFuture<'_, ()> {
+        let counted = (delay == Duration::from_mins(1)).then(|| {
+            self.of_a_minute.fetch_add(1, Ordering::SeqCst);
+            Counted(Arc::clone(&self.of_a_minute))
+        });
+        let wait = self.waiter.wait(delay);
+        Box::pin(async move {
+            let _counted = counted;
+            wait.await;
+        })
+    }
+}
+
+/// `close` ends the task that reads the password file, also one that waits for a file that never answers.
+#[rstest]
+#[tokio::test]
+async fn close_ends_the_read_of_the_password_file() {
+    let fake = Fake::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("password");
+    std::fs::write(&file, semaffore_testhelpers::word_of("pass word")).unwrap();
+    let extra = format!(", {WORD_FIELD}: {{fromFile: \"{}\"}}", file.display());
+    let held = Arc::new(AtomicUsize::new(0));
+    let waiter = Arc::new(ManualWaiter::new());
+    let options = GlideOptions {
+        dial_when_used: true,
+        retry_waiter: Some(semaffore_valkey::RetryWaiter(Arc::new(Held {
+            waiter: Arc::clone(&waiter),
+            of_a_minute: Arc::clone(&held),
+        }))),
+        ..GlideOptions::default()
+    };
+    let client = store_at_with(&[fake.port], "timeouts: {connect: 1m}", &extra, &options).await;
+    std::fs::remove_file(&file).unwrap();
+    let made = std::process::Command::new("mkfifo").arg(&file).status();
+    assert!(made.unwrap().success());
+    let asking = Arc::clone(&client);
+    let check = tokio::spawn(async move { asking.ping().await });
+    // opening the pipe to write returns once the read has opened it, and the read then lasts as long as the writer
+    let pipe = file.clone();
+    let opened =
+        tokio::task::spawn_blocking(move || std::fs::OpenOptions::new().write(true).open(pipe));
+    let writer = opened.await.unwrap().unwrap();
+    let reading = wait_until(Duration::from_millis(10), async || {
+        held.load(Ordering::SeqCst) == 1
+    });
+    let reading = reading.await;
+    client.close().await;
+    let left = held.load(Ordering::SeqCst);
+    // let the read end, or the runtime waits for its thread
+    drop(writer);
+    check.abort();
+    assert_eq!((reading, left), (true, 0));
+}
+
 /// The login of the check is tried at every configured address: the one that refuses it names the cause, though the
 /// first does not get that far.
 #[rstest]
