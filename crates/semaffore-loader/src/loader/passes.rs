@@ -271,6 +271,8 @@ pub(super) struct PassState {
     pub(super) changed_sets: usize,
     /// The flag set files that a flag set was served from when this discovery began.
     pub(super) served_from: BTreeSet<ObjectId>,
+    /// Whether a flag set is served from the `flags` block, as [`Self::served_from`].
+    pub(super) block_served: bool,
     /// What tells a place whose flag set files the source could give none of.
     pub(super) unread_files: Option<UnreadFiles>,
 }
@@ -301,6 +303,7 @@ impl Default for PassState {
             told_whole: BTreeSet::new(),
             changed_sets: 0,
             served_from: BTreeSet::new(),
+            block_served: false,
             unread_files: None,
         }
     }

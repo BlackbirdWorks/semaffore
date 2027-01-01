@@ -6,9 +6,10 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 
+use semaffore_config::{ApiKey, Entry};
 use semaffore_core::{
-    Attr, Component, InProcess, Registry, ServerStart, SetSource, Source, SourceError, Span,
-    SpanEnd, SpanLink, Status, Trace, Tracer,
+    Attr, Component, DefaultSet, InProcess, Registry, ServerStart, SetSource, Source, SourceError,
+    Span, SpanEnd, SpanLink, Status, Trace, Tracer,
 };
 use semaffore_loader::{LaneKey, Loader, LoaderConfig};
 use semaffore_testhelpers::{FixedClock, ScriptedSource, Steps, capture_logs};
@@ -378,4 +379,52 @@ async fn a_set_listed_whole_keeps_its_previous_version_while_it_is_served(#[case
         .map(|file| (file.file.as_str(), file.kept_previous))
         .collect();
     assert_eq!(listed, [("c/sets/a.yaml", served)]);
+}
+
+/// The same of the flag set `default`, whose flag set file is the `flags` block of the bootstrap file.
+#[rstest]
+#[case::its_only_file_broken_after_it_was_served(true)]
+#[case::never_served(false)]
+#[tokio::test]
+async fn the_set_of_the_flags_block_keeps_its_previous_version_while_it_is_served(
+    #[case] served: bool,
+) {
+    let files = Arc::new(ScriptedSource::default());
+    files.put("flags/a.yaml", if served { FLAG } else { "f: [" });
+    let config = LoaderConfig {
+        unusable: BTreeMap::new(),
+        set_sources: Vec::new(),
+        default_set: Some(DefaultSet {
+            sources: vec![Entry {
+                connection: Some("c".to_owned()),
+                key: Some("flags/a.yaml".to_owned()),
+                prefix: None,
+            }],
+            segments: Vec::new(),
+            api_keys: vec![ApiKey::from(semaffore_testhelpers::word_of("the block"))],
+            connection: "c".to_owned(),
+        }),
+    };
+    let source: Arc<dyn Source> = Arc::<ScriptedSource>::clone(&files);
+    let status = Arc::new(Status::new());
+    let loader = Loader::new(
+        config,
+        BTreeMap::from([("c".to_owned(), source)]),
+        Arc::new(Registry::default()),
+        Arc::clone(&status),
+    );
+    let mut relay = Steps::new(loader);
+    relay.pass().await;
+    files.put("flags/a.yaml", "g: [");
+    relay.pass().await;
+    relay.pass().await;
+
+    let report = status.report();
+    let listed: Vec<bool> = report
+        .place
+        .invalid
+        .iter()
+        .map(|file| file.kept_previous)
+        .collect();
+    assert_eq!(listed, [served]);
 }
