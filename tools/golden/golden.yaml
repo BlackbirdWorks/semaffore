@@ -5,6 +5,11 @@ recorders: tools/golden
 files:
   - crates/*/tests/**
   - crates/semaffore-testhelpers/fixtures/golden/**
+  - provider_tests/ofrep-scenarios/provider-answers.json
+  - provider_tests/ofrep-scenarios/scenarios.json
+  - provider_tests/ofrep-scenarios/sequences.json
+  - provider_tests/ofrep-scenarios/flags.yaml
+  - provider_tests/ofrep-scenarios/store/flags/integration.yaml
 exclude:
   - "**.rs"
 refFile: tools/golden/semaphore.pin

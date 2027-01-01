@@ -295,4 +295,5 @@ SHA-256 of each file). Usage, from the repository root, with a clean checkout of
 `cargo test -p semaffore --test provider_scenarios` checks the hashes: never edit a copy by hand.
 
 The drift script compares the scenarios and their recorded answers with semaphore's at the pin
-(`provider_scenarios` in `golden.yaml`).
+(`provider_scenarios` in `golden.yaml`). A compared file outside `crates/*/tests` is also named in `files` of `golden.yaml`
+and in `manifest.yaml`, else the full drift run fails.
