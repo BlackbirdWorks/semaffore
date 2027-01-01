@@ -1175,8 +1175,17 @@ async fn an_unpinned_scan_is_checked_by_what_it_can_read() {
     let all = Some(std::iter::once("alice").collect::<Members>());
     assert_eq!(store.members(&key).await, Ok(all.clone()));
 
+    let told =
+        |read: Result<_, semaffore_core::StoreError>| read.map_err(|err| (err.to_string(), err));
+    let refused = |text: &str, err: semaffore_core::StoreError| Err((text.to_owned(), err));
     acl("-sscan");
-    assert!(store.members(&key).await.is_err());
+    assert_eq!(
+        told(store.members(&key).await),
+        refused(
+            "the segment store sent a malformed reply",
+            semaffore_core::StoreError::Protocol
+        )
+    );
     assert_eq!(
         log.lines_with("is not allowed to this user"),
         0,
@@ -1186,9 +1195,13 @@ async fn an_unpinned_scan_is_checked_by_what_it_can_read() {
     acl("+sscan");
 
     acl("-cluster|slots");
-    assert!(
-        store.members(&key).await.is_err(),
-        "a scan with no primary to compare was taken"
+    // a scan with no primary to compare is not taken
+    assert_eq!(
+        told(store.members(&key).await),
+        refused(
+            "the segment store is unavailable",
+            semaffore_core::StoreError::Unavailable
+        )
     );
     acl("+cluster|slots");
     assert_eq!(store.members(&key).await, Ok(all));
