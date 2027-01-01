@@ -679,6 +679,7 @@ impl Loader {
         let report = Box::pin(self.pass_body()).await;
         self.reads.pass_ended();
         self.parses.sweep_queries();
+        self.status.record_held_query_texts(self.held_queries());
         report
     }
 

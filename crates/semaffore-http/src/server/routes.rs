@@ -471,6 +471,9 @@ pub(super) struct Info<'a> {
     pub(super) modes: ModesInfo,
     /// Not in semaphore: what was published, so an operator sees that a pass with nothing changed publishes nothing.
     publications: PublicationsInfo,
+    /// Not in semaphore: the distinct query texts held parsed, over every flag set.
+    #[serde(rename = "heldQueryTexts")]
+    held_query_texts: usize,
 }
 
 /// The modes that are on; OFREP, the health and the probes are served whatever these say.
@@ -570,6 +573,7 @@ pub(super) async fn info(State(state): State<AppState>) -> Response {
             snapshots: publications.snapshots,
             sets_rebuilt: publications.sets_rebuilt,
         },
+        held_query_texts: state.status.held_query_texts(),
     };
     let mut bytes = serde_json::to_vec(&body).unwrap_or_default();
     bytes.push(b'\n');

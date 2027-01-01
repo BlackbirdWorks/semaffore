@@ -17,15 +17,16 @@ use rstest::rstest;
 use semaffore_config::ApiKey;
 use semaffore_core::{
     CallBound, ConnStates, Due, IncompleteSource, LineDrops, LoadReport, MetaFault, MetaRead,
-    Normalize, PlaceReport, Registry, SdkMeta, SegmentSetup, SegmentsHandle, SetSource,
+    Normalize, PlaceReport, Registry, SdkMeta, SegmentSetup, SegmentsHandle, SetSource, Source,
     SourceReport, Status, Store, WriterHints, meta_key, set_id,
 };
 use semaffore_eval::{Clock, Queries, RuleCost, RuleFailure, RuleKind};
 use semaffore_http::{AppState, Settings, ops_router};
 use semaffore_loader::{
-    Coverage, Gather, Ghost, LaneEntry, LaneKey, LaneOut, Listing, RestoredLane,
+    Coverage, Gather, Ghost, LaneEntry, LaneKey, LaneOut, Listing, Loader, LoaderConfig,
+    RestoredLane,
 };
-use semaffore_testhelpers::{FixedClock, ManualTicker, MemoryStore};
+use semaffore_testhelpers::{FixedClock, ManualTicker, MemoryStore, ScriptedSource, Steps};
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
 
@@ -784,4 +785,64 @@ fn config_info(#[case] names: &[&str], #[case] want: &[&str]) {
         .filter_map(|set| set["name"].as_str())
         .collect();
     assert_eq!(shown, want);
+}
+
+/// A public flag set `name` with one flag of that key, whose rule is the same text in every set.
+fn shared_rule_files(files: &ScriptedSource, name: &str) {
+    files.put(
+        &format!("sets/{name}.yaml"),
+        &format!("public: true\nflags:\n  - {{key: flags/{name}.yaml}}\n"),
+    );
+    files.put(
+        &format!("flags/{name}.yaml"),
+        &format!(
+            "{name}:\n  variations: {{off: false, on: true}}\n  targeting:\n    \
+             - {{query: 'key eq \"user-1\"', variation: on}}\n  defaultRule: {{variation: off}}\n"
+        ),
+    );
+}
+
+#[rstest]
+#[case::one_flag_set(&["t"], &[], 1)]
+#[case::three_flag_sets_with_one_rule_text(&["t", "u", "v"], &[], 1)]
+#[case::one_flag_set_still_names_the_text(&["t", "u"], &["t"], 1)]
+#[case::every_flag_set_that_named_the_text_is_removed(&["t", "u"], &["t", "u"], 0)]
+#[tokio::test]
+async fn info_counts_the_held_query_texts(
+    #[case] loaded: &[&str],
+    #[case] removed: &[&str],
+    #[case] want: u64,
+) {
+    let state = state();
+    let files = Arc::new(ScriptedSource::default());
+    for name in loaded {
+        shared_rule_files(&files, name);
+    }
+    let config = LoaderConfig {
+        unusable: BTreeMap::new(),
+        set_sources: vec![SetSource {
+            connection: "c".to_owned(),
+            prefix: "sets/".to_owned(),
+        }],
+        default_set: None,
+    };
+    let source: Arc<dyn Source> = Arc::<ScriptedSource>::clone(&files);
+    let mut relay = Steps::new(Loader::new(
+        config,
+        BTreeMap::from([("c".to_owned(), source)]),
+        Arc::clone(&state.registry),
+        Arc::clone(&state.status),
+    ));
+    relay.pass().await;
+    for name in removed {
+        files.remove(&format!("sets/{name}.yaml"));
+        files.remove(&format!("flags/{name}.yaml"));
+    }
+    // the pass that sees a removal publishes without it; the next one finds what nothing holds
+    relay.pass().await;
+    relay.pass().await;
+
+    let (_, info) = get(&state, "/info").await;
+
+    assert_eq!(info["heldQueryTexts"], json!(want));
 }
