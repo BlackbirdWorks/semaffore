@@ -13,7 +13,6 @@ parking_lot.workspace = true
 semaffore-core = { path = "../semaffore-core" }
 semaffore-config = { path = "../semaffore-config" }
 semaffore-eval = { path = "../semaffore-eval" }
-semaffore-rules = { path = "../semaffore-rules" }
 arc-swap.workspace = true
 dashmap.workspace = true
 jiff.workspace = true
@@ -28,6 +27,7 @@ tracing.workspace = true
 [dev-dependencies]
 rstest.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "test-util", "time"] }
+semaffore-rules = { path = "../semaffore-rules" }
 semaffore-testhelpers = { path = "../semaffore-testhelpers" }
 tracing-subscriber = { workspace = true, features = ["fmt", "std"] }
 
