@@ -586,16 +586,12 @@ where
                 .await
                 .map_err(|_| Cut)?
                 .unwrap_or_else(|never: Infallible| match never {});
-            if !h2 {
+            Ok::<_, Cut>(if h2 {
+                held(response, bounded_streams)
+            } else {
                 say_close(&mut response, stopping);
-            }
-            let streamed = h2 && response.extensions().get::<Streamed>().is_some();
-            if streamed {
-                // there is no mark to set on a listener that serves no streams
-                let _ = STREAMED.try_with(|mark| mark.set(true));
-            }
-            let hold = h2 && bounded_streams && !streamed;
-            Ok::<_, Cut>(response.map(|body| Held::new(body, hold)))
+                response.map(|body| Held::new(body, false))
+            })
         }
     });
     match (speaks, limits.stream_write.is_some()) {
@@ -623,6 +619,17 @@ where
     }
 }
 
+/// The answer of an HTTP/2 stream. A change stream marks its task, which then has no time limit; the last byte of any
+/// other answer is held back when streams are `bounded`.
+fn held(response: Response, bounded: bool) -> axum::http::Response<Held> {
+    let streamed = response.extensions().get::<Streamed>().is_some();
+    if streamed {
+        // there is no mark to set on a listener that serves no streams
+        let _ = STREAMED.try_with(|mark| mark.set(true));
+    }
+    response.map(|body| Held::new(body, bounded && !streamed))
+}
+
 /// Mark an HTTP/1.1 answer after which the connection closes: one that leaves its request body unread, and any given
 /// once the listener is `stopping`, but not one that hands the connection over.
 fn say_close(response: &mut Response, stopping: bool) {
@@ -636,7 +643,8 @@ fn say_close(response: &mut Response, stopping: bool) {
 
 /// Run `connection` to its end; once the listener stops, `shut` asks it to finish the requests in flight and take no
 /// more. A new connection that has sent none is asked only after its first, or closed once it is no longer new, as
-/// `closeIdleConns` of `net/http`. One that has sent none by [`Stop::first_by`] is asked to go, and dropped [`GOAWAY_GRACE`] later.
+/// `closeIdleConns` of `net/http`. One that has sent none by [`Stop::first_by`] is asked to go, and dropped
+/// [`GOAWAY_GRACE`] later.
 async fn drive<C, E>(mut connection: Pin<&mut C>, shut: impl Fn(Pin<&mut C>), mut stop: Stop)
 where
     C: Future<Output = Result<(), E>>,
