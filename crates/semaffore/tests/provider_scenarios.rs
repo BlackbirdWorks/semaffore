@@ -1,5 +1,5 @@
 //! The scenarios and sequences the Go relay shares with its provider suites, run over raw HTTP against the built
-//! binary. The files under `provider_tests/` are copies (see `tools/golden/live/scenario_copy`); this is the port of the Go
+//! binary. The files under `provider_tests/` are copies (see `tools/golden/scenarios.yaml`); this is the port of the Go
 //! runner `openfeature/provider_tests/ofrep-conformance`.
 
 #![cfg(test)]

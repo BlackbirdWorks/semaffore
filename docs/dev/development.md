@@ -72,7 +72,7 @@ because each job waits for a runner of its own; a check is a step (or a group of
 | `task test` | test (golden, corpus, replay) |
 | `task test-emulator` | emulator (emulator, then provider-tests; needs Docker) |
 | `task deny` | checks (deny; needs cargo-deny) |
-| `task secrets-check` | checks (secrets; needs gitleaks, [toolkit](https://github.com/BlackbirdWorks/toolkit), and `jq`) |
+| `task secrets-check` | checks (secrets; needs gitleaks and [toolkit](https://github.com/BlackbirdWorks/toolkit)) |
 | `task build-release` | build (vectors, then build) |
 | `task coverage` | the tests instrumented, and the coverage floor in ci-ok (needs cargo-llvm-cov, [toolkit](https://github.com/BlackbirdWorks/toolkit) v0.3.1 and Docker) |
 | `task workflows-check` | checks (actionlint, zizmor) |

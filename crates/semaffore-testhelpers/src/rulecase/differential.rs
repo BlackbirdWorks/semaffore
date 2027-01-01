@@ -4,7 +4,7 @@
 //! coverage guides which rules are made.
 //!
 //! The library does not run beside the engine, so each case is compared with a recorded answer
-//! (`jsonlogic_fuzz_rows.jsonl`, `tools/golden/differential.sh`). One decoding serves the fuzz target, the recording
+//! (`jsonlogic_fuzz_rows.jsonl`, `tools/golden/differential.yaml`). One decoding serves the fuzz target, the recording
 //! and the replay.
 
 use arbitrary::{Result, Unstructured};

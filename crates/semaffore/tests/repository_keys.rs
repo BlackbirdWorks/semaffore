@@ -11,7 +11,7 @@
 //! it decodes to text, so that the name of a parameter (`segment=`) does not. Go test files of `tools/golden` are read
 //! for encoded samples and dense texts too.
 //!
-//! Hand written fixtures (every tracked file under `crates/*/tests` that `tools/golden/manifest.txt` does not list as
+//! Hand written fixtures (every tracked file under `crates/*/tests` that `tools/golden/manifest.yaml` does not list as
 //! recorded and that has a text extension, and the fixtures of the test helpers) are read by all of the rules above,
 //! with the further key names of a connection, and for values in flow lists, list entries, block scalars, references
 //! on a line of their own and the user part of an address. A fixture holds a place (`%w` and the others of
@@ -605,15 +605,28 @@ fn a_fixture_is_told_by_its_lines(#[case] broken: &str, #[case] want: &[usize]) 
     assert_eq!(fixture_hits(&text, &fixture_rules()), want, "{text}");
 }
 
+/// `tools/golden/manifest.yaml`: an entry with a recorder is recorded, one with a reason is written by hand.
+#[derive(serde::Deserialize)]
+struct Manifest {
+    entries: Vec<Entry>,
+}
+
+#[derive(serde::Deserialize)]
+struct Entry {
+    path: String,
+    recorder: Option<String>,
+}
+
 /// The files that the manifest of the recorders lists as recorded; `*` stays within a folder and `**` does not.
 fn recorded() -> RegexSet {
-    let manifest = std::fs::read_to_string(root().join("tools/golden/manifest.txt")).unwrap();
+    let text = std::fs::read_to_string(root().join("tools/golden/manifest.yaml")).unwrap();
+    let manifest: Manifest = yaml_serde::from_str(&text).unwrap();
     let patterns = manifest
-        .lines()
-        .filter_map(|line| line.strip_prefix("recorded "))
-        .filter_map(|line| line.split_whitespace().next())
-        .map(|glob| {
-            let glob = regex::escape(glob).replace(r"\*\*", ".*");
+        .entries
+        .into_iter()
+        .filter(|entry| entry.recorder.is_some())
+        .map(|entry| {
+            let glob = regex::escape(&entry.path).replace(r"\*\*", ".*");
             format!("^{}$", glob.replace(r"\*", "[^/]*"))
         });
     let recorded = RegexSet::new(patterns).unwrap();
