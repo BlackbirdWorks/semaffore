@@ -428,7 +428,6 @@ struct FinishState {
     cors: cors::Request,
     health: bool,
     unread_body: bool,
-    ids: Option<tracing::Span>,
 }
 
 impl FinishState {
@@ -438,17 +437,12 @@ impl FinishState {
             cors,
             health,
             unread_body,
-            ids,
         } = &mut self;
         pending
             .held
             .finish(&mut response, cors, *health, *unread_body);
         if let Some(line) = pending.line.take() {
-            let write = || told(&line, pending.held.clock(), &response);
-            match ids.as_ref() {
-                Some(span) => span.in_scope(write),
-                None => write(),
-            }
+            told(&line, pending.held.clock(), &response);
         }
         response
     }
@@ -473,6 +467,17 @@ pin_project_lite::pin_project! {
     pub struct MainFuture<F> {
         #[pin]
         inner: MainFutureInner<F>,
+        // the span of the IDs of a traced request that reached the inner service
+        ids: Option<tracing::Span>,
+    }
+
+    impl<F> PinnedDrop for MainFuture<F> {
+        // a client that went away drops the request: what is logged from here, its line included, carries the IDs
+        fn drop(this: Pin<&mut Self>) {
+            let mut this = this.project();
+            let _entered = this.ids.as_ref().map(tracing::Span::enter);
+            this.inner.set(MainFutureInner::Ready { response: None });
+        }
     }
 }
 
@@ -482,15 +487,17 @@ impl<F> MainFuture<F> {
             inner: MainFutureInner::Ready {
                 response: Some(response),
             },
+            ids: None,
         }
     }
 
-    const fn running(future: F, state: FinishState) -> Self {
+    const fn running(future: F, state: FinishState, ids: Option<tracing::Span>) -> Self {
         Self {
             inner: MainFutureInner::Running {
                 future,
                 state: Some(state),
             },
+            ids,
         }
     }
 }
@@ -502,7 +509,10 @@ where
     type Output = Result<Response, Infallible>;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        match self.project().inner.project() {
+        let this = self.project();
+        // every line logged while the request runs or is answered carries the IDs, the one of a panic included
+        let _entered = this.ids.as_ref().map(tracing::Span::enter);
+        match this.inner.project() {
             MainFutureInnerProj::Ready { response } => {
                 Poll::Ready(Ok(response.take().unwrap_or_else(panic_response)))
             }
@@ -519,14 +529,7 @@ fn poll_running<F>(
 where
     F: Future<Output = Result<Response, Infallible>>,
 {
-    let polled = {
-        let span = state.as_ref().and_then(|s| s.ids.as_ref());
-        let poll_inner = || std::panic::catch_unwind(AssertUnwindSafe(|| future.poll(cx)));
-        match span {
-            Some(span) => span.in_scope(poll_inner),
-            None => poll_inner(),
-        }
-    };
+    let polled = std::panic::catch_unwind(AssertUnwindSafe(|| future.poll(cx)));
     let response = match polled {
         Ok(Poll::Pending) => return Poll::Pending,
         Ok(Poll::Ready(Ok(response))) => response,
@@ -649,11 +652,14 @@ where
                 return MainFuture::ready(response);
             }
             Routed::Panicked => {
+                let response = ids
+                    .as_ref()
+                    .map_or_else(panic_response, |span| span.in_scope(panic_response));
                 return MainFuture::ready(finish_immediate(
                     shared,
                     ids.as_ref(),
                     line.as_ref(),
-                    panic_response(),
+                    response,
                     meta,
                 ));
             }
@@ -669,8 +675,8 @@ where
                 cors,
                 health,
                 unread_body,
-                ids,
             },
+            ids,
         )
     }
 }

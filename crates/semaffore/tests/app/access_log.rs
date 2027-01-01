@@ -4,6 +4,7 @@ use semaffore_testhelpers::LogBuffer;
 use semaffore_testhelpers::snapshot_of;
 use semaffore_testhelpers::word_of;
 use std::collections::HashSet;
+use std::convert::Infallible;
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -29,7 +30,7 @@ use semaffore_http::{Line, Port};
 use semaffore_testhelpers::{FixedClock, free_port, wait_until};
 use serde_json::{Value, json};
 use tokio::sync::{Notify, mpsc};
-use tower::ServiceExt as _;
+use tower::{ServiceExt as _, service_fn};
 use tracing::instrument::WithSubscriber as _;
 use tracing_subscriber::filter::LevelFilter;
 use tracing_subscriber::layer::SubscriberExt as _;
@@ -309,21 +310,44 @@ async fn a_text_log_line(
     assert!(line.split_once('Z').is_some(), "{line}");
 }
 
+#[derive(Clone, Copy)]
+enum PanicsIn {
+    Future,
+    Call,
+}
+
 async fn broken() -> &'static str {
     std::panic::resume_unwind(Box::new("no text of this is logged"))
 }
 
+/// A service that panics when it is called, before it gives a future.
+fn panics_when_called(_request: Request) -> std::future::Ready<Result<Response, Infallible>> {
+    std::panic::resume_unwind(Box::new("no text of this is logged"))
+}
+
 #[rstest]
+#[case::in_the_future(PanicsIn::Future)]
+#[case::while_the_inner_service_is_called(PanicsIn::Call)]
 #[tokio::test]
-async fn a_server_error_in_a_traced_request() {
+async fn a_server_error_in_a_traced_request(#[case] at: PanicsIn) {
     let sink = LogBuffer::default();
     let subscriber = lines_of(&sink, tracing::Level::INFO);
     let _default = tracing::subscriber::set_default(subscriber);
     let tracer = tracer(false);
-    let routes = Router::new().route("/broken", get(broken));
-    let service = Traced::new(MainService::keyed(routes, &state()), Arc::new(tracer));
+    let tracer = Arc::new(tracer);
     let request = Request::get("/broken").body(Body::empty()).unwrap();
-    assert_eq!(service.oneshot(request).await.unwrap().status(), 500);
+    let response = match at {
+        PanicsIn::Future => {
+            let routes = Router::new().route("/broken", get(broken));
+            let service = MainService::keyed(routes, &state());
+            Traced::new(service, tracer).oneshot(request).await
+        }
+        PanicsIn::Call => {
+            let service = MainService::keyed(service_fn(panics_when_called), &state());
+            Traced::new(service, tracer).oneshot(request).await
+        }
+    };
+    assert_eq!(response.unwrap().status(), 500);
     let log = sink.text();
     let lines: Vec<Value> = log
         .lines()
@@ -486,6 +510,21 @@ async fn every_line_of_interleaved_requests_has_the_ids_of_its_request() {
     assert_eq!(spans.len(), REQUESTS, "{spans:?}");
 }
 
+/// Logs when it is dropped.
+struct Told;
+
+impl Drop for Told {
+    fn drop(&mut self) {
+        tracing::warn!("the handler is dropped");
+    }
+}
+
+/// Never answers.
+async fn never() -> &'static str {
+    let _told = Told;
+    std::future::pending().await
+}
+
 /// The line of a request whose client went away is written when the request is dropped, inside its span (Go logs it
 /// with the context of the request).
 #[rstest]
@@ -493,7 +532,7 @@ async fn every_line_of_interleaved_requests_has_the_ids_of_its_request() {
 async fn the_line_of_an_abandoned_request_has_its_ids() {
     let sink = LogBuffer::default();
     let _default = tracing::subscriber::set_default(lines_of(&sink, tracing::Level::DEBUG));
-    let routes = Router::new().route("/never", get(std::future::pending::<()>));
+    let routes = Router::new().route("/never", get(never));
     let asked = Request::get("/never").body(Body::empty()).unwrap();
     let mut answer = Box::pin(traced(routes).oneshot(asked));
     tokio::select! {
@@ -504,16 +543,23 @@ async fn the_line_of_an_abandoned_request_has_its_ids() {
     drop(answer);
     let got: Vec<Value> = parsed(&sink)
         .iter()
-        .filter(|line| line.get("status").is_some())
         .map(|line| {
             json!([
+                line["message"],
                 line["status"],
                 line["span"]["trace_id"].as_str().map(str::len),
                 line["span"]["span_id"].as_str().map(str::len)
             ])
         })
         .collect();
-    assert_eq!(got, [json!([499, 32, 16])]);
+    // what the handler logs as it is dropped, then the line of the request
+    assert_eq!(
+        got,
+        [
+            json!(["the handler is dropped", null, 32, 16]),
+            json!(["Client error", 499, 32, 16]),
+        ]
+    );
 }
 
 /// The listener, and its settings, that a request of the route table goes to.
