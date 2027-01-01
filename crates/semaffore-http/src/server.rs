@@ -37,9 +37,8 @@ use axum::http::uri::PathAndQuery;
 use percent_encoding::percent_decode_str;
 use std::borrow::Cow;
 use std::convert::Infallible;
-use std::future::{Future, Ready, ready};
+use std::future::{Ready, ready};
 use std::panic::AssertUnwindSafe;
-use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -51,11 +50,12 @@ use axum::http::{HeaderName, HeaderValue, Method, StatusCode, Version, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use futures_util::FutureExt;
-use futures_util::future::Either;
+use futures_util::future::{CatchUnwind, Either, Join, Map, join};
 use semaffore_eval::Clock;
 use serde::Serialize;
 use tower_service::Service;
 use tracing::Instrument as _;
+use tracing::instrument::Instrumented;
 use utoipa::ToSchema;
 
 use crate::{
@@ -426,18 +426,50 @@ where
     }
 }
 
+/// What the answer of a routed request is finished with.
+pub struct Finish {
+    pending: Pending<Arc<Shared>>,
+    cors: cors::Request,
+    health: bool,
+    unread_body: bool,
+}
+
+/// The inner future of a routed request under its panic catch, and what is held beside it.
+type Caught<F> = Join<CatchUnwind<AssertUnwindSafe<F>>, Ready<Finish>>;
+
+/// What [`Caught`] gives.
+type Ran = (std::thread::Result<Result<Response, Infallible>>, Finish);
+
+/// The future of a routed request, of stock parts only so that it has a name and is not boxed. A request that is
+/// dropped drops the inner future first, then the line, both inside the span.
+type Running<F> = Instrumented<Map<Caught<F>, fn(Ran) -> Result<Response, Infallible>>>;
+
+/// Put the headers of the main port on the answer of a routed request and write its line.
+fn finished((caught, mut finish): Ran) -> Result<Response, Infallible> {
+    let answered = caught.unwrap_or_else(|payload| Ok(panicked(payload)));
+    answered.map(|mut response| {
+        finish.pending.held.finish(
+            &mut response,
+            &finish.cors,
+            finish.health,
+            finish.unread_body,
+        );
+        if let Some(line) = finish.pending.line.take() {
+            told(&line, finish.pending.held.clock(), &response);
+        }
+        response
+    })
+}
+
 impl<S> Service<Request> for MainService<S>
 where
     S: Service<Request, Response = Response, Error = Infallible>,
-    S::Future: Send + 'static,
+    S::Future: Send,
 {
     type Response = Response;
     type Error = Infallible;
-    /// An answer made here is ready at once and nothing is boxed for it; a routed request is boxed.
-    type Future = Either<
-        Ready<Result<Response, Infallible>>,
-        Pin<Box<dyn Future<Output = Result<Response, Infallible>> + Send>>,
-    >;
+    /// An answer made here is ready at once; nothing is boxed for either.
+    type Future = Either<Ready<Result<Response, Infallible>>, Running<S::Future>>;
 
     fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Infallible>> {
         self.inner.poll_ready(cx)
@@ -510,31 +542,27 @@ where
                 told_in(&ids, line.as_ref(), shared, &response);
                 return Either::Left(ready(Ok(response)));
             }
-            Routed::Panicked => None,
-            Routed::Future(future) => Some(future),
-        };
-        let mut pending = Pending {
-            line,
-            held: Arc::clone(shared),
-        };
-        let answered = async move {
-            let mut response = match future {
-                Some(future) => match AssertUnwindSafe(future).catch_unwind().await {
-                    Ok(Ok(response)) => response,
-                    Ok(Err(never)) => match never {},
-                    Err(payload) => panicked(payload),
-                },
-                None => panic_response(),
-            };
-            pending
-                .held
-                .finish(&mut response, &cors, health, unread_body);
-            if let Some(line) = pending.line.take() {
-                told(&line, pending.held.clock(), &response);
+            Routed::Panicked => {
+                let mut response = ids.in_scope(panic_response);
+                self.shared
+                    .finish(&mut response, &cors, health, unread_body);
+                told_in(&ids, line.as_ref(), shared, &response);
+                return Either::Left(ready(Ok(response)));
             }
-            Ok(response)
+            Routed::Future(future) => future,
         };
-        Either::Right(Box::pin(answered.instrument(ids)))
+        let finish = Finish {
+            pending: Pending {
+                line,
+                held: Arc::clone(shared),
+            },
+            cors,
+            health,
+            unread_body,
+        };
+        let then: fn(Ran) -> Result<Response, Infallible> = finished;
+        let caught = join(AssertUnwindSafe(future).catch_unwind(), ready(finish));
+        Either::Right(caught.map(then).instrument(ids))
     }
 }
 
