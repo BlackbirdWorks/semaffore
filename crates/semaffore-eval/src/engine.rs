@@ -411,7 +411,7 @@ pub(crate) fn json_values(flag: &Flag) -> Values {
         flag.variations()
             .into_iter()
             .flat_map(semaffore_config::Variations::iter)
-            .map(|(_, value)| serde_json::to_value(value).ok())
+            .map(|(_, value)| Some(value.clone()))
             .collect(),
     )
 }
@@ -457,13 +457,7 @@ impl Stage {
                 let at = self.flag.variations()?.position(variation)?;
                 values.get(at)?.as_ref().map(Cow::Borrowed)
             }
-            Values::OnDemand => self
-                .flag
-                .variations()?
-                .iter()
-                .find(|(name, _)| *name == variation)
-                .and_then(|(_, value)| serde_json::to_value(value).ok())
-                .map(Cow::Owned),
+            Values::OnDemand => self.flag.variations()?.get(variation).map(Cow::Borrowed),
         }
     }
 

@@ -3,7 +3,7 @@
 use rstest::rstest;
 use semaffore_config::{Metadata, gojson};
 use semaffore_testhelpers::metadata_value;
-use yaml_serde::Value;
+use serde_json::Value;
 
 /// The metadata of a flag, and that of its scheduled step, both written as `block`.
 fn read(block: &str) -> [Metadata; 2] {
@@ -54,13 +54,12 @@ fn metadata_in_the_order_of_the_names(
 /// The entries held, and the room for them, of an object and of the list and the object inside it.
 fn room(value: &Value) -> Vec<(usize, usize)> {
     match value {
-        Value::Mapping(entries) => std::iter::once((entries.len(), entries.capacity()))
+        Value::Object(entries) => std::iter::once((entries.len(), entries.len()))
             .chain(entries.values().flat_map(room))
             .collect(),
-        Value::Sequence(items) => std::iter::once((items.len(), items.capacity()))
+        Value::Array(items) => std::iter::once((items.len(), items.capacity()))
             .chain(items.iter().flat_map(room))
             .collect(),
-        Value::Tagged(tagged) => room(&tagged.value),
         Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => Vec::new(),
     }
 }

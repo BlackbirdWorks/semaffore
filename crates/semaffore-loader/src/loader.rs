@@ -63,8 +63,6 @@ use listing::entry_rules;
 use listing::refused_entries;
 use objects::ObjectCache;
 use offload::Offload;
-use parsing::read_flags;
-use parsing::repeated_keys;
 use parsing::set_file_rules;
 use passes::LeftOut;
 use passes::PassState;
@@ -705,8 +703,6 @@ pub struct Loader {
     refused_span_headers: Arc<[String]>,
     /// Every connection the bootstrap file declares, those that hold no files too.
     connections_declared: Arc<BTreeSet<String>>,
-    /// The refused connections of the bootstrap file, written to told; only a check of a refused file has any.
-    told_connections: Arc<BTreeMap<String, String>>,
     sources: BTreeMap<String, Arc<dyn Source>>,
     registry: Arc<Registry>,
     status: Arc<Status>,

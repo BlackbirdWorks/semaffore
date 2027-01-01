@@ -87,6 +87,22 @@ The bootstrap file is read as segments files are (see below). On unusual input:
 - A key that is not text, or a null key, refuses the file: `{1: a}`.
 - A file with several unknown keys, connection names or refused values is told by the mapping and an ordinal, as `flagSets: unknown key 1 of 2`, without line numbers.
 
+## Reading flag files and flag set files
+
+Semaffore reads these into typed fields too; a file that is JSON as a whole is read as JSON. A file written as Semaphore documents it reads the same on both. On unusual input:
+
+- A date in a variation or metadata is text, as written: `day: 2024-01-01` stays `2024-01-01`.
+- A number spelling that only `yaml.v3` takes (`08`, `1__0`, `1_0e2`) is text.
+- `.inf`, `.nan` and a number past the range of a float (`1e400`) are null: a variation with one is refused as a nil value.
+- A map key that is not text (`{1: a}`) is served as its text. An unsigned 64-bit integer is served.
+- Explicit tags (`!!int`, `!!set`, custom `!` tags) do not follow `yaml.v3`.
+- A null where a number or a list item is expected (`percentage: {a: ~}`, `scheduledRollout: [~]`) refuses the file.
+- A second document in a file refuses it.
+- A JSON file follows the JSON reader: the last of two equal keys in a free-form object wins.
+- Mappings and lists nested more than 64 deep are refused in YAML, more than 128 in JSON.
+- A flag set file that is `~` alone is refused as an empty file.
+- `semaffore check` tells a file that does not read in one line, with the line and column, and reads nothing that a refused flag set file names. For a file that reads it tells every broken rule, with the line where the flag or entry starts.
+
 ## Reading segments files
 
 Semaffore reads a segments file as YAML 1.2 into typed fields, with the booleans `true` and `false` and a leading zero as octal. A file written as Semaphore documents it reads the same on both. On unusual input:

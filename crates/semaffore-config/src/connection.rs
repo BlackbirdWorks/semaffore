@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use crate::error::ConfigError;
 use crate::rules::SourceEntry;
-use crate::{Names, Place, Told};
+use crate::{Place, Told};
 
 mod file;
 mod s3;
@@ -49,10 +49,10 @@ pub struct Serves {
 /// told by where it stands ([`Told::at`]).
 ///
 /// ```
-/// let block: semaffore_config::ClientBlock = yaml_serde::from_str("{Password: ~}")?;
+/// let block: semaffore_config::ClientBlock = semaffore_config::yaml::from_str("{Password: ~}")?;
 /// assert!(block.contains_key("Password"));
 /// assert_eq!(format!("{block:?}"), r#"{"<name not shown>"}"#);
-/// # Ok::<(), yaml_serde::Error>(())
+/// # Ok::<(), semaffore_config::ConfigError>(())
 /// ```
 #[derive(Clone, Default)]
 pub struct ClientBlock {
@@ -159,8 +159,8 @@ impl Connection {
     }
 
     /// The refused `startup` keys of the connections of [`Self::unusable`].
-    pub(crate) fn unusable_startup(root: &Value, names: &Names) -> Vec<ConfigError> {
-        unsupported::startup_faults(root, names)
+    pub(crate) fn unusable_startup(root: &Value) -> Vec<ConfigError> {
+        unsupported::startup_faults(root)
     }
 
     /// What its adapter can be used for; none for a type with no adapter.

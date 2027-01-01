@@ -11,7 +11,7 @@ use crate::error::ConfigError;
 use crate::ignored::IgnoredKey;
 use crate::overrides::Overrides;
 use crate::rules::SourceEntry;
-use crate::{Names, Told, UnknownKeys, yaml};
+use crate::{Told, UnknownKeys, yaml};
 
 impl Bootstrap {
     /// Read and validate a bootstrap file, with the command line flags and variables applied over it (semaphore
@@ -48,7 +48,7 @@ impl Bootstrap {
         }
         ConfigError::collect(unknown_faults(&unknown))?;
         let (mut errs, sources) = overrides.apply(&mut parsed);
-        errs.extend(Connection::unusable_startup(&tree, &Names::default()));
+        errs.extend(Connection::unusable_startup(&tree));
         // a load takes the first of what the relay cannot run without
         let (refused, rules) = parsed.validate_all(false);
         match refused.into_iter().next() {
@@ -104,7 +104,7 @@ impl Bootstrap {
             return Checked::without_part(&errs);
         }
         let mut errs = unusable_used(&tree);
-        errs.extend(Connection::unusable_startup(&tree, &Names::default()));
+        errs.extend(Connection::unusable_startup(&tree));
         errs.extend(unknown_faults(&unknown));
         let (overridden, sources) = overrides.apply(&mut parsed);
         errs.extend(overridden);

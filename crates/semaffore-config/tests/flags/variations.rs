@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use rstest::rstest;
 use semaffore_config::Variations;
-use yaml_serde::Value;
+use serde_json::Value;
 
 /// Variations named as the letters of `names`, each with its place of writing as its value.
 fn variations(names: &str) -> Variations {

@@ -598,23 +598,6 @@ async fn with_declared_connections(#[case] declared: bool) {
     assert_eq!(told.contains(&name), declared);
 }
 
-#[rstest]
-#[case::the_told_form_names_the_connection(true, (1, 1))]
-#[case::the_written_form_alone_is_no_connection(false, (0, 0))]
-#[tokio::test]
-async fn with_told_connections(#[case] given: bool, #[case] want: (usize, usize)) {
-    // a name that fails the name rule, so it is not shown as written
-    let written = ["Not", "Shown"].join(" ");
-    let mut loader = loader_over(
-        Arc::new(on_connection(&written)),
-        &Arc::new(Registry::default()),
-    );
-    if given {
-        loader = loader.with_told_connections(BTreeMap::from([(written, "c".to_owned())]));
-    }
-    assert_eq!(pass(loader).await.0, want);
-}
-
 /// The operations of the background spans that were started.
 #[derive(Default)]
 struct Operations(Mutex<Vec<String>>);

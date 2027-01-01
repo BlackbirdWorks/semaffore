@@ -15,7 +15,6 @@ use proptest as _;
 use serde as _;
 use thiserror as _;
 use url as _;
-use yaml_serde as _;
 
 /// Is the line of semaphore's refusal said here? The whole line without its class, or, when an option of the block is
 /// refused by name, the key and the hint, since the reason here may name the client library. An unknown key is told

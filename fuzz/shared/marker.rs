@@ -1,7 +1,7 @@
 //! A marker word in the place of one value of a document: what the readers tell about the document must not hold it.
 
 use semaffore_config::ConfigError;
-use yaml_serde::Value;
+use serde_json::Value;
 
 /// The word written where a value goes.
 pub(crate) const MARKER: &str = "zqmarkerqz";
@@ -19,8 +19,8 @@ pub(crate) fn document(text: &str) -> Option<Value> {
     if text.contains('*') && text.contains('&') {
         return None;
     }
-    let document: Value = yaml_serde::from_str(text).ok()?;
-    let written = yaml_serde::to_string(&document).ok()?;
+    let document: Value = semaffore_config::yaml::from_str(text).ok()?;
+    let written = serde_json::to_string(&document).ok()?;
     (!written.contains(MARKER)).then_some(document)
 }
 
@@ -53,7 +53,7 @@ impl Marked {
             }
             at = at.saturating_add(1);
         });
-        let text = yaml_serde::to_string(&document).ok()?;
+        let text = serde_json::to_string(&document).ok()?;
         Some(Self { text, secret })
     }
 
@@ -63,8 +63,7 @@ impl Marked {
     /// # Panics
     /// When a value is shown.
     pub(crate) fn check<T: std::fmt::Debug>(&self, case: &str, read: &Result<T, ConfigError>) {
-        let hidden =
-            self.secret || matches!(read, Err(ConfigError::Yaml(_) | ConfigError::Read(_)));
+        let hidden = self.secret || matches!(read, Err(ConfigError::Yaml(_)));
         if !hidden {
             return;
         }
@@ -81,19 +80,18 @@ impl Marked {
 /// Visit every scalar that is a value, not a key, in the order of the document; how many there are.
 fn values(value: &mut Value, named_above: bool, visit: &mut impl FnMut(&mut Value, bool)) -> usize {
     match value {
-        Value::Sequence(items) => items
+        Value::Array(items) => items
             .iter_mut()
             .map(|item| values(item, named_above, visit))
             .sum(),
-        Value::Mapping(map) => map
+        Value::Object(map) => map
             .iter_mut()
             .map(|(key, item)| {
-                let named = key.as_str().is_some_and(|key| SECRETS.contains(&key));
+                let named = SECRETS.contains(&key.as_str());
                 // a reference below names where the secret is, it does not hold it
                 values(item, named, visit)
             })
             .sum(),
-        Value::Tagged(tagged) => values(&mut tagged.value, named_above, visit),
         Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {
             visit(value, named_above);
             1

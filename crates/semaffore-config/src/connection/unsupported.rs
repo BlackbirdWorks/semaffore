@@ -2,7 +2,6 @@
 //! adapter takes its name out of the `serde` aliases of the enum, out of [`NOT_YET_TYPES`] and out of
 //! [`semaphore_serves`].
 
-use crate::Names;
 use std::collections::BTreeMap;
 
 use serde_json::Value;
@@ -11,6 +10,7 @@ use crate::error::ConfigError;
 use crate::ignored::IgnoredKey;
 use crate::rules::{STARTUP_FAIL, STARTUP_NOT_SUPPORTED};
 use crate::segments::{Mode, SegmentDefinition};
+use crate::{Place, Told};
 
 /// The connection types of semaphore with no adapter here: the names of [`Connection::Unsupported`].
 const NOT_YET_TYPES: &[&str] = &[
@@ -50,7 +50,7 @@ pub(super) fn unusable_connections(root: &Value) -> BTreeMap<String, String> {
 /// What semaphore refuses of the `startup` key of a connection with no adapter here, used or not (`decode.go`
 /// `refuseKey`): `fail` on every type, and anything but `skip` on a type with no start-up check (every one but redis).
 #[must_use]
-pub(super) fn startup_faults(root: &Value, names: &Names) -> Vec<ConfigError> {
+pub(super) fn startup_faults(root: &Value) -> Vec<ConfigError> {
     let kinds = unusable_connections(root);
     let Some(connections) = IgnoredKey::get(root, "connections") else {
         return Vec::new();
@@ -67,7 +67,7 @@ pub(super) fn startup_faults(root: &Value, names: &Names) -> Vec<ConfigError> {
                 _ if kind == "redis" => return None,
                 _ => STARTUP_NOT_SUPPORTED,
             };
-            let name = names.connection(name);
+            let name = Told::chosen(name, Place::default());
             Some(ConfigError::invalid(
                 format!("connections.{name}.startup"),
                 reason,

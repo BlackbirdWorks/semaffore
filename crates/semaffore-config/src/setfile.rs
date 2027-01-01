@@ -1,15 +1,14 @@
 //! Flag set files: the S3 form (`flagsource.SetFile`, strict) and the document form (`flagspec.FlagSetFile`).
 
-use std::collections::BTreeMap;
-
-use serde::de::{Error, Visitor};
+use serde::de::{Error, IgnoredAny};
 use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
+use serde_saphyr::Spanned;
 
-use crate::MEMBER;
 use crate::apikey::ApiKey;
 use crate::error::ConfigError;
-use crate::rules::written_places;
-use crate::{Names, Told, UNWRITTEN, valid_name};
+use crate::rules::null_default;
+use crate::{Place, Told, valid_name, yaml};
 
 /// One line of the flags or segments list of a flag set file.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -41,50 +40,22 @@ pub fn as_folder(prefix: &mut String) {
     }
 }
 
-/// A `name` or `connection` that no bootstrap or flag set file may declare is told by where it stands, never by what
-/// it is: a secret can be written where a name belongs. A name that `told` holds, a refused connection of the
-/// bootstrap file, is told as that file has it, so that the two still match.
-fn unname(name: &mut Option<String>, path: &str, names: &Names, told: &BTreeMap<String, String>) {
-    if let Some(name) = name
-        && fails_name_rule(name)
-    {
-        *name = told.get(name).map_or_else(
-            || Told::at(names.value_place(path, name)).to_string(),
-            Clone::clone,
-        );
+/// A `name` or `connection` that no bootstrap or flag set file may declare is not told: a secret can be written where
+/// a name belongs.
+fn unname(name: &mut Option<String>) {
+    if name.as_deref().is_some_and(fails_name_rule) {
+        *name = Some(Told::at(Place::Unknown).to_string());
     }
 }
 /// Whether a written name fails the name rule.
 fn fails_name_rule(name: &str) -> bool {
-    !name.is_empty() && name != UNWRITTEN && !valid_name(name)
+    !name.is_empty() && !valid_name(name)
 }
 
 // semaphore tells a key or prefix that is not set by the empty string
 fn set_text<'de, D: Deserializer<'de>>(from: D) -> Result<Option<String>, D::Error> {
     Option::<String>::deserialize(from).map(|text| text.filter(|text| !text.is_empty()))
 }
-
-/// What of an [`Entry`] is written and does not read.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct UnreadEntry {
-    /// The `connection`.
-    pub connection: bool,
-    /// The `key` or the `prefix`: each stands in the entry as a name that no rule refuses.
-    pub files: bool,
-}
-
-/// An entry of a flag set file as far as it reads, with its place in its list.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SoundEntry {
-    /// The place in the list.
-    pub at: usize,
-    /// The values that read.
-    pub entry: Entry,
-    /// The values that do not.
-    pub unread: UnreadEntry,
-}
-
-type KeyFaults = Vec<(String, &'static str)>;
 
 /// A flag set file as the relay reads it from a source: strict, one document.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -101,10 +72,10 @@ pub struct SetFile {
     #[serde(default, deserialize_with = "strict_flag")]
     pub public: bool,
     /// Flag files.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub flags: Vec<Entry>,
     /// Segments files.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub segments: Vec<Entry>,
 }
 
@@ -118,37 +89,19 @@ const NO_KEYS: &str = "flag set has no API keys (add apiKeys or set public: true
 // marks a reason of the two fields, so that it is told from any other reason of the reader
 const KEYS_MARK: &str = "set-file-keys:";
 
-/// One entry of `apiKeys`: a string as written, not empty. A number, a date or a null is not coerced.
+/// One entry of `apiKeys`: a string as written, not empty. A number or a null is not coerced.
 struct StrictKey(String);
 
 impl<'de> Deserialize<'de> for StrictKey {
     fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
-        struct Written;
-        impl<'de> Visitor<'de> for Written {
-            type Value = StrictKey;
-            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("a string")
-            }
-            fn visit_none<E: Error>(self) -> Result<Self::Value, E> {
-                Err(refused(NULL_KEY))
-            }
-            fn visit_some<D: Deserializer<'de>>(self, from: D) -> Result<Self::Value, D::Error> {
-                let text = from
-                    .deserialize_newtype_struct(MEMBER, Self)
-                    .map_err(|_| refused::<D::Error>(NOT_A_STRING))?;
-                if text.0.is_empty() {
-                    return Err(refused(EMPTY_KEY));
-                }
-                Ok(text)
-            }
-            fn visit_newtype_struct<D: Deserializer<'de>>(
-                self,
-                from: D,
-            ) -> Result<Self::Value, D::Error> {
-                String::deserialize(from).map(StrictKey)
+        match Value::deserialize(from)? {
+            Value::String(text) if text.is_empty() => Err(refused(EMPTY_KEY)),
+            Value::String(text) => Ok(Self(text)),
+            Value::Null => Err(refused(NULL_KEY)),
+            Value::Bool(_) | Value::Number(_) | Value::Array(_) | Value::Object(_) => {
+                Err(refused(NOT_A_STRING))
             }
         }
-        from.deserialize_option(Written)
     }
 }
 
@@ -173,9 +126,13 @@ fn strict_keys<'de, D: Deserializer<'de>>(from: D) -> Result<Vec<ApiKey>, D::Err
 }
 
 fn strict_flag<'de, D: Deserializer<'de>>(from: D) -> Result<bool, D::Error> {
-    Option::<bool>::deserialize(from)
-        .map(Option::unwrap_or_default)
-        .map_err(|_| refused(WRONG_TYPE))
+    match Value::deserialize(from)? {
+        Value::Null => Ok(false),
+        Value::Bool(flag) => Ok(flag),
+        Value::Number(_) | Value::String(_) | Value::Array(_) | Value::Object(_) => {
+            Err(refused(WRONG_TYPE))
+        }
+    }
 }
 
 /// The reading error of `apiKeys` or `public` as its own variant; any other error as it is.
@@ -199,15 +156,13 @@ struct KeySettings {
     _public: bool,
 }
 
-/// The fault of `apiKeys` or `public` in a file that another fault stopped the reader of first, else `error`. `yaml.v3`
-/// (`flagsource.DecodeSetFile`) goes on past an unknown field or a value of the wrong type, and these two fields end
-/// the reading: their fault is the answer wherever it stands. A text that is no YAML, or that names a key twice, has
-/// no such fields in either reader.
+/// The fault of `apiKeys` or `public` in a file that another fault stopped the reader of first, else `error`: such a
+/// file is never served, not from its last good content either.
 fn settings_fault(text: &str, error: ConfigError) -> ConfigError {
     if matches!(error, ConfigError::SetFileKeys { .. }) {
         return error;
     }
-    match ConfigError::read_set_file::<Option<KeySettings>>(text).map_err(key_fault) {
+    match yaml::from_str::<Option<KeySettings>>(text).map_err(key_fault) {
         Err(fault @ ConfigError::SetFileKeys { .. }) => fault,
         Ok(_) | Err(_) => error,
     }
@@ -228,7 +183,7 @@ impl SetFile {
     /// ```
     /// use semaffore_config::SetFile;
     ///
-    /// let set = SetFile::from_yaml_told("apiKeys: [' ', ' ']\npublic: true\n", &Default::default())?;
+    /// let set = SetFile::from_yaml("apiKeys: [' ', ' ']\npublic: true\n")?;
     /// assert_eq!(set.key_settings_faults().len(), 3);
     /// # Ok::<(), semaffore_config::ConfigError>(())
     /// ```
@@ -247,122 +202,6 @@ impl SetFile {
         faults
     }
 
-    /// The key settings of a text whose `apiKeys` or `public` does not decode (`refused`, in that order): every fault
-    /// of what does read, with its key path, and each key that reads with its place in the list.
-    ///
-    /// ```
-    /// use semaffore_config::SetFile;
-    ///
-    /// let (faults, keys) = SetFile::unread_key_settings("apiKeys: [' ', 5]\npublic: true\n", [true, false]);
-    /// assert_eq!((faults.len(), keys.len()), (2, 1));
-    /// ```
-    #[must_use]
-    pub fn unread_key_settings(
-        text: &str,
-        [keys_refused, public_refused]: [bool; 2],
-    ) -> (KeyFaults, Vec<(usize, ApiKey)>) {
-        let [items] = ConfigError::set_file_items::<StrictKey, 1>(text, ["apiKeys"]);
-        let keys: Vec<(usize, ApiKey)> = items
-            .into_iter()
-            .map(|(at, key, _)| (at, ApiKey::from(key.0)))
-            .collect();
-        let [written] = ConfigError::set_file_items::<yaml_serde::Value, 1>(text, ["apiKeys"]);
-        let public = Self::partial(text).is_some_and(|set| set.public);
-        let mut faults: Vec<(String, &'static str)> = keys
-            .iter()
-            .filter(|(_, key)| key.expose().trim().is_empty())
-            .map(|(at, _)| (format!("apiKeys[{at}]"), EMPTY_KEY))
-            .collect();
-        if public && !written.is_empty() {
-            faults.push(("public".to_owned(), PUBLIC_AND_KEYS));
-        } else if !public && written.is_empty() && !keys_refused && !public_refused {
-            faults.push(("apiKeys".to_owned(), NO_KEYS));
-        }
-        (faults, keys)
-    }
-
-    /// What can be read of a text that does not decode, without the values that are refused.
-    ///
-    /// ```
-    /// use semaffore_config::SetFile;
-    ///
-    /// let set = SetFile::partial("name: a\ncolour: 1\n");
-    /// assert_eq!(set.and_then(|set| set.name).as_deref(), Some("a"));
-    /// ```
-    #[must_use]
-    pub fn partial(text: &str) -> Option<Self> {
-        let (mut file, places) = ConfigError::partial::<Self>(text)?;
-        let names = ConfigError::read_names(text);
-        file.unname(&names, &places, &BTreeMap::new());
-        Some(file)
-    }
-
-    /// Every refused `name` and `connection` as it is told.
-    fn unname(
-        &mut self,
-        names: &Names,
-        places: &BTreeMap<String, Vec<usize>>,
-        told: &BTreeMap<String, String>,
-    ) {
-        // a flag set name is no connection
-        unname(&mut self.name, "name", names, &BTreeMap::new());
-        for (list, entries) in [("flags", &mut self.flags), ("segments", &mut self.segments)] {
-            for (at, entry) in entries.iter_mut().enumerate() {
-                let path = written_places(&format!("{list}[{at}].connection"), places);
-                unname(&mut entry.connection, &path, names, told);
-            }
-        }
-    }
-
-    /// Tell by where it stands the `connection` of each entry that names no connection of the bootstrap file, which
-    /// `declared` knows: a secret can be written there, also in the shape of a valid name. Each entry comes with its
-    /// list (`flags`, `segments`) and its place in it, and `text` is the file they were read from. A name that the
-    /// reader refused is told that way already.
-    ///
-    /// ```
-    /// use semaffore_config::SetFile;
-    ///
-    /// let text = "flags:\n  - {connection: q1, key: a.yaml}\n";
-    /// let mut set = SetFile::from_yaml_told(text, &Default::default())?;
-    /// let entries = set.flags.iter_mut().enumerate().map(|(at, entry)| ("flags", at, entry));
-    /// SetFile::tell_undeclared(text, entries, |name| name == "files");
-    /// assert_eq!(set.flags[0].connection.as_deref(), Some("<name on line 2 column 18>"));
-    /// # Ok::<(), semaffore_config::ConfigError>(())
-    /// ```
-    pub fn tell_undeclared<'a>(
-        text: &str,
-        entries: impl Iterator<Item = (&'static str, usize, &'a mut Entry)>,
-        declared: impl Fn(&str) -> bool,
-    ) {
-        let mut names = None;
-        for (list, at, entry) in entries {
-            let Some(connection) = &mut entry.connection else {
-                continue;
-            };
-            // the empty name is that of the set file's own connection
-            if connection.is_empty() || !valid_name(connection) || declared(connection) {
-                continue;
-            }
-            // the file is read for its places only when one is wanted
-            let names = names.get_or_insert_with(|| ConfigError::read_names(text));
-            let path = format!("{list}[{at}].connection");
-            *connection = Told::at(names.value_place(&path, connection)).to_string();
-        }
-    }
-
-    /// The line of the deepest part of each path (`flags[1].connection`) that the text writes.
-    ///
-    /// ```
-    /// use semaffore_config::SetFile;
-    ///
-    /// let lines = SetFile::lines_of("name: a\nflags:\n  - {}\n", ["flags[0]", "public"].into_iter());
-    /// assert_eq!(lines, [Some(3), None]);
-    /// ```
-    #[must_use]
-    pub fn lines_of<'a>(text: &str, paths: impl Iterator<Item = &'a str>) -> Vec<Option<usize>> {
-        ConfigError::lines_of_paths(text, paths)
-    }
-
     /// The definition as JSON, without the API keys: what a served checksum or size may be computed over. A hash of
     /// the file itself would let a reader test guessed keys.
     ///
@@ -371,7 +210,7 @@ impl SetFile {
     /// ```
     /// use semaffore_config::SetFile;
     ///
-    /// let set = SetFile::from_yaml_told("name: checkout\napiKeys: [example]\n", &Default::default())?;
+    /// let set = SetFile::from_yaml("name: checkout\napiKeys: [example]\n")?;
     /// assert!(!set.without_keys().contains("example"));
     /// # Ok::<(), semaffore_config::ConfigError>(())
     /// ```
@@ -395,106 +234,111 @@ impl SetFile {
         serde_json::to_string(&keyless).unwrap_or_default()
     }
 
-    /// The flag set file that `text` writes, where a refused `connection` that `told` holds, written name to told form
-    /// is told in that form.
+    /// The flag set file that `text` writes. A `name` or `connection` that breaks the name rule is read as
+    /// `<name not shown>`.
     ///
     /// # Errors
-    /// A YAML error (unknown key, wrong type, more than one document), [`ConfigError::SetFileKeys`] for `apiKeys`
-    /// with a null, empty or non-string entry or a `public` that is no boolean, or [`ConfigError::Invalid`] for a
-    /// text without a document. Whether the keys and `public` fit together is for the reader of the flag set.
+    /// [`ConfigError::Yaml`] (unknown key, wrong type, more than one document), [`ConfigError::SetFileKeys`] for
+    /// `apiKeys` with a null, empty or non-string entry or a `public` that is no boolean, or [`ConfigError::Invalid`]
+    /// for a text without a document. Whether the keys and `public` fit together is for the reader of the flag set.
     ///
     /// # Examples
     ///
     /// ```
-    /// use std::collections::BTreeMap;
     /// use semaffore_config::SetFile;
     ///
-    /// let told = BTreeMap::from([("a b".to_owned(), "<one>".to_owned())]);
-    /// let set = SetFile::from_yaml_told("flags:\n  - {connection: a b, key: a.yaml}\n", &told)?;
-    /// assert_eq!(set.flags[0].connection.as_deref(), Some("<one>"));
+    /// let set = SetFile::from_yaml("flags:\n  - {connection: a b, key: a.yaml}\n")?;
+    /// assert_eq!(set.flags[0].connection.as_deref(), Some("<name not shown>"));
     /// # Ok::<(), semaffore_config::ConfigError>(())
     /// ```
-    pub fn from_yaml_told(
-        text: &str,
-        told: &BTreeMap<String, String>,
-    ) -> Result<Self, ConfigError> {
-        // `flagsource.ParseSetFile`: no document at all is an empty file, a null document is a set file with nothing
-        // in it (it then has no source to serve)
-        let mut file = ConfigError::read_set_file::<Option<Self>>(text)
+    pub fn from_yaml(text: &str) -> Result<Self, ConfigError> {
+        let mut file = yaml::from_str::<Option<Self>>(text)
             .map_err(|error| settings_fault(text, key_fault(error)))?
-            .map(Option::unwrap_or_default)
             .ok_or_else(|| ConfigError::invalid("flag set file", "the file is empty"))?;
-        // the text is read a second time for its places only when one is wanted: this is the path of every S3 read
-        let entries = file.flags.iter().chain(&file.segments);
-        let mut written = entries
-            .filter_map(|entry| entry.connection.as_deref())
-            .chain(file.name.as_deref());
-        if written.any(fails_name_rule) {
-            let names = ConfigError::read_names(text);
-            file.unname(&names, &BTreeMap::new(), told);
-        }
+        unname(&mut file.name);
+        let entries = file.flags.iter_mut().chain(&mut file.segments);
+        entries.for_each(|entry| unname(&mut entry.connection));
         Ok(file)
     }
 
-    /// The `flags` and `segments` entries that decode on their own, of a file that may not decode as a whole: what a
-    /// check can still look at. The refused connections are told as [`SetFile::from_yaml_told`] tells them.
-    ///
-    /// # Examples
+    /// Do not tell the `connection` of an entry that names no connection of the bootstrap file, which `declared` knows:
+    /// a secret can be written there, also in the shape of a valid name.
     ///
     /// ```
-    /// use std::collections::BTreeMap;
     /// use semaffore_config::SetFile;
     ///
-    /// let told = BTreeMap::from([("a b".to_owned(), "<one>".to_owned())]);
-    /// let [flags, _] = SetFile::sound_entries_told("flags:\n  - {connection: a b}\n", &told);
-    /// assert_eq!(flags[0].entry.connection.as_deref(), Some("<one>"));
+    /// let mut set = SetFile::from_yaml("flags:\n  - {connection: q1, key: a.yaml}\n")?;
+    /// SetFile::tell_undeclared(set.flags.iter_mut(), |name| name == "files");
+    /// assert_eq!(set.flags[0].connection.as_deref(), Some("<name not shown>"));
+    /// # Ok::<(), semaffore_config::ConfigError>(())
     /// ```
-    #[must_use]
-    pub fn sound_entries_told(text: &str, told: &BTreeMap<String, String>) -> [Vec<SoundEntry>; 2] {
-        let names = ConfigError::read_names(text);
-        let lists = ["flags", "segments"];
-        let mut list_names = lists.into_iter();
-        ConfigError::set_file_items::<Entry, 2>(text, lists).map(|list| {
-            let list_name = list_names.next().unwrap_or_default();
-            list.into_iter()
-                .map(|(at, mut entry, lost)| {
-                    let lost_one = |field: &str| lost.iter().any(|path| path == field);
-                    let unread = UnreadEntry {
-                        connection: lost_one("connection"),
-                        files: lost_one("key") || lost_one("prefix"),
-                    };
-                    // what is written still counts as written, whatever it holds
-                    if lost_one("key") {
-                        entry.key = Some("x".to_owned());
-                    }
-                    if lost_one("prefix") {
-                        entry.prefix = Some("x".to_owned());
-                    }
-                    let path = format!("{list_name}[{at}].connection");
-                    unname(&mut entry.connection, &path, &names, told);
-                    SoundEntry { at, entry, unread }
-                })
-                .collect()
-        })
+    pub fn tell_undeclared<'a>(
+        entries: impl Iterator<Item = &'a mut Entry>,
+        declared: impl Fn(&str) -> bool,
+    ) {
+        for entry in entries {
+            // the empty name is that of the set file's own connection
+            let told = entry.connection.as_deref().is_some_and(|connection| {
+                !connection.is_empty() && valid_name(connection) && !declared(connection)
+            });
+            if told {
+                entry.connection = Some(Told::at(Place::Unknown).to_string());
+            }
+        }
     }
 
-    /// Every fault of a text that does not decode as a flag set file, never a value; empty for one that does.
-    ///
-    /// # Examples
+    /// The line of the entry (`flags[1].connection`) or the setting (`public`) each path is about, in a file that has
+    /// the shape of a set file.
     ///
     /// ```
     /// use semaffore_config::SetFile;
     ///
-    /// let faults = SetFile::read_faults("flags: 1\nsegments: 2\n");
-    /// assert_eq!(faults.len(), 2);
+    /// let lines = SetFile::lines_of("name: a\nflags:\n  - {}\n", ["flags[0]", "public"].into_iter());
+    /// assert_eq!(lines, [Some(3), None]);
     /// ```
     #[must_use]
-    pub fn read_faults(text: &str) -> Vec<String> {
-        ConfigError::set_file_faults::<Option<Self>>(text)
-            .into_iter()
-            .map(|fault| fault.replace(KEYS_MARK, ""))
-            .collect()
+    pub fn lines_of<'a>(text: &str, paths: impl Iterator<Item = &'a str>) -> Vec<Option<usize>> {
+        let lines = yaml::from_str::<Option<Lines>>(text)
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        paths.map(|path| lines.of(path)).collect()
     }
+}
+
+/// Where the parts of a set file start.
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Lines {
+    name: Option<Spanned<IgnoredAny>>,
+    api_keys: Option<Spanned<IgnoredAny>>,
+    public: Option<Spanned<IgnoredAny>>,
+    flags: Option<Vec<Spanned<IgnoredAny>>>,
+    segments: Option<Vec<Spanned<IgnoredAny>>>,
+}
+
+impl Lines {
+    fn of(&self, path: &str) -> Option<usize> {
+        let root = path.split(['.', '[']).next().unwrap_or_default();
+        let setting = match root {
+            "name" => &self.name,
+            "apiKeys" => &self.api_keys,
+            "public" => &self.public,
+            "flags" => return entry_line(self.flags.as_deref(), path),
+            "segments" => return entry_line(self.segments.as_deref(), path),
+            _ => return None,
+        };
+        setting.as_ref().and_then(yaml::line_of)
+    }
+}
+
+/// The line of the entry that `list[at]` names, of the first entry for the list alone.
+fn entry_line(list: Option<&[Spanned<IgnoredAny>]>, path: &str) -> Option<usize> {
+    let at = path
+        .split_once('[')
+        .and_then(|(_, rest)| rest.split_once(']'))
+        .and_then(|(at, _)| at.parse::<usize>().ok());
+    list?.get(at.unwrap_or_default()).and_then(yaml::line_of)
 }
 
 /// One flag set of a `kind: FlagSet` document.
@@ -543,7 +387,7 @@ impl FlagSetDocument {
     /// assert!(matches!(refused, Err(ConfigError::Invalid { .. })));
     /// ```
     pub fn from_yaml(text: &str) -> Result<Self, ConfigError> {
-        let doc: Self = ConfigError::read_yaml(text)?
+        let doc: Self = yaml::from_str::<Option<Self>>(text)?
             .ok_or_else(|| ConfigError::invalid("flagSets", "the document is empty"))?;
         if doc
             .api_version

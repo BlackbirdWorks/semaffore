@@ -4,7 +4,6 @@
 
 use rstest::rstest;
 use semaffore_config::{ByteSize, Startup, rules};
-use yaml_serde::Deserializer;
 
 // used by the library of this package
 use jiff as _;
@@ -16,7 +15,10 @@ use thiserror as _;
 use url as _;
 
 /// `want` is the value, or words of the error.
-fn check<T: std::fmt::Debug + PartialEq>(got: Result<T, yaml_serde::Error>, want: Result<T, &str>) {
+fn check<T: std::fmt::Debug + PartialEq>(
+    got: Result<T, serde_saphyr::Error>,
+    want: Result<T, &str>,
+) {
     match (got, want) {
         (Ok(got), Ok(want)) => assert_eq!(got, want),
         (Err(got), Err(words)) => assert!(got.to_string().contains(words), "{got}"),
@@ -32,7 +34,7 @@ fn check<T: std::fmt::Debug + PartialEq>(got: Result<T, yaml_serde::Error>, want
 #[case::a_number("5", Err("a size written as a string"))]
 #[case::no_size("plenty", Err("expected a size such as"))]
 fn strict_size(#[case] text: &str, #[case] want: Result<Option<u64>, &str>) {
-    let got = rules::strict_size(Deserializer::from_str(text));
+    let got = serde_saphyr::with_deserializer_from_str(text, |from| rules::strict_size(from));
     check(got.map(|size| size.map(ByteSize::bytes)), want);
 }
 
@@ -42,7 +44,7 @@ fn strict_size(#[case] text: &str, #[case] want: Result<Option<u64>, &str>) {
 #[case::a_number("5", Err("a string"))]
 #[case::a_truth("true", Err("a string"))]
 fn strict_string(#[case] text: &str, #[case] want: Result<&str, &str>) {
-    let got = rules::strict_string(Deserializer::from_str(text));
+    let got = serde_saphyr::with_deserializer_from_str(text, |from| rules::strict_string(from));
     check(got, want.map(str::to_owned));
 }
 
@@ -51,7 +53,7 @@ fn strict_string(#[case] text: &str, #[case] want: Result<&str, &str>) {
 #[case::unset("~", Ok(None))]
 #[case::a_number("5", Err("a string"))]
 fn strict_opt_string(#[case] text: &str, #[case] want: Result<Option<&str>, &str>) {
-    let got = rules::strict_opt_string(Deserializer::from_str(text));
+    let got = serde_saphyr::with_deserializer_from_str(text, |from| rules::strict_opt_string(from));
     check(got, want.map(|text| text.map(str::to_owned)));
 }
 
@@ -63,7 +65,10 @@ fn strict_opt_string(#[case] text: &str, #[case] want: Result<Option<&str>, &str
 #[case::fail("fail", Err("fail"))]
 #[case::another_word("later", Err("unknown variant"))]
 fn startup_mode(#[case] text: &str, #[case] want: Result<Option<Startup>, &str>) {
-    check(rules::startup_mode(Deserializer::from_str(text)), want);
+    check(
+        serde_saphyr::with_deserializer_from_str(text, |from| rules::startup_mode(from)),
+        want,
+    );
 }
 
 #[rstest]
@@ -73,7 +78,10 @@ fn startup_mode(#[case] text: &str, #[case] want: Result<Option<Startup>, &str>)
 #[case::the_empty_text("''", Err("expected `skip`"))]
 #[case::another_word("later", Err("expected `skip`"))]
 fn skip_only(#[case] text: &str, #[case] want: Result<Option<Startup>, &str>) {
-    check(rules::skip_only(Deserializer::from_str(text)), want);
+    check(
+        serde_saphyr::with_deserializer_from_str(text, |from| rules::skip_only(from)),
+        want,
+    );
 }
 
 #[rstest]
@@ -88,7 +96,7 @@ fn skip_only(#[case] text: &str, #[case] want: Result<Option<Startup>, &str>) {
 #[case::a_text("'5'", Err("a 32-bit integer"))]
 fn truncating_opt_i32(#[case] text: &str, #[case] want: Result<Option<i32>, &str>) {
     check(
-        rules::truncating_opt_i32(Deserializer::from_str(text)),
+        serde_saphyr::with_deserializer_from_str(text, |from| rules::truncating_opt_i32(from)),
         want,
     );
 }
@@ -97,9 +105,10 @@ fn truncating_opt_i32(#[case] text: &str, #[case] want: Result<Option<i32>, &str
 #[case::texts("[a, b]", Ok(&["a", "b"][..]))]
 #[case::unset("~", Ok(&[][..]))]
 #[case::a_number_in_the_list("[1]", Err("a string"))]
-#[case::no_list("a", Err("invalid type"))]
+#[case::no_list("a", Err("expected sequence start"))]
 fn strict_string_list(#[case] text: &str, #[case] want: Result<&[&str], &str>) {
-    let got = rules::strict_string_list(Deserializer::from_str(text));
+    let got =
+        serde_saphyr::with_deserializer_from_str(text, |from| rules::strict_string_list(from));
     check(
         got,
         want.map(|list| list.iter().map(|&one| one.to_owned()).collect()),
@@ -111,9 +120,9 @@ fn strict_string_list(#[case] text: &str, #[case] want: Result<&[&str], &str>) {
 #[case::unset("~", Ok(&[][..]))]
 #[case::a_null_value_is_empty("{a: ~}", Ok(&[("a", "")][..]))]
 #[case::a_number_as_a_value("{a: 1}", Err("a string"))]
-#[case::no_mapping("[a]", Err("invalid type"))]
+#[case::no_mapping("[a]", Err("expected mapping start"))]
 fn strict_string_map(#[case] text: &str, #[case] want: Result<&[(&str, &str)], &str>) {
-    let got = rules::strict_string_map(Deserializer::from_str(text));
+    let got = serde_saphyr::with_deserializer_from_str(text, |from| rules::strict_string_map(from));
     let want = want.map(|pairs| {
         pairs
             .iter()
@@ -126,7 +135,10 @@ fn strict_string_map(#[case] text: &str, #[case] want: Result<&[(&str, &str)], &
 #[rstest]
 #[case::a_value("7", Ok(7))]
 #[case::unset_is_the_default("~", Ok(0))]
-#[case::a_value_of_another_type("seven", Err("invalid type"))]
+#[case::a_value_of_another_type("seven", Err("invalid u8"))]
 fn null_default(#[case] text: &str, #[case] want: Result<u8, &str>) {
-    check(rules::null_default(Deserializer::from_str(text)), want);
+    check(
+        serde_saphyr::with_deserializer_from_str(text, |from| rules::null_default(from)),
+        want,
+    );
 }

@@ -11,8 +11,724 @@
 {"yaml": "!!null ", "reason": "same result, different stage: Go refuses the value while reading, this reader returns it and validate_flag_file refuses the file; both relays answer ready and empty, 401 on single and bulk (null, .nan and .inf run on both relays as real flag files)"}
 {"yaml": "!!null \"\"", "reason": "same result, different stage: Go refuses the value while reading, this reader returns it and validate_flag_file refuses the file; both relays answer ready and empty, 401 on single and bulk (null, .nan and .inf run on both relays as real flag files)"}
 {"yaml": "!!null ''", "reason": "same result, different stage: Go refuses the value while reading, this reader returns it and validate_flag_file refuses the file; both relays answer ready and empty, 401 on single and bulk (null, .nan and .inf run on both relays as real flag files)"}
-{"yaml": "!!null [1]", "reason": "same result, different stage: Go refuses the value while reading, this reader returns it and validate_flag_file refuses the file; both relays answer ready and empty, 401 on single and bulk (null, .nan and .inf run on both relays as real flag files)"}
-{"yaml": "!!null {k: 1}", "reason": "same result, different stage: Go refuses the value while reading, this reader returns it and validate_flag_file refuses the file; both relays answer ready and empty, 401 on single and bulk (null, .nan and .inf run on both relays as real flag files)"}
 {"yaml": "! null", "reason": "same result, different stage: Go refuses the value while reading, this reader returns it and validate_flag_file refuses the file; both relays answer ready and empty, 401 on single and bulk (null, .nan and .inf run on both relays as real flag files)"}
 {"yaml": "! ~", "reason": "same result, different stage: Go refuses the value while reading, this reader returns it and validate_flag_file refuses the file; both relays answer ready and empty, 401 on single and bulk (null, .nan and .inf run on both relays as real flag files)"}
 {"yaml": "! ", "reason": "same result, different stage: Go refuses the value while reading, this reader returns it and validate_flag_file refuses the file; both relays answer ready and empty, 401 on single and bulk (null, .nan and .inf run on both relays as real flag files)"}
+{"yaml": "{0: v}", "reason": "a map key that is no text is served as its text"}
+{"yaml": "{1: v}", "reason": "a map key that is no text is served as its text"}
+{"yaml": "{-1: v}", "reason": "a map key that is no text is served as its text"}
+{"yaml": "{+1: v}", "reason": "a map key that is no text is served as its text"}
+{"yaml": "{007: v}", "reason": "a map key that is no text is served as its text"}
+{"yaml": "{010: v}", "reason": "a map key that is no text is served as its text"}
+{"yaml": "08", "reason": "a number spelling that only yaml.v3 takes is text"}
+{"yaml": "[08]", "reason": "a number spelling that only yaml.v3 takes is text"}
+{"yaml": "{k: 08}", "reason": "a number spelling that only yaml.v3 takes is text"}
+{"yaml": "{08: v}", "reason": "a map key that is no text is served as its text"}
+{"yaml": "09", "reason": "a number spelling that only yaml.v3 takes is text"}
+{"yaml": "[09]", "reason": "a number spelling that only yaml.v3 takes is text"}
+{"yaml": "{k: 09}", "reason": "a number spelling that only yaml.v3 takes is text"}
+{"yaml": "{09: v}", "reason": "a map key that is no text is served as its text"}
+{"yaml": "{0o10: v}", "reason": "a map key that is no text is served as its text"}
+{"yaml": "{0O10: v}", "reason": "a map key that is no text is served as its text"}
+{"yaml": "{0x10: v}", "reason": "a map key that is no text is served as its text"}
+{"yaml": "{0X1F: v}", "reason": "a map key that is no text is served as its text"}
+{"yaml": "{0b101: v}", "reason": "a map key that is no text is served as its text"}
+{"yaml": "{0B11: v}", "reason": "a map key that is no text is served as its text"}
+{"yaml": "{-0x10: v}", "reason": "a map key that is no text is served as its text"}
+{"yaml": "{+0x10: v}", "reason": "a map key that is no text is served as its text"}
+{"yaml": "{-010: v}", "reason": "a map key that is no text is served as its text"}
+{"yaml": "{-0b11: v}", "reason": "a map key that is no text is served as its text"}
+{"yaml": "{1_0: v}", "reason": "a map key that is no text is served as its text"}
+{"yaml": "{1_000: v}", "reason": "a map key that is no text is served as its text"}
+{"yaml": "{0x1_0: v}", "reason": "a map key that is no text is served as its text"}
+{"yaml": "{0b1_1: v}", "reason": "a map key that is no text is served as its text"}
+{"yaml": "{0o1_7: v}", "reason": "a map key that is no text is served as its text"}
+{"yaml": "1__0", "reason": "a number spelling that only yaml.v3 takes is text"}
+{"yaml": "[1__0]", "reason": "a number spelling that only yaml.v3 takes is text"}
+{"yaml": "{k: 1__0}", "reason": "a number spelling that only yaml.v3 takes is text"}
+{"yaml": "{1__0: v}", "reason": "a map key that is no text is served as its text"}
+{"yaml": "1_", "reason": "a number spelling that only yaml.v3 takes is text"}
+{"yaml": "[1_]", "reason": "a number spelling that only yaml.v3 takes is text"}
+{"yaml": "{k: 1_}", "reason": "a number spelling that only yaml.v3 takes is text"}
+{"yaml": "{1_: v}", "reason": "a map key that is no text is served as its text"}
+{"yaml": "{1.5: v}", "reason": "a map key that is no text is served as its text"}
+{"yaml": "{-1.5: v}", "reason": "a map key that is no text is served as its text"}
+{"yaml": "{+1.5: v}", "reason": "a map key that is no text is served as its text"}
+{"yaml": "{1.: v}", "reason": "a map key that is no text is served as its text"}
+{"yaml": "{.5: v}", "reason": "a map key that is no text is served as its text"}
+{"yaml": "{-.5: v}", "reason": "a map key that is no text is served as its text"}
+{"yaml": "{1e3: v}", "reason": "a map key that is no text is served as its text"}
+{"yaml": "{1E3: v}", "reason": "a map key that is no text is served as its text"}
+{"yaml": "{1e+3: v}", "reason": "a map key that is no text is served as its text"}
+{"yaml": "{1e-3: v}", "reason": "a map key that is no text is served as its text"}
+{"yaml": "1_0e2", "reason": "a number spelling that only yaml.v3 takes is text"}
+{"yaml": "[1_0e2]", "reason": "a number spelling that only yaml.v3 takes is text"}
+{"yaml": "{k: 1_0e2}", "reason": "a number spelling that only yaml.v3 takes is text"}
+{"yaml": "{1_0e2: v}", "reason": "a map key that is no text is served as its text"}
+{"yaml": "{1.5e3: v}", "reason": "a map key that is no text is served as its text"}
+{"yaml": "{1000.0: v}", "reason": "a map key that is no text is served as its text"}
+{"yaml": "{1.0: v}", "reason": "a map key that is no text is served as its text"}
+{"yaml": "{0.0: v}", "reason": "a map key that is no text is served as its text"}
+{"yaml": "{-0.0: v}", "reason": "a map key that is no text is served as its text"}
+{"yaml": "1e400", "reason": "infinity, NaN and a number past the range of a float are null"}
+{"yaml": "[1e400]", "reason": "infinity, NaN and a number past the range of a float are null"}
+{"yaml": "{k: 1e400}", "reason": "infinity, NaN and a number past the range of a float are null"}
+{"yaml": "-1e400", "reason": "infinity, NaN and a number past the range of a float are null"}
+{"yaml": "[-1e400]", "reason": "infinity, NaN and a number past the range of a float are null"}
+{"yaml": "{k: -1e400}", "reason": "infinity, NaN and a number past the range of a float are null"}
+{"yaml": ".inf", "reason": "infinity, NaN and a number past the range of a float are null"}
+{"yaml": "[.inf]", "reason": "infinity, NaN and a number past the range of a float are null"}
+{"yaml": "{k: .inf}", "reason": "infinity, NaN and a number past the range of a float are null"}
+{"yaml": "{.inf: v}", "reason": "a map key that is no text is served as its text"}
+{"yaml": "-.inf", "reason": "infinity, NaN and a number past the range of a float are null"}
+{"yaml": "[-.inf]", "reason": "infinity, NaN and a number past the range of a float are null"}
+{"yaml": "{k: -.inf}", "reason": "infinity, NaN and a number past the range of a float are null"}
+{"yaml": "{-.inf: v}", "reason": "a map key that is no text is served as its text"}
+{"yaml": "+.inf", "reason": "infinity, NaN and a number past the range of a float are null"}
+{"yaml": "[+.inf]", "reason": "infinity, NaN and a number past the range of a float are null"}
+{"yaml": "{k: +.inf}", "reason": "infinity, NaN and a number past the range of a float are null"}
+{"yaml": "{+.inf: v}", "reason": "a map key that is no text is served as its text"}
+{"yaml": ".Inf", "reason": "infinity, NaN and a number past the range of a float are null"}
+{"yaml": "[.Inf]", "reason": "infinity, NaN and a number past the range of a float are null"}
+{"yaml": "{k: .Inf}", "reason": "infinity, NaN and a number past the range of a float are null"}
+{"yaml": "{.Inf: v}", "reason": "a map key that is no text is served as its text"}
+{"yaml": ".INF", "reason": "infinity, NaN and a number past the range of a float are null"}
+{"yaml": "[.INF]", "reason": "infinity, NaN and a number past the range of a float are null"}
+{"yaml": "{k: .INF}", "reason": "infinity, NaN and a number past the range of a float are null"}
+{"yaml": "{.INF: v}", "reason": "a map key that is no text is served as its text"}
+{"yaml": ".nan", "reason": "infinity, NaN and a number past the range of a float are null"}
+{"yaml": "[.nan]", "reason": "infinity, NaN and a number past the range of a float are null"}
+{"yaml": "{k: .nan}", "reason": "infinity, NaN and a number past the range of a float are null"}
+{"yaml": "{.nan: v}", "reason": "a map key that is no text is served as its text"}
+{"yaml": ".NaN", "reason": "infinity, NaN and a number past the range of a float are null"}
+{"yaml": "[.NaN]", "reason": "infinity, NaN and a number past the range of a float are null"}
+{"yaml": "{k: .NaN}", "reason": "infinity, NaN and a number past the range of a float are null"}
+{"yaml": "{.NaN: v}", "reason": "a map key that is no text is served as its text"}
+{"yaml": ".NAN", "reason": "infinity, NaN and a number past the range of a float are null"}
+{"yaml": "[.NAN]", "reason": "infinity, NaN and a number past the range of a float are null"}
+{"yaml": "{k: .NAN}", "reason": "infinity, NaN and a number past the range of a float are null"}
+{"yaml": "{.NAN: v}", "reason": "a map key that is no text is served as its text"}
+{"yaml": "{9223372036854775807: v}", "reason": "a map key that is no text is served as its text"}
+{"yaml": "9223372036854775808", "reason": "an unsigned 64-bit integer is served, Go refuses the file"}
+{"yaml": "{9223372036854775808: v}", "reason": "a map key that is no text is served as its text"}
+{"yaml": "18446744073709551615", "reason": "an unsigned 64-bit integer is served, Go refuses the file"}
+{"yaml": "{18446744073709551615: v}", "reason": "a map key that is no text is served as its text"}
+{"yaml": "18446744073709551616", "reason": "an integer beyond 64 bits with a base prefix or past the range of a float refuses the file"}
+{"yaml": "[18446744073709551616]", "reason": "an integer beyond 64 bits with a base prefix or past the range of a float refuses the file"}
+{"yaml": "{k: 18446744073709551616}", "reason": "an integer beyond 64 bits with a base prefix or past the range of a float refuses the file"}
+{"yaml": "{18446744073709551616: v}", "reason": "a map key that is no text is served as its text"}
+{"yaml": "{-9223372036854775808: v}", "reason": "a map key that is no text is served as its text"}
+{"yaml": "-9223372036854775809", "reason": "an integer beyond 64 bits with a base prefix or past the range of a float refuses the file"}
+{"yaml": "[-9223372036854775809]", "reason": "an integer beyond 64 bits with a base prefix or past the range of a float refuses the file"}
+{"yaml": "{k: -9223372036854775809}", "reason": "an integer beyond 64 bits with a base prefix or past the range of a float refuses the file"}
+{"yaml": "{-9223372036854775809: v}", "reason": "a map key that is no text is served as its text"}
+{"yaml": "123456789012345678901234567890", "reason": "an integer beyond 64 bits with a base prefix or past the range of a float refuses the file"}
+{"yaml": "[123456789012345678901234567890]", "reason": "an integer beyond 64 bits with a base prefix or past the range of a float refuses the file"}
+{"yaml": "{k: 123456789012345678901234567890}", "reason": "an integer beyond 64 bits with a base prefix or past the range of a float refuses the file"}
+{"yaml": "{123456789012345678901234567890: v}", "reason": "a map key that is no text is served as its text"}
+{"yaml": "{0x7FFFFFFFFFFFFFFF: v}", "reason": "a map key that is no text is served as its text"}
+{"yaml": "0x8000000000000000", "reason": "an unsigned 64-bit integer is served, Go refuses the file"}
+{"yaml": "{0x8000000000000000: v}", "reason": "a map key that is no text is served as its text"}
+{"yaml": "0xFFFFFFFFFFFFFFFF", "reason": "an unsigned 64-bit integer is served, Go refuses the file"}
+{"yaml": "{0xFFFFFFFFFFFFFFFF: v}", "reason": "a map key that is no text is served as its text"}
+{"yaml": "0x10000000000000000", "reason": "an integer beyond 64 bits with a base prefix or past the range of a float refuses the file"}
+{"yaml": "[0x10000000000000000]", "reason": "an integer beyond 64 bits with a base prefix or past the range of a float refuses the file"}
+{"yaml": "{k: 0x10000000000000000}", "reason": "an integer beyond 64 bits with a base prefix or past the range of a float refuses the file"}
+{"yaml": "0xFFFFFFFFFFFFFFFFFFFF", "reason": "an integer beyond 64 bits with a base prefix or past the range of a float refuses the file"}
+{"yaml": "[0xFFFFFFFFFFFFFFFFFFFF]", "reason": "an integer beyond 64 bits with a base prefix or past the range of a float refuses the file"}
+{"yaml": "{k: 0xFFFFFFFFFFFFFFFFFFFF}", "reason": "an integer beyond 64 bits with a base prefix or past the range of a float refuses the file"}
+{"yaml": "{-0x8000000000000000: v}", "reason": "a map key that is no text is served as its text"}
+{"yaml": "-0x8000000000000001", "reason": "an integer beyond 64 bits with a base prefix or past the range of a float refuses the file"}
+{"yaml": "[-0x8000000000000001]", "reason": "an integer beyond 64 bits with a base prefix or past the range of a float refuses the file"}
+{"yaml": "{k: -0x8000000000000001}", "reason": "an integer beyond 64 bits with a base prefix or past the range of a float refuses the file"}
+{"yaml": "-0xFFFFFFFFFFFFFFFF", "reason": "an integer beyond 64 bits with a base prefix or past the range of a float refuses the file"}
+{"yaml": "[-0xFFFFFFFFFFFFFFFF]", "reason": "an integer beyond 64 bits with a base prefix or past the range of a float refuses the file"}
+{"yaml": "{k: -0xFFFFFFFFFFFFFFFF}", "reason": "an integer beyond 64 bits with a base prefix or past the range of a float refuses the file"}
+{"yaml": "{0o777777777777777777777: v}", "reason": "a map key that is no text is served as its text"}
+{"yaml": "0o1000000000000000000000", "reason": "an unsigned 64-bit integer is served, Go refuses the file"}
+{"yaml": "{0o1000000000000000000000: v}", "reason": "a map key that is no text is served as its text"}
+{"yaml": "0o2000000000000000000000", "reason": "an integer beyond 64 bits with a base prefix or past the range of a float refuses the file"}
+{"yaml": "[0o2000000000000000000000]", "reason": "an integer beyond 64 bits with a base prefix or past the range of a float refuses the file"}
+{"yaml": "{k: 0o2000000000000000000000}", "reason": "an integer beyond 64 bits with a base prefix or past the range of a float refuses the file"}
+{"yaml": "{0777777777777777777777: v}", "reason": "a map key that is no text is served as its text"}
+{"yaml": "01000000000000000000000", "reason": "an unsigned 64-bit integer is served, Go refuses the file"}
+{"yaml": "{01000000000000000000000: v}", "reason": "a map key that is no text is served as its text"}
+{"yaml": "0b1111111111111111111111111111111111111111111111111111111111111111", "reason": "an unsigned 64-bit integer is served, Go refuses the file"}
+{"yaml": "{0b1111111111111111111111111111111111111111111111111111111111111111: v}", "reason": "a map key that is no text is served as its text"}
+{"yaml": "0b10000000000000000000000000000000000000000000000000000000000000000", "reason": "an integer beyond 64 bits with a base prefix or past the range of a float refuses the file"}
+{"yaml": "[0b10000000000000000000000000000000000000000000000000000000000000000]", "reason": "an integer beyond 64 bits with a base prefix or past the range of a float refuses the file"}
+{"yaml": "{k: 0b10000000000000000000000000000000000000000000000000000000000000000}", "reason": "an integer beyond 64 bits with a base prefix or past the range of a float refuses the file"}
+{"yaml": "{0b111111111111111111111111111111111111111111111111111111111111111: v}", "reason": "a map key that is no text is served as its text"}
+{"yaml": "0b1000000000000000000000000000000000000000000000000000000000000000", "reason": "an unsigned 64-bit integer is served, Go refuses the file"}
+{"yaml": "{0b1000000000000000000000000000000000000000000000000000000000000000: v}", "reason": "a map key that is no text is served as its text"}
+{"yaml": "{true: v}", "reason": "a map key that is no text is served as its text"}
+{"yaml": "{false: v}", "reason": "a map key that is no text is served as its text"}
+{"yaml": "{True: v}", "reason": "a map key that is no text is served as its text"}
+{"yaml": "{False: v}", "reason": "a map key that is no text is served as its text"}
+{"yaml": "{TRUE: v}", "reason": "a map key that is no text is served as its text"}
+{"yaml": "{FALSE: v}", "reason": "a map key that is no text is served as its text"}
+{"yaml": "2001-12-14", "reason": "a date is text, as written"}
+{"yaml": "[2001-12-14]", "reason": "a date is text, as written"}
+{"yaml": "{k: 2001-12-14}", "reason": "a date is text, as written"}
+{"yaml": "{2001-12-14: v}", "reason": "a map key that is no text is served as its text"}
+{"yaml": "2001-12-14T01:00:00Z", "reason": "a date is text, as written"}
+{"yaml": "{2001-12-14T01:00:00Z: v}", "reason": "a map key that is no text is served as its text"}
+{"yaml": "2001-12-14t21:59:43.10-05:00", "reason": "a date is text, as written"}
+{"yaml": "[2001-12-14t21:59:43.10-05:00]", "reason": "a date is text, as written"}
+{"yaml": "{k: 2001-12-14t21:59:43.10-05:00}", "reason": "a date is text, as written"}
+{"yaml": "{2001-12-14t21:59:43.10-05:00: v}", "reason": "a map key that is no text is served as its text"}
+{"yaml": "{-5: v}", "reason": "a map key that is no text is served as its text"}
+{"yaml": "2001-12-14T01:00:00+02:00", "reason": "a date is text, as written"}
+{"yaml": "{2001-12-14T01:00:00+02:00: v}", "reason": "a map key that is no text is served as its text"}
+{"yaml": "2001-1-1", "reason": "a date is text, as written"}
+{"yaml": "[2001-1-1]", "reason": "a date is text, as written"}
+{"yaml": "{k: 2001-1-1}", "reason": "a date is text, as written"}
+{"yaml": "{2001-1-1: v}", "reason": "a map key that is no text is served as its text"}
+{"yaml": "{k: 1,000}", "reason": "a comma in a flow map splits two entries"}
+{"yaml": "{1,000: v}", "reason": "a map key that is no text is served as its text"}
+{"yaml": "{+.5: v}", "reason": "a map key that is no text is served as its text"}
+{"yaml": "1_e5", "reason": "a number spelling that only yaml.v3 takes is text"}
+{"yaml": "[1_e5]", "reason": "a number spelling that only yaml.v3 takes is text"}
+{"yaml": "{k: 1_e5}", "reason": "a number spelling that only yaml.v3 takes is text"}
+{"yaml": "{1_e5: v}", "reason": "a map key that is no text is served as its text"}
+{"yaml": "2001-12-14 21:59:43.10", "reason": "a date is text, as written"}
+{"yaml": "[2001-12-14 21:59:43.10]", "reason": "a date is text, as written"}
+{"yaml": "{k: 2001-12-14 21:59:43.10}", "reason": "a date is text, as written"}
+{"yaml": "{2001-12-14 21:59:43.10: v}", "reason": "a map key that is no text is served as its text"}
+{"yaml": "2001-12-14 01:00:00", "reason": "a date is text, as written"}
+{"yaml": "[2001-12-14 01:00:00]", "reason": "a date is text, as written"}
+{"yaml": "{k: 2001-12-14 01:00:00}", "reason": "a date is text, as written"}
+{"yaml": "{2001-12-14 01:00:00: v}", "reason": "a map key that is no text is served as its text"}
+{"yaml": "!!str [1]", "reason": "an explicit tag on a value of another shape refuses the file"}
+{"yaml": "!!str {k: 1}", "reason": "an explicit tag on a value of another shape refuses the file"}
+{"yaml": "!!int 9223372036854775808", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!int \"9223372036854775808\"", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!int '9223372036854775808'", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!int [1]", "reason": "an explicit tag on a value of another shape refuses the file"}
+{"yaml": "!!int {k: 1}", "reason": "an explicit tag on a value of another shape refuses the file"}
+{"yaml": "!!float 0x10000000000000000", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "[!!float 0x10000000000000000]", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{k: !!float 0x10000000000000000}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!float \"0x10000000000000000\"", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!float '0x10000000000000000'", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!float 9223372036854775808", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "[!!float 9223372036854775808]", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{k: !!float 9223372036854775808}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!float \"9223372036854775808\"", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!float '9223372036854775808'", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!float .inf", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "[!!float .inf]", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{k: !!float .inf}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!float \".inf\"", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!float '.inf'", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!float .nan", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "[!!float .nan]", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{k: !!float .nan}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!float \".nan\"", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!float '.nan'", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!float [1]", "reason": "an explicit tag on a value of another shape refuses the file"}
+{"yaml": "!!float {k: 1}", "reason": "an explicit tag on a value of another shape refuses the file"}
+{"yaml": "!!bool [1]", "reason": "an explicit tag on a value of another shape refuses the file"}
+{"yaml": "!!bool {k: 1}", "reason": "an explicit tag on a value of another shape refuses the file"}
+{"yaml": "!!binary aGk=", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "[!!binary aGk=]", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{k: !!binary aGk=}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!binary \"aGk=\"", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!binary 'aGk='", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!binary ", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "[!!binary ]", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{k: !!binary }", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!binary \"\"", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!binary ''", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!binary [1]", "reason": "an explicit tag on a value of another shape refuses the file"}
+{"yaml": "!!binary {k: 1}", "reason": "an explicit tag on a value of another shape refuses the file"}
+{"yaml": "{!!timestamp 123: x}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{!!timestamp \"123\": x}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{!!timestamp 010: x}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{!!timestamp \"010\": x}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{!!timestamp true: x}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{!!timestamp \"true\": x}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "[!!timestamp 2001-12-14]", "reason": "an explicit tag on a value of another shape refuses the file"}
+{"yaml": "{k: !!timestamp 2001-12-14}", "reason": "an explicit tag on a value of another shape refuses the file"}
+{"yaml": "{!!timestamp 2001-12-14: x}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{!!timestamp \"2001-12-14\": x}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "[!!timestamp 2001-12-14T01:00:00Z]", "reason": "an explicit tag on a value of another shape refuses the file"}
+{"yaml": "{k: !!timestamp 2001-12-14T01:00:00Z}", "reason": "an explicit tag on a value of another shape refuses the file"}
+{"yaml": "{!!timestamp abc: x}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{!!timestamp \"abc\": x}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!timestamp [1]", "reason": "an explicit tag on a value of another shape refuses the file"}
+{"yaml": "!!timestamp {k: 1}", "reason": "an explicit tag on a value of another shape refuses the file"}
+{"yaml": "!!seq {k: 1}", "reason": "an explicit tag on a value of another shape refuses the file"}
+{"yaml": "!!map [1]", "reason": "an explicit tag on a value of another shape refuses the file"}
+{"yaml": "! 123", "reason": "the non-specific tag `!` keeps the value a text"}
+{"yaml": "[! 123]", "reason": "the non-specific tag `!` keeps the value a text"}
+{"yaml": "{k: ! 123}", "reason": "the non-specific tag `!` keeps the value a text"}
+{"yaml": "{! 123: x}", "reason": "the non-specific tag `!` keeps the value a text"}
+{"yaml": "! 1_0", "reason": "the non-specific tag `!` keeps the value a text"}
+{"yaml": "[! 1_0]", "reason": "the non-specific tag `!` keeps the value a text"}
+{"yaml": "{k: ! 1_0}", "reason": "the non-specific tag `!` keeps the value a text"}
+{"yaml": "! 010", "reason": "the non-specific tag `!` keeps the value a text"}
+{"yaml": "[! 010]", "reason": "the non-specific tag `!` keeps the value a text"}
+{"yaml": "{k: ! 010}", "reason": "the non-specific tag `!` keeps the value a text"}
+{"yaml": "{! 010: x}", "reason": "the non-specific tag `!` keeps the value a text"}
+{"yaml": "! 0x10", "reason": "the non-specific tag `!` keeps the value a text"}
+{"yaml": "[! 0x10]", "reason": "the non-specific tag `!` keeps the value a text"}
+{"yaml": "{k: ! 0x10}", "reason": "the non-specific tag `!` keeps the value a text"}
+{"yaml": "! 1.5", "reason": "the non-specific tag `!` keeps the value a text"}
+{"yaml": "[! 1.5]", "reason": "the non-specific tag `!` keeps the value a text"}
+{"yaml": "{k: ! 1.5}", "reason": "the non-specific tag `!` keeps the value a text"}
+{"yaml": "! 1", "reason": "the non-specific tag `!` keeps the value a text"}
+{"yaml": "[! 1]", "reason": "the non-specific tag `!` keeps the value a text"}
+{"yaml": "{k: ! 1}", "reason": "the non-specific tag `!` keeps the value a text"}
+{"yaml": "! true", "reason": "the non-specific tag `!` keeps the value a text"}
+{"yaml": "[! true]", "reason": "the non-specific tag `!` keeps the value a text"}
+{"yaml": "{k: ! true}", "reason": "the non-specific tag `!` keeps the value a text"}
+{"yaml": "{! true: x}", "reason": "the non-specific tag `!` keeps the value a text"}
+{"yaml": "[! null]", "reason": "the non-specific tag `!` keeps the value a text"}
+{"yaml": "{k: ! null}", "reason": "the non-specific tag `!` keeps the value a text"}
+{"yaml": "[! ~]", "reason": "the non-specific tag `!` keeps the value a text"}
+{"yaml": "{k: ! ~}", "reason": "the non-specific tag `!` keeps the value a text"}
+{"yaml": "! 2001-12-14", "reason": "the non-specific tag `!` keeps the value a text"}
+{"yaml": "[! 2001-12-14]", "reason": "the non-specific tag `!` keeps the value a text"}
+{"yaml": "{k: ! 2001-12-14}", "reason": "the non-specific tag `!` keeps the value a text"}
+{"yaml": "{! 2001-12-14: x}", "reason": "the non-specific tag `!` keeps the value a text"}
+{"yaml": "! 2001-12-14T01:00:00Z", "reason": "the non-specific tag `!` keeps the value a text"}
+{"yaml": "[! ]", "reason": "the non-specific tag `!` keeps the value a text"}
+{"yaml": "{k: ! }", "reason": "the non-specific tag `!` keeps the value a text"}
+{"yaml": "! 9223372036854775808", "reason": "the non-specific tag `!` keeps the value a text"}
+{"yaml": "[! 9223372036854775808]", "reason": "the non-specific tag `!` keeps the value a text"}
+{"yaml": "{k: ! 9223372036854775808}", "reason": "the non-specific tag `!` keeps the value a text"}
+{"yaml": "! .inf", "reason": "the non-specific tag `!` keeps the value a text"}
+{"yaml": "[! .inf]", "reason": "the non-specific tag `!` keeps the value a text"}
+{"yaml": "{k: ! .inf}", "reason": "the non-specific tag `!` keeps the value a text"}
+{"yaml": "! .nan", "reason": "the non-specific tag `!` keeps the value a text"}
+{"yaml": "[! .nan]", "reason": "the non-specific tag `!` keeps the value a text"}
+{"yaml": "{k: ! .nan}", "reason": "the non-specific tag `!` keeps the value a text"}
+{"yaml": "!custom 123", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "[!custom 123]", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{k: !custom 123}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!custom \"123\"", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!custom '123'", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{!custom 123: x}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{!custom \"123\": x}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!custom 1_0", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "[!custom 1_0]", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{k: !custom 1_0}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!custom \"1_0\"", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!custom '1_0'", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!custom 010", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "[!custom 010]", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{k: !custom 010}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!custom \"010\"", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!custom '010'", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{!custom 010: x}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{!custom \"010\": x}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!custom 0x10", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "[!custom 0x10]", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{k: !custom 0x10}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!custom \"0x10\"", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!custom '0x10'", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!custom 1.5", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "[!custom 1.5]", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{k: !custom 1.5}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!custom \"1.5\"", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!custom '1.5'", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!custom 1", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "[!custom 1]", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{k: !custom 1}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!custom \"1\"", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!custom '1'", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!custom true", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "[!custom true]", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{k: !custom true}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!custom \"true\"", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!custom 'true'", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{!custom true: x}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{!custom \"true\": x}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!custom yes", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "[!custom yes]", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{k: !custom yes}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!custom \"yes\"", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!custom 'yes'", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!custom null", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "[!custom null]", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{k: !custom null}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!custom \"null\"", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!custom 'null'", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!custom ~", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "[!custom ~]", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{k: !custom ~}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!custom \"~\"", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!custom '~'", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!custom 2001-12-14", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "[!custom 2001-12-14]", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{k: !custom 2001-12-14}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!custom \"2001-12-14\"", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!custom '2001-12-14'", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{!custom 2001-12-14: x}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{!custom \"2001-12-14\": x}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!custom 2001-12-14T01:00:00Z", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "[!custom 2001-12-14T01:00:00Z]", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{k: !custom 2001-12-14T01:00:00Z}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!custom \"2001-12-14T01:00:00Z\"", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!custom '2001-12-14T01:00:00Z'", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!custom aGk=", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "[!custom aGk=]", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{k: !custom aGk=}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!custom \"aGk=\"", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!custom 'aGk='", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!custom abc", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "[!custom abc]", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{k: !custom abc}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!custom \"abc\"", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!custom 'abc'", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{!custom abc: x}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{!custom \"abc\": x}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!custom ", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "[!custom ]", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{k: !custom }", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!custom \"\"", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!custom ''", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!custom \"0x10000000000000000\"", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!custom '0x10000000000000000'", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!custom 9223372036854775808", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "[!custom 9223372036854775808]", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{k: !custom 9223372036854775808}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!custom \"9223372036854775808\"", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!custom '9223372036854775808'", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!custom .inf", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "[!custom .inf]", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{k: !custom .inf}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!custom \".inf\"", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!custom '.inf'", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!custom .nan", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "[!custom .nan]", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{k: !custom .nan}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!custom \".nan\"", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!custom '.nan'", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!set 123", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "[!!set 123]", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{k: !!set 123}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!set \"123\"", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!set '123'", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{!!set 123: x}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{!!set \"123\": x}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!set 1_0", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "[!!set 1_0]", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{k: !!set 1_0}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!set \"1_0\"", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!set '1_0'", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!set 010", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "[!!set 010]", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{k: !!set 010}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!set \"010\"", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!set '010'", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{!!set 010: x}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{!!set \"010\": x}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!set 0x10", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "[!!set 0x10]", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{k: !!set 0x10}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!set \"0x10\"", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!set '0x10'", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!set 1.5", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "[!!set 1.5]", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{k: !!set 1.5}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!set \"1.5\"", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!set '1.5'", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!set 1", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "[!!set 1]", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{k: !!set 1}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!set \"1\"", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!set '1'", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!set true", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "[!!set true]", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{k: !!set true}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!set \"true\"", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!set 'true'", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{!!set true: x}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{!!set \"true\": x}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!set yes", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "[!!set yes]", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{k: !!set yes}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!set \"yes\"", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!set 'yes'", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!set null", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "[!!set null]", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{k: !!set null}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!set \"null\"", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!set 'null'", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!set ~", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "[!!set ~]", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{k: !!set ~}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!set \"~\"", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!set '~'", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!set 2001-12-14", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "[!!set 2001-12-14]", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{k: !!set 2001-12-14}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!set \"2001-12-14\"", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!set '2001-12-14'", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{!!set 2001-12-14: x}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{!!set \"2001-12-14\": x}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!set 2001-12-14T01:00:00Z", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "[!!set 2001-12-14T01:00:00Z]", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{k: !!set 2001-12-14T01:00:00Z}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!set \"2001-12-14T01:00:00Z\"", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!set '2001-12-14T01:00:00Z'", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!set aGk=", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "[!!set aGk=]", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{k: !!set aGk=}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!set \"aGk=\"", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!set 'aGk='", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!set abc", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "[!!set abc]", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{k: !!set abc}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!set \"abc\"", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!set 'abc'", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{!!set abc: x}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{!!set \"abc\": x}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!set ", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "[!!set ]", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{k: !!set }", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!set \"\"", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!set ''", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!set \"0x10000000000000000\"", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!set '0x10000000000000000'", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!set 9223372036854775808", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "[!!set 9223372036854775808]", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{k: !!set 9223372036854775808}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!set \"9223372036854775808\"", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!set '9223372036854775808'", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!set .inf", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "[!!set .inf]", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{k: !!set .inf}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!set \".inf\"", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!set '.inf'", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!set .nan", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "[!!set .nan]", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{k: !!set .nan}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!set \".nan\"", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!set '.nan'", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!omap 123", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "[!!omap 123]", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{k: !!omap 123}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!omap \"123\"", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!omap '123'", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{!!omap 123: x}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{!!omap \"123\": x}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!omap 1_0", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "[!!omap 1_0]", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{k: !!omap 1_0}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!omap \"1_0\"", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!omap '1_0'", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!omap 010", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "[!!omap 010]", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{k: !!omap 010}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!omap \"010\"", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!omap '010'", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{!!omap 010: x}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{!!omap \"010\": x}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!omap 0x10", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "[!!omap 0x10]", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{k: !!omap 0x10}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!omap \"0x10\"", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!omap '0x10'", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!omap 1.5", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "[!!omap 1.5]", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{k: !!omap 1.5}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!omap \"1.5\"", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!omap '1.5'", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!omap 1", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "[!!omap 1]", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{k: !!omap 1}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!omap \"1\"", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!omap '1'", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!omap true", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "[!!omap true]", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{k: !!omap true}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!omap \"true\"", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!omap 'true'", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{!!omap true: x}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{!!omap \"true\": x}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!omap yes", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "[!!omap yes]", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{k: !!omap yes}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!omap \"yes\"", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!omap 'yes'", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!omap null", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "[!!omap null]", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{k: !!omap null}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!omap \"null\"", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!omap 'null'", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!omap ~", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "[!!omap ~]", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{k: !!omap ~}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!omap \"~\"", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!omap '~'", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!omap 2001-12-14", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "[!!omap 2001-12-14]", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{k: !!omap 2001-12-14}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!omap \"2001-12-14\"", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!omap '2001-12-14'", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{!!omap 2001-12-14: x}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{!!omap \"2001-12-14\": x}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!omap 2001-12-14T01:00:00Z", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "[!!omap 2001-12-14T01:00:00Z]", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{k: !!omap 2001-12-14T01:00:00Z}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!omap \"2001-12-14T01:00:00Z\"", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!omap '2001-12-14T01:00:00Z'", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!omap aGk=", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "[!!omap aGk=]", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{k: !!omap aGk=}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!omap \"aGk=\"", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!omap 'aGk='", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!omap abc", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "[!!omap abc]", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{k: !!omap abc}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!omap \"abc\"", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!omap 'abc'", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{!!omap abc: x}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{!!omap \"abc\": x}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!omap ", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "[!!omap ]", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{k: !!omap }", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!omap \"\"", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!omap ''", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!omap \"0x10000000000000000\"", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!omap '0x10000000000000000'", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!omap 9223372036854775808", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "[!!omap 9223372036854775808]", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{k: !!omap 9223372036854775808}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!omap \"9223372036854775808\"", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!omap '9223372036854775808'", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!omap .inf", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "[!!omap .inf]", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{k: !!omap .inf}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!omap \".inf\"", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!omap '.inf'", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!omap .nan", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "[!!omap .nan]", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{k: !!omap .nan}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!omap \".nan\"", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!omap '.nan'", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!<tag:yaml.org,2002:str> [1]", "reason": "an explicit tag on a value of another shape refuses the file"}
+{"yaml": "!<tag:yaml.org,2002:str> {k: 1}", "reason": "an explicit tag on a value of another shape refuses the file"}
+{"yaml": "!<tag:yaml.org,2002:int> 9223372036854775808", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!<tag:yaml.org,2002:int> \"9223372036854775808\"", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!<tag:yaml.org,2002:int> '9223372036854775808'", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!<tag:yaml.org,2002:int> [1]", "reason": "an explicit tag on a value of another shape refuses the file"}
+{"yaml": "!<tag:yaml.org,2002:int> {k: 1}", "reason": "an explicit tag on a value of another shape refuses the file"}
+{"yaml": "!!python/str 123", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "[!!python/str 123]", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{k: !!python/str 123}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!python/str \"123\"", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!python/str '123'", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{!!python/str 123: x}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{!!python/str \"123\": x}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!python/str 1_0", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "[!!python/str 1_0]", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{k: !!python/str 1_0}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!python/str \"1_0\"", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!python/str '1_0'", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!python/str 010", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "[!!python/str 010]", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{k: !!python/str 010}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!python/str \"010\"", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!python/str '010'", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{!!python/str 010: x}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{!!python/str \"010\": x}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!python/str 0x10", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "[!!python/str 0x10]", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{k: !!python/str 0x10}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!python/str \"0x10\"", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!python/str '0x10'", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!python/str 1.5", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "[!!python/str 1.5]", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{k: !!python/str 1.5}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!python/str \"1.5\"", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!python/str '1.5'", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!python/str 1", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "[!!python/str 1]", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{k: !!python/str 1}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!python/str \"1\"", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!python/str '1'", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!python/str true", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "[!!python/str true]", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{k: !!python/str true}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!python/str \"true\"", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!python/str 'true'", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{!!python/str true: x}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{!!python/str \"true\": x}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!python/str yes", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "[!!python/str yes]", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{k: !!python/str yes}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!python/str \"yes\"", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!python/str 'yes'", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!python/str null", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "[!!python/str null]", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{k: !!python/str null}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!python/str \"null\"", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!python/str 'null'", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!python/str ~", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "[!!python/str ~]", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{k: !!python/str ~}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!python/str \"~\"", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!python/str '~'", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!python/str 2001-12-14", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "[!!python/str 2001-12-14]", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{k: !!python/str 2001-12-14}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!python/str \"2001-12-14\"", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!python/str '2001-12-14'", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{!!python/str 2001-12-14: x}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{!!python/str \"2001-12-14\": x}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!python/str 2001-12-14T01:00:00Z", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "[!!python/str 2001-12-14T01:00:00Z]", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{k: !!python/str 2001-12-14T01:00:00Z}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!python/str \"2001-12-14T01:00:00Z\"", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!python/str '2001-12-14T01:00:00Z'", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!python/str aGk=", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "[!!python/str aGk=]", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{k: !!python/str aGk=}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!python/str \"aGk=\"", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!python/str 'aGk='", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!python/str abc", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "[!!python/str abc]", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{k: !!python/str abc}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!python/str \"abc\"", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!python/str 'abc'", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{!!python/str abc: x}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{!!python/str \"abc\": x}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!python/str ", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "[!!python/str ]", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{k: !!python/str }", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!python/str \"\"", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!python/str ''", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!python/str \"0x10000000000000000\"", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!python/str '0x10000000000000000'", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!python/str 9223372036854775808", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "[!!python/str 9223372036854775808]", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{k: !!python/str 9223372036854775808}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!python/str \"9223372036854775808\"", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!python/str '9223372036854775808'", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!python/str .inf", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "[!!python/str .inf]", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{k: !!python/str .inf}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!python/str \".inf\"", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!python/str '.inf'", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!python/str .nan", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "[!!python/str .nan]", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{k: !!python/str .nan}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!python/str \".nan\"", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "!!python/str '.nan'", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{010: a}", "reason": "a map key that is no text is served as its text"}
+{"yaml": "{1_0: a}", "reason": "a map key that is no text is served as its text"}
+{"yaml": "{0x10: a}", "reason": "a map key that is no text is served as its text"}
+{"yaml": "{true: a}", "reason": "a map key that is no text is served as its text"}
+{"yaml": "{.inf: a}", "reason": "infinity, NaN and a number past the range of a float are null"}
+{"yaml": "{2001-12-14: a}", "reason": "a map key that is no text is served as its text"}
+{"yaml": "{1.5: a}", "reason": "a map key that is no text is served as its text"}
+{"yaml": "[&x 2001-12-14, *x]", "reason": "a date is text, as written"}
+{"yaml": "{a: 1, b: [2001-12-14, {c: 2001-12-14T01:00:00+02:00}]}", "reason": "a date is text, as written"}
+{"yaml": "[1, 2001-12-14, abc]", "reason": "a date is text, as written"}
+{"yaml": "[!!binary aGk=]", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "{k: !!binary aGk=}", "reason": "an explicit tag is not checked: the value is served"}
+{"yaml": "[1, [2, [3, 2001-12-14]]]", "reason": "a date is text, as written"}

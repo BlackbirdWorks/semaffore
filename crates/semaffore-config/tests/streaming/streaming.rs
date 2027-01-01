@@ -30,9 +30,9 @@ fn refusals(server: &str) -> Vec<String> {
                     .map_or(&*text, |(text, _)| text);
                 out.push(format!("yaml: {text}"));
             }
-            ConfigError::NotSupported { .. }
-            | ConfigError::Read(_)
-            | ConfigError::SetFileKeys { .. } => out.push(err.to_string()),
+            ConfigError::NotSupported { .. } | ConfigError::SetFileKeys { .. } => {
+                out.push(err.to_string())
+            }
         }
     }
     let mut out = Vec::new();

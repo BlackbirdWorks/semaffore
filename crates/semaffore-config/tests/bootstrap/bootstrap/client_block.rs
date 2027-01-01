@@ -11,7 +11,6 @@ use serde as _;
 use serde_json as _;
 use thiserror as _;
 use url as _;
-use yaml_serde as _;
 
 /// The words of the marker value.
 const MARKER_WORDS: &str = "marker 41";

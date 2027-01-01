@@ -75,7 +75,6 @@ serde = { version = "1", default-features = false }
 # single-threaded runtime for the HTTP header fuzz target
 tokio = { version = "1", features = ["rt"] }
 # place a marker in a document, and write a document in another spelling
-yaml_serde = "0.10"
 # oneshot requests against the public axum router
 tower = { version = "0.5", default-features = false, features = ["util"] }
 

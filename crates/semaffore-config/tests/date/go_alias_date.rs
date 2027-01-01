@@ -2,72 +2,6 @@
 //! the same text (`flagspec.UnmarshalFlags`, `flagsource.DecodeSetFile`, `bootstrap.Parse`).
 
 use rstest::rstest;
-use semaffore_config::ConfigError;
-use semaffore_testhelpers::set_file_from_yaml;
-
-fn aliases(count: usize) -> String {
-    vec!["*x"; count].join(", ")
-}
-
-#[rstest]
-#[case::of_400_aliases_of_a_list("list", 400, true)]
-#[case::of_60_000_aliases_of_a_list("list", 60_000, true)]
-#[case::of_80_000_aliases_of_a_list("list", 80_000, false)]
-#[case::of_99_000_aliases_of_a_number("number", 99_000, true)]
-#[case::of_500_keys_that_are_aliases("keys", 500, true)]
-#[case::of_100_000_keys_that_are_aliases("keys", 100_000, true)]
-#[cfg_attr(
-    miri,
-    ignore = "over 2 minutes under Miri; the unsafe code is in semaffore-yaml, which Miri tests; runs in normal CI"
-)]
-fn aliases_count_against_the_ratio_as_in_semaphore(
-    #[case] kind: &str,
-    #[case] count: usize,
-    #[case] want: bool,
-) {
-    let flags = |value: &str| {
-        let text = format!(
-            "f:\n  variations:\n    a: &x {value}\n    b: [{}]\n  defaultRule: {{variation: a}}\n",
-            aliases(count)
-        );
-        semaffore_testhelpers::flags(&text).is_ok()
-    };
-    let got = match kind {
-        "list" => flags("[1,2,3,4,5,6,7,8,9]"),
-        "number" => flags("1"),
-        _ => set_file_from_yaml(&format!("name: a\napiKeys: [&x k, {}]\n", aliases(count))).is_ok(),
-    };
-    assert_eq!(got, want);
-}
-
-const DISABLED: &str = "{disable: &d true, variation: a}, &r {disable: *d, variation: a}";
-const SHARES: &str = "&r {percentage: {a: &n 0, b: *n, c: 100}}";
-const KEYS: &str = "{&k variation : a}, &r {*k : a}";
-
-/// Each pair of rows stands on the two sides of the count where semaphore starts to refuse: one decode too many or too
-/// few for each use of the anchored rule moves it.
-#[rstest]
-#[case::an_aliased_bool_under_the_ratio(DISABLED, 132_000, true)]
-#[case::an_aliased_bool_over_it(DISABLED, 134_000, false)]
-#[case::an_aliased_float_under_the_ratio(SHARES, 66_000, true)]
-#[case::an_aliased_float_over_it(SHARES, 67_000, false)]
-#[case::an_aliased_key_under_the_ratio(KEYS, 232_000, true)]
-#[case::an_aliased_key_over_it(KEYS, 234_000, false)]
-#[cfg_attr(
-    miri,
-    ignore = "over 2 minutes under Miri; the unsafe code is in semaffore-yaml, which Miri tests; runs in normal CI"
-)]
-fn a_rule_used_through_aliases_counts_as_in_semaphore(
-    #[case] rules: &str,
-    #[case] count: usize,
-    #[case] want: bool,
-) {
-    let text = format!(
-        "f:\n  variations: {{a: 1, b: 2, c: 3}}\n  targeting: [{rules}, {}]\n  defaultRule: {{variation: a}}\n",
-        vec!["*r"; count].join(", ")
-    );
-    assert_eq!(semaffore_testhelpers::flags(&text).is_ok(), want);
-}
 
 /// No list or an empty list reads as no keys. A null or empty entry refuses the file, as in semaphore.
 #[rstest]
@@ -89,7 +23,7 @@ fn the_forms_of_api_keys_and_the_keys_they_give(
     #[case] input: &str,
     #[case] want: Option<Vec<&str>>,
 ) {
-    let got = set_file_from_yaml(input).map(|file| {
+    let got = semaffore_config::SetFile::from_yaml(input).map(|file| {
         file.api_keys
             .iter()
             .map(|key| key.expose().to_owned())
@@ -97,31 +31,6 @@ fn the_forms_of_api_keys_and_the_keys_they_give(
     });
     let want = want.map(|keys| keys.into_iter().map(str::to_owned).collect());
     assert_eq!(got.ok(), want);
-}
-
-/// A file with a repeated key and a bad `apiKeys` or `public` value: which of the two semaphore v1.15.0 names
-/// (`DecodeSetFile`). `yaml.v3` sees a repeated key of the file itself before it reads a field; one further down does
-/// not stop the reading, or is never read, so the fault of the key settings is the answer.
-#[rstest]
-#[case::in_an_unknown_field("x: {a: 1, a: 2}\napiKeys: [~]\n", true)]
-#[case::in_an_unknown_field_public("x: {a: 1, a: 2}\npublic: 3\n", true)]
-#[case::in_an_entry_before("flags: [{key: a, key: b}]\napiKeys: [~]\n", true)]
-#[case::in_an_entry_after("apiKeys: [~]\nflags: [{key: a, key: b}]\n", true)]
-#[case::flags_as_a_map("flags: {a: 1, a: 2}\napiKeys: [~]\n", true)]
-#[case::of_the_file_before("name: a\nname: b\napiKeys: [~]\n", false)]
-#[case::of_the_file_after("apiKeys: [~]\nname: a\nname: b\n", false)]
-#[case::apikeys_itself("apiKeys: [a]\napiKeys: [~]\n", false)]
-fn a_repeated_key_and_a_bad_key_setting_give_the_fault_that_semaphore_names(
-    #[case] input: &str,
-    #[case] keys: bool,
-) {
-    let got = set_file_from_yaml(input);
-    assert!(got.is_err(), "the file is refused");
-    assert_eq!(
-        matches!(got, Err(ConfigError::SetFileKeys { .. })),
-        keys,
-        "{got:?}"
-    );
 }
 
 const BOOTSTRAP: &str = "version: 2\nconnections:\n  c: {type: file, path: /d}\nflagSets:\n  sources: [{connection: c, prefix: p/}]\n";

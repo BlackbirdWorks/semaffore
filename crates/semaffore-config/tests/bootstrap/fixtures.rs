@@ -1,7 +1,6 @@
 //! Parity tests: real semaphore documents load into typed values.
 
 use rstest::rstest;
-use semaffore_testhelpers::set_file_from_yaml;
 use semaffore_testhelpers::word_of;
 use std::time::Duration;
 
@@ -138,7 +137,7 @@ fn quoted_strings_stay_strings() {
     let variations = flags.0.get("quoted").unwrap().variations().unwrap();
     let values: Vec<Option<&str>> = ["a", "b", "c", "d", "e", "f"]
         .iter()
-        .map(|k| variations.get(k).and_then(yaml_serde::Value::as_str))
+        .map(|k| variations.get(k).and_then(serde_json::Value::as_str))
         .collect();
     assert_eq!(
         values,
@@ -240,7 +239,7 @@ fn segments_files() {
 
 #[rstest]
 fn flag_set_files() {
-    let set = set_file_from_yaml(fixture!("setfile-s3-valkey.yaml")).unwrap();
+    let set = semaffore_config::SetFile::from_yaml(fixture!("setfile-s3-valkey.yaml")).unwrap();
     assert_eq!(
         set.flags.first().unwrap().key.as_deref(),
         Some("flags/checkout.yaml")
@@ -250,7 +249,7 @@ fn flag_set_files() {
         Some("segments/audiences.yaml")
     );
     assert!(matches!(
-        set_file_from_yaml("name: a\nbogus: 1\n"),
+        semaffore_config::SetFile::from_yaml("name: a\nbogus: 1\n"),
         Err(ConfigError::Yaml(_))
     ));
 

@@ -3,7 +3,6 @@
 
 use rstest::rstest;
 use semaffore_config::{Bootstrap, Flags, Overrides, SegmentsDocument, SetFile};
-use semaffore_testhelpers::set_file_from_yaml;
 
 const WORD_FIELD: &str = "password";
 const SIGNING_FIELD: &str = "secretAccessKey";
@@ -331,8 +330,8 @@ fn a_key_below_a_secret_setting_is_never_told() {
     for key in semaffore_testhelpers::sample(KEYS.to_vec(), 3) {
         let yaml = format!("apiKeys: {key}\nflags: [{{connection: v, key: f.yaml}}]\n")
             .replace("{M}", MARKER);
-        let load = set_file_from_yaml(&yaml).map_err(|e| format!("{e} {e:?}"));
-        let told = format!("{load:?} {:?}", SetFile::read_faults(&yaml));
+        let load = SetFile::from_yaml(&yaml).map_err(|e| format!("{e} {e:?}"));
+        let told = format!("{load:?}");
         if told.contains(MARKER) {
             shown.push(format!("a set file {key}: {told}"));
         }
@@ -436,10 +435,7 @@ fn an_unknown_field_of_a_flag_or_segments_file_with_a_colon_is_told_by_its_line(
     let (_, unknown) = Flags::from_yaml_noting(flags).expect("the file is read");
     assert_eq!(
         unknown.paths(),
-        [
-            "ns:f.<name on line 1 column 57>",
-            "ns:f.<name on line 1 column 67>"
-        ]
+        ["ns:f.<name not shown>", "ns:f.<name not shown>"]
     );
 
     let segments = "apiVersion: semaphore/v1\nkind: Segments\nsegments: []\n'a:1': x\n'a:2': y\n";

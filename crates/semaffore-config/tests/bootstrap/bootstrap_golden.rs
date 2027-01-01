@@ -3,7 +3,7 @@
 
 use rstest::rstest;
 use semaffore_config::ConfigError;
-use yaml_serde::Value;
+use serde_json::Value;
 
 const ROWS: &str = include_str!("../fixtures/golden/bootstrap_rows.jsonl.b64");
 
@@ -38,8 +38,8 @@ fn a_sample_of_the_encoded_corpus_is_that_of_the_plain_one(#[case] rows: usize) 
 
 fn step<'a>(node: &'a mut Value, key: &Value) -> Option<&'a mut Value> {
     match (node, key) {
-        (Value::Mapping(m), k) => m.get_mut(k),
-        (Value::Sequence(s), Value::Number(n)) => s.get_mut(usize::try_from(n.as_u64()?).ok()?),
+        (Value::Object(m), k) => m.get_mut(k.as_str()?),
+        (Value::Array(s), Value::Number(n)) => s.get_mut(usize::try_from(n.as_u64()?).ok()?),
         _ => None,
     }
 }
@@ -54,18 +54,18 @@ fn mutate(doc: &mut Value, op: &str, path: &[Value], value: &Value) {
         node = next;
     }
     match (op, node) {
-        ("delete", Value::Mapping(m)) => {
-            m.remove(last);
+        ("delete", Value::Object(m)) => {
+            m.remove(last.as_str().unwrap_or_default());
         }
-        ("delete", Value::Sequence(s)) => {
+        ("delete", Value::Array(s)) => {
             if let Some(i) = last.as_u64().and_then(|i| usize::try_from(i).ok()) {
                 s.remove(i);
             }
         }
-        ("set", Value::Mapping(m)) => {
-            m.insert(last.clone(), value.clone());
+        ("set", Value::Object(m)) => {
+            m.insert(last.as_str().unwrap_or_default().to_owned(), value.clone());
         }
-        ("set", Value::Sequence(s)) => {
+        ("set", Value::Array(s)) => {
             if let Some(slot) = last
                 .as_u64()
                 .and_then(|i| usize::try_from(i).ok())
@@ -87,7 +87,7 @@ fn document(base: &Value, row: &Value) -> Option<String> {
     let op = row.get("op").and_then(Value::as_str).unwrap_or("");
     let path: Vec<Value> = row
         .get("path")
-        .and_then(Value::as_sequence)
+        .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
     match op {
@@ -102,7 +102,7 @@ fn document(base: &Value, row: &Value) -> Option<String> {
         }
         _ => {}
     }
-    yaml_serde::to_string(&doc).ok()
+    serde_json::to_string(&doc).ok()
 }
 
 fn class(err: &ConfigError, out: &mut Vec<String>) -> bool {
@@ -133,10 +133,6 @@ fn class(err: &ConfigError, out: &mut Vec<String>) -> bool {
         }
         ConfigError::SetFileKeys { reason, .. } => {
             out.push(format!("set file:{reason}"));
-            false
-        }
-        ConfigError::Read(fault) => {
-            out.push(format!("read:{fault}"));
             false
         }
     }
@@ -190,7 +186,7 @@ fn compare(
 ) -> Found {
     let mut found = Found::default();
     for line in lines {
-        let row: Value = yaml_serde::from_str(line).unwrap();
+        let row: Value = semaffore_config::yaml::from_str(line).unwrap();
         let name = row["name"].as_str().unwrap();
         let go_accepts = row["go"].as_str() == Some("accept");
         let doc = document(base, &row).unwrap();
@@ -239,7 +235,7 @@ fn other_key_paths(
     path_gaps: &std::collections::BTreeSet<&str>,
 ) -> Option<String> {
     let mut go_paths: Vec<String> = row["paths"]
-        .as_sequence()
+        .as_array()
         .into_iter()
         .flatten()
         .filter_map(Value::as_str)
@@ -272,7 +268,7 @@ fn the_bootstrap_loader_agrees_with_semaphore(
     #[case] gaps_text: &str,
     #[case] path_gaps_text: &str,
 ) {
-    let base: Value = yaml_serde::from_str(base_text).unwrap();
+    let base: Value = semaffore_config::yaml::from_str(base_text).unwrap();
     let gaps: std::collections::BTreeSet<&str> = gaps_text.lines().collect();
     let path_gaps: std::collections::BTreeSet<&str> = path_gaps_text.lines().collect();
     let text = corpus_rows(rows_text).unwrap();

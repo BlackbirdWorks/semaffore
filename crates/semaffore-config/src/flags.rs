@@ -3,19 +3,15 @@
 
 use std::collections::BTreeMap;
 
+use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
-use yaml_serde::Value;
+use serde_json::Value;
 
-use crate::UnknownKeys;
 use crate::date::UtcTime;
-use crate::error::{ConfigError, ReadFault};
-use crate::schema;
+use crate::error::ConfigError;
+use crate::{UnknownKeys, yaml};
 mod digest;
-mod events;
 mod json;
-mod yamltree;
-
-pub use yamltree::{MAX_FAULTS, WRITTEN_TWICE};
 
 /// What a rule does when its query fails.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -100,7 +96,6 @@ pub struct Experimentation {
 #[non_exhaustive]
 pub struct ScheduledStep {
     /// Variations (flag values, free by nature).
-    #[serde(default, deserialize_with = "variations")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub variations: Option<Variations>,
     /// Targeting.
@@ -129,7 +124,6 @@ pub struct ScheduledStep {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
     /// Metadata (user data by nature).
-    #[serde(default, deserialize_with = "metadata_values")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub metadata: Option<Metadata>,
     /// A step cannot change the span attributes of a flag: one that has the block is refused.
@@ -146,10 +140,10 @@ pub struct ScheduledStep {
 #[non_exhaustive]
 pub struct FlagSpanAttributes {
     /// Request headers.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::rules::null_default")]
     pub request_headers: Vec<String>,
     /// Metadata keys.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::rules::null_default")]
     pub flag_metadata: Vec<String>,
 }
 
@@ -173,7 +167,6 @@ pub struct FlagSpanAttributes {
 #[non_exhaustive]
 pub struct Flag {
     /// Variation values by name (flag values, free by nature).
-    #[serde(default, deserialize_with = "variations")]
     #[serde(skip_serializing_if = "Option::is_none")]
     variations: Option<Variations>,
     /// Targeting rules.
@@ -202,7 +195,6 @@ pub struct Flag {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
     /// Metadata (user data by nature).
-    #[serde(default, deserialize_with = "metadata_values")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub metadata: Option<Metadata>,
     /// Converter.
@@ -317,7 +309,8 @@ impl Flag {
 /// let variations = Variations::from(BTreeMap::from([("on".to_owned(), true.into())]));
 /// assert_eq!(variations.get("on").and_then(|value| value.as_bool()), Some(true));
 /// ```
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(from = "BTreeMap<String, Value>")]
 pub struct Variations(Box<[(String, Value)]>);
 
 impl Variations {
@@ -407,7 +400,8 @@ impl From<BTreeMap<String, Value>> for Variations {
 /// assert_eq!(gojson::to_vec(&metadata)?, br#"{"team":"core"}"#);
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(from = "BTreeMap<String, Value>")]
 pub struct Metadata(Box<[(String, Value)]>);
 
 impl Metadata {
@@ -477,18 +471,14 @@ fn fitted_entries(map: BTreeMap<String, Value>) -> Box<[(String, Value)]> {
         .collect()
 }
 
-/// Give back the room for more entries that the reader left in `value`: it is held as long as the flag is served.
+/// Give back the room for more items that the reader left in `value`: it is held as long as the flag is served.
 fn fit(value: &mut Value) {
     match value {
-        Value::Mapping(entries) => {
-            entries.values_mut().for_each(fit);
-            entries.shrink_to_fit();
-        }
-        Value::Sequence(items) => {
+        Value::Object(entries) => entries.values_mut().for_each(fit),
+        Value::Array(items) => {
             items.iter_mut().for_each(fit);
             items.shrink_to_fit();
         }
-        Value::Tagged(tagged) => fit(&mut tagged.value),
         Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
     }
 }
@@ -499,54 +489,13 @@ fn fit(value: &mut Value) {
 #[non_exhaustive]
 pub struct Flags(pub BTreeMap<String, Flag>);
 
-/// What [`Flags::read_each`] has read so far.
-#[derive(Default)]
-struct EachFlag {
-    flags: BTreeMap<String, Flag>,
-    faults: Vec<String>,
-    lost: Vec<String>,
-}
-
-impl EachFlag {
-    /// Read the flag `name`; true when nothing after it can be judged.
-    fn take(
-        &mut self,
-        tree: &mut yamltree::Tree,
-        name: String,
-        part: &yamltree::Part,
-        ignored: &mut yamltree::Ignored,
-    ) -> bool {
-        let judged = yamltree::judge::<Flag>(tree, part);
-        tree.note_ignored(part, ignored);
-        let mut flag = judged.value;
-        let mut more = None;
-        if !judged.faults.is_empty() && !judged.stop {
-            // the rules are those of every value that reads, however many are refused
-            let fields = yamltree::fields_of::<Flag>(tree, part);
-            let untold = fields.lost.len().saturating_sub(judged.faults.len());
-            more = judged
-                .more
-                .then(|| yamltree::more_faults(part, untold.max(1)));
-            self.lost
-                .extend(fields.lost.iter().map(|path| format!("{name}.{path}")));
-            flag = fields.value.or(flag);
-        }
-        self.faults
-            .extend(judged.faults.into_iter().map(yamltree::fault_line));
-        if let Some(flag) = flag {
-            self.flags.insert(name, flag);
-        }
-        self.faults.extend(more);
-        judged.stop
-    }
-}
-
 impl Flags {
-    /// Read a YAML flag file, and tell the keys that no flag field knows ([`UnknownKeys`]: their number and the first
-    /// paths, as `flag.targeting[0].key`, never a value). Such a key is not an error: the file is served without it.
+    /// Read a YAML or JSON flag file, and tell the keys that no flag field knows ([`UnknownKeys`]: their number and
+    /// the first paths, as `flag.targeting[0].<name not shown>`, never a value). Such a key is not an error: the file is
+    /// served without it. A text that is JSON as a whole is read as JSON.
     ///
     /// # Errors
-    /// A YAML error when the text does not fit the model.
+    /// [`ConfigError::Yaml`] when the text does not fit the model, with the line and column and never a value.
     ///
     /// # Examples
     ///
@@ -556,198 +505,41 @@ impl Flags {
     /// let text = "f:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n  extra: 1\n";
     /// let (flags, unknown) = Flags::from_yaml_noting(text)?;
     /// assert!(flags.0.contains_key("f"));
-    /// assert_eq!(unknown.count(), 1);
-    /// assert_eq!(unknown.paths(), ["f.<name on line 4 column 3>"]);
+    /// assert_eq!(unknown.paths(), ["f.<name not shown>"]);
     /// # Ok::<(), semaffore_config::ConfigError>(())
     /// ```
     pub fn from_yaml_noting(text: &str) -> Result<(Self, UnknownKeys), ConfigError> {
-        // the flag check of semaphore follows every alias before it decodes (`dto.decodeYAMLFlags`): 50 steps for each
-        // byte, at least 5 and at most 25 million
-        let steps = text.len().saturating_mul(50).clamp(5_000_000, 25_000_000);
-        let (flags, unknown) = read_noting::<Self>(text, |tree| {
-            tree.expands_within(steps)
-                .then_some(())
-                .ok_or(ConfigError::Read(ReadFault::Unchecked))
-        })?;
+        let (flags, unknown) = if serde_json::from_str::<IgnoredAny>(text).is_ok() {
+            yaml::from_json_noting::<Option<Self>>(text)?
+        } else {
+            yaml::from_str_noting::<Option<Self>>(text)?
+        };
         // the reader inserts one by one, which leaves the map nodes half empty; a collect fills them
         let flags = flags.map_or_else(BTreeMap::new, |flags| flags.0.into_iter().collect());
         Ok((Self(flags), unknown))
     }
 
-    /// Each of `paths` (`flag.targeting[2].disable`, as [`Flags::read_each`] tells one) with its place in a list
-    /// counted as the flag check counts it: without the null items before it.
+    /// The line where the definition of each named flag starts, from 1; `None` for a text that does not read.
     ///
     /// # Examples
     ///
     /// ```
     /// use semaffore_config::Flags;
     ///
-    /// let text = "f:\n  targeting: [~, {variation: a}]\n";
-    /// let paths = Flags::counted_places(text, vec!["f.targeting[1]".to_owned()]);
-    /// assert_eq!(paths, ["f.targeting[0]"]);
+    /// let text = "a:\n  disable: true\n";
+    /// assert_eq!(Flags::lines_of(text, ["a", "b"].into_iter()), [Some(2), None]);
     /// ```
     #[must_use]
-    pub fn counted_places(text: &str, paths: Vec<String>) -> Vec<String> {
-        let Ok(mut tree) = yamltree::Tree::parse(text) else {
-            return paths;
-        };
-        tree.drop_repeated();
-        let flags = tree.root_values();
-        // each list is counted once, however many of its places are asked for
-        let mut counts = yamltree::NullCounts::default();
-        paths
-            .into_iter()
-            .map(|path| tree.without_null_items(&path, &flags, &mut counts))
+    pub fn lines_of<'a>(text: &str, flags: impl Iterator<Item = &'a str>) -> Vec<Option<usize>> {
+        type Lines = BTreeMap<String, serde_saphyr::Spanned<IgnoredAny>>;
+        let lines = yaml::from_str::<Option<Lines>>(text)
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        flags
+            .map(|flag| lines.get(flag).and_then(yaml::line_of))
             .collect()
     }
-
-    /// The line of each `(flag, path)`, from 1: the line of the rule or step the path names, of the flag when the file
-    /// writes no such part.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use semaffore_config::Flags;
-    ///
-    /// let text = "a:\n  targeting:\n    - query: x\n";
-    /// assert_eq!(Flags::lines_of(text, [("a", "targeting[0]")].into_iter()), [Some(3)]);
-    /// ```
-    #[must_use]
-    pub fn lines_of<'a>(
-        text: &str,
-        places: impl Iterator<Item = (&'a str, &'a str)>,
-    ) -> Vec<Option<usize>> {
-        match yamltree::Tree::parse(text).ok() {
-            Some(mut tree) => {
-                // a repeated key has been told; the rest still has its lines
-                tree.drop_repeated();
-                tree.lines_of(places)
-            }
-            None => places.map(|_| None).collect(),
-        }
-    }
-
-    /// Each `(flag, path)` path as the file writes it: a finding counts the places in a list without its null items.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use semaffore_config::Flags;
-    ///
-    /// let text = "a:\n  targeting:\n    - null\n    - {query: x}\n";
-    /// let paths = Flags::written_paths(text, [("a", "targeting[0]")].into_iter());
-    /// assert_eq!(paths, ["targeting[1]"]);
-    /// ```
-    #[must_use]
-    pub fn written_paths<'a>(
-        text: &str,
-        places: impl Iterator<Item = (&'a str, &'a str)>,
-    ) -> Vec<String> {
-        let tree = yamltree::Tree::parse(text).ok().map(|mut tree| {
-            tree.drop_repeated();
-            tree
-        });
-        let flags = tree.as_ref().map(yamltree::Tree::root_values);
-        places
-            .map(|(flag, path)| {
-                let written = tree
-                    .as_ref()
-                    .zip(flags.as_ref())
-                    .and_then(|(tree, flags)| tree.with_null_items(path, *flags.get(flag)?));
-                written.unwrap_or_else(|| path.to_owned())
-            })
-            .collect()
-    }
-
-    /// The unknown keys of a flag file that does not decode, as far as the rest of it reads.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use semaffore_config::Flags;
-    ///
-    /// assert_eq!(Flags::unknown_of("a: {disable: [1], extra: 1}\n").count(), 1);
-    /// ```
-    #[must_use]
-    pub fn unknown_of(text: &str) -> UnknownKeys {
-        yamltree::Tree::parse(text).map_or_else(
-            |_| UnknownKeys::default(),
-            |mut tree| {
-                tree.drop_repeated();
-                let Some(whole) = tree.whole() else {
-                    return UnknownKeys::default();
-                };
-                let _ = yamltree::judge::<Self>(&mut tree, &whole);
-                tree.unknown_keys()
-            },
-        )
-    }
-
-    /// Each flag decoded on its own: every flag that can be read, without the values that are refused, to be judged by
-    /// the flag check, the key paths of those values, and the faults, each as `path: what at line N` and never a value,
-    /// those of a value that only the flag check refuses among them. A text that is no YAML has the one fault of its
-    /// reader.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use semaffore_config::Flags;
-    ///
-    /// let (flags, faults, lost) = Flags::read_each("a: {targeting: 1}\nb: {}\n");
-    /// assert_eq!((flags.0.len(), faults.len()), (2, 1));
-    /// assert_eq!(lost, ["a.targeting"]);
-    /// ```
-    #[must_use]
-    pub fn read_each(text: &str) -> (Self, Vec<String>, Vec<String>) {
-        let none = |fault: String| (Self(BTreeMap::new()), vec![fault], Vec::new());
-        let failed = |error: ConfigError| none(error.to_string());
-        if yamltree::is_json(text)
-            && let Err(error) = yamltree::Tree::parse_json(text)
-        {
-            return failed(error);
-        }
-        let mut tree = match yamltree::Tree::parse(text) {
-            Ok(tree) => tree,
-            Err(error) => return none(yamltree::whole_fault(text, &error)),
-        };
-        let repeats = tree.drop_repeated_under(schema::FLAG_FILE);
-        let mut ignored = yamltree::Ignored::default();
-        let mut read = EachFlag::default();
-        if let Some(parts) = tree.root_parts(false) {
-            for (name, part) in parts {
-                if read.take(&mut tree, name, &part, &mut ignored) {
-                    break;
-                }
-            }
-        } else if let Some(whole) = tree.whole() {
-            let judged = yamltree::judge::<Self>(&mut tree, &whole);
-            read.faults
-                .extend(judged.faults.into_iter().map(yamltree::fault_line));
-        }
-        let EachFlag {
-            flags,
-            faults,
-            lost,
-        } = read;
-        let faults = yamltree::after_repeats(&mut tree, repeats, &ignored, faults);
-        (Self(flags), faults, lost)
-    }
-}
-
-/// Read `T` from the first document of `text`, and the keys no field of `T` knows. `None` for a text without a
-/// document.
-fn read_noting<T: serde::de::DeserializeOwned>(
-    text: &str,
-    check: impl FnOnce(&yamltree::Tree) -> Result<(), ConfigError>,
-) -> Result<(Option<T>, UnknownKeys), ConfigError> {
-    // semaphore reads a JSON text with its JSON reader before its YAML reader, and the first refuses numbers out of range
-    if yamltree::is_json(text) {
-        yamltree::Tree::parse_json(text)?;
-    }
-    let tree = yamltree::Tree::parse(text)?;
-    let doc = yamltree::read(&tree)?;
-    check(&tree)?;
-    Ok((doc, tree.unknown_keys()))
 }
 
 /// The rules of a list: a null item is no rule (the list of semaphore keeps no zero rule for it, a flag whose only rule is
@@ -761,52 +553,4 @@ fn rules<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<Vec
             rules
         }),
     )
-}
-
-/// The variations of a flag: the deserializer reads each value as a variation value (see `yamltree::VARIATIONS`).
-fn variations<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Option<Variations>, D::Error> {
-    Ok(named_values::<D, false>(deserializer)?.map(Variations::from))
-}
-
-/// The metadata of a flag or a step: the deserializer reads each value as metadata (a timestamp is no string).
-fn metadata_values<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Option<Metadata>, D::Error> {
-    Ok(named_values::<D, true>(deserializer)?.map(Metadata::from))
-}
-
-fn named_values<'de, D: serde::Deserializer<'de>, const METADATA: bool>(
-    deserializer: D,
-) -> Result<Option<BTreeMap<String, Value>>, D::Error> {
-    struct Named<const METADATA: bool>(BTreeMap<String, Value>);
-    impl<'de, const METADATA: bool> Deserialize<'de> for Named<METADATA> {
-        fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-            struct NamedVisitor<const METADATA: bool>;
-            impl<'de, const METADATA: bool> serde::de::Visitor<'de> for NamedVisitor<METADATA> {
-                type Value = Named<METADATA>;
-                fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                    f.write_str("a map")
-                }
-                fn visit_map<A: serde::de::MapAccess<'de>>(
-                    self,
-                    mut map: A,
-                ) -> Result<Named<METADATA>, A::Error> {
-                    let mut out = BTreeMap::new();
-                    while let Some((name, value)) = map.next_entry::<String, Value>()? {
-                        out.insert(name, value);
-                    }
-                    Ok(Named(out))
-                }
-            }
-            let name = if METADATA {
-                yamltree::METADATA
-            } else {
-                yamltree::VARIATIONS
-            };
-            deserializer.deserialize_struct(name, &[], NamedVisitor::<METADATA>)
-        }
-    }
-    Ok(Option::<Named<METADATA>>::deserialize(deserializer)?.map(|v| v.0))
 }

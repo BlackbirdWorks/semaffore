@@ -15,9 +15,8 @@ use semaffore_config::{
 };
 use semaffore_rules::jsonlogic::is_json_logic;
 use semaffore_rules::{EvalContext, JsonLogicError, ParseError, Query, has_segment_call, str_trim};
-use serde_json::Map;
+use serde_json::{Map, Value};
 use thiserror::Error;
-use yaml_serde::Value;
 
 /// Why a flag is refused.
 #[derive(Debug, Clone, PartialEq, Error)]
@@ -34,9 +33,6 @@ pub enum FindingKind {
     /// A number that JSON cannot carry (NaN, infinity).
     #[error("a number that JSON cannot carry (NaN or infinity)")]
     NonFiniteNumber,
-    /// A map key that JSON cannot carry.
-    #[error("a map key that JSON cannot carry (only a string or an integer can be one)")]
-    NonStringKey,
     /// The flag has no default rule.
     #[error("missing default rule")]
     MissingDefaultRule,
@@ -147,11 +143,10 @@ const MAX_PROGRESSIVE_PERCENTAGE: f64 = 100.0;
 /// ```
 #[must_use]
 pub fn validate_flag_file(flags: &Flags) -> Vec<FlagFinding> {
-    judged(flags, false, usize::MAX, |_| true).0
+    judged(flags, false, usize::MAX).0
 }
 
-/// Every problem of every flag, for a check: the findings that `stands` keeps, which may give one another place,
-/// at most `most` of one flag, and how many more each flag has.
+/// Every problem of every flag, for a check: at most `most` of one flag, and how many more each flag has.
 ///
 /// What [`validate_flag_file`] stops a flag at (no variation, a broken
 /// variation, no default rule, the first fault of a rule) hides nothing here, so no problem shows only after another is
@@ -166,25 +161,16 @@ pub fn validate_flag_file(flags: &Flags) -> Vec<FlagFinding> {
 ///
 /// let flags = Flags::from_yaml_noting("f: {variations: {a: 1}, targeting: [{variation: a}]}")?.0;
 /// assert_eq!(validate_flag_file(&flags).len(), 1);
-/// let (held, untold) = every_flag_fault(&flags, 1, |_| true);
+/// let (held, untold) = every_flag_fault(&flags, 1);
 /// assert_eq!((held.len(), untold.get("f")), (1, Some(&1)));
 /// # Ok::<(), semaffore_config::ConfigError>(())
 /// ```
 #[must_use]
-pub fn every_flag_fault(
-    flags: &Flags,
-    most: usize,
-    stands: impl FnMut(&mut FlagFinding) -> bool,
-) -> (Vec<FlagFinding>, BTreeMap<String, usize>) {
-    judged(flags, true, most, stands)
+pub fn every_flag_fault(flags: &Flags, most: usize) -> (Vec<FlagFinding>, BTreeMap<String, usize>) {
+    judged(flags, true, most)
 }
 
-fn judged(
-    flags: &Flags,
-    every: bool,
-    most: usize,
-    mut stands: impl FnMut(&mut FlagFinding) -> bool,
-) -> (Vec<FlagFinding>, BTreeMap<String, usize>) {
+fn judged(flags: &Flags, every: bool, most: usize) -> (Vec<FlagFinding>, BTreeMap<String, usize>) {
     let mut out = Vec::new();
     let mut untold = BTreeMap::new();
     let none = Variations::default();
@@ -196,14 +182,11 @@ fn judged(
             if variations.is_none() && names_a_variation(&kind) {
                 return;
             }
-            let mut finding = FlagFinding {
+            let finding = FlagFinding {
                 flag: key.clone(),
                 path,
                 kind,
             };
-            if !stands(&mut finding) {
-                return;
-            }
             if held < most {
                 held = held.saturating_add(1);
                 out.push(finding);
@@ -268,29 +251,9 @@ const fn type_name(value: &Value) -> &'static str {
         Value::String(_) => "string",
         Value::Number(_) => "number",
         Value::Bool(_) => "bool",
-        Value::Sequence(_) => "array",
-        Value::Mapping(_) => "object",
-        Value::Null | Value::Tagged(_) => "",
-    }
-}
-
-fn servable(value: &Value) -> Option<FindingKind> {
-    match value {
-        Value::Number(n) if n.as_f64().is_some_and(|f| !f.is_finite()) => {
-            Some(FindingKind::NonFiniteNumber)
-        }
-        Value::Sequence(items) => items.iter().find_map(servable),
-        Value::Mapping(map) => map.iter().find_map(|(key, item)| {
-            if matches!(key, Value::Null | Value::Bool(_) | Value::Sequence(_) | Value::Mapping(_))
-                || matches!(key, Value::Number(n) if n.as_f64().is_some_and(|_| !n.is_i64() && !n.is_u64()))
-            {
-                return Some(FindingKind::NonStringKey);
-            }
-            servable(item)
-        }),
-        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Tagged(_) => {
-            None
-        }
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
+        Value::Null => "",
     }
 }
 
@@ -309,11 +272,6 @@ fn percentage_finite(rule: &Rule) -> Option<FindingKind> {
 }
 
 fn check_finite(flag: &Flag, found: &mut Found<'_>) {
-    let metadata = flag
-        .metadata
-        .iter()
-        .flat_map(semaffore_config::Metadata::values);
-    check_values(metadata, "metadata", found);
     let rules = flag
         .targeting
         .iter()
@@ -322,13 +280,6 @@ fn check_finite(flag: &Flag, found: &mut Found<'_>) {
     check_rule_numbers(rules, "rules", found);
     for (i, step) in flag.scheduled_rollout.iter().flatten().enumerate() {
         check_step_finite(i, step, found);
-    }
-}
-
-/// A finding at `path` for every value that JSON cannot carry.
-fn check_values<'v>(values: impl Iterator<Item = &'v Value>, path: &str, found: &mut Found<'_>) {
-    for kind in values.filter_map(servable) {
-        found.push((path.to_owned(), kind));
     }
 }
 
@@ -345,13 +296,6 @@ fn check_rule_numbers<'r>(
 
 fn check_step_finite(index: usize, step: &ScheduledStep, found: &mut Found<'_>) {
     let path = format!("scheduledRollout[{index}]");
-    let metadata = step
-        .metadata
-        .iter()
-        .flat_map(semaffore_config::Metadata::values);
-    check_values(metadata, &path, found);
-    let variations = step.variations.iter().flat_map(Variations::values);
-    check_values(variations, &path, found);
     let rules = step
         .targeting
         .iter()
@@ -364,8 +308,9 @@ fn check_variations(variations: &Variations, found: &mut Found<'_>) {
     let mut expected: Option<&'static str> = None;
     let mut mismatched = false;
     for (name, value) in variations.iter() {
-        if let Some(fault) = value_fault(name, value) {
-            found.push(fault);
+        if value.is_null() {
+            let kind = FindingKind::NilVariationValue(name.to_owned());
+            found.push(("variations".to_owned(), kind));
             if found.every {
                 continue;
             }
@@ -380,15 +325,6 @@ fn check_variations(variations: &Variations, found: &mut Found<'_>) {
             }
         }
     }
-}
-
-/// Why the value of the variation `name` cannot be served, and where.
-fn value_fault(name: &str, value: &Value) -> Option<(String, FindingKind)> {
-    if matches!(value, Value::Null) {
-        let kind = FindingKind::NilVariationValue(name.to_owned());
-        return Some(("variations".to_owned(), kind));
-    }
-    servable(value).map(|kind| (format!("variations.{name}"), kind))
 }
 
 fn check_percentages(rule: &Rule, variations: &Variations, path: &str, found: &mut Found<'_>) {
@@ -585,8 +521,7 @@ fn step_query_fault(rule: &Rule, is_default: bool) -> Option<FindingKind> {
         return Some(FindingKind::InvalidJsonLogic);
     }
     let calls = if logic {
-        serde_json::from_str::<serde_json::Value>(text)
-            .is_ok_and(|document| has_in_segment(&document))
+        serde_json::from_str::<Value>(text).is_ok_and(|document| has_in_segment(&document))
     } else {
         has_segment_call(&str_trim(text))
     };
@@ -604,16 +539,13 @@ fn step_query_fault(rule: &Rule, is_default: bool) -> Option<FindingKind> {
 }
 
 /// Whether the operation `inSegment` is a key of the document (semaphore `hasInSegment`).
-fn has_in_segment(node: &serde_json::Value) -> bool {
+fn has_in_segment(node: &Value) -> bool {
     match node {
-        serde_json::Value::Object(map) => map
+        Value::Object(map) => map
             .iter()
             .any(|(operation, argument)| operation == "inSegment" || has_in_segment(argument)),
-        serde_json::Value::Array(items) => items.iter().any(has_in_segment),
-        serde_json::Value::Null
-        | serde_json::Value::Bool(_)
-        | serde_json::Value::Number(_)
-        | serde_json::Value::String(_) => false,
+        Value::Array(items) => items.iter().any(has_in_segment),
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => false,
     }
 }
 

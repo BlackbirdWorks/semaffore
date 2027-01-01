@@ -13,7 +13,6 @@ use serde as _;
 use serde_json as _;
 use thiserror as _;
 use url as _;
-use yaml_serde as _;
 
 #[rstest]
 #[case::a_value_and_its_source("debug", "SEMAPHORE_LOG_LEVEL")]

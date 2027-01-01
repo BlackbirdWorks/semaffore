@@ -1,7 +1,7 @@
 //! What a flag says, written into a [`Framed`] stream. Every struct is taken apart with no rest pattern, so a new field
 //! does not compile until it is written here or named as left out.
 
-use yaml_serde::Value;
+use serde_json::Value;
 
 use super::{
     Experimentation, Flag, Metadata, OnError, ProgressiveRollout, ProgressiveRolloutStep, Rule,
@@ -121,25 +121,16 @@ fn free(out: &mut Framed, value: &Value) {
             }
         }
         Value::String(value) => out.text(value),
-        Value::Sequence(items) => {
+        Value::Array(items) => {
             out.tag(b'[');
             out.count(items.len());
             for item in items {
                 free(out, item);
             }
         }
-        Value::Mapping(held) => {
+        Value::Object(held) => {
             out.tag(b'{');
-            out.count(held.len());
-            for (key, value) in held {
-                free(out, key);
-                free(out, value);
-            }
-        }
-        Value::Tagged(tagged) => {
-            out.tag(b'!');
-            out.text(&tagged.tag.to_string());
-            free(out, &tagged.value);
+            entries(out, held.iter().map(|(name, value)| (name.as_str(), value)));
         }
     }
 }

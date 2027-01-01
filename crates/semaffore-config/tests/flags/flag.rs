@@ -33,9 +33,9 @@ const BASE: &str = "f: {variations: {a: 1, b: 2}, defaultRule: {variation: a}}";
     true
 )]
 #[case::a_value("f: {variations: {a: 3, b: 2}, defaultRule: {variation: a}}", false)]
-#[case::a_whole_float_is_read_as_its_integer(
+#[case::a_whole_float_is_not_its_integer(
     "f: {variations: {a: 1.0, b: 2}, defaultRule: {variation: a}}",
-    true
+    false
 )]
 #[case::a_fraction("f: {variations: {a: 1.5, b: 2}, defaultRule: {variation: a}}", false)]
 #[case::a_text_for_an_integer(

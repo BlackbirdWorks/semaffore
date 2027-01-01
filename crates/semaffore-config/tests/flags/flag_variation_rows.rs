@@ -17,7 +17,9 @@ fn read(input: &str) -> Option<Value> {
     let text = format!("f:\n  variations:\n    a: {input}\n  defaultRule:\n    variation: a\n");
     let flags = semaffore_testhelpers::flags(&text).ok()?;
     let value = flags.0.get("f")?.variations()?.get("a")?.clone();
-    serde_json::to_value(value).ok()
+    // as it is served: a whole float is written without its fraction
+    let served = semaffore_config::gojson::to_vec(&value).ok()?;
+    serde_json::from_slice(&served).ok()
 }
 
 fn same(left: &Value, right: &Value) -> bool {

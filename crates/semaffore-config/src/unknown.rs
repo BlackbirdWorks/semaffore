@@ -17,10 +17,6 @@ pub struct UnknownKeys {
 }
 
 impl UnknownKeys {
-    pub(crate) const fn new(count: usize, paths: Vec<String>) -> Self {
-        Self { count, paths }
-    }
-
     /// Count one more unknown key and keep its path while there is room.
     pub(crate) fn note(&mut self, path: impl FnOnce() -> String) {
         self.count = self.count.saturating_add(1);

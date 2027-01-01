@@ -30,12 +30,12 @@ Example output:
 
 ```text
 error: flags/checkout.yaml: line 1: new-cart.defaultRule: missing default rule (named by flagsets/checkout.yaml)
-warning: flags/search.yaml: unknown key ranking.<name on line 4 column 3> is ignored
+warning: flags/search.yaml: unknown key ranking.<name not shown> is ignored
 ```
 
 ## Keys and names that are not shown
 
-A key or a name that is unknown or refused is never printed, because an API key or a password can be typed where a name stands. In the bootstrap file it is told by its mapping and its place among the others, such as `flagSets: unknown key 1 of 2` or `connections: name 2 of 3`, and a name that no connection declares as `<name not shown>` after the key path. In flag and flag set files the line shows where it is, such as `<name on line 4 column 3>`. A key the relay knows at that place, a documented option of the client library and a name the file accepts are shown whole, so do not use a secret as a name. An OTLP header is reported by the environment variable that holds it, and a `--connection-folder` argument by its position.
+A key or a name that is unknown or refused is never printed, because an API key or a password can be typed where a name stands. In the bootstrap file it is told by its mapping and its place among the others, such as `flagSets: unknown key 1 of 2` or `connections: name 2 of 3`, and a name that no connection declares as `<name not shown>` after the key path. In flag, flag set and segments files an unknown key is told by the path to its mapping, such as `ranking.<name not shown>`. A key the relay knows at that place, a documented option of the client library and a name the file accepts are shown whole, so do not use a secret as a name. An OTLP header is reported by the environment variable that holds it, and a `--connection-folder` argument by its position.
 
 ## Exit codes
 
@@ -47,7 +47,7 @@ A key or a name that is unknown or refused is never printed, because an API key 
 
 ## What `semaffore check` verifies
 
-Unlike startup (which stops at the first error), `semaffore check` reports every broken rule of a file that reads. The folders of a bootstrap file with a refused connection or exporter name, or one that does not read, are not checked.
+Unlike startup (which stops at the first error), `semaffore check` reports every broken rule of a file that reads. A file that does not read is told in one line, with the line and column of its first fault. The folders of a bootstrap file with a refused connection or exporter name, or one that does not read, are not checked.
 
 - Bootstrap YAML syntax and types (the first fault, with line and column), strict keys, `SEMAPHORE_*` overrides, listener/TLS rules, connection settings (including Valkey `client` block rules), ignored keys, and unsupported `OTEL_*` variables.
 - Every flag set file (including `apiKeys` vs. `public: true`, duplicate names, conflicting API keys, conflicting public flag keys, and invalid entries).

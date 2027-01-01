@@ -81,6 +81,36 @@ pub(crate) fn from_str_noting<T: DeserializeOwned>(
     Ok((read, unknown))
 }
 
+/// The line where a value starts.
+pub(crate) fn line_of<T>(value: &serde_saphyr::Spanned<T>) -> Option<usize> {
+    let line = usize::try_from(value.referenced.line()).ok();
+    line.filter(|line| *line > 0)
+}
+
+/// [`from_str_noting`] for a text that is JSON as a whole, read with `serde_json` and under its nesting limit.
+pub(crate) fn from_json_noting<T: DeserializeOwned>(
+    text: &str,
+) -> Result<(T, UnknownKeys), ConfigError> {
+    let mut unknown = UnknownKeys::default();
+    let mut reader = serde_json::Deserializer::from_str(text);
+    let read = serde_ignored::deserialize(&mut reader, |path| {
+        unknown.note(|| unknown_path(&path));
+    })
+    .map_err(|error| ConfigError::Yaml(json_refusal(&error)))?;
+    Ok((read, unknown))
+}
+
+/// The messages of `serde_json` quote the value they refuse.
+fn json_refusal(error: &serde_json::Error) -> YamlError {
+    let message = error.to_string();
+    let message = message
+        .rsplit_once(" at line ")
+        .map_or(message.as_str(), |(message, _)| message);
+    let at = Some((error.line(), error.column()));
+    YamlError::new(&YamlError::without_value(message, Place::default()), at)
+        .of(YamlFault::WrongType)
+}
+
 /// `segments[0].<name not shown>`: the key itself can be a credential written in the wrong place.
 fn unknown_path(path: &serde_ignored::Path<'_>) -> String {
     let serde_ignored::Path::Map { parent, .. } = path else {

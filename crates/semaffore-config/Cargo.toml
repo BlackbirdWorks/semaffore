@@ -10,15 +10,12 @@ license.workspace = true
 [dependencies]
 # SHA-256 of the digests that bulk tags are made of; already in the tree through TLS
 aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
-base64.workspace = true
 jiff.workspace = true
-semaffore-yaml = { path = "../semaffore-yaml" }
 # Go's `%q`, for the values that a refusal quotes
 semaffore-rules = { path = "../semaffore-rules" }
 # constant-time comparison of API keys, a word or a vector at a time behind an optimisation barrier
 constant_time_eq = "0.6"
 serde.workspace = true
-yaml_serde.workspace = true
 serde-saphyr.workspace = true
 serde_ignored.workspace = true
 # whether a URL setting is a URL; already in the tree through the S3 client
@@ -33,6 +30,7 @@ serde_json = { workspace = true, features = ["raw_value"] }
 strsim = "0.11"
 
 [dev-dependencies]
+base64.workspace = true
 proptest.workspace = true
 rstest.workspace = true
 semaffore-testhelpers = { path = "../semaffore-testhelpers" }

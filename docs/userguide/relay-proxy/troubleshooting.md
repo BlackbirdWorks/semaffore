@@ -13,7 +13,7 @@ Start by running `semaffore check bootstrap.yaml ./bucket` on your files. For a 
 | Refused with `breakerFailures`, `breakerCooldown`, or `noBreaker` | Flat breaker keys used. | Replace with `segments.resolver.default.breaker` (`enabled`, `failures`, `cooldown`). |
 | Refused with `sentinel` or `unixSocketPath` | Unsupported deployment feature. | Remove `sentinel` and pass endpoint addresses in `addresses`; bind TCP listeners instead of a unix socket. |
 | Refused with S3 `caBundleFile` or Valkey `tls.serverName` | Unsupported TLS option. | Mount custom S3 CAs in the OS trust store; remove `tls.serverName` on Valkey. |
-| `yaml: <path>: ... at line N column M` | YAML syntax or unknown strict key. | Run `semaffore check` to see all faults at once rather than stopping at the first. |
+| `yaml: <path>: ... at line N column M` | YAML syntax or unknown strict key. | Fix that place and run `semaffore check` again: it reports every broken rule once the file reads. |
 | `WARN` listing ignored keys at startup | Known Semaphore key not implemented here. | Safe to ignore if unused; remove the key if you do not need it. |
 | `cacheDir` ignored with warning at startup | Directory was written by Semaphore or by an older Semaffore. | Point `cacheDir` at a new empty directory owned solely by Semaffore. |
 

@@ -2,11 +2,9 @@
 //! the ignored keys and the findings of a check.
 
 use proptest::prelude::{prop_assert, prop_assume, proptest};
-use rstest::rstest;
-use semaffore_config::{Bootstrap, Overrides, Place, SetFile, Told, valid_name};
+use semaffore_config::{Bootstrap, Overrides, valid_name};
 
 // Sample names are built at run time from plain words.
-const SPACED: [&str; 2] = ["CorrectHorse", "BatteryStaple"];
 
 proptest! {
     #![proptest_config(semaffore_testhelpers::proptest_config!(256))]
@@ -38,17 +36,4 @@ proptest! {
             prop_assert!(!told.contains(&piece) || wording.contains(&piece), "{} in {}", piece, told);
         }
     }
-}
-
-/// An element that was taken out of a list moves the ones after it up: each is still told by its own line.
-#[rstest]
-fn a_set_file_entry_after_one_taken_out_is_told_by_its_own_line() {
-    let name = SPACED.join(" ");
-    let text = format!(
-        "name: a\nflags:\n  - {{key: a.yaml, connection: \"{name}\"}}\n  - [1]\n  - {{key: b.yaml, connection: \"{name}\"}}\n"
-    );
-    let set = SetFile::partial(&text).expect("a mapping");
-    let told: Vec<_> = set.flags.into_iter().map(|one| one.connection).collect();
-    let want = [3, 5].map(|line| Some(Told::at(Place::At(line, 31)).to_string()));
-    assert_eq!(told, want);
 }
