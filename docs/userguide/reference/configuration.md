@@ -313,6 +313,15 @@ Fixed, as in semaphore: a TLS handshake that is not done after 10 seconds is clo
 TCP keep-alive on (a probe after 15 seconds of silence, then one every 15 seconds; after 9 probes without an answer the
 connection is dropped).
 
+A write that makes no progress for the write timeout closes the connection: 60 seconds on the `api` listener, 10 seconds
+when a change stream is on; the `ops` listener has none. The time starts again whenever the client takes something, so a
+slow client that keeps reading is not cut, however long its answer takes. A handler that has not answered within 60
+seconds is dropped. An HTTP/2 answer whose client opens no send window is reset after 60 seconds; with a change stream
+on, no HTTP/2 answer is reset for that, and it is held as long as its connection.
+
+A WebSocket connection counts against `maxConnections` until it is upgraded, and the shutdown of the listeners does not
+wait for it. The [stream limits](stream-limits.md) bound the open streams, and the shutdown closes them.
+
 ### Requests and shutdown
 
 | Key | Type | Default | Meaning |
