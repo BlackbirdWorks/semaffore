@@ -1322,6 +1322,11 @@ async fn bounded_body(body: Body) -> StatusCode {
     "",
     "200"
 )]
+#[case::a_chunked_body_was_read_and_the_answer_is_not_written(
+    "POST /stuck HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n\r\n",
+    "",
+    "200"
+)]
 #[case::cut_before_the_body_was_read_with_no_answer(
     "POST /unread HTTP/1.1\r\nHost: x\r\nContent-Length: 10\r\n\r\nabc",
     "",
