@@ -527,12 +527,13 @@ impl Flags {
     /// use semaffore_config::Flags;
     ///
     /// let text = "a:\n  disable: true\n";
-    /// assert_eq!(Flags::lines_of(text, ["a", "b"].into_iter()), [Some(2), None]);
+    /// assert_eq!(Flags::lines_of(text, ["a", "b"].into_iter()), [Some(1), None]);
     /// ```
     #[must_use]
     pub fn lines_of<'a>(text: &str, flags: impl Iterator<Item = &'a str>) -> Vec<Option<usize>> {
         // the line of the key, where the flag's definition starts
-        type Definitions = HashMap<serde_saphyr::Spanned<String>, IgnoredAny>;
+        type Definitions =
+            HashMap<serde_saphyr::Spanned<String>, serde_saphyr::Spanned<IgnoredAny>>;
         let lines: BTreeMap<String, Option<usize>> = yaml::from_str::<Option<Definitions>>(text)
             .ok()
             .flatten()

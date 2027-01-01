@@ -2,7 +2,6 @@
 resolver = "3"
 members = [
     "crates/semaffore-config",
-    "crates/semaffore-yaml",
     "crates/semaffore-rules",
     "crates/semaffore-eval",
     "crates/semaffore-breaker",
@@ -53,9 +52,6 @@ serde = { version = "1", features = ["derive"] }
 serde-saphyr = { version = "=3.2.0", default-features = false, features = ["deserialize"] }
 # names the keys of a document that no field of the typed model takes
 serde_ignored = "0.1"
-# resolve as yaml.v3 resolves them (semaphore). The libyaml port of the YAML organisation (yaml.v3 is a port of libyaml
-# too); it has the C API, so only `semaffore-yaml` uses it
-libyaml-rs = "=0.3.0"
 thiserror = "2"
 # the segment answer cache: constant time hit and eviction (it is already in the tree through the AWS SDK)
 lru = "0.19"
@@ -128,8 +124,3 @@ strip = true
 lto = "fat"
 codegen-units = 1
 trim-paths = "object"
-
-# Pin libyaml-rs to our fork with the O(1)-amortized simple_keys scanner fix (closes #123; upstream yaml/yaml-serde#1).
-# Patching crates-io ensures both semaffore-yaml and yaml_serde share the single fixed libyaml-rs crate.
-[patch.crates-io]
-libyaml-rs = { git = "https://github.com/BlackbirdWorks/libyaml-rs", rev = "4d6873d8e8084547e8c6ac62cd0fe7d7033e99e9" }

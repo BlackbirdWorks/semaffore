@@ -19,8 +19,7 @@ task fmt-check
 The lints are in `[workspace.lints]` of `Cargo.toml` (`fuzz/Cargo.toml` for the fuzz crate) and their settings in
 `clippy.toml`. A function may have a cognitive complexity of 13 at most. To see the number of a function over it without
 failing the run, use `cargo clippy --workspace --all-targets --all-features -- -W clippy::cognitive_complexity`; only
-functions over the threshold are printed. No lint is suppressed with `#[allow]` or `#[expect]`: change the code. The one
-exception is `unsafe_code` in `crates/semaffore-yaml`.
+functions over the threshold are printed. No lint is suppressed with `#[allow]` or `#[expect]`: change the code.
 
 A second gate counts nesting, which Clippy's lint does not: no function, in product code, tests, benches, fuzz targets
 or test support, may be over 15 by the published cognitive complexity definition

@@ -57,7 +57,6 @@ semaffore-otel = { path = "../crates/semaffore-otel" }
 semaffore-rules = { path = "../crates/semaffore-rules" }
 # the in-memory store that dynamic segments are built over
 semaffore-testhelpers = { path = "../crates/semaffore-testhelpers" }
-semaffore-yaml = { path = "../crates/semaffore-yaml" }
 semaffore-stream = { path = "../crates/semaffore-stream" }
 semaffore-valkey = { path = "../crates/semaffore-valkey" }
 # build HTTP requests for the bulk route header fuzz target
@@ -198,8 +197,8 @@ doc = false
 bench = false
 
 [[bin]]
-name = "yaml_events"
-path = "fuzz_targets/yaml_events.rs"
+name = "document_text"
+path = "fuzz_targets/document_text.rs"
 test = false
 doc = false
 bench = false
@@ -273,7 +272,3 @@ path = "fuzz_targets/jsonlogic_differential.rs"
 test = false
 doc = false
 bench = false
-
-# Pin libyaml-rs to the same fork commit as the workspace Cargo.toml (#123).
-[patch.crates-io]
-libyaml-rs = { git = "https://github.com/BlackbirdWorks/libyaml-rs", rev = "4d6873d8e8084547e8c6ac62cd0fe7d7033e99e9" }

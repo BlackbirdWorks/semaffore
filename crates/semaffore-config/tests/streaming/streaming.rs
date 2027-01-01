@@ -31,7 +31,7 @@ fn refusals(server: &str) -> Vec<String> {
                 out.push(format!("yaml: {text}"));
             }
             ConfigError::NotSupported { .. } | ConfigError::SetFileKeys { .. } => {
-                out.push(err.to_string())
+                out.push(err.to_string());
             }
         }
     }

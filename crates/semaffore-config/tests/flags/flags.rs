@@ -114,7 +114,7 @@ fn from_yaml_noting_errors_hold_no_value(#[case] template: &str) {
 }
 
 #[rstest]
-#[case::each_flag("a:\n  disable: true\nb: {}\n", &[("a", Some(2)), ("b", Some(3))])]
+#[case::each_flag("a:\n  disable: true\nb: {}\n", &[("a", Some(1)), ("b", Some(3))])]
 #[case::a_flag_that_is_not_written("a: {}\n", &[("b", None)])]
 #[case::no_yaml("a: [\n", &[("a", None)])]
 fn lines_of(#[case] text: &str, #[case] want: &[(&str, Option<usize>)]) {

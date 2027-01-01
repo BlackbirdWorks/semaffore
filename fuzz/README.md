@@ -30,7 +30,7 @@ task fuzz-smoke              # every target, 10 seconds each, as a pull request 
 | `bootstrap_yaml`, `set_file`, `segments_document` | the other documents | a marker word put in the place of a value is in no reading error; in the place of an API key it is in no error and no `Debug` text |
 | `bootstrap_yaml` | secret-bearing settings | a marker written in or beside one (also as a map key or in an address) is in no error, `Debug` text or ignored key name |
 | `segments_document` | a segments file | a document that validates reads the same from JSON, is built and answers; its poll interval is inside the bounds |
-| `yaml_events` | raw bytes | events are balanced; UTF-16 gives the events of UTF-8; the text of a document is what the standard library decodes |
+| `document_text` | raw bytes | the text of a document is what the standard library decodes, in UTF-8 and UTF-16 |
 | `dates_durations` | dates and durations | the value it was written from; the instant `jiff` reads |
 | `flag_json` | a flag file | each flag written as JSON is JSON, and writing what reads back gives the same bytes |
 | `progressive_rollout` | a rollout, a user and two times | one of the two variations; a user keeps the end one |
@@ -55,7 +55,7 @@ after 5 minutes. `jsonlogic_differential` has 10 minutes because it was still fi
 input spaces of the rules engine; how long they keep finding coverage is not measured yet. It is 5 minutes for
 `eval_context_json`, `if_none_match`, `jsonlogic_recorded` and `otel_parsers`, 1 minute for
 `config_sync_query` and 30 seconds for `percentage_rollout`: those two found no more in 5 minutes than in 10 seconds.
-`yaml_events` (10 minutes), `evaluation_request` (5 minutes), `dates_durations` (1 minute) and `progressive_rollout`
+`document_text` (10 minutes), `evaluation_request` (5 minutes), `dates_durations` (1 minute) and `progressive_rollout`
 (30 seconds) have the time of the target they are most like; none was measured yet.
 
 ## The rules engine

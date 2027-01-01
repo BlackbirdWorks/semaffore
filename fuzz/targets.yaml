@@ -9,7 +9,7 @@ targets:
   flag_file: { seconds: 600 }
   set_file: { seconds: 600 }
   segments_document: { seconds: 600 }
-  yaml_events: { seconds: 600 }
+  document_text: { seconds: 600 }
   rule_expression: { seconds: 600 }
   # the grammars of the rules engine: a case needs few bytes, more only slow each run down
   jsonlogic_structured: { max_len: 4096, seconds: 600 }

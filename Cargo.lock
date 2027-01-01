@@ -2238,11 +2238,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "libyaml-rs"
-version = "0.3.0"
-source = "git+https://github.com/BlackbirdWorks/libyaml-rs?rev=4d6873d8e8084547e8c6ac62cd0fe7d7033e99e9#4d6873d8e8084547e8c6ac62cd0fe7d7033e99e9"
-
-[[package]]
 name = "linux-raw-sys"
 version = "0.4.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4025,15 +4020,6 @@ dependencies = [
  "tokio-rustls",
  "tracing",
  "valkey-glide",
-]
-
-[[package]]
-name = "semaffore-yaml"
-version = "0.1.0"
-dependencies = [
- "libyaml-rs",
- "rstest",
- "thiserror 2.0.21",
 ]
 
 [[package]]

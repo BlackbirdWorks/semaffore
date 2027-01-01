@@ -102,10 +102,7 @@ fn a_root_merge_is_read(#[case] input: usize) {
 #[rstest]
 #[case::exactly_4_mib(1024, None)]
 #[case::one_member_more(1025, Some("segments[0].members"))]
-#[cfg_attr(
-    miri,
-    ignore = "over 2 minutes under Miri; the unsafe code is in semaffore-yaml, which Miri tests; runs in normal CI"
-)]
+#[cfg_attr(miri, ignore = "over 2 minutes under Miri; runs in normal CI")]
 fn members_of_more_than_four_mebibytes_are_refused(
     #[case] count: usize,
     #[case] want: Option<&str>,
