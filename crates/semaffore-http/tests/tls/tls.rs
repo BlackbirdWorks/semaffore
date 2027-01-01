@@ -1139,6 +1139,56 @@ mod rows {
         }
     }
 
+    /// A stop does not wait out the handshake timeout for a client that says nothing: `net/http` closes a connection
+    /// that is 5 seconds old.
+    #[rstest]
+    #[tokio::test(start_paused = true)]
+    async fn the_stop_closes_a_silent_connection_once_it_is_no_longer_new() {
+        let pki = pki();
+        let identity = Identity::load(
+            settings(pki.files.source(), false, false),
+            Arc::default(),
+            clock(),
+        )
+        .await
+        .expect("identity");
+        // neither the handshake bound nor the drain bound ends within the test
+        let never = Duration::from_secs(3600);
+        let tls =
+            TlsListener::new(identity, Arc::new(ManualWaiter::new())).with_handshake_timeout(never);
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let address = listener.local_addr().expect("address");
+        let (stop, stopped) = oneshot::channel::<()>();
+        let task = tokio::spawn(serve_tls(
+            listener,
+            routes(None),
+            tls,
+            ListenLimits::api(false, never),
+            async {
+                let _ = stopped.await;
+            },
+        ));
+        let began = tokio::time::Instant::now();
+        let mut silent = TcpStream::connect(address).await.expect("connect");
+        // accepts are in order: once a later connection is refused, `silent` is accepted
+        let mut refused = TcpStream::connect(address).await.expect("connect");
+        refused
+            .write_all(b"GET / HTTP/1.1\r\n\r\n")
+            .await
+            .expect("write");
+        let _ = refused.read_to_end(&mut Vec::new()).await;
+        stop.send(()).expect("stop");
+        let mut seen = Vec::new();
+        let _ = silent.read_to_end(&mut seen).await;
+        let open = began.elapsed();
+        assert!(
+            (Duration::from_secs(5)..Duration::from_secs(6)).contains(&open),
+            "{open:?}"
+        );
+        assert_eq!(seen, Vec::<u8>::new());
+        task.await.expect("task").expect("served");
+    }
+
     /// TLS takes a part into its own buffer while the socket takes nothing: that is no progress of the client, so the
     /// parts that keep coming do not renew the limit of one write.
     #[rstest]

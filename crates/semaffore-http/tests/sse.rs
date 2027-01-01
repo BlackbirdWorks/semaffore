@@ -433,6 +433,85 @@ async fn a_stop_does_not_wait_for_a_stream_that_is_not_read() {
     served.abort();
 }
 
+/// An HTTP/2 connection whose client takes `window` bytes of each stream, and no more until it says so.
+async fn h2_client(
+    address: std::net::SocketAddr,
+    window: u32,
+) -> Result<h2::client::SendRequest<axum::body::Bytes>, h2::Error> {
+    let socket = tokio::net::TcpStream::connect(address).await?;
+    let (send, connection) = h2::client::Builder::new()
+        .initial_window_size(window)
+        .handshake::<_, axum::body::Bytes>(socket)
+        .await?;
+    tokio::spawn(connection);
+    send.ready().await
+}
+
+/// On a listener with streams the write limit still resets an ordinary answer whose client opens no send window, and
+/// not a change stream. Real time with a short limit: the paused clock jumps over socket reads.
+#[rstest]
+#[tokio::test]
+async fn with_streams_the_write_limit_resets_an_ordinary_answer_and_not_a_change_stream() {
+    let rig = Rig::new();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let address = listener.local_addr().expect("address");
+    let write = Duration::from_secs(2);
+    let mut limits = ListenLimits::api(true, DEFAULT_DRAIN).with_streams();
+    limits.write = Some(write);
+    let served = tokio::spawn(serve_any(
+        listener,
+        router(rig.state.clone()),
+        None,
+        limits,
+        std::future::pending(),
+    ));
+    // one byte of the preamble, so the stream waits for its window from its first frame on
+    let request = Request::get(format!("http://x{SSE_PATH}"))
+        .header("X-API-Key", sample_value(KEY_A))
+        .body(())
+        .expect("request");
+    let (response, _) = h2_client(address, 1)
+        .await
+        .expect("connection")
+        .send_request(request, true)
+        .expect("send");
+    let mut stream = response.await.expect("head").into_body();
+    // asked after the stream, so its limit ends after that of the stream
+    let began = tokio::time::Instant::now();
+    let request = Request::get("http://x/health").body(()).expect("request");
+    let (response, _) = h2_client(address, 0)
+        .await
+        .expect("connection")
+        .send_request(request, true)
+        .expect("send");
+    let mut ordinary = response.await.expect("head").into_body();
+    let cut = tokio::time::timeout(semaffore_testhelpers::test_timeout(), ordinary.data())
+        .await
+        .expect("an end");
+    let reason = cut.and_then(Result::err).and_then(|error| error.reason());
+    assert_eq!(reason, Some(h2::Reason::CANCEL));
+    assert!(began.elapsed() >= write, "{:?}", began.elapsed());
+
+    rig.publish("a");
+    let want = format!(": connected\n\nretry: 2000\n\n{}", rig.event("a"));
+    let mut read = Vec::new();
+    while read.len() < want.len() {
+        let next = tokio::time::timeout(semaffore_testhelpers::test_timeout(), stream.data())
+            .await
+            .expect("due");
+        let bytes = next.expect("a frame").expect("no reset");
+        stream
+            .flow_control()
+            .release_capacity(bytes.len())
+            .expect("release");
+        read.extend_from_slice(&bytes);
+    }
+    assert_eq!(String::from_utf8(read).expect("text"), want);
+    served.abort();
+}
+
 #[rstest]
 #[tokio::test]
 async fn no_key_of_a_flag_set_and_no_setting_give_no_stream() {

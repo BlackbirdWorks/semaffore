@@ -40,20 +40,21 @@ pub struct ListenLimits {
     /// The write limit; none on the ops listener. A write to the socket that makes no progress for this long ends the
     /// connection: a client that takes something within each such time is not cut, however long the answer takes.
     /// A handler that has not answered by then, counted from the end of the request headers, is dropped. On a listener
-    /// without streams an HTTP/2 stream that has not ended by then, for want of a send window too, is reset.
+    /// HTTP/2 stream that has not ended by then, for want of a send window too, is reset, unless it is a change stream.
     pub write: Option<Duration>,
     /// Time a connection may stay silent. HTTP/1.1: the time to send a whole request head, counted from when the
     /// server starts to wait for it, so the time between two requests too. HTTP/2, and cleartext with `h2c`: the
-    /// longest the socket may give no bytes; there is none on a cleartext `h2c` listener with streams once the client
-    /// has sent its first byte, nor on an HTTP/1.1 connection that carries a stream.
+    /// time from the accept to the first request, and the longest the socket may give no bytes; there is no limit on
+    /// silence on a cleartext `h2c` listener with streams once the first request has arrived, nor on an HTTP/1.1
+    /// connection that carries a stream.
     pub idle: Duration,
     /// Time the connections get to finish after the stop; then they are closed.
     pub drain: Duration,
     /// Serve HTTP/2 over cleartext (prior knowledge) next to HTTP/1.1 (`protocols: [h2c]`).
     pub h2c: bool,
     /// Set, the listener serves streams, and this takes the place of `write` for the writes to the socket: a write that
-    /// makes no progress for this long ends the connection. No HTTP/2 stream has a time limit then, so one whose client
-    /// opens no send window stays as long as its connection. The listener also hands a connection over to the handler
+    /// makes no progress for this long ends the connection. An HTTP/2 change stream has no time limit, so one whose
+    /// client opens no send window stays as long as its connection. The listener also hands a connection over to the handler
     /// that answers 101 over HTTP/1.1; the drain and `maxConnections` do not count it from then on. None: no connection
     /// is handed over.
     pub stream_write: Option<Duration>,

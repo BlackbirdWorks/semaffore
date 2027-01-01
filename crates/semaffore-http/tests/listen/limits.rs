@@ -134,6 +134,8 @@ mod rows {
     #[case::nothing_sent_to_h2c(ListenLimits::api(true, DEFAULT_DRAIN), b"")]
     #[case::nothing_sent_to_h2c_with_streams(ListenLimits::api(true, DEFAULT_DRAIN).with_streams(), b"")]
     #[case::half_a_preface(ListenLimits::api(true, DEFAULT_DRAIN), b"PRI * HT")]
+    #[case::one_byte_to_h2c_with_streams(ListenLimits::api(true, DEFAULT_DRAIN).with_streams(), b"P")]
+    #[case::half_a_preface_to_h2c_with_streams(ListenLimits::api(true, DEFAULT_DRAIN).with_streams(), b"PRI * HT")]
     #[case::an_h2_preface_and_settings(ListenLimits::api(true, DEFAULT_DRAIN), H2_HELLO)]
     #[case::a_head_that_stops(
         ListenLimits::api(false, DEFAULT_DRAIN),
@@ -468,13 +470,23 @@ mod rows {
     }
 
     #[rstest]
-    #[case::http1(false)]
-    #[case::h2c(true)]
+    #[case::http1(ListenLimits::api(false, DEFAULT_DRAIN), b"")]
+    #[case::h2c(ListenLimits::api(true, DEFAULT_DRAIN), b"")]
+    #[case::h2c_with_streams(ListenLimits::api(true, DEFAULT_DRAIN).with_streams(), b"")]
+    #[case::half_a_preface_with_streams(ListenLimits::api(true, DEFAULT_DRAIN).with_streams(), b"PRI * HT")]
     #[tokio::test(start_paused = true)]
-    async fn a_connection_that_never_asks_is_closed_once_it_is_no_longer_new(#[case] h2c: bool) {
-        let server = start(ListenLimits::api(h2c, DEFAULT_DRAIN)).await;
+    async fn a_connection_that_never_asks_is_closed_once_it_is_no_longer_new(
+        #[case] limits: ListenLimits,
+        #[case] bytes: &[u8],
+    ) {
+        // the drain bound is past the five seconds, so only the age of the connection closes it
+        let limits = ListenLimits {
+            drain: Duration::from_secs(60),
+            ..limits
+        };
+        let server = start(limits).await;
         let began = tokio::time::Instant::now();
-        let mut silent = connect(server.address).await;
+        let mut silent = sent(server.address, bytes).await;
         let mut idle = connect(server.address).await;
         one_request(&mut idle).await;
         let _ = server.stop.send(());
@@ -681,6 +693,49 @@ mod rows {
             .expect("the listener refuses");
         assert_eq!(got, want);
         drop(client);
+        server.end().await;
+    }
+
+    /// A PING frame.
+    const PING: &[u8] = &[0, 0, 8, 6, 0, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8];
+
+    /// A client that never asks keeps its connection in use with PINGs: it is told to go at the idle time, and dropped
+    /// when it does not answer.
+    #[rstest]
+    #[tokio::test(start_paused = true)]
+    async fn an_h2_connection_that_only_pings_is_told_to_go_at_the_idle_time() {
+        let server = start(ListenLimits::api(true, DEFAULT_DRAIN)).await;
+        let began = tokio::time::Instant::now();
+        let mut client = sent(server.address, H2_HELLO).await;
+        // the paused clock: this moves towards the idle time, it waits for nothing
+        tokio::time::sleep(Duration::from_secs(100)).await;
+        send(&mut client, PING).await;
+        assert_eq!(refused(&mut client).await, (GOAWAY, 0));
+        let told = began.elapsed();
+        assert!(
+            (IDLE_TIMEOUT..IDLE_TIMEOUT.saturating_add(Duration::from_secs(1))).contains(&told),
+            "{told:?}"
+        );
+        until_closed(&mut client).await;
+        let closed = began.elapsed();
+        assert!(
+            closed <= IDLE_TIMEOUT.saturating_add(Duration::from_secs(2)),
+            "{closed:?}"
+        );
+        server.end().await;
+    }
+
+    /// The ops listener has no write limit, so the request stays in flight.
+    #[rstest]
+    #[tokio::test(start_paused = true)]
+    async fn an_h2_connection_with_a_request_in_flight_is_not_told_to_go_at_the_idle_time() {
+        let server = start(ListenLimits::ops(true, Duration::ZERO)).await;
+        let mut client = sent(server.address, H2_HELLO).await;
+        send(&mut client, &asks(1)).await;
+        tokio::time::sleep(Duration::from_secs(100)).await;
+        send(&mut client, PING).await;
+        let told = tokio::time::timeout(Duration::from_secs(100), refused(&mut client)).await;
+        assert!(told.is_err(), "{told:?}");
         server.end().await;
     }
 

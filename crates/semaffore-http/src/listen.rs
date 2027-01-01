@@ -2,7 +2,9 @@
 //!
 //! Go to Rust map: `Server.serve` / `Server.ServeTLS` of `net/http` as `internal/relay/api` `serve` sets them up.
 
+use crate::sse::Streamed;
 use crate::{CloseUnread, OverTls};
+use std::cell::Cell;
 use std::convert::Infallible;
 use std::future::{Future, poll_fn};
 use std::net::SocketAddr;
@@ -72,6 +74,14 @@ const H2_PING_TIMEOUT: Duration = Duration::from_secs(20);
 /// A connection younger than this that has sent no request is not idle at the stop: a load balancer may have just opened
 /// it for one (`net/http` `closeIdleConns`, the same 5 s).
 const NEW_CONNECTION: Duration = Duration::from_secs(5);
+/// How long a connection that sent no request in the idle time gets to answer the GOAWAY (`goAwayTimeout` of the Go
+/// `http2` server).
+const GOAWAY_GRACE: Duration = Duration::from_secs(1);
+
+tokio::task_local! {
+    /// Set on the task of an HTTP/2 stream whose answer is a change stream, which has no time limit.
+    static STREAMED: Cell<bool>;
+}
 
 /// Serve `service` in cleartext, or over TLS when `tls` is set, until `shutdown` resolves.
 ///
@@ -323,7 +333,7 @@ async fn connection<S>(
     peer: SocketAddr,
     service: S,
     entry: Option<Arc<Entry>>,
-    served: Served,
+    mut served: Served,
 ) where
     S: Service<Request, Response = Response, Error = Infallible> + Clone + Send + 'static,
     S::Future: Send,
@@ -341,8 +351,6 @@ async fn connection<S>(
             let speaks = if h2c { Speaks::Both } else { Speaks::Http1 };
             if h2c && stream_write.is_none() {
                 stream.as_mut().set_read_timeout_pinned(Some(idle));
-            } else if h2c && !said_something(stream.get_ref(), idle).await {
-                return;
             }
             let conn = Conn {
                 stream,
@@ -352,7 +360,12 @@ async fn connection<S>(
             run(speaks, conn, service, served).await;
         }
         Some(entry) => {
-            let Some(mut tls) = entry.accept(stream).await else {
+            let old_at = served.old_at();
+            let accepted = tokio::select! {
+                accepted = entry.accept(stream) => accepted,
+                () = old_at_the_stop(&mut served.drained, old_at) => None,
+            };
+            let Some(mut tls) = accepted else {
                 return;
             };
             let h2 = tls.get_ref().1.alpn_protocol() == Some(b"h2".as_slice());
@@ -372,20 +385,21 @@ async fn connection<S>(
     }
 }
 
-/// Whether the client of a cleartext h2c listener with streams sent anything within `limit`: until it has, neither a
-/// header timeout nor a ping of `hyper` runs.
-async fn said_something(stream: &TcpStream, limit: Duration) -> bool {
-    tokio::time::timeout(limit, stream.peek(&mut [0]))
-        .await
-        .is_ok()
+/// Resolves once the listener stops and the connection is no longer new: one that has not started HTTP by then is
+/// closed.
+async fn old_at_the_stop(drained: &mut watch::Receiver<bool>, old_at: Instant) {
+    stopped(drained).await;
+    tokio::time::sleep_until(old_at).await;
 }
 
-/// Runs the HTTP/2 streams of a connection. On a listener without streams each is under the write limit: a client that
-/// opens no send window leaves the socket idle, which no write timeout sees. `hyper` gives no other handle on a stream,
-/// and dropping its task makes `h2` reset it, with `CANCEL`.
+/// Runs the HTTP/2 streams of a connection. Each is under the write limit: a client that opens no send window leaves
+/// the socket idle, which no write timeout sees. A change stream, which its answer marks ([`STREAMED`]), is not.
+/// `hyper` gives no other handle on a stream, and dropping its task makes `h2` reset it, with `CANCEL`.
 #[derive(Debug, Clone, Copy)]
 struct Streams {
     write: Option<Duration>,
+    /// The listener serves change streams, so a stream may mark itself as one.
+    marks: bool,
 }
 
 impl<F> Executor<F> for Streams
@@ -395,9 +409,22 @@ where
 {
     fn execute(&self, stream: F) {
         match self.write {
+            Some(limit) if self.marks => {
+                let bounded = bounded_unless_streamed(limit, stream);
+                drop(tokio::spawn(STREAMED.scope(Cell::new(false), bounded)));
+            }
             Some(limit) => drop(tokio::spawn(tokio::time::timeout(limit, stream))),
             None => drop(tokio::spawn(stream)),
         }
+    }
+}
+
+/// Runs `stream` for `limit`, and to its end when it has marked itself as a change stream by then.
+async fn bounded_unless_streamed<F: Future>(limit: Duration, stream: F) {
+    let mut stream = pin!(stream);
+    let late = tokio::time::timeout(limit, stream.as_mut()).await.is_err();
+    if late && STREAMED.with(Cell::get) {
+        stream.await;
     }
 }
 
@@ -425,7 +452,8 @@ fn http1_builder(limits: &ListenLimits) -> http1::Builder {
 /// The explicit bounds of both protocols.
 fn builder(limits: &ListenLimits, speaks: Speaks) -> Builder<Streams> {
     let mut builder = Builder::new(Streams {
-        write: limits.write.filter(|_| limits.stream_write.is_none()),
+        write: limits.write,
+        marks: limits.stream_write.is_some(),
     });
     builder
         .http1()
@@ -474,10 +502,21 @@ struct Served {
     accepted: Instant,
 }
 
+impl Served {
+    /// When the connection is no longer new.
+    fn old_at(&self) -> Instant {
+        after(self.accepted, NEW_CONNECTION)
+    }
+}
+
+fn after(from: Instant, wait: Duration) -> Instant {
+    from.checked_add(wait).unwrap_or(from)
+}
+
 /// What the service of one connection and the task that drives it tell each other.
 #[derive(Debug, Default)]
 struct Told {
-    /// A request has arrived, or the handshake chose HTTP/2, which `net/http` never counts as new.
+    /// A request has arrived.
     asked: AtomicBool,
     /// The listener stopped before one had: its answer closes the connection.
     stopping: AtomicBool,
@@ -487,8 +526,11 @@ struct Told {
 struct Stop {
     drained: watch::Receiver<bool>,
     told: Arc<Told>,
-    /// When the connection is no longer new.
+    /// When the connection is no longer new; the accept for one that speaks HTTP/2 over TLS, which `net/http` never
+    /// counts as new.
     old_at: Instant,
+    /// When a connection that has had no request is closed; none over HTTP/1.1 alone, whose header timeout does that.
+    first_by: Option<Instant>,
 }
 
 async fn run<I, S>(speaks: Speaks, conn: Conn<I>, service: S, served: Served)
@@ -498,23 +540,28 @@ where
     S::Future: Send,
 {
     let Conn { stream, peer, tls } = conn;
+    let old_at = match speaks {
+        Speaks::Http2 => served.accepted,
+        Speaks::Http1 | Speaks::Both => served.old_at(),
+    };
     let Served {
         limits,
         drained,
         accepted,
     } = served;
-    let told = Arc::new(Told {
-        asked: AtomicBool::new(matches!(speaks, Speaks::Http2)),
-        ..Told::default()
-    });
+    let told = Arc::new(Told::default());
     let stop = Stop {
         drained,
         told: Arc::clone(&told),
-        old_at: accepted.checked_add(NEW_CONNECTION).unwrap_or(accepted),
+        old_at,
+        first_by: match speaks {
+            Speaks::Http1 => None,
+            Speaks::Http2 | Speaks::Both => Some(after(accepted, limits.idle)),
+        },
     };
     let io = TokioIo::new(stream);
     let write = limits.write.unwrap_or(Duration::MAX);
-    let bounded_streams = limits.stream_write.is_none() && limits.write.is_some();
+    let bounded_streams = limits.write.is_some();
     let hyper_service = service_fn(move |mut request: hyper::Request<Incoming>| {
         let mut service = service.clone();
         told.asked.store(true, Ordering::Relaxed);
@@ -539,7 +586,13 @@ where
             if !h2 {
                 say_close(&mut response, stopping);
             }
-            Ok::<_, Cut>(response.map(|body| Held::new(body, h2 && bounded_streams)))
+            let streamed = h2 && response.extensions().get::<Streamed>().is_some();
+            if streamed {
+                // there is no mark to set on a listener that serves no streams
+                let _ = STREAMED.try_with(|mark| mark.set(true));
+            }
+            let hold = h2 && bounded_streams && !streamed;
+            Ok::<_, Cut>(response.map(|body| Held::new(body, hold)))
         }
     });
     match (speaks, limits.stream_write.is_some()) {
@@ -579,7 +632,8 @@ fn say_close(response: &mut Response, stopping: bool) {
 }
 
 /// Run `connection` to its end; once the listener stops, `shut` asks it to finish the requests in flight and take no
-/// more. A new connection that has sent none is asked only after its first, or once it is no longer new.
+/// more. A new connection that has sent none is asked only after its first, or once it is no longer new. One that has
+/// sent none by [`Stop::first_by`] is asked to go, and dropped [`GOAWAY_GRACE`] later.
 async fn drive<C, E>(mut connection: Pin<&mut C>, shut: impl Fn(Pin<&mut C>), mut stop: Stop)
 where
     C: Future<Output = Result<(), E>>,
@@ -595,8 +649,26 @@ where
                 connection.await
             }
         }
+        () = never_asked(&stop.told, stop.first_by) => {
+            shut(connection.as_mut());
+            match tokio::time::timeout(GOAWAY_GRACE, connection).await {
+                Ok(ended) => ended,
+                Err(_) => return,
+            }
+        }
     };
     log_end(ended);
+}
+
+/// Resolves at `by` when no request has arrived; never otherwise.
+async fn never_asked(told: &Told, by: Option<Instant>) {
+    if let Some(by) = by {
+        tokio::time::sleep_until(by).await;
+        if !told.asked.load(Ordering::Relaxed) {
+            return;
+        }
+    }
+    std::future::pending::<()>().await;
 }
 
 /// Run `connection` until it has had a request or is no longer new; what it ended with when it ended before that.

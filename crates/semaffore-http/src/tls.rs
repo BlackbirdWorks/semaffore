@@ -638,7 +638,7 @@ impl Identity {
         last: &mut Option<(Vec<u8>, Vec<u8>)>,
         told: &mut bool,
     ) {
-        let Ok(content) = read_pair(cert_file, key_file).await else {
+        let Ok(mut content) = read_pair(cert_file, key_file).await else {
             // told once for as long as the files stay unreadable, not on every tick
             if !std::mem::replace(told, true) {
                 self.reload_failed("a certificate file cannot be read");
@@ -649,7 +649,17 @@ impl Identity {
         if last.as_ref() == Some(&content) {
             return;
         }
-        let loaded = pair(&content.0, &content.1);
+        let mut loaded = pair(&content.0, &content.1);
+        if loaded.is_err() {
+            // the two files are read one after the other: a swap between the reads gives a certificate of one
+            // generation and a key of the other; read once more before calling it a failure
+            let Ok(again) = read_pair(cert_file, key_file).await else {
+                self.reload_failed("a certificate file cannot be read");
+                return;
+            };
+            content = again;
+            loaded = pair(&content.0, &content.1);
+        }
         // remembered, so that the same bad content is told once
         *last = Some(content);
         match loaded {
