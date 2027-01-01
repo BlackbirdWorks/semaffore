@@ -699,6 +699,51 @@ async fn a_segments_listing_that_fails_keeps_only_the_segments(#[case] ended: bo
     rig.stopped().await;
 }
 
+const SEGMENTED_TWICE: &str = "name: x\npublic: true\nflags:\n  - key: f.yaml\nsegments:\n  - key: seg/z.yaml\n  - key: seg/a.yaml\n";
+
+/// The segment provider of what was served, with its caches, stays while the segments files do: the new lane builds it
+/// again only when one of them changed, as the lane before would.
+#[rstest]
+#[case::the_lane_that_never_ended(false, false)]
+#[case::the_lane_that_was_started_again(true, false)]
+#[case::a_file_changed_under_the_lane_that_never_ended(false, true)]
+#[case::a_file_changed_before_the_lane_was_started_again(true, true)]
+#[tokio::test]
+async fn a_restarted_lane_keeps_the_provider_of_unchanged_segments(
+    #[case] ended: bool,
+    #[case] changed: bool,
+) {
+    let double = Double::new(SEGMENTED_TWICE, ONE);
+    // named in the other order than their keys sort in
+    double.put("seg/z.yaml", SEGMENTS);
+    double.put("seg/a.yaml", &SEGMENTS.replace("name: s", "name: t"));
+    let rig = Rig::start(&[Arc::clone(&double)]);
+    rig.passes(1).await;
+    let provider = || {
+        let served = rig.registry.load();
+        served.sets().find_map(|set| set.segments.clone())
+    };
+    let before = provider().map(|handle| handle.0);
+    if ended {
+        rig.end_the_lane(&double, 2).await;
+    }
+    if changed {
+        double.put("seg/a.yaml", &SEGMENTS.replace("name: s", "name: longer"));
+    }
+    double.put("f.yaml", TWO);
+    if ended {
+        rig.restart(&double);
+        rig.passes(3).await;
+    } else {
+        rig.schedule.tick();
+        rig.passes(2).await;
+    }
+    let after = provider().map(|handle| handle.0);
+    let kept = before.zip(after).map(|(was, is)| Arc::ptr_eq(&was, &is));
+    assert_eq!((rig.flags_of_x(), kept), (Some(2), Some(!changed)));
+    rig.stopped().await;
+}
+
 /// A restored `flags` block keeps each of its flag files, for a lane that is started again before it answered once as
 /// for one that never ended: a file that cannot be read takes nothing from the others.
 #[rstest]

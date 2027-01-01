@@ -458,8 +458,8 @@ struct KeptSegments {
 /// A segment provider: segment content, so it carries what [`CachedFlags::keyed`] does for flags.
 #[derive(Clone)]
 struct Provider {
-    /// The files it was built from, in the order of the build; none for one taken over from what is served, which a
-    /// listing that works makes again.
+    /// The files it was built from, in the order of the build; none when that is not known, and a listing that works
+    /// then makes it again.
     files: Option<String>,
     handle: SegmentsHandle,
     /// Built from content that was read, or served, under API keys.

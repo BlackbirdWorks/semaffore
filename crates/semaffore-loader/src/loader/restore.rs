@@ -166,6 +166,7 @@ impl Loader {
                 objects: Arc::default(),
                 files: Vec::new(),
                 unkept: None,
+                provider_files: None,
                 unreadable: false,
                 refused: false,
                 content: Content::Own,
@@ -300,7 +301,7 @@ impl Loader {
         });
         for (entry, state, handle) in states {
             let provider = Provider {
-                files: None,
+                files: entry.provider_files.clone(),
                 handle: handle.clone(),
                 keyed: !state.api_keys.is_empty(),
             };

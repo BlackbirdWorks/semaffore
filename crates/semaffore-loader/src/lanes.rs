@@ -69,6 +69,9 @@ pub struct LaneEntry {
     pub unreadable: bool,
     /// The API keys of the definition are not valid: nothing is served for it, held content included.
     pub refused: bool,
+    /// The files the segment provider of `state` was built from: a lane that is started again keeps the provider
+    /// while they stay the same.
+    pub(crate) provider_files: Option<String>,
     /// `state` is the held content of a file whose name or keys changed, under a key it was never committed under: a
     /// merge that refuses the entry takes the content from it.
     pub(crate) content: Content,
@@ -112,6 +115,7 @@ impl LaneEntry {
             objects: Arc::default(),
             files: Vec::new(),
             unkept: None,
+            provider_files: None,
             unreadable: false,
             refused: false,
             content: Content::Own,

@@ -90,6 +90,7 @@ pub(super) fn serve_state(def: &SetDef, state: FlagSetState, entries: &mut Vec<L
         objects: Arc::default(),
         files: Vec::new(),
         unkept: None,
+        provider_files: None,
         unreadable: false,
         refused: false,
         content: Content::Own,
