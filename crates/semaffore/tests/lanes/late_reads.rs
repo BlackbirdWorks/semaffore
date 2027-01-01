@@ -394,7 +394,10 @@ async fn a_reload_that_removes_the_flags_block_is_empty_at_once() {
         set_sources: Vec::new(),
         default_set: None,
     });
-    dropping.wait_for(|drops| *drops > 0).await.unwrap();
+    let dropped = tokio::time::timeout(test_timeout(), dropping.wait_for(|drops| *drops > 0))
+        .await
+        .is_ok_and(|waited| waited.is_ok());
+    assert!(dropped, "the hung listing is dropped");
     assert_eq!(rig.status.readiness(), Readiness::Ready("empty"));
     a.hang.store(false, Ordering::SeqCst);
     a.go.send(()).unwrap();

@@ -534,8 +534,7 @@ async fn a_changed_source_list_replaces_the_lanes_of_the_places_that_changed() {
             case.name
         );
     }
-    rig.stop.cancel();
-    assert!(rig.task.await.is_ok());
+    rig.stopped().await;
 }
 
 struct HeldFlagCase {
