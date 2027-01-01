@@ -41,7 +41,7 @@ use listeners::{Listeners, bind_all, limits, serve_listeners};
 pub use listeners::{join_listeners, listen_queue};
 pub use shutdown::{
     Bounds, HARD_STOP_LOG_WAIT, Held, LogWait, RUNTIME_SHUTDOWN, TELEMETRY_BOUND, cut_by_hard_stop,
-    drain_delay, end_run, last_lines_written, start_watchdog, stop_tasks, tell_bounds,
+    drain_delay, end_run, last_lines_written, start_watchdog, stop_tasks, stopped_for, tell_bounds,
 };
 use shutdown::{Ended, OpenStreams, Shutdown, bounds_of, finish};
 pub use tasks::spawn_flusher;
@@ -86,6 +86,15 @@ pub enum RunError {
     /// A second SIGTERM or SIGINT ended the shutdown at once (semaphore `hardStop`): the exit code is 1.
     #[error("shutdown: stopped hard by a second signal")]
     HardStop,
+    /// The source of the stop signals was lost before a first signal, so the relay stopped by itself
+    /// ([`stopped_for`]): the exit code is 1.
+    ///
+    /// ```
+    /// let error = semaffore::app::RunError::SignalsLost;
+    /// assert_eq!(error.report(), "shutdown: the source of stop signals was lost");
+    /// ```
+    #[error("shutdown: the source of stop signals was lost")]
+    SignalsLost,
     /// A background task outlived the shutdown bound and was aborted.
     #[error("the background tasks of the relay did not stop within the shutdown bound")]
     TasksNotStopped,
@@ -106,6 +115,7 @@ impl RunError {
             | Self::StartTimeout
             | Self::ConnectionFailed(_)
             | Self::HardStop
+            | Self::SignalsLost
             | Self::TasksNotStopped => self.to_string(),
         }
     }
@@ -470,7 +480,7 @@ async fn run_logged(
             second_signal: &mut program.second_signal,
             stopping: program.stopping.take(),
         },
-        signals.hard.clone(),
+        (signals.hard.clone(), signals.lost),
         signals.task,
     )
     .await

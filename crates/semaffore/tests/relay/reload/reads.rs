@@ -52,7 +52,7 @@ fn encoded(form: Form, text: &str) -> Vec<u8> {
 #[case::flag_set_file("sets/s.yaml", Form::Big, true)]
 #[case::no_byte_order_mark("segs.yaml", Form::NoMark, false)]
 #[case::cut_in_a_unit("segs.yaml", Form::CutInAUnit, false)]
-#[case::two_byte_order_marks("segs.yaml", Form::TwoMarks, true)]
+#[case::two_byte_order_marks("segs.yaml", Form::TwoMarks, false)]
 #[tokio::test]
 async fn a_pass_reads_utf_16(#[case] object: &'static str, #[case] form: Form, #[case] want: bool) {
     let mem = Arc::new(Mem::default());

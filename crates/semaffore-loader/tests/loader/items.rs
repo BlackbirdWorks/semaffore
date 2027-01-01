@@ -812,3 +812,33 @@ async fn answered(#[case] answer: bool, #[case] want: &[&str]) {
         .collect();
     assert_eq!(names, want);
 }
+
+#[rstest]
+#[case::two_definitions_that_set_it_are_told_once("lru: {shards: 4}", 1)]
+#[case::a_cache_without_it_is_told_of_nothing("lru: {ttl: 1s}", 0)]
+#[tokio::test]
+async fn lru_shards_of_a_segments_file(#[case] lru: &str, #[case] want: usize) {
+    let written = capture_logs();
+    let set = "public: true\nflags:\n  - {key: flags/f.yaml}\nsegments:\n  - {key: seg/s.yaml}\n";
+    let definitions = format!(
+        "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {{name: beta, connection: v, mode: lookup, key: b, {lru}}}\n  - {{name: gamma, connection: v, mode: lookup, key: g, {lru}}}\n"
+    );
+    let held = ScriptedSource::new([
+        ("sets/a.yaml", set),
+        ("flags/f.yaml", PLAIN),
+        ("seg/s.yaml", definitions.as_str()),
+    ]);
+    let loader = loader_over(Arc::new(held), &Arc::new(Registry::default()));
+    let mut steps = Steps::new(loader.with_segments(segment_setup()));
+
+    steps.pass().await;
+    steps.pass().await; // an unchanged file is not read again
+
+    let text = written.text();
+    let told = text
+        .lines()
+        .filter(|line| line.contains("WARN") && line.contains("keys=segments.lru.shards"))
+        .count();
+    assert_eq!(told, want, "{text}");
+    assert!(!text.contains("is not valid"), "{text}");
+}

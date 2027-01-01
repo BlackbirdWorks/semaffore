@@ -219,7 +219,8 @@ const fn invalid_context(details: String) -> CommonError {
 }
 
 impl ReadError {
-    /// `answer` to this refusal; one that leaves the body unread, or unfinished, closes the connection.
+    /// `answer` to this refusal made before the body was read whole: one that leaves it unread, or unfinished, closes
+    /// the connection.
     pub(crate) fn closing(&self, mut answer: Response) -> Response {
         if matches!(self, Self::Unsupported | Self::TooLarge(_) | Self::Late) {
             answer.extensions_mut().insert(CloseUnread);
