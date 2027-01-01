@@ -42,7 +42,7 @@ pub use shutdown::{
     Bounds, HARD_STOP_LOG_WAIT, Held, LogWait, RUNTIME_SHUTDOWN, TELEMETRY_BOUND, cut_by_hard_stop,
     drain_delay, end_run, last_lines_written, start_watchdog, stop_tasks, tell_bounds,
 };
-use shutdown::{Ended, Shutdown, bounds_of, finish};
+use shutdown::{Ended, OpenStreams, Shutdown, bounds_of, finish};
 pub use tasks::spawn_flusher;
 use tasks::{
     Pass, spawn_checkers, spawn_poller, spawn_reload, spawn_segment_work, spawn_signal,
@@ -357,6 +357,12 @@ async fn read_bootstrap(
     Ok((bootstrap, hangup))
 }
 
+/// What the end of the run waits for of the change streams.
+fn waited_at_the_end(settings: &Settings) -> Option<OpenStreams> {
+    let sockets = settings.ws.as_ref().map(|ws| Arc::clone(&ws.broadcaster));
+    settings.streams.clone().map(|limiter| (limiter, sockets))
+}
+
 /// The run of [`run_with`] and [`run_announcing`].
 async fn run_logged(
     (program, returned): (&mut Program, Arc<AtomicBool>),
@@ -434,7 +440,7 @@ async fn run_logged(
         &TimerWaiter,
     );
     let gate = start_failure(failed_rx, signals.signalled);
-    let open_streams = state.settings.streams.clone();
+    let open_streams = waited_at_the_end(&state.settings);
     let outcome = tokio::select! {
         result = serve_listeners(listeners, state, signals.drained, &telemetry) => result,
         ended = first_start_end(gate, watchdog) => ended,

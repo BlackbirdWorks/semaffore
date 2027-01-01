@@ -315,7 +315,10 @@ async fn a_connected_socket_is_told_1001_by_a_relay_that_stops_at_once() {
         .into_iter()
         .map(|socket| tokio::spawn(closed_with(socket)))
         .collect();
+    // reads nothing and so answers no close frame
+    let unread = socket(&relay).await;
 
+    let began = std::time::Instant::now();
     let pid = relay.child.id().to_string();
     let sent = Command::new("kill").args(["-TERM", &pid]).status();
     assert!(sent.expect("kill").success());
@@ -323,4 +326,8 @@ async fn a_connected_socket_is_told_1001_by_a_relay_that_stops_at_once() {
         assert_eq!(close.await.expect("read"), Some(1001));
     }
     assert!(relay.child.wait().expect("stopped").success());
+    // the relay kept that socket for the time it gives a client to read its close frame
+    let kept = began.elapsed();
+    assert!(kept >= Duration::from_millis(500), "{kept:?}");
+    drop(unread);
 }

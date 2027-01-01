@@ -3765,6 +3765,7 @@ dependencies = [
  "tokio-io-timeout",
  "tokio-rustls",
  "tokio-tungstenite",
+ "tokio-util",
  "tower",
  "tower-service",
  "tracing",

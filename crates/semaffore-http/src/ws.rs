@@ -31,6 +31,7 @@ use serde::{Serialize, Serializer};
 use tokio::sync::{broadcast, watch};
 use tokio::time::{Instant, MissedTickBehavior};
 use tokio_tungstenite::tungstenite;
+use tokio_util::task::TaskTracker;
 
 use crate::{server::AppState, streams::OpenStream};
 
@@ -65,6 +66,8 @@ pub struct Broadcaster {
     write_errors: AtomicU64,
     writes: AtomicU64,
     stale: AtomicU64,
+    /// The tasks of the connections, which end after the hold that follows a close frame.
+    sockets: TaskTracker,
 }
 
 /// The connections that the relay closed for their own fault, since the start.
@@ -118,6 +121,21 @@ fn message(difference: &Difference) -> Result<String, serde_json::Error> {
 }
 
 impl Broadcaster {
+    /// Resolves once no task of a connection is left. One gives up its place under the cap when its close frame is
+    /// written and then keeps the socket for a moment, so that the client reads the frame; a stop waits for that too.
+    ///
+    /// ```
+    /// # let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    /// # runtime.block_on(async {
+    /// // no client is connected
+    /// semaffore_http::Broadcaster::default().connections_ended().await;
+    /// # });
+    /// ```
+    pub async fn connections_ended(&self) {
+        self.sockets.close();
+        self.sockets.wait().await;
+    }
+
     /// Queue `change` for the clients of its flag set. It waits for none of them.
     ///
     /// ```
@@ -784,12 +802,15 @@ async fn ws_events(State(state): State<AppState>, request: Request) -> Response 
         return refusal(StatusCode::BAD_REQUEST);
     };
     let registry = Arc::clone(&state.registry);
+    let sockets = ws.broadcaster.sockets.clone();
     upgrade
         .read_buffer_size(READ_BUFFER)
         .write_buffer_size(0)
         .max_message_size(MAX_READ)
         .max_frame_size(MAX_READ)
-        .on_upgrade(move |socket| serve_socket(socket, ws.broadcaster, registry, stream))
+        .on_upgrade(move |socket| {
+            sockets.track_future(serve_socket(socket, ws.broadcaster, registry, stream))
+        })
 }
 
 impl MainRoute {
