@@ -4,10 +4,10 @@
 //! One tag never stands for two bodies: everything that reaches a byte of the body is in it, framed with its type and
 //! length. A tag may derive from an API key, so it is never logged, put on a span or used as a label.
 
-use std::cmp::Ordering;
 use std::collections::BTreeSet;
 
 use axum::http::HeaderValue;
+use itertools::Itertools as _;
 use semaffore_config::Framed;
 use semaffore_core::{FlagSetState, PUBLIC_NAME, TagInputs};
 use semaffore_eval::Context;
@@ -17,12 +17,10 @@ use serde_json::{Map, Value};
 const BEHAVIOUR: &str = env!("SEMAFFORE_BEHAVIOUR");
 
 /// Sets apart an input tag from the tag of a body, which starts with its length.
-const PREFIX: &[u8] = b"\"in-";
+const PREFIX: &str = "in-";
 
-/// 128 bits = 16 bytes = 32 hex digits.
+/// 128 bits; 32 hex digits.
 const DIGEST_BYTES: usize = 16;
-
-const HEX: [u8; 16] = *b"0123456789abcdef";
 
 /// What a bulk request and the relay give the answer, beside the flag set and its segments.
 #[derive(Clone, Copy)]
@@ -41,26 +39,6 @@ fn frame_entry(framed: &mut Framed, name: &str, value: &Value) {
     framed.value(value);
 }
 
-fn next_merged<'a>(
-    left: &mut std::iter::Peekable<serde_json::map::Iter<'a>>,
-    right: &mut std::iter::Peekable<serde_json::map::Iter<'a>>,
-) -> Option<(&'a str, &'a Value)> {
-    let ord = match (left.peek(), right.peek()) {
-        (Some(&(lk, _)), Some(&(rk, _))) => lk.cmp(rk),
-        (Some(_), None) => Ordering::Less,
-        (None, Some(_)) => Ordering::Greater,
-        (None, None) => return None,
-    };
-    match ord {
-        Ordering::Less => left.next().map(|(k, v)| (k.as_str(), v)),
-        Ordering::Greater => right.next().map(|(k, v)| (k.as_str(), v)),
-        Ordering::Equal => {
-            left.next();
-            right.next().map(|(k, v)| (k.as_str(), v))
-        }
-    }
-}
-
 /// Stream `attributes` with `enrichment` laid over them in sorted key order without allocating a merged map or JSON
 /// buffer.
 fn frame_merged_attributes(
@@ -69,46 +47,21 @@ fn frame_merged_attributes(
     enrichment: &Map<String, Value>,
 ) {
     framed.tag(b'{');
-    if enrichment.is_empty() {
-        for (name, value) in attributes {
-            frame_entry(framed, name, value);
-        }
-        framed.tag(b'}');
-        return;
-    }
-    let mut left = attributes.iter().peekable();
-    let mut right = enrichment.iter().peekable();
-    while let Some((name, value)) = next_merged(&mut left, &mut right) {
+    // on a name both hold, the enrichment wins
+    for pair in attributes
+        .iter()
+        .merge_join_by(enrichment, |(held, _), (added, _)| held.cmp(added))
+    {
+        let (name, value) = pair.reduce(|_, added| added);
         frame_entry(framed, name, value);
     }
     framed.tag(b'}');
 }
 
-/// Write `"in-<32 hex>"` into a stack buffer with zero heap allocation.
+/// `"in-<32 hex>"`.
 fn format_input_tag(digest: &[u8; 32]) -> Option<HeaderValue> {
-    let mut buf = [0_u8; 37];
-    let mut pos = 0_usize;
-    for &byte in PREFIX {
-        if let Some(slot) = buf.get_mut(pos) {
-            *slot = byte;
-            pos = pos.saturating_add(1);
-        }
-    }
-    for &byte in digest.get(..DIGEST_BYTES)? {
-        if let (Some(&hi), Some(slot)) = (HEX.get(usize::from(byte >> 4)), buf.get_mut(pos)) {
-            *slot = hi;
-            pos = pos.saturating_add(1);
-        }
-        if let (Some(&lo), Some(slot)) = (HEX.get(usize::from(byte & 0x0f)), buf.get_mut(pos)) {
-            *slot = lo;
-            pos = pos.saturating_add(1);
-        }
-    }
-    if let Some(slot) = buf.get_mut(pos) {
-        *slot = b'"';
-        pos = pos.saturating_add(1);
-    }
-    HeaderValue::from_bytes(buf.get(..pos)?).ok()
+    let hex = semaffore_core::hex(digest.get(..DIGEST_BYTES)?);
+    HeaderValue::try_from(format!("\"{PREFIX}{hex}\"")).ok()
 }
 
 impl Asked<'_> {

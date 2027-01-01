@@ -38,6 +38,8 @@ tower-service = "0.3"
 tracing.workspace = true
 jiff = { workspace = true, features = ["serde"] }
 percent-encoding = "2"
+# walks two sorted maps as one, for the bulk tag (already in the tree through the Valkey client)
+itertools = "0.14"
 base64.workspace = true
 dashmap.workspace = true
 # the error of a connection that hyper ended, to tell a client that sent too much (the version hyper uses)
