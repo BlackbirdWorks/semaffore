@@ -304,35 +304,20 @@ fn declared_length(headers: &HeaderMap) -> Option<u64> {
         .and_then(|v| v.parse::<u64>().ok())
 }
 
-fn map_body_error(err: &axum::Error, limit: u64) -> ReadError {
-    let mut source: Option<&(dyn std::error::Error + 'static)> = std::error::Error::source(err);
-    while let Some(inner) = source {
-        if inner.is::<LengthLimitError>() {
-            return ReadError::TooLarge(limit);
-        }
-        source = inner.source();
-    }
-    ReadError::Bad
-}
-
 async fn read_limited(body: Body, limit: u64) -> Result<Bytes, ReadError> {
     let max = usize::try_from(limit).unwrap_or(usize::MAX);
-    let mut collect = std::pin::pin!(to_bytes(body, max));
-    // Skip timer registration and clock reads when the body is already buffered or empty.
-    if let Some(ready) = std::future::poll_fn(|cx| {
-        std::task::Poll::Ready(match collect.as_mut().poll(cx) {
-            std::task::Poll::Ready(result) => Some(result),
-            std::task::Poll::Pending => None,
-        })
+    let read = tokio::time::timeout(READ_TIMEOUT, to_bytes(body, max));
+    read.await.map_err(|_| ReadError::Late)?.map_err(|err| {
+        let mut source: Option<&(dyn std::error::Error + 'static)> =
+            std::error::Error::source(&err);
+        while let Some(inner) = source {
+            if inner.is::<LengthLimitError>() {
+                return ReadError::TooLarge(limit);
+            }
+            source = inner.source();
+        }
+        ReadError::Bad
     })
-    .await
-    {
-        return ready.map_err(|err| map_body_error(&err, limit));
-    }
-    tokio::time::timeout(READ_TIMEOUT, collect)
-        .await
-        .map_err(|_| ReadError::Late)?
-        .map_err(|err| map_body_error(&err, limit))
 }
 
 const fn ofrep_reason(reason: Reason) -> &'static str {
