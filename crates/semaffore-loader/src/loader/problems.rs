@@ -15,6 +15,7 @@ use semaffore_eval::FindingKind;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::sync::PoisonError;
 
 /// The file and the reason that `/info` lists a problem under: semaphore names the flag set file, and for one of its
@@ -251,12 +252,9 @@ pub(super) fn flag_name(key: &str) -> String {
 /// The first few flag keys of a refusal, each once, and how many more there are.
 pub(super) fn named_flags<'a>(keys: impl Iterator<Item = &'a str>) -> String {
     const NAMED: usize = 3;
-    let mut bad: Vec<&str> = Vec::new();
-    for key in keys {
-        if !bad.contains(&key) {
-            bad.push(key);
-        }
-    }
+    // a folder's left-out files come through here, thousands of them: a set, not a scan of those seen for each
+    let mut seen = HashSet::new();
+    let bad: Vec<&str> = keys.filter(|key| seen.insert(*key)).collect();
     let named: Vec<String> = bad.iter().take(NAMED).map(|key| flag_name(key)).collect();
     let more = bad.len().saturating_sub(NAMED);
     let tail = if more > 0 {
