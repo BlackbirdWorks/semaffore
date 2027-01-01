@@ -19,6 +19,7 @@ serde_json = { workspace = true }
 yaml_serde = { workspace = true }
 aws-lc-rs.workspace = true
 tracing.workspace = true
+tempfile.workspace = true
 cap-std = "4"
 # constants only (open flags and error numbers), no unsafe: std and cap-std expose neither, and std itself is built on this crate
 libc = "0.2.192"
@@ -31,5 +32,4 @@ semaffore-testhelpers = { path = "../semaffore-testhelpers" }
 semaffore-loader = { path = "../semaffore-loader" }
 proptest.workspace = true
 rstest.workspace = true
-tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "time"] }

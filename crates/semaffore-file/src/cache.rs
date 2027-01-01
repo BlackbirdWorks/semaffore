@@ -6,7 +6,7 @@
 //! hold the API keys, as in semaphore.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{self, ErrorKind};
+use std::io::{self, ErrorKind, Write as _};
 use std::os::fd::AsRawFd as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -17,13 +17,15 @@ use base64::engine::general_purpose::STANDARD;
 use semaffore_config::{ApiKey, FlagSetDocument};
 use semaffore_core::{BoxFuture, Clock, ObjectRecord, SetRecord, SnapshotCache};
 use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::io::AsyncReadExt as _;
 
 const VERSION_FILE: &str = "VERSION";
 const LOCK_FILE: &str = "LOCK";
 const SNAPSHOT_FILE: &str = "snapshot.json";
 const OBJECTS_DIR: &str = "objects";
 const TMP_PREFIX: &str = ".tmp-";
+/// The random characters after the prefix; what a crash leaves behind is known by both.
+const TMP_RANDOM: usize = 16;
 const VERSION_CONTENT: &[u8] = b"semaphore-snapshot-state 1\n";
 /// The version of `snapshot.json`: 1 did not say where a flag set was read from.
 const FORMAT: u32 = 2;
@@ -395,12 +397,12 @@ async fn publish<'a>(
             added.push(sum);
         }
         unblock(&path).await?;
-        write_atomic(&objects, sum, body).await?;
+        write_atomic(&objects, sum, Arc::clone(body)).await?;
     }
     sync_dir(&objects).await?;
     let raw = serde_json::to_vec(envelope).map_err(io::Error::other)?;
     unblock(&dir.join(SNAPSHOT_FILE)).await?;
-    write_atomic(dir, SNAPSHOT_FILE, &raw).await
+    write_atomic(dir, SNAPSHOT_FILE, raw.into()).await
 }
 
 /// Objects first and the snapshot last, so the snapshot on disk never names an object that is not there; what it
@@ -433,7 +435,7 @@ async fn prepare(dir: &Path) -> io::Result<PathBuf> {
         .await
         .is_err()
     {
-        write_atomic(dir, VERSION_FILE, VERSION_CONTENT).await?;
+        write_atomic(dir, VERSION_FILE, VERSION_CONTENT.into()).await?;
     }
     let objects = dir.join(OBJECTS_DIR);
     private_dir(&objects).await?;
@@ -511,7 +513,7 @@ fn is_sum(name: &str) -> bool {
 
 fn is_our_tmp(name: &str) -> bool {
     name.strip_prefix(TMP_PREFIX).is_some_and(|rest| {
-        rest.len() == 16 && rest.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        rest.len() == TMP_RANDOM && rest.bytes().all(|b| b.is_ascii_alphanumeric())
     })
 }
 
@@ -837,33 +839,25 @@ async fn unblock(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Write a temporary file beside `name`, flush it and rename it over `name`.
-async fn write_atomic(dir: &Path, name: &str, content: &[u8]) -> io::Result<()> {
-    // one writer holds the lock, so the process id and a part of the content make a name that is free
-    let unique = sum_of(format!("{}/{name}", std::process::id()).as_bytes());
-    let tmp = dir.join(format!(
-        "{TMP_PREFIX}{}",
-        unique.get(..16).unwrap_or_default()
-    ));
-    let _ = tokio::fs::remove_file(&tmp).await;
-    let written = async {
-        let mut file = tokio::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&tmp)
-            .await?;
-        file.write_all(content).await?;
-        // the write itself runs behind `write_all`: only the flush gives its error, which `sync_all` drops
-        file.flush().await?;
-        file.sync_all().await?;
-        tokio::fs::rename(&tmp, dir.join(name)).await
-    }
-    .await;
-    if written.is_err() {
-        let _ = tokio::fs::remove_file(&tmp).await;
-    }
-    written
+/// Write a temporary file beside `name`, flush it and rename it over `name`. It has mode 0600, and it is removed
+/// when any step fails.
+async fn write_atomic(dir: &Path, name: &str, content: Arc<[u8]>) -> io::Result<()> {
+    let (dir, path) = (dir.to_path_buf(), dir.join(name));
+    tokio::task::spawn_blocking(move || {
+        let mut file = tempfile::Builder::new()
+            .prefix(TMP_PREFIX)
+            .rand_bytes(TMP_RANDOM)
+            .tempfile_in(dir)?;
+        file.write_all(&content)?;
+        file.as_file().sync_all()?;
+        file.persist(path).map(drop).map_err(|failed| failed.error)
+    })
+    .await
+    .map_err(|ended| {
+        // a panic's payload is dropped where its panicking `Drop` is caught, and never shown
+        let _ = ended.try_into_panic().map(semaffore_core::discard_panic);
+        io::Error::other("the file was not written")
+    })?
 }
 
 async fn sync_dir(dir: &Path) -> io::Result<()> {

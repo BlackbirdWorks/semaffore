@@ -89,7 +89,7 @@ dashmap = "6"
 http = "1"
 # socket options that tokio does not set
 socket2 = "0.6"
-# dev-dependency only: a directory a test owns and that goes with it
+# a temporary file that is renamed into place or removed (the state directory), and a directory a test owns
 tempfile = "3"
 # TLS on tokio streams, with rustls
 tokio-rustls = { version = "0.26", default-features = false }
