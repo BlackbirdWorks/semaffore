@@ -535,12 +535,8 @@ where
                 .await
                 .map_err(|_| Cut)?
                 .unwrap_or_else(|never: Infallible| match never {});
-            let closes = response.extensions().get::<CloseUnread>().is_some()
-                || (stopping && response.status() != StatusCode::SWITCHING_PROTOCOLS);
-            if !h2 && closes {
-                response
-                    .headers_mut()
-                    .insert(header::CONNECTION, HeaderValue::from_static("close"));
+            if !h2 {
+                say_close(&mut response, stopping);
             }
             Ok::<_, Cut>(response.map(|body| Held::new(body, h2 && bounded_streams)))
         }
@@ -567,6 +563,17 @@ where
             let connection = pin!(builder.serve_connection(io, hyper_service));
             drive(connection, Connection::graceful_shutdown, stop).await;
         }
+    }
+}
+
+/// Mark an HTTP/1.1 answer after which the connection closes: one that leaves its request body unread, and any given
+/// once the listener is `stopping`, but not one that hands the connection over.
+fn say_close(response: &mut Response, stopping: bool) {
+    let unread = response.extensions().get::<CloseUnread>().is_some();
+    if unread || (stopping && response.status() != StatusCode::SWITCHING_PROTOCOLS) {
+        response
+            .headers_mut()
+            .insert(header::CONNECTION, HeaderValue::from_static("close"));
     }
 }
 
