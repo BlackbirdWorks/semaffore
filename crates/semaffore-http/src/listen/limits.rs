@@ -15,13 +15,14 @@ use crate::tls::Identity;
 
 /// The time between two looks at the certificate files (`tlscert.DefaultInterval`).
 const DEFAULT_INTERVAL: Duration = Duration::from_secs(30);
+/// How long a client has to finish the TLS handshake: the Go server sets the read deadline (`ReadTimeout`, 30 seconds)
+/// before the handshake.
+const DEFAULT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// `ReadHeaderTimeout` of the Go relay (`defaultReadHeaderTimeout`): the time to send the request line and the headers.
 pub const READ_HEADER_TIMEOUT: Duration = Duration::from_secs(10);
 /// `ReadTimeout` (`defaultReadTimeout`): the time to read a whole request, its body included.
 pub const READ_TIMEOUT: Duration = Duration::from_secs(30);
-/// How long a client has to finish the TLS handshake: `net/http` gives it the shortest of the header, read and write
-/// timeouts (`tlsHandshakeTimeout`), which is [`READ_HEADER_TIMEOUT`].
-const DEFAULT_HANDSHAKE_TIMEOUT: Duration = READ_HEADER_TIMEOUT;
 /// `WriteTimeout` (`defaultWriteTimeout`) of the main listener, counted from the end of the request headers; the ops
 /// listener has none.
 pub const WRITE_TIMEOUT: Duration = Duration::from_secs(60);
