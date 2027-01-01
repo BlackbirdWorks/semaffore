@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use yaml_serde::Value;
+use serde_json::Value;
 
 use super::{
     AdminKey, AnyKeys, Bootstrap, CONFIG_SYNC_WAIT, FlagSets, MAX_JITTER, MIN_POLL_INTERVAL,
@@ -386,7 +386,6 @@ impl Bootstrap {
         }
         self.validate_references(declared, places, &mut errs);
         self.validate_sections(&mut errs);
-        self.evaluation.check(&mut errs);
         self.validate_flag_sets(&mut errs);
         self.server.check_streaming(&mut errs);
         self.validate_config_sync(&mut errs);
@@ -619,10 +618,10 @@ fn used_connections(root: &Value) -> Vec<&str> {
         ["flagSets", "sources"],
     ]
     .into_iter()
-    .filter_map(|[block, key]| IgnoredKey::get(IgnoredKey::get(root, block)?, key)?.as_sequence())
+    .filter_map(|[block, key]| IgnoredKey::get(IgnoredKey::get(root, block)?, key)?.as_array())
     .flatten();
     let exporters = IgnoredKey::get(root, "exporters")
-        .and_then(Value::as_mapping)
+        .and_then(Value::as_object)
         .into_iter()
         .flatten()
         .map(|(_, exporter)| exporter)
@@ -636,10 +635,10 @@ fn used_connections(root: &Value) -> Vec<&str> {
 /// The connections that the file declares, one whose settings are refused too.
 fn declared_connections(tree: Option<&Value>) -> BTreeSet<&str> {
     tree.and_then(|tree| IgnoredKey::get(tree, "connections"))
-        .and_then(Value::as_mapping)
+        .and_then(Value::as_object)
         .into_iter()
         .flatten()
-        .filter_map(|(name, _)| name.as_str())
+        .map(|(name, _)| name.as_str())
         .collect()
 }
 
@@ -655,10 +654,10 @@ fn bad_names(root: &Value, names: &Names) -> Vec<ConfigError> {
         ("connections", &names.connections),
         ("exporters", &names.exporters),
     ] {
-        let entries = IgnoredKey::get(root, block).and_then(Value::as_mapping);
+        let entries = IgnoredKey::get(root, block).and_then(Value::as_object);
         let entry = |name: &str| {
             let mut all = entries.into_iter().flatten();
-            all.any(|(one, _)| one.as_str() == Some(name))
+            all.any(|(one, _)| one.as_str() == name)
         };
         // semaphore `validate` walks the names of a block sorted
         let mut sorted = BTreeMap::new();

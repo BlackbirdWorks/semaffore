@@ -4,7 +4,7 @@ use crate::Place;
 use std::collections::BTreeMap;
 
 use serde::Deserialize;
-use yaml_serde::Value;
+use serde_json::Value;
 
 use crate::error::ConfigError;
 use crate::rules::SourceEntry;

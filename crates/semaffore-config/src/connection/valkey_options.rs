@@ -5,7 +5,7 @@
 
 use crate::Place;
 use crate::connection::ClientBlock;
-use yaml_serde::{Mapping, Value};
+use serde_json::{Map, Value};
 
 use crate::Told;
 use crate::error::ConfigError;
@@ -227,7 +227,7 @@ fn check_value(
     let reason = match *kind {
         Elsewhere => None,
         Unsettable(why) => Some(format!("cannot be set from YAML ({why})")),
-        Bool => wrong(value, value.is_bool(), "a boolean"),
+        Bool => wrong(value, value.is_boolean(), "a boolean"),
         Text => wrong(value, value.is_string(), "a string"),
         Int(min, max) => value.as_i64().map_or_else(
             || wrong(value, false, "an integer"),
@@ -237,7 +237,7 @@ fn check_value(
             },
         ),
         Period(min, max, range) => period(value, min, max, range),
-        Texts => match value.as_sequence() {
+        Texts => match value.as_array() {
             None if value.is_null() => Some("expected slice, got null".to_owned()),
             None => Some("expected a list".to_owned()),
             Some(items) => {
@@ -247,7 +247,7 @@ fn check_value(
                 None
             }
         },
-        Nested(inner) => match value.as_mapping() {
+        Nested(inner) => match value.as_object() {
             Some(mapping) => {
                 walk(&at, entries(mapping, below), inner, below, errs);
                 None
@@ -292,12 +292,12 @@ fn period(value: &Value, min: u64, max: u64, range: &str) -> Option<String> {
 }
 
 fn entries<'a>(
-    mapping: &'a Mapping,
+    mapping: &'a Map<String, Value>,
     (client, prefix): (&ClientBlock, &str),
 ) -> impl Iterator<Item = (Place, &'a str, &'a Value)> {
-    mapping.iter().filter_map(move |(key, value)| {
-        let key = key.as_str()?;
-        Some((client.place(&format!("{prefix}{key}")), key, value))
+    mapping.iter().map(move |(key, value)| {
+        let key = key.as_str();
+        (client.place(&format!("{prefix}{key}")), key, value)
     })
 }
 

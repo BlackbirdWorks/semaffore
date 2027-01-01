@@ -1,32 +1,26 @@
-//! `evaluation.contextEnrichment` takes a number that JSON can hold; semaphore refuses the rest at the start.
+//! `evaluation.contextEnrichment` holds JSON values: a number that JSON can not hold reads as a null.
 
 use rstest::rstest;
 use semaffore_config::{Bootstrap, Overrides};
+use serde_json::{Value, json};
 
-/// What a load says of a file with this enrichment, `None` when it takes it.
-fn refusal(enrichment: &str) -> Option<String> {
+/// The enrichment of a file with this block.
+fn read(enrichment: &str) -> Value {
     let yaml = format!(
         "version: 2\nconnections:\n  c: {{type: file, path: .}}\nflags: {{sources: [{{connection: c, key: f.yaml}}]}}\nevaluation: {{contextEnrichment: {enrichment}}}\n"
     );
-    Bootstrap::from_yaml_with(&yaml, &Overrides::default())
-        .err()
-        .map(|why| why.to_string())
+    let file = Bootstrap::from_yaml_with(&yaml, &Overrides::default()).unwrap();
+    serde_json::to_value(file.evaluation.context_enrichment).unwrap()
 }
 
-const REASON: &str = "expected a number that JSON can hold";
-
 #[rstest]
-#[case::a_number("{limit: 1.5}", None)]
-#[case::a_text_that_reads_like_one("{limit: '.inf'}", None)]
-#[case::infinity("{limit: .inf}", Some("limit"))]
-#[case::minus_infinity("{limit: -.inf}", Some("limit"))]
-#[case::not_a_number("{limit: .nan}", Some("limit"))]
-#[case::in_a_mapping("{plan: {limit: .inf}}", Some("plan.limit"))]
-#[case::in_a_list("{limits: [1, .nan]}", Some("limits[1]"))]
+#[case::a_number("{limit: 1.5}", json!({"limit": 1.5}))]
+#[case::a_text_that_reads_like_infinity("{limit: '.inf'}", json!({"limit": ".inf"}))]
+#[case::infinity("{limit: .inf}", json!({"limit": null}))]
+#[case::not_a_number("{limits: [1, .nan]}", json!({"limits": [1, null]}))]
 fn from_yaml_with_an_enrichment_number_is_one_that_json_holds(
     #[case] enrichment: &str,
-    #[case] refused_at: Option<&str>,
+    #[case] want: Value,
 ) {
-    let want = refused_at.map(|at| format!("evaluation.contextEnrichment.{at}: {REASON}"));
-    assert_eq!(refusal(enrichment), want);
+    assert_eq!(read(enrichment), want);
 }

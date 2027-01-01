@@ -5,7 +5,7 @@
 use crate::Names;
 use std::collections::BTreeMap;
 
-use yaml_serde::Value;
+use serde_json::Value;
 
 use crate::error::ConfigError;
 use crate::ignored::IgnoredKey;
@@ -35,15 +35,14 @@ const NOT_YET_TYPES: &[&str] = &[
 #[must_use]
 pub(super) fn unusable_connections(root: &Value) -> BTreeMap<String, String> {
     IgnoredKey::get(root, "connections")
-        .and_then(Value::as_mapping)
+        .and_then(Value::as_object)
         .into_iter()
         .flatten()
         .filter_map(|(name, connection)| {
             let kind = IgnoredKey::get(connection, "type").and_then(Value::as_str)?;
             NOT_YET_TYPES
                 .contains(&kind)
-                .then(|| Some((name.as_str()?.to_owned(), kind.to_owned())))
-                .flatten()
+                .then(|| (name.to_owned(), kind.to_owned()))
         })
         .collect()
 }
@@ -61,7 +60,7 @@ pub(super) fn startup_faults(root: &Value, names: &Names) -> Vec<ConfigError> {
         .filter_map(|(name, kind)| {
             // a written `null` is a key too
             let connection = IgnoredKey::get(connections, name)?;
-            let value = connection.as_mapping()?.get("startup")?;
+            let value = connection.as_object()?.get("startup")?;
             let reason = match value.as_str() {
                 Some("fail") => STARTUP_FAIL,
                 Some("skip") => return None,

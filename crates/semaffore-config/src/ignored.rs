@@ -4,7 +4,7 @@
 use std::fmt;
 
 use serde::{Deserialize, Deserializer, de::IgnoredAny};
-use yaml_serde::Value;
+use serde_json::Value;
 
 use crate::bootstrap::{Bootstrap, OverflowPolicy};
 use crate::streaming::Collector;
@@ -58,7 +58,7 @@ pub enum IgnoredKey {
 
 impl IgnoredKey {
     pub(crate) fn get<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
-        value.as_mapping()?.get(key).filter(|v| !v.is_null())
+        value.as_object()?.get(key).filter(|v| !v.is_null())
     }
 
     pub(crate) fn unserved_exporter(exporter: &Value) -> bool {
@@ -188,11 +188,11 @@ fn exporters(tree: &Value, file: &Bootstrap, out: &mut Vec<IgnoredKey>) {
     };
     out.extend(
         IgnoredKey::get(tree, "exporters")
-            .and_then(Value::as_mapping)
+            .and_then(Value::as_object)
             .into_iter()
             .flatten()
             .filter(|(_, exporter)| IgnoredKey::unserved_exporter(exporter))
-            .filter_map(|(name, _)| name.as_str())
+            .map(|(name, _)| name.as_str())
             .map(whole),
     );
     for (name, exporter) in &file.exporters {
