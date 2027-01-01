@@ -4,7 +4,7 @@ use super::{
     ApiKey, Arc, AtomicBool, AtomicUsize, BoxFuture, Bucket, Cache, DefaultSet, Duration, Entry,
     FLAG, KEY_AAA, KEY_BBB, Loader, ManualWaiter, Ordering, PollSettings, Registry, ReloadedPlaces,
     SAVE_FAILS, SAVE_PANICS, Schedule, SetRecord, SetSource, SnapshotCache, Spread, Status, Waiter,
-    capture_logs, down, loader, lock, put, run, run_lanes, saved_keys, source, test_timeout, watch,
+    capture_logs, down, loader, put, run, run_lanes, saved_keys, source, test_timeout, watch,
 };
 use rstest::rstest;
 use semaffore_testhelpers::word_of;
@@ -15,7 +15,7 @@ const OPEN: &str = "public: true\nflags:\n  - key: f.yaml\n";
 
 /// The keys of the saved copy of the flag set `default`, none when there is no such copy.
 fn default_copy_keys(cache: &Cache) -> Option<Vec<String>> {
-    let saved = lock(&cache.0).clone();
+    let saved = cache.0.lock().clone();
     saved.iter().find(|set| set.name == "default").map(|set| {
         let keys = set.api_keys.iter().map(|key| key.expose().to_owned());
         keys.collect()
@@ -149,9 +149,9 @@ async fn a_key_removed_by_a_reload_leaves_the_refused_copy(#[case] after: Option
     let after = after.map(word_of);
     let (files, cache) = source(false);
     put(&files, "d/g.yaml", FLAG);
-    *lock(&files.default_keys) = vec![word_of(KEY_AAA), word_of(KEY_BBB)];
+    *files.default_keys.lock() = vec![word_of(KEY_AAA), word_of(KEY_BBB)];
     run(&files, &cache, "d/g.yaml").await;
-    lock(&files.fails).insert("d/typo.yaml", down);
+    files.fails.lock().insert("d/typo.yaml", down);
 
     let running = Running::start(&files, &cache, "d/typo.yaml");
     let ready = running.passes_until(|passes| passes >= 3).await;
@@ -202,9 +202,9 @@ async fn a_reload_during_a_save_is_followed_after_its_sender_is_gone(
     let second = word_of(KEY_BBB);
     let (files, cache) = source(false);
     put(&files, "d/g.yaml", FLAG);
-    *lock(&files.default_keys) = vec![word_of(KEY_AAA), second.clone()];
+    *files.default_keys.lock() = vec![word_of(KEY_AAA), second.clone()];
     run(&files, &cache, "d/g.yaml").await;
-    lock(&files.fails).insert("d/typo.yaml", down);
+    files.fails.lock().insert("d/typo.yaml", down);
     // new content, so that the writer saves
     put(
         &files,
@@ -336,7 +336,10 @@ async fn a_save_that_keeps_failing_is_tried_less_often_than_the_passes(
 #[tokio::test]
 async fn a_restored_default_flag_set_is_not_told_as_refused_for_the_other_copies() {
     let (files, cache) = source(false);
-    lock(&files.files).insert("d/g.yaml".to_owned(), FLAG.to_owned());
+    files
+        .files
+        .lock()
+        .insert("d/g.yaml".to_owned(), FLAG.to_owned());
     run(&files, &cache, "d/g.yaml").await;
     let logs = capture_logs();
     run(&files, &cache, "d/g.yaml").await;
@@ -417,7 +420,7 @@ async fn a_copy_that_holds_a_removed_key_is_saved_at_every_pass(
             put(&files, "one/a.yaml", &text);
         }
         None => {
-            lock(&files.files).remove("one/a.yaml");
+            files.files.lock().remove("one/a.yaml");
         }
     }
     let before = saves.load(Ordering::SeqCst);

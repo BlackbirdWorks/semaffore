@@ -196,22 +196,22 @@ impl Run {
             Step::Pass => self.failures = self.rig.loader.pass().await.failures,
             Step::Refuse(on) => mem.refuse_list.store(on, Ordering::SeqCst),
             Step::FailList(prefix) => {
-                *mem.fail_prefix.lock().unwrap() = prefix.map(str::to_owned);
+                *mem.fail_prefix.lock() = prefix.map(str::to_owned);
             }
             Step::Down(key) => {
-                mem.down.lock().unwrap().insert(key.to_owned());
+                mem.down.lock().insert(key.to_owned());
             }
-            Step::Up => mem.down.lock().unwrap().clear(),
-            Step::Deny(key) => *mem.denied.lock().unwrap() = key,
-            Step::Vanish(gone) => *mem.vanished.lock().unwrap() = gone,
-            Step::Throttle(key) => *mem.throttled.lock().unwrap() = key.map(str::to_owned),
+            Step::Up => mem.down.lock().clear(),
+            Step::Deny(key) => *mem.denied.lock() = key,
+            Step::Vanish(gone) => *mem.vanished.lock() = gone,
+            Step::Throttle(key) => *mem.throttled.lock() = key.map(str::to_owned),
             Step::Save(key) => {
-                let object = mem.files.lock().unwrap().get(key).cloned().unwrap();
+                let object = mem.files.lock().get(key).cloned().unwrap();
                 self.saved = Some((key, object));
             }
             Step::Restore => {
                 let (key, object) = self.saved.take().unwrap();
-                mem.files.lock().unwrap().insert(key.to_owned(), object);
+                mem.files.lock().insert(key.to_owned(), object);
             }
             Step::See(want) => {
                 let mut got = Vec::with_capacity(want.len());

@@ -1,8 +1,9 @@
 //! `run_holder_traced` and `run_meta_watch`: the loops that read the segments of the served flag sets.
 
+use parking_lot::Mutex;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use rstest::rstest;
@@ -38,10 +39,7 @@ impl Tracer for Started {
     }
 
     fn background(&self, component: Component, operation: &str) -> Box<dyn Span> {
-        self.0
-            .lock()
-            .unwrap()
-            .push((component, operation.to_owned()));
+        self.0.lock().push((component, operation.to_owned()));
         Box::new(Silent)
     }
 }
@@ -115,7 +113,7 @@ async fn run_holder_traced(#[case] connections: &[&str], #[case] want: usize) {
             .await;
         }
     });
-    let spans = async || started.lock().unwrap().len() >= want;
+    let spans = async || started.lock().len() >= want;
     assert!(
         wait_until(Duration::from_millis(1), spans).await,
         "no round"
@@ -127,11 +125,10 @@ async fn run_holder_traced(#[case] connections: &[&str], #[case] want: usize) {
         .unwrap();
     let operations: BTreeSet<String> = started
         .lock()
-        .unwrap()
         .iter()
         .map(|(component, operation)| format!("{component:?} {operation}"))
         .collect();
-    assert_eq!(started.lock().unwrap().len(), want);
+    assert_eq!(started.lock().len(), want);
     assert_eq!(
         operations,
         BTreeSet::from(["Segments hold refresh".to_owned()])

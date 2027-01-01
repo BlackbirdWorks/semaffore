@@ -3,7 +3,6 @@
 use super::super::MetaTable;
 use super::super::Segments;
 use super::super::SnapshotVersion;
-use super::super::lock;
 use super::super::snapshots::PullEnd;
 use super::{
     Answered, ConnState, Keys, Known, MetaApply, MetaOutcome, MetaPass, PassShare, Refresh, Said,
@@ -354,7 +353,7 @@ impl Segments {
                 return Refresh::Pull(None);
             }
         };
-        if snap.loaded.load(Ordering::Acquire) && *lock(&snap.seen_version) == token {
+        if snap.loaded.load(Ordering::Acquire) && *snap.seen_version.lock() == token {
             Refresh::Current
         } else {
             Refresh::Pull(token)
@@ -370,7 +369,7 @@ impl Segments {
         if snap.state.is_off() {
             return true;
         }
-        let table = lock(&self.meta);
+        let table = self.meta.lock();
         table.answered.contains(name) || table.failed.contains(name)
     }
 
@@ -394,7 +393,7 @@ impl Segments {
         {
             return Ok(None);
         }
-        let table = lock(&self.meta);
+        let table = self.meta.lock();
         if table.unsupported.contains_key(name) {
             return Err(StoreError::Protocol);
         }
@@ -409,7 +408,7 @@ impl Segments {
         // binding was last told of the same key
         let snap = self.snapshots.get(name).ok_or(StoreError::Unavailable)?;
         let key = snap.spec.meta_key.as_ref();
-        match key.and_then(|key| lock(&snap.said(key).0).clone()) {
+        match key.and_then(|key| snap.said(key).0.lock().clone()) {
             Some(Said::Token(token)) => Ok(token),
             Some(Said::Unsupported) => Err(StoreError::Protocol),
             None => Err(StoreError::Unavailable),
@@ -430,7 +429,7 @@ impl Segments {
             lines.push(PassLine::Versions { failed, error });
         }
         let mut new = false;
-        let mut watches = lock(&self.watch);
+        let mut watches = self.watch.lock();
         let watch = watches.entry(connection.to_owned()).or_default();
         match meta {
             MetaOutcome::Skipped => {}
@@ -527,7 +526,7 @@ impl Segments {
             unsupported,
             ..
         } = pass;
-        let mut table = lock(&self.meta);
+        let mut table = self.meta.lock();
         match verdict {
             Verdict::StillOff => return false,
             Verdict::Denied => {

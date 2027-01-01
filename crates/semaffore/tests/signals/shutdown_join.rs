@@ -1,11 +1,12 @@
 //! The end of the run joins its background tasks on one bound and aborts what is still running (semaphore
 //! `joinLoops`), so nothing of a task that was cut runs while the telemetry stops.
 
+use parking_lot::Mutex;
 use rstest::{fixture, rstest};
 use semaffore_testhelpers::count;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use semaffore::app::{
@@ -389,10 +390,7 @@ struct OrderStore {
 
 impl OrderStore {
     fn note(&self, what: &'static str) {
-        self.seen
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(what);
+        self.seen.lock().push(what);
     }
 }
 
@@ -511,11 +509,7 @@ async fn no_lookup_call_uses_a_store_once_its_close_began(
     };
     let started = tokio::time::Instant::now();
     let all = stop_tasks(Vec::new(), Vec::new(), held, BOUND).await;
-    let seen = store
-        .seen
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone();
+    let seen = store.seen.lock().clone();
     assert_eq!((seen, all, started.elapsed()), want);
 }
 
@@ -524,7 +518,7 @@ struct CutAt(Arc<Mutex<Option<tokio::time::Instant>>>);
 
 impl Drop for CutAt {
     fn drop(&mut self) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(tokio::time::Instant::now());
+        *self.0.lock() = Some(tokio::time::Instant::now());
     }
 }
 
@@ -576,9 +570,7 @@ async fn each_exporter_is_cut_at_its_own_bound_whatever_its_place_in_the_list() 
     let began = tokio::time::Instant::now();
     stop_tasks(flushing, Vec::new(), Held::default(), BOUND).await;
     let after = cut.map(|at: Arc<Mutex<Option<tokio::time::Instant>>>| {
-        at.lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .map(|at| at.duration_since(began).as_secs())
+        at.lock().map(|at| at.duration_since(began).as_secs())
     });
     assert_eq!(after, [Some(20), Some(2)]);
 }

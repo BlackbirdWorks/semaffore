@@ -222,7 +222,7 @@ async fn a_failed_first_pass_is_retried_and_readiness_needs_both() {
     let mem = Arc::new(Mem::default());
     mem.put("sets/s.yaml", SET);
     mem.put("f.yaml", &flag_file(1));
-    *mem.fail_prefix.lock().unwrap() = Some("sets/".to_owned());
+    *mem.fail_prefix.lock() = Some("sets/".to_owned());
     let (loader, registry, status) = wired_rig(&mem);
     let wired = wire(loader, &registry, &status, false).serve().await;
     wired.passes(1).await;
@@ -238,7 +238,7 @@ async fn a_failed_first_pass_is_retried_and_readiness_needs_both() {
         (503, "flag-source-unread".to_owned()),
         "the store is up, the source still is not read"
     );
-    *mem.fail_prefix.lock().unwrap() = None;
+    *mem.fail_prefix.lock() = None;
     wired.tick.send(()).await.unwrap();
     wired.passes(2).await;
     assert_eq!(wired.probe("/readyz").await, (200, "serving".to_owned()));

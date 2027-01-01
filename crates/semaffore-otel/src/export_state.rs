@@ -4,8 +4,9 @@
 //! export starting to fail (one warning however many batches fail, a reminder every fifteen minutes) and its recovery.
 //! A line carries a class and a fixed cause, never the text of the client: that text can hold the URL.
 
+use parking_lot::Mutex;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicU16, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -306,7 +307,7 @@ impl State {
     }
 
     fn note(&self, items: usize, failed: bool) {
-        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut inner = self.inner.lock();
         if !failed {
             if inner.failing {
                 self.log_success(items, Some(inner.failed));

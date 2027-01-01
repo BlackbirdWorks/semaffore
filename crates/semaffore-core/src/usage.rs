@@ -134,7 +134,8 @@ pub trait UsageSink: Send + Sync {
 ///
 /// ```
 /// use std::collections::BTreeMap;
-/// use std::sync::{Arc, Mutex, PoisonError};
+/// use parking_lot::Mutex;
+/// use std::sync::Arc;
 ///
 /// use semaffore_core::{RetainCounters, SetCounters, UsageSlot};
 ///
@@ -144,7 +145,7 @@ pub trait UsageSink: Send + Sync {
 ///
 /// impl RetainCounters for Kept {
 ///     fn retain(&self, set: &str, flags: &mut dyn Iterator<Item = &str>) -> Arc<SetCounters> {
-///         let mut kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+///         let mut kept = self.0.lock();
 ///         Arc::new(SetCounters::new(set, flags, |flag| {
 ///             Arc::clone(kept.entry((set.to_owned(), flag.to_owned())).or_default())
 ///         }))
@@ -158,7 +159,7 @@ pub trait UsageSink: Send + Sync {
 /// let after = kept.retain("default", &mut ["a", "c"].into_iter());
 /// after.count("a", 1_700_000_001);
 /// let key = ("default".to_owned(), "a".to_owned());
-/// let slot = Arc::clone(&kept.0.lock().unwrap_or_else(PoisonError::into_inner)[&key]);
+/// let slot = Arc::clone(&kept.0.lock()[&key]);
 /// assert_eq!(slot.take(0), (2, 1_700_000_001));
 /// ```
 pub trait RetainCounters: std::fmt::Debug + Send + Sync {

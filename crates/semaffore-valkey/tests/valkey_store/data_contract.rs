@@ -3,8 +3,9 @@
 //! that usage counts are written with. A recording server that speaks just enough RESP takes the place of the store,
 //! so a row is compared with the words that reach the wire.
 
+use parking_lot::Mutex;
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 use std::time::Duration;
 
 use rstest::rstest;
@@ -60,20 +61,11 @@ impl Recorder {
 
     /// The commands since the last call.
     fn take(&self) -> Vec<Words> {
-        std::mem::take(
-            &mut self
-                .seen
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .commands,
-        )
+        std::mem::take(&mut self.seen.lock().commands)
     }
 
     fn hold(&self, fields: BTreeMap<String, String>) {
-        self.seen
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .fields = fields;
+        self.seen.lock().fields = fields;
     }
 
     /// A store on this server whose connection is made.
@@ -173,7 +165,7 @@ async fn serve(socket: TcpStream, seen: Arc<Mutex<Recorded>>) {
             name.make_ascii_uppercase();
         }
         let answer = {
-            let mut seen = seen.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut seen = seen.lock();
             let answer = reply(&words, &seen.fields);
             let name = words.first().map_or_default(String::as_str);
             let answer = match (name, &mut queued) {

@@ -2,7 +2,7 @@
 
 use super::{
     ApiKey, Arc, Bucket, Cache, Registry, Restarted, SetRecord, SourceError, Status, down, listed,
-    loader, lock, look, put, set_id, set_key,
+    loader, look, put, set_id, set_key,
 };
 use rstest::rstest;
 use semaffore_testhelpers::word_of;
@@ -89,7 +89,7 @@ async fn a_file_that_lost_its_name_keeps_its_own_last_good_content(
         put(&files, "one/b.yaml", &file_of_x(access(true), "lo.yaml"));
         steps.pass().await;
     }
-    lock(&files.files).remove("one/a.yaml");
+    files.files.lock().remove("one/a.yaml");
     for pass in ["first", "second"] {
         steps.pass().await;
         let by_key = flags_behind(&registry, Some(&key));
@@ -110,8 +110,8 @@ async fn a_file_that_lost_its_name_keeps_its_own_last_good_content(
     assert_eq!(served, ["hi-flag"], "the winner is back");
     assert_eq!(flags_behind(&registry, Some(&key)), NONE);
 
-    lock(&files.files).remove("one/a.yaml");
-    lock(&files.files).remove("one/b.yaml");
+    files.files.lock().remove("one/a.yaml");
+    files.files.lock().remove("one/b.yaml");
     steps.pass().await;
     assert_eq!(registry.load().sets().count(), 0, "both gone");
 }
@@ -134,8 +134,11 @@ async fn a_restart_with_two_files_of_one_name_keeps_the_winner() {
     );
     let cold = look(&files, &cache, "").await;
     assert_eq!(flags_behind(&cold.registry, Some(&winner_key)), ["hi-flag"]);
-    lock(&files.down).push("hi.yaml");
-    lock(&files.fails).insert("hi.yaml", || SourceError::failed("down"));
+    files.down.lock().push("hi.yaml");
+    files
+        .fails
+        .lock()
+        .insert("hi.yaml", || SourceError::failed("down"));
     let restored = look(&files, &cache, "").await;
     assert_eq!(
         flags_behind(&restored.registry, Some(&winner_key)),
@@ -169,7 +172,7 @@ async fn a_restored_flag_set_stays_with_its_own_file_beside_another_of_its_name(
     }
     look(&files, &cache, "").await;
     put(&files, other, &newcomer);
-    lock(&files.fails).insert("hi.yaml", down);
+    files.fails.lock().insert("hi.yaml", down);
     let want: (&[&str], &[&str]) = if keyed_saved {
         (&["hi-flag"], &[])
     } else {
@@ -255,10 +258,10 @@ async fn a_losing_file_made_public_forgets_the_segments_kept_at_its_revocation()
         &(file_of_x(None, "lo.yaml") + segments),
     );
     steps.pass().await;
-    lock(&files.down).push("seg/");
+    files.down.lock().push("seg/");
     put(&files, "one/b.yaml", &keyed);
     steps.pass().await;
-    lock(&files.files).remove("one/a.yaml");
+    files.files.lock().remove("one/a.yaml");
     for pass in ["first", "second"] {
         steps.pass().await;
         assert_eq!(flags_behind(&registry, Some(&key)), NONE, "{pass}");
@@ -332,7 +335,10 @@ impl Unread {
 }
 
 fn not_read(files: &Bucket) {
-    lock(&files.fails).insert("one/a.yaml", || SourceError::failed("down"));
+    files
+        .fails
+        .lock()
+        .insert("one/a.yaml", || SourceError::failed("down"));
 }
 
 fn not_parsed(files: &Bucket) {
@@ -386,7 +392,7 @@ async fn a_restored_flag_set_that_cannot_be_read_is_never_claimed_by_another_fil
     put_of_x(&files, [None, b, c]);
     (case.broken)(&files);
     for name in case.fails {
-        lock(&files.fails).insert(name, down);
+        files.fails.lock().insert(name, down);
     }
     let relay = Restarted::start(&files, &cache).await;
     for round in ["first", "second"] {
@@ -394,7 +400,7 @@ async fn a_restored_flag_set_that_cannot_be_read_is_never_claimed_by_another_fil
         assert_eq!(seen_behind(&relay.registry), case.want, "{round}");
     }
     for (set_file, ..) in OF_X.into_iter().skip(1) {
-        lock(&files.files).remove(set_file);
+        files.files.lock().remove(set_file);
     }
     relay.rounds().await;
     relay.rounds().await;
@@ -407,7 +413,9 @@ async fn a_restored_flag_set_that_cannot_be_read_is_never_claimed_by_another_fil
 
 /// The saved flag sets: the flag set file of each, with the flag files saved for it.
 fn saved_of(cache: &Cache) -> Vec<(String, Vec<String>)> {
-    lock(&cache.0)
+    cache
+        .0
+        .lock()
         .iter()
         .map(|record| {
             let file = OF_X
@@ -460,13 +468,19 @@ fn bring_to(files: &Bucket, then: [(AtRestart, bool); 2]) {
     use AtRestart::{KeyedGone, KeyedUnread, PublicUnread};
     for ((set_file, flags, ..), (state, readable)) in OF_X.into_iter().zip(then) {
         if state == KeyedGone {
-            lock(&files.files).remove(set_file);
+            files.files.lock().remove(set_file);
         }
         if matches!(state, KeyedUnread | PublicUnread) {
-            lock(&files.fails).insert(set_file, || SourceError::failed("down"));
+            files
+                .fails
+                .lock()
+                .insert(set_file, || SourceError::failed("down"));
         }
         if !readable {
-            lock(&files.fails).insert(flags, || SourceError::failed("down"));
+            files
+                .fails
+                .lock()
+                .insert(flags, || SourceError::failed("down"));
         }
     }
 }
@@ -528,7 +542,7 @@ async fn leaks_of(first: [bool; 2], then: [(AtRestart, bool); 2]) -> Vec<String>
             }
         }
         // a saved copy is of one file, with that file's keys and content
-        for record in lock(&cache.0).iter() {
+        for record in cache.0.lock().iter() {
             if !of_one_file(record, public) {
                 leaks.push(format!("{first:?} {then:?} {restart}: a copy of another"));
             }
@@ -552,15 +566,18 @@ async fn a_removed_file_that_held_its_name_keeps_no_content() {
     steps.pass().await;
     let bad = format!("name: x\napiKeys: [{key}]\nflags:\n  - prefix: bad/\n");
     put(&files, "one/b.yaml", &bad);
-    lock(&files.down).push("bad/");
+    files.down.lock().push("bad/");
     steps.pass().await;
     assert_eq!(flags_behind(&registry, Some(&key)), ["hi-flag"]);
-    lock(&files.files).remove("one/a.yaml");
+    files.files.lock().remove("one/a.yaml");
     steps.pass().await;
     assert_eq!(flags_behind(&registry, Some(&key)), NONE);
-    lock(&files.fails).insert("hi.yaml", || SourceError::failed("down"));
+    files
+        .fails
+        .lock()
+        .insert("hi.yaml", || SourceError::failed("down"));
     put(&files, "one/a.yaml", &file_of_x(Some(&key), "hi.yaml"));
-    lock(&files.files).remove("one/b.yaml");
+    files.files.lock().remove("one/b.yaml");
     for pass in ["first", "second"] {
         steps.pass().await;
         assert_eq!(flags_behind(&registry, Some(&key)), NONE, "{pass}");
@@ -574,7 +591,7 @@ async fn a_removed_file_that_held_its_name_keeps_no_content() {
 async fn a_removed_file_keeps_cached_what_another_flag_set_reads() {
     let key = loser_key();
     let (files, cache) = (Arc::new(Bucket::default()), Cache::default());
-    lock(&files.markers).insert("hi.yaml", "v1");
+    files.markers.lock().insert("hi.yaml", "v1");
     put(&files, "hi.yaml", &flag_named("hi-flag"));
     put(&files, "one/a.yaml", &file_of_x(Some(&key), "hi.yaml"));
     let other = "name: y\npublic: true\nflags:\n  - key: hi.yaml\n";
@@ -586,7 +603,7 @@ async fn a_removed_file_keeps_cached_what_another_flag_set_reads() {
     let (relay, _) = loader(&files, &cache, "", &registry, &status);
     let mut steps = semaffore_testhelpers::Steps::new(relay);
     steps.pass().await;
-    lock(&files.files).remove("one/a.yaml");
+    files.files.lock().remove("one/a.yaml");
     steps.pass().await;
     put(&files, "hi.yaml", &flag_named("new-flag"));
     // the other set is built again, with one file more

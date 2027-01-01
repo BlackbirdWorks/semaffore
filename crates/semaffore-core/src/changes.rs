@@ -7,11 +7,12 @@
 //! each [`ChangeLane`] holds one entry per flag set, the net effect of all that waits, so a slow reader costs a bounded
 //! amount of memory and always gets the newest state.
 
+use parking_lot::Mutex;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
 use std::hash::Hasher as _;
 use std::sync::OnceLock;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Weak};
 
 use fnv::FnvHasher;
 use jiff::Timestamp;
@@ -539,13 +540,9 @@ struct Lane {
 struct Closed;
 
 impl Lane {
-    fn queue(&self) -> MutexGuard<'_, Queue> {
-        self.queue.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
     fn offer(&self, change: Change) {
         let seen = change.difference.is_seen();
-        let mut queue = self.queue();
+        let mut queue = self.queue.lock();
         if queue.closed {
             return;
         }
@@ -574,11 +571,11 @@ impl Lane {
     }
 
     fn discard(&self, name: &str) {
-        self.queue().forget(name);
+        self.queue.lock().forget(name);
     }
 
     fn close(&self) {
-        *self.queue() = Queue {
+        *self.queue.lock() = Queue {
             closed: true,
             ..Queue::default()
         };
@@ -588,7 +585,7 @@ impl Lane {
     /// The next change that has something to tell.
     fn next(&self) -> Result<Option<Change>, Closed> {
         // the lock is held to take one change, not to look at it
-        let first = || self.queue().first();
+        let first = || self.queue.lock().first();
         while let Some(Waiting { mut change, seen }) = first()? {
             change
                 .difference
@@ -639,14 +636,10 @@ impl ChangeFeed {
         Self::default()
     }
 
-    fn lanes(&self) -> MutexGuard<'_, Lanes> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
     /// A lane that gets the changes from now on, until it is dropped.
     #[must_use]
     pub fn subscribe(&self, transport: Transport) -> ChangeLane {
-        let mut lanes = self.lanes();
+        let mut lanes = self.0.lock();
         let lane = Arc::new(Lane {
             transport,
             queue: Mutex::new(Queue {
@@ -663,7 +656,7 @@ impl ChangeFeed {
 
     /// End every lane: its reader gets no further change.
     pub fn close(&self) {
-        let mut lanes = self.lanes();
+        let mut lanes = self.0.lock();
         lanes.closed = true;
         for lane in lanes.open.drain(..).filter_map(|open| open.upgrade()) {
             lane.close();
@@ -679,7 +672,7 @@ impl Drop for ChangeFeed {
 
 impl ChangeSink for ChangeFeed {
     fn revalidate(&self, current: &Snapshot) {
-        let mut lanes = self.lanes();
+        let mut lanes = self.0.lock();
         lanes.public_closed = current.public().is_none();
         if lanes.public_closed {
             // nothing from before the withdrawal reaches a client that comes when there are public flags again
@@ -690,11 +683,15 @@ impl ChangeSink for ChangeFeed {
     }
 
     fn is_listening(&self) -> bool {
-        self.lanes().open.iter().any(|open| open.strong_count() > 0)
+        self.0
+            .lock()
+            .open
+            .iter()
+            .any(|open| open.strong_count() > 0)
     }
 
     fn offer(&self, change: Change) {
-        let lanes = self.lanes();
+        let lanes = self.0.lock();
         if lanes.public_closed && change.flag_set == PUBLIC_NAME {
             return;
         }
@@ -761,6 +758,6 @@ impl ChangeLane {
     /// How many flag sets have a change that waits: never more than there are flag sets.
     #[must_use]
     pub fn waiting(&self) -> usize {
-        self.0.queue().order.len()
+        self.0.queue.lock().order.len()
     }
 }

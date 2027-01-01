@@ -7,8 +7,8 @@
 //! ends: UDP and TCP ports do not block each other, so the server still binds the port over TCP, and no other test
 //! process can claim it.
 
+use parking_lot::Mutex;
 use std::net::{TcpListener, UdpSocket};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 const FIRST: u32 = 20_000;
@@ -39,10 +39,7 @@ pub fn free_port() -> u16 {
             && let Ok(claim) = UdpSocket::bind(("127.0.0.1", port))
             && TcpListener::bind(("127.0.0.1", port)).is_ok()
         {
-            CLAIMS
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push(claim);
+            CLAIMS.lock().push(claim);
             return port;
         }
     }

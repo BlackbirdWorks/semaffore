@@ -1,8 +1,9 @@
 //! A start that meets a fault of the store: a first read that fails, and a flag set file whose read hangs. On the
 //! paused clock, with the loader as the relay builds it.
 
+use parking_lot::Mutex;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 use std::time::Duration;
 
 use rstest::rstest;
@@ -51,10 +52,6 @@ struct Store {
     named: Mutex<Vec<Instant>>,
 }
 
-fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 fn info(key: &str, text: &str) -> ObjectInfo {
     ObjectInfo {
         key: key.to_owned(),
@@ -90,15 +87,18 @@ impl Store {
     }
 
     fn hang(&self, key: &str) {
-        locked(&self.hung).insert(key.to_owned());
+        self.hung.lock().insert(key.to_owned());
     }
 
     fn down_for(&self, time: Duration) {
-        *locked(&self.down_until) = Instant::now().checked_add(time);
+        *self.down_until.lock() = Instant::now().checked_add(time);
     }
 
     fn up(&self) -> Result<(), SourceError> {
-        let down = locked(&self.down_until).is_some_and(|until| Instant::now() < until);
+        let down = self
+            .down_until
+            .lock()
+            .is_some_and(|until| Instant::now() < until);
         if down {
             return Err(SourceError::failed("down"));
         }
@@ -106,7 +106,7 @@ impl Store {
     }
 
     fn listed(&self) -> Vec<Instant> {
-        locked(&self.lists).clone()
+        self.lists.lock().clone()
     }
 }
 
@@ -114,16 +114,18 @@ impl Source for Store {
     fn list<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
         Box::pin(async move {
             if prefix == "f/000.yaml" {
-                locked(&self.named).push(Instant::now());
+                self.named.lock().push(Instant::now());
             }
             if prefix == "sets/" {
-                locked(&self.lists).push(Instant::now());
+                self.lists.lock().push(Instant::now());
             }
             self.up()?;
-            if locked(&self.broken).contains(prefix) {
+            if self.broken.lock().contains(prefix) {
                 return Err(SourceError::failed("broken"));
             }
-            Ok(locked(&self.files)
+            Ok(self
+                .files
+                .lock()
                 .iter()
                 .filter(|(key, _)| key.starts_with(prefix))
                 .map(|(key, text)| info(key, text))
@@ -136,7 +138,7 @@ impl Source for Store {
         key: &'a str,
     ) -> BoxFuture<'a, (Result<Vec<ObjectInfo>, SourceError>, bool)> {
         Box::pin(async move {
-            let hung = locked(&self.hung_heads).contains(key);
+            let hung = self.hung_heads.lock().contains(key);
             if hung {
                 std::future::pending::<()>().await;
             }
@@ -150,27 +152,29 @@ impl Source for Store {
 
     fn read<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Object, SourceError>> {
         Box::pin(async move {
-            let limited = locked(&self.limited).remove(key);
+            let limited = self.limited.lock().remove(key);
             if limited {
                 return Err(SourceError::Throttled);
             }
-            let hung = locked(&self.hung).contains(key);
+            let hung = self.hung.lock().contains(key);
             if hung {
                 std::future::pending::<()>().await;
             }
-            let once = locked(&self.slow_once).remove(key);
-            let delay = once.or_else(|| locked(&self.slow).get(key).copied());
+            let once = self.slow_once.lock().remove(key);
+            let delay = once.or_else(|| self.slow.lock().get(key).copied());
             if let Some(delay) = delay {
                 tokio::time::sleep(delay).await;
             }
             self.up()?;
-            if locked(&self.broken).contains(key) {
+            if self.broken.lock().contains(key) {
                 return Err(SourceError::failed("broken"));
             }
-            if locked(&self.denied).contains(key) {
+            if self.denied.lock().contains(key) {
                 return Err(SourceError::Denied);
             }
-            let text = locked(&self.files)
+            let text = self
+                .files
+                .lock()
                 .get(key)
                 .cloned()
                 .ok_or(SourceError::NotFound)?;
@@ -192,13 +196,13 @@ impl SnapshotCache for Saved {
     fn restore(&mut self) -> BoxFuture<'_, Vec<Arc<SetRecord>>> {
         Box::pin(async move {
             TimerWaiter.wait(self.1).await;
-            locked(&self.0).clone()
+            self.0.lock().clone()
         })
     }
 
     fn save<'a>(&'a mut self, sets: &'a [Arc<SetRecord>]) -> BoxFuture<'a, bool> {
         Box::pin(async move {
-            *locked(&self.0) = sets.to_vec();
+            *self.0.lock() = sets.to_vec();
             true
         })
     }
@@ -429,14 +433,14 @@ async fn a_flags_block_restored_from_the_cache_is_not_tried_again_soon() {
     let source = Arc::<Store>::clone(&store);
     let first = Relay::start_cached(source, START, places(), Some(cache.clone()));
     tokio::time::sleep(Duration::from_secs(5)).await;
-    assert!(!locked(&cache.0).is_empty(), "nothing was saved");
+    assert!(!cache.0.lock().is_empty(), "nothing was saved");
     drop(first);
     store.down_for(Duration::from_hours(1));
-    locked(&store.named).clear();
+    store.named.lock().clear();
     let source = Arc::<Store>::clone(&store);
     let relay = Relay::start_cached(source, START, places(), Some(cache));
     tokio::time::sleep(Duration::from_secs(45)).await;
-    assert_eq!((relay.served(), locked(&store.named).len()), (1, 1));
+    assert_eq!((relay.served(), store.named.lock().len()), (1, 1));
 }
 
 #[rstest]
@@ -493,7 +497,7 @@ async fn after_a_start_with_a_store_down_the_next_pass_waits_as_after_one_failur
     tokio::time::sleep(Duration::from_secs(70)).await;
     assert_eq!((relay.ready(), relay.served()), (true, 0));
     tokio::time::sleep(Duration::from_secs(400)).await;
-    let asked = locked(&store.named).clone();
+    let asked = store.named.lock().clone();
     // a retry is at most half of the start apart: the first longer gap is the wait of the schedule
     let wait = asked
         .windows(2)
@@ -655,7 +659,7 @@ async fn one_file_that_hangs_leaves_the_other_flag_sets_served(
     if hung.starts_with("seg/") {
         let doc =
             "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: beta, members: [u]}\n";
-        let mut files = locked(&store.files);
+        let mut files = store.files.lock();
         files.insert(hung.to_owned(), doc.to_owned());
         if let Some(set) = files.get_mut("sets/s000.yaml") {
             *set = format!("{set}segments:\n  - key: {hung}\n");
@@ -696,7 +700,7 @@ async fn a_head_object_that_hangs_leaves_the_flag_sets_served(
     #[case] served: usize,
 ) {
     let store = Store::with_sets(100);
-    locked(&store.hung_heads).insert("f/000.yaml".to_owned());
+    store.hung_heads.lock().insert("f/000.yaml".to_owned());
     if read_hangs_too {
         store.hang("f/000.yaml");
     }
@@ -790,15 +794,21 @@ async fn a_flag_set_is_served_whole_or_not_at_all(#[case] case: Whole) {
         } else {
             "sets/s001.yaml"
         };
-        let text = locked(&store.files).get(of).cloned();
+        let text = store.files.lock().get(of).cloned();
         let text = text.map(|text| format!("{text}  - key: g/000.yaml\n"));
         ("g/000.yaml", text.map(|text| (of, text)))
     };
-    locked(&store.files).insert(file.to_owned(), second.to_owned());
+    store
+        .files
+        .lock()
+        .insert(file.to_owned(), second.to_owned());
     if let Some((of, text)) = set {
-        locked(&store.files).insert(of.to_owned(), text);
+        store.files.lock().insert(of.to_owned(), text);
     }
-    locked(&store.slow).insert(case.slow.to_owned(), Duration::from_secs(case.takes));
+    store
+        .slow
+        .lock()
+        .insert(case.slow.to_owned(), Duration::from_secs(case.takes));
     let block = case.block.then(|| DefaultSet {
         sources: vec![entry("f/000.yaml"), entry("f/001.yaml")],
         segments: Vec::new(),
@@ -829,8 +839,11 @@ async fn a_refusal_by_the_request_limit_does_not_end_the_wait_for_a_file() {
     let second = "two:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n";
     let slow = Duration::from_secs(200);
     let store = Store::with_sets(1);
-    locked(&store.files).insert("f/001.yaml".to_owned(), second.to_owned());
-    locked(&store.slow_once).insert("f/001.yaml".to_owned(), slow);
+    store
+        .files
+        .lock()
+        .insert("f/001.yaml".to_owned(), second.to_owned());
+    store.slow_once.lock().insert("f/001.yaml".to_owned(), slow);
     let block = DefaultSet {
         sources: vec![entry("f/000.yaml"), entry("f/001.yaml")],
         segments: Vec::new(),
@@ -841,14 +854,14 @@ async fn a_refusal_by_the_request_limit_does_not_end_the_wait_for_a_file() {
     let relay = Relay::start_from(source, START, Vec::new(), Some(block));
     // the first read runs: the deadline of the start cuts it, and the limit refuses the next one
     tokio::time::sleep(Duration::from_secs(20)).await;
-    locked(&store.limited).insert("f/001.yaml".to_owned());
+    store.limited.lock().insert("f/001.yaml".to_owned());
     let mut seen = Vec::new();
     let mut refused = false;
     for _ in 0..1200 {
         tokio::time::sleep(Duration::from_secs(1)).await;
-        if !refused && locked(&store.limited).is_empty() {
+        if !refused && store.limited.lock().is_empty() {
             refused = true;
-            locked(&store.slow_once).insert("f/001.yaml".to_owned(), slow);
+            store.slow_once.lock().insert("f/001.yaml".to_owned(), slow);
         }
         let flags = relay.flags();
         if seen.last() != Some(&flags) {
@@ -873,26 +886,34 @@ async fn a_flag_file_left_by_any_pass_keeps_its_flag_set_back(
 ) {
     let second = "two:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n";
     let store = Store::with_sets(2);
-    let set = locked(&store.files)
+    let set = store
+        .files
+        .lock()
         .remove("sets/s001.yaml")
         .unwrap_or_default();
     let set = format!("{set}  - key: g/000.yaml\n");
-    locked(&store.files).insert("g/000.yaml".to_owned(), second.to_owned());
+    store
+        .files
+        .lock()
+        .insert("g/000.yaml".to_owned(), second.to_owned());
     match takes {
         Some(takes) => {
-            locked(&store.slow).insert("g/000.yaml".to_owned(), takes);
+            store.slow.lock().insert("g/000.yaml".to_owned(), takes);
         }
         None => store.hang("g/000.yaml"),
     }
     if !later {
-        locked(&store.files).insert("sets/s001.yaml".to_owned(), set.clone());
+        store
+            .files
+            .lock()
+            .insert("sets/s001.yaml".to_owned(), set.clone());
         let takes = Duration::from_secs(35);
-        locked(&store.slow).insert("sets/s001.yaml".to_owned(), takes);
+        store.slow.lock().insert("sets/s001.yaml".to_owned(), takes);
     }
     let relay = Relay::start(Arc::<Store>::clone(&store), START);
     if later {
         tokio::time::sleep(Duration::from_secs(100)).await;
-        locked(&store.files).insert("sets/s001.yaml".to_owned(), set);
+        store.files.lock().insert("sets/s001.yaml".to_owned(), set);
     }
     let mut seen = Vec::new();
     for _ in 0..600 {
@@ -923,15 +944,18 @@ async fn a_flag_file_with_no_free_reader_keeps_its_flag_set_back() {
     let store = Store::with_sets(1);
     let relay = Relay::start(Arc::<Store>::clone(&store), START);
     tokio::time::sleep(Duration::from_secs(100)).await;
-    let set = locked(&store.files).get("sets/s000.yaml").cloned();
+    let set = store.files.lock().get("sets/s000.yaml").cloned();
     let set = set.unwrap_or_default();
     let keys: Vec<String> = (0..8).map(|at| format!("g/{at:03}.yaml")).collect();
     let named = format!("  - key: {}\n", keys.join("\n  - key: "));
     for key in &keys {
-        locked(&store.files).insert(key.clone(), second.to_owned());
+        store.files.lock().insert(key.clone(), second.to_owned());
         store.hang(key);
     }
-    locked(&store.files).insert("h/000.yaml".to_owned(), second.to_owned());
+    store
+        .files
+        .lock()
+        .insert("h/000.yaml".to_owned(), second.to_owned());
     // one set takes every reader, the next one names a file that is held and one that is new
     let hung = set
         .replace("name: s000", "name: s001")
@@ -940,8 +964,11 @@ async fn a_flag_file_with_no_free_reader_keeps_its_flag_set_back() {
         .replace("name: s000", "name: s002")
         .replace("000]", "002]");
     let next = format!("{next}  - key: h/000.yaml\n");
-    locked(&store.files).insert("sets/s001.yaml".to_owned(), format!("{hung}{named}"));
-    locked(&store.files).insert("sets/s002.yaml".to_owned(), next);
+    store
+        .files
+        .lock()
+        .insert("sets/s001.yaml".to_owned(), format!("{hung}{named}"));
+    store.files.lock().insert("sets/s002.yaml".to_owned(), next);
     let mut seen = Vec::new();
     for _ in 0..600 {
         tokio::time::sleep(Duration::from_secs(1)).await;
@@ -970,21 +997,30 @@ async fn a_served_flag_set_keeps_moving_while_a_new_file_is_slow(
     let off = format!("{second}  disable: true\n");
     let late = "three:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n";
     let store = Store::with_sets(1);
-    let set = locked(&store.files).get("sets/s000.yaml").cloned();
+    let set = store.files.lock().get("sets/s000.yaml").cloned();
     let set = format!("{}  - prefix: g/\n", set.unwrap_or_default());
-    locked(&store.files).insert("sets/s000.yaml".to_owned(), set);
-    locked(&store.files).insert("g/000.yaml".to_owned(), second.to_owned());
+    store.files.lock().insert("sets/s000.yaml".to_owned(), set);
+    store
+        .files
+        .lock()
+        .insert("g/000.yaml".to_owned(), second.to_owned());
     let relay = Relay::start(Arc::<Store>::clone(&store), START);
     tokio::time::sleep(Duration::from_secs(100)).await;
     assert_eq!(relay.flags(), [2]);
     match takes {
         Some(takes) => {
-            locked(&store.slow).insert("g/001.yaml".to_owned(), takes);
+            store.slow.lock().insert("g/001.yaml".to_owned(), takes);
         }
         None => store.hang("g/001.yaml"),
     }
-    locked(&store.files).insert("g/001.yaml".to_owned(), late.to_owned());
-    locked(&store.files).insert("g/000.yaml".to_owned(), off.clone());
+    store
+        .files
+        .lock()
+        .insert("g/001.yaml".to_owned(), late.to_owned());
+    store
+        .files
+        .lock()
+        .insert("g/000.yaml".to_owned(), off.clone());
     tokio::time::sleep(Duration::from_secs(100)).await;
     assert_eq!(
         (relay.flags(), relay.off("two"), relay.status.slow_reads()),
@@ -1007,16 +1043,22 @@ async fn a_set_that_turns_public_does_not_serve_what_was_read_under_keys() {
     let second = "two:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n";
     let store = Store::with_sets(1);
     let public = "name: s000\npublic: true\nflags:\n  - key: f/000.yaml\n  - key: g/000.yaml\n";
-    let set = locked(&store.files).get("sets/s000.yaml").cloned();
+    let set = store.files.lock().get("sets/s000.yaml").cloned();
     let set = format!("{}  - key: g/000.yaml\n", set.unwrap_or_default());
-    locked(&store.files).insert("sets/s000.yaml".to_owned(), set);
-    locked(&store.files).insert("g/000.yaml".to_owned(), second.to_owned());
+    store.files.lock().insert("sets/s000.yaml".to_owned(), set);
+    store
+        .files
+        .lock()
+        .insert("g/000.yaml".to_owned(), second.to_owned());
     let relay = Relay::start(Arc::<Store>::clone(&store), START);
     tokio::time::sleep(Duration::from_secs(100)).await;
     assert_eq!(relay.flags(), [2]);
     let takes = Duration::from_secs(100);
-    locked(&store.slow).insert("g/000.yaml".to_owned(), takes);
-    locked(&store.files).insert("sets/s000.yaml".to_owned(), public.to_owned());
+    store.slow.lock().insert("g/000.yaml".to_owned(), takes);
+    store
+        .files
+        .lock()
+        .insert("sets/s000.yaml".to_owned(), public.to_owned());
     // the read still runs
     tokio::time::sleep(Duration::from_secs(100)).await;
     assert_eq!(relay.flags(), [0; 0]);
@@ -1036,7 +1078,10 @@ async fn a_flag_file_read_before_serves_its_last_content_while_slow() {
     // another content, so that it is read again
     let changed = "one:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n\
                    two:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n";
-    locked(&store.files).insert("f/000.yaml".to_owned(), changed.to_owned());
+    store
+        .files
+        .lock()
+        .insert("f/000.yaml".to_owned(), changed.to_owned());
     for _ in 0..600 {
         tokio::time::sleep(Duration::from_secs(1)).await;
         assert_eq!(relay.flags(), [1]);
@@ -1050,24 +1095,33 @@ async fn a_flag_file_read_before_serves_its_last_content_while_slow() {
 async fn a_never_read_file_that_left_its_prefix_is_forgotten() {
     let second = "two:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n";
     let store = Store::with_sets(1);
-    let set = locked(&store.files).get("sets/s000.yaml").cloned();
+    let set = store.files.lock().get("sets/s000.yaml").cloned();
     let set = format!("{}  - prefix: g/\n", set.unwrap_or_default());
-    locked(&store.files).insert("sets/s000.yaml".to_owned(), set);
-    locked(&store.files).insert("g/000.yaml".to_owned(), second.to_owned());
+    store.files.lock().insert("sets/s000.yaml".to_owned(), set);
+    store
+        .files
+        .lock()
+        .insert("g/000.yaml".to_owned(), second.to_owned());
     let takes = Duration::from_secs(35);
-    locked(&store.slow).insert("g/000.yaml".to_owned(), takes);
+    store.slow.lock().insert("g/000.yaml".to_owned(), takes);
     let relay = Relay::start(Arc::<Store>::clone(&store), START);
     tokio::time::sleep(Duration::from_secs(20)).await;
-    locked(&store.files).remove("g/000.yaml");
+    store.files.lock().remove("g/000.yaml");
     tokio::time::sleep(Duration::from_secs(300)).await;
     assert_eq!((relay.flags(), relay.ready()), (vec![1], true));
     // the file is back and fails at once
-    locked(&store.slow).clear();
-    locked(&store.broken).insert("g/000.yaml".to_owned());
-    locked(&store.files).insert("g/000.yaml".to_owned(), second.to_owned());
+    store.slow.lock().clear();
+    store.broken.lock().insert("g/000.yaml".to_owned());
+    store
+        .files
+        .lock()
+        .insert("g/000.yaml".to_owned(), second.to_owned());
     let changed = "one:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n\
                    three:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n";
-    locked(&store.files).insert("f/000.yaml".to_owned(), changed.to_owned());
+    store
+        .files
+        .lock()
+        .insert("f/000.yaml".to_owned(), changed.to_owned());
     tokio::time::sleep(Duration::from_secs(600)).await;
     assert_eq!(relay.flags(), [2]);
 }
@@ -1079,8 +1133,11 @@ async fn a_never_read_file_that_left_its_prefix_is_forgotten() {
 async fn a_head_object_cut_at_the_deadline_keeps_the_flags_block_back() {
     let second = "two:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n";
     let store = Store::with_sets(1);
-    locked(&store.files).insert("f/001.yaml".to_owned(), second.to_owned());
-    locked(&store.hung_heads).insert("f/001.yaml".to_owned());
+    store
+        .files
+        .lock()
+        .insert("f/001.yaml".to_owned(), second.to_owned());
+    store.hung_heads.lock().insert("f/001.yaml".to_owned());
     let block = DefaultSet {
         sources: vec![entry("f/000.yaml"), entry("f/001.yaml")],
         segments: Vec::new(),
@@ -1093,10 +1150,10 @@ async fn a_head_object_cut_at_the_deadline_keeps_the_flags_block_back() {
     assert_eq!((relay.flags(), relay.ready()), (vec![], true));
     // a later pass gives up the `HeadObject` and reads the key: that read ends in a failure, and the file is left
     // out as one whose first read failed
-    locked(&store.broken).insert("f/001.yaml".to_owned());
+    store.broken.lock().insert("f/001.yaml".to_owned());
     tokio::time::sleep(Duration::from_secs(400)).await;
     assert_eq!((relay.flags(), relay.ready()), (vec![1], true));
-    locked(&store.broken).clear();
+    store.broken.lock().clear();
     tokio::time::sleep(Duration::from_secs(600)).await;
     assert_eq!((relay.flags(), relay.ready()), (vec![2], true));
 }
@@ -1116,22 +1173,37 @@ async fn a_left_flag_file_that_cannot_be_listed_is_unread_until_its_read_ends(
     let changed = "one:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n\
                    two:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n";
     let store = Store::with_sets(2);
-    let set = locked(&store.files).get("sets/s000.yaml").cloned();
+    let set = store.files.lock().get("sets/s000.yaml").cloned();
     let set = set.map(|text| format!("{text}  - key: g/000.yaml\n"));
-    locked(&store.files).insert("sets/s000.yaml".to_owned(), set.unwrap_or_default());
-    locked(&store.files).insert("g/000.yaml".to_owned(), second.to_owned());
-    locked(&store.slow).insert("g/000.yaml".to_owned(), Duration::from_secs(35));
+    store
+        .files
+        .lock()
+        .insert("sets/s000.yaml".to_owned(), set.unwrap_or_default());
+    store
+        .files
+        .lock()
+        .insert("g/000.yaml".to_owned(), second.to_owned());
+    store
+        .slow
+        .lock()
+        .insert("g/000.yaml".to_owned(), Duration::from_secs(35));
     let relay = Relay::start(Arc::<Store>::clone(&store), START);
     tokio::time::sleep(Duration::from_secs(20)).await;
     if deleted_first {
-        locked(&store.files).remove("g/000.yaml");
+        store.files.lock().remove("g/000.yaml");
         tokio::time::sleep(Duration::from_secs(300)).await;
         assert_eq!(relay.flags(), [1, 1], "while missing");
-        locked(&store.broken).insert("g/000.yaml".to_owned());
-        locked(&store.files).insert("f/000.yaml".to_owned(), changed.to_owned());
+        store.broken.lock().insert("g/000.yaml".to_owned());
+        store
+            .files
+            .lock()
+            .insert("f/000.yaml".to_owned(), changed.to_owned());
     } else {
-        locked(&store.broken).insert("g/000.yaml".to_owned());
-        locked(&store.files).insert("f/000.yaml".to_owned(), changed.to_owned());
+        store.broken.lock().insert("g/000.yaml".to_owned());
+        store
+            .files
+            .lock()
+            .insert("f/000.yaml".to_owned(), changed.to_owned());
         tokio::time::sleep(Duration::from_secs(10)).await;
         // the read still runs
         assert_eq!(relay.flags(), [1], "while the read runs");
@@ -1150,20 +1222,29 @@ async fn a_slow_new_file_that_is_then_denied_does_not_keep_its_flag_set_back() {
                    three:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n";
     let logs = capture_logs();
     let store = Store::with_sets(1);
-    let set = locked(&store.files).get("sets/s000.yaml").cloned();
+    let set = store.files.lock().get("sets/s000.yaml").cloned();
     let set = format!("{}  - prefix: g/\n", set.unwrap_or_default());
-    locked(&store.files).insert("sets/s000.yaml".to_owned(), set);
+    store.files.lock().insert("sets/s000.yaml".to_owned(), set);
     let takes = Duration::from_secs(35);
-    locked(&store.slow_once).insert("g/000.yaml".to_owned(), takes);
-    locked(&store.denied).insert("g/000.yaml".to_owned());
-    locked(&store.files).insert("g/000.yaml".to_owned(), second.to_owned());
+    store
+        .slow_once
+        .lock()
+        .insert("g/000.yaml".to_owned(), takes);
+    store.denied.lock().insert("g/000.yaml".to_owned());
+    store
+        .files
+        .lock()
+        .insert("g/000.yaml".to_owned(), second.to_owned());
     let relay = Relay::start(Arc::<Store>::clone(&store), START);
     tokio::time::sleep(Duration::from_secs(20)).await;
     assert_eq!(relay.flags(), [0; 0]);
     tokio::time::sleep(Duration::from_secs(300)).await;
     // the slow read was made
-    assert!(locked(&store.slow_once).is_empty());
-    locked(&store.files).insert("f/000.yaml".to_owned(), changed.to_owned());
+    assert!(store.slow_once.lock().is_empty());
+    store
+        .files
+        .lock()
+        .insert("f/000.yaml".to_owned(), changed.to_owned());
     tokio::time::sleep(Duration::from_secs(600)).await;
     assert_eq!(relay.flags(), [2]);
     let logs = logs.text();
@@ -1210,21 +1291,27 @@ async fn a_new_flag_set_waits_for_a_hung_file_one_time_limit_only() {
     let store = Store::with_sets(1);
     let relay = Relay::start(Arc::<Store>::clone(&store), START);
     look(&relay, &[(100, &[1], true)], "before").await;
-    let set = locked(&store.files).get("sets/s000.yaml").cloned();
+    let set = store.files.lock().get("sets/s000.yaml").cloned();
     let set = set
         .unwrap_or_default()
         .replace("name: s000", "name: s001")
         .replace("000]", "001]")
         .replace("f/000.yaml", "g/000.yaml\n  - key: g/001.yaml");
     store.hang("g/001.yaml");
-    locked(&store.files).insert("g/000.yaml".to_owned(), second.to_owned());
-    locked(&store.files).insert("g/001.yaml".to_owned(), third.to_owned());
-    locked(&store.files).insert("sets/s001.yaml".to_owned(), set);
+    store
+        .files
+        .lock()
+        .insert("g/000.yaml".to_owned(), second.to_owned());
+    store
+        .files
+        .lock()
+        .insert("g/001.yaml".to_owned(), third.to_owned());
+    store.files.lock().insert("sets/s001.yaml".to_owned(), set);
     let looks: &[(u64, &[usize], bool)] = &[(300, &[1], true), (600, &[1, 1], true)];
     look(&relay, looks, "the file hangs").await;
     // later reads stay unserved without it, and nothing is taken back
     look(&relay, &[(2000, &[1, 1], true)], "the file still hangs").await;
-    locked(&store.hung).clear();
+    store.hung.lock().clear();
     look(&relay, &[(3000, &[1, 2], true)], "the file answers").await;
 }
 
@@ -1235,7 +1322,10 @@ async fn a_new_flag_set_waits_for_a_hung_file_one_time_limit_only() {
 async fn the_flags_block_waits_for_a_hung_file_one_time_limit_only() {
     let second = "two:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n";
     let store = Store::with_sets(1);
-    locked(&store.files).insert("f/001.yaml".to_owned(), second.to_owned());
+    store
+        .files
+        .lock()
+        .insert("f/001.yaml".to_owned(), second.to_owned());
     store.hang("f/001.yaml");
     let block = DefaultSet {
         sources: vec![entry("f/000.yaml"), entry("f/001.yaml")],
@@ -1246,7 +1336,7 @@ async fn the_flags_block_waits_for_a_hung_file_one_time_limit_only() {
     let relay = Relay::start_from(Arc::<Store>::clone(&store), START, Vec::new(), Some(block));
     let looks: &[(u64, &[usize], bool)] = &[(300, &[], true), (900, &[1], true)];
     look(&relay, looks, "the file hangs").await;
-    locked(&store.hung).clear();
+    store.hung.lock().clear();
     look(&relay, &[(4000, &[2], true)], "the file answers").await;
 }
 
@@ -1257,8 +1347,11 @@ async fn the_flags_block_waits_for_a_hung_file_one_time_limit_only() {
 async fn a_flags_block_with_a_denied_file_is_not_tried_again_soon() {
     let second = "two:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n";
     let store = Store::with_sets(1);
-    locked(&store.files).insert("f/001.yaml".to_owned(), second.to_owned());
-    locked(&store.denied).insert("f/001.yaml".to_owned());
+    store
+        .files
+        .lock()
+        .insert("f/001.yaml".to_owned(), second.to_owned());
+    store.denied.lock().insert("f/001.yaml".to_owned());
     let block = DefaultSet {
         sources: vec![entry("f/000.yaml"), entry("f/001.yaml")],
         segments: Vec::new(),
@@ -1267,7 +1360,7 @@ async fn a_flags_block_with_a_denied_file_is_not_tried_again_soon() {
     };
     let relay = Relay::start_from(Arc::<Store>::clone(&store), START, Vec::new(), Some(block));
     look(&relay, &[(30, &[1], true)], "served without the file").await;
-    assert_eq!(locked(&store.named).len(), 1);
+    assert_eq!(store.named.lock().len(), 1);
 }
 
 /// A first read that failed outright ended too: a later read of that file that has not finished does not keep the
@@ -1278,11 +1371,20 @@ async fn a_file_whose_first_read_failed_does_not_keep_its_flag_set_back_later() 
     let second = "two:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n";
     let third = "three:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n";
     let store = Store::with_sets(1);
-    locked(&store.files).insert("f/001.yaml".to_owned(), second.to_owned());
-    locked(&store.files).insert("f/002.yaml".to_owned(), third.to_owned());
-    locked(&store.denied).insert("f/001.yaml".to_owned());
+    store
+        .files
+        .lock()
+        .insert("f/001.yaml".to_owned(), second.to_owned());
+    store
+        .files
+        .lock()
+        .insert("f/002.yaml".to_owned(), third.to_owned());
+    store.denied.lock().insert("f/001.yaml".to_owned());
     // cut at the start deadline, and it answers after it
-    locked(&store.slow_once).insert("f/002.yaml".to_owned(), Duration::from_secs(100));
+    store
+        .slow_once
+        .lock()
+        .insert("f/002.yaml".to_owned(), Duration::from_secs(100));
     let block = DefaultSet {
         sources: vec![
             entry("f/000.yaml"),
@@ -1296,11 +1398,14 @@ async fn a_file_whose_first_read_failed_does_not_keep_its_flag_set_back_later() 
     let relay = Relay::start_from(Arc::<Store>::clone(&store), START, Vec::new(), Some(block));
     look(&relay, &[(20, &[], false)], "the third file is slow").await;
     // from the next pass on the second file hangs, and the first one has changed, so that the pass reads something
-    locked(&store.denied).clear();
+    store.denied.lock().clear();
     store.hang("f/001.yaml");
     let changed =
         "one:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n  disable: true\n";
-    locked(&store.files).insert("f/000.yaml".to_owned(), changed.to_owned());
+    store
+        .files
+        .lock()
+        .insert("f/000.yaml".to_owned(), changed.to_owned());
     look(&relay, &[(300, &[2], true)], "the second file hangs").await;
 }
 

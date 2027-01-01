@@ -555,7 +555,7 @@ async fn closing_the_store_ends_the_dial_task() {
 /// wait, and holds the later waits.
 struct PanicThenHold {
     proxy: Arc<semaffore_testhelpers::DelayProxy>,
-    seen: std::sync::Mutex<Vec<u64>>,
+    seen: parking_lot::Mutex<Vec<u64>>,
     held: semaffore_testhelpers::ManualWaiter,
     entered: tokio::sync::watch::Sender<u64>,
 }
@@ -563,10 +563,7 @@ struct PanicThenHold {
 impl Waiter for PanicThenHold {
     fn wait(&self, delay: Duration) -> BoxFuture<'_, ()> {
         let first = {
-            let mut seen = self
-                .seen
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut seen = self.seen.lock();
             seen.push(self.proxy.accepted());
             seen.len() == 1
         };
@@ -595,7 +592,7 @@ async fn a_dial_that_panicked_is_dialled_again_only_after_the_retry_wait() {
     let (entered_tx, mut entered_rx) = tokio::sync::watch::channel(0_u64);
     let waiter = Arc::new(PanicThenHold {
         proxy: Arc::clone(&proxy),
-        seen: std::sync::Mutex::new(Vec::new()),
+        seen: parking_lot::Mutex::new(Vec::new()),
         held: semaffore_testhelpers::ManualWaiter::new(),
         entered: entered_tx,
     });
@@ -614,11 +611,7 @@ async fn a_dial_that_panicked_is_dialled_again_only_after_the_retry_wait() {
     let segments = segments(store, ONE_SET);
     let _ = state(&segments, "s", "alice").await;
     wait_for_entry(&mut entered_rx).await;
-    let seen = waiter
-        .seen
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone();
+    let seen = waiter.seen.lock().clone();
     assert_eq!(seen.len(), 2);
     assert_eq!(seen.first(), seen.get(1), "a dial ran between the waits");
 }

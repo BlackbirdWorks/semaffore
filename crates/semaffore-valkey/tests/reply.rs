@@ -5,13 +5,14 @@
 #![cfg(test)]
 
 use futures_util::FutureExt as _;
+use parking_lot::Mutex;
 use rstest::rstest;
 use semaffore_testhelpers::NoSpan;
 use std::collections::VecDeque;
 use std::collections::{BTreeMap, HashSet};
 use std::panic::AssertUnwindSafe;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use semaffore_config::Connection;
@@ -95,10 +96,7 @@ type Shared = Arc<Mutex<Script>>;
 type Queue = Arc<Mutex<VecDeque<String>>>;
 
 fn next_of(queue: &Queue) -> Option<String> {
-    queue
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .pop_front()
+    queue.lock().pop_front()
 }
 
 struct Fake {
@@ -143,7 +141,7 @@ impl Fake {
     }
 
     fn set(&self, script: Script) {
-        *self.script.lock().unwrap_or_else(PoisonError::into_inner) = script;
+        *self.script.lock() = script;
     }
 }
 
@@ -249,11 +247,7 @@ enum LostAnswer {
 fn queued_reply(script: &Script, name: &str, words: &[String]) -> Option<LostAnswer> {
     let reply = match name {
         "SSCAN" => {
-            script
-                .cursors
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .extend(words.get(2).cloned());
+            script.cursors.lock().extend(words.get(2).cloned());
             next_of(&script.pages)
         }
         "CLIENT" if words.get(1).is_some_and(|word| word == "ID") => next_of(&script.ids),
@@ -306,22 +300,13 @@ fn in_transaction(script: &Script, words: &[String]) -> String {
 /// Keeps the key of a lookup that arrived outside `MULTI`.
 fn note_lookup(script: &Script, queued: Option<&Vec<Vec<String>>>, words: &[String]) {
     if queued.is_none() && is_lookup(words) {
-        script
-            .looked_up
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .extend(words.get(1).cloned());
+        script.looked_up.lock().extend(words.get(1).cloned());
     }
 }
 
 /// What `CLUSTER SLOTS` answers: the slots of the row, else one node at `port`.
 fn cluster_slots(script: &Script, port: Option<u16>) -> String {
-    let handed_over = script
-        .cursors
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .len()
-        >= 2;
+    let handed_over = script.cursors.lock().len() >= 2;
     let after = script.slots_after.as_ref().filter(|_| handed_over);
     after
         .or(script.slots.as_ref())
@@ -446,10 +431,7 @@ impl Session {
 
 /// The row's script as it stands when a command arrives, after its gate is open and its note is counted.
 async fn script_for(shared: &Shared, words: &[String], session: &mut Session) -> Script {
-    let script = shared
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone();
+    let script = shared.lock().clone();
     if let Some(mut gate) = script.gate.clone() {
         drop(gate.wait_for(|open| *open).await);
     }
@@ -924,10 +906,7 @@ impl Span for Classes {
 
     fn set(&mut self, key: &'static str, value: Attr) {
         if let (true, Attr::Str(class)) = (key == "error.type", value) {
-            self.0
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push(class);
+            self.0.lock().push(class);
         }
     }
 
@@ -972,7 +951,7 @@ async fn a_silent_node_leaves_the_plain_lookups_of_the_other_node_answered(#[cas
     let got = store.round_trip_traced(&commands, &trace).await.unwrap();
     let unanswered: Vec<bool> = got.iter().map(Result::is_err).collect();
     assert_eq!(unanswered, on_silent, "{got:?}");
-    let classes = classes.0.lock().unwrap_or_else(PoisonError::into_inner);
+    let classes = classes.0.lock();
     assert_eq!(*classes, ["timeout"], "a batch at its deadline");
 }
 
@@ -1608,10 +1587,7 @@ impl semaffore_core::CallTimer for Told {
 
     fn ran(&self, call: &semaffore_core::TimedCall<'_>, _: Duration) {
         if let semaffore_core::TimedCall::Command { failed } = call {
-            self.0
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push(*failed);
+            self.0.lock().push(*failed);
         }
     }
 }
@@ -1691,15 +1667,15 @@ async fn plain_lookups_are_one_request_for_each_node_and_a_redirect_retries_its_
         connected(store_in_cluster_of(first.port, TIMEOUTS, ", atomic: false", &options).await)
             .await;
     let (commands, want) = distinct_lookups(&moved);
-    told.0.lock().unwrap().clear();
+    told.0.lock().clear();
     let got = store.round_trip(&commands).await.unwrap();
     let got: Vec<Reply> = got.into_iter().filter_map(Result::ok).collect();
     assert_eq!(got, want);
     assert_eq!(store.lookup_sends(), sends);
-    let failed = told.0.lock().unwrap().clone();
+    let failed = told.0.lock().clone();
     assert!(!failed.is_empty() && !failed.contains(&true), "{failed:?}");
     let arrived = |seen: &Arc<Mutex<Vec<String>>>| {
-        let mut seen = seen.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let mut seen = seen.lock().clone();
         seen.sort_unstable();
         seen
     };
@@ -1921,10 +1897,7 @@ async fn a_scan_never_takes_a_cursor_to_another_server(#[case] row: ScanRow) {
         connected(store(fake.port, "").await).await
     };
     let got = client.members("k").await;
-    let sent = cursors
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone();
+    let sent = cursors.lock().clone();
     assert_eq!(
         (got, sent.iter().map(String::as_str).collect::<Vec<_>>()),
         (row.want.0, row.want.1.to_vec())
@@ -2053,11 +2026,7 @@ async fn a_connection_opened_again_is_asked_who_answers_again() {
     let again = wait_until(Duration::from_millis(10), async || client.reconnects() > 0);
     assert!(again.await, "the connection was never opened again");
     assert_eq!(client.members("k").await, Ok(Some(found(&["ada"]))));
-    assert_eq!(
-        ids.lock().unwrap_or_else(PoisonError::into_inner).len(),
-        7,
-        "`CLIENT ID` was not asked again"
-    );
+    assert_eq!(ids.lock().len(), 7, "`CLIENT ID` was not asked again");
 }
 
 /// What one row of [`a_refused_probe_command_is_no_failed_call`] refuses.
@@ -2151,15 +2120,12 @@ async fn a_refused_probe_command_is_no_failed_call(
     } else {
         connected(store_at_with(&[fake.port], TIMEOUTS, "", &options).await).await
     };
-    told.0.lock().unwrap().clear();
+    told.0.lock().clear();
     for _ in 0..2 {
         assert_eq!(client.members("k").await, Ok(Some(found(&["ada"]))));
     }
-    let sent = cursors
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone();
-    let failed = told.0.lock().unwrap().clone();
+    let sent = cursors.lock().clone();
+    let failed = told.0.lock().clone();
     assert_eq!(
         (
             sent.iter().map(String::as_str).collect::<Vec<_>>(),
@@ -2424,7 +2390,7 @@ async fn refused_naming_commands_are_not_sent_again_for_one_page_sets() {
         ..Script::default()
     });
     let client = connected(store(fake.port, "").await).await;
-    let left = |queue: &Queue| queue.lock().unwrap_or_else(PoisonError::into_inner).len();
+    let left = |queue: &Queue| queue.lock().len();
     assert_eq!(client.members("k").await, Ok(Some(found(&["ada"]))));
     let after_one = (left(&ids), left(&runs));
     assert_eq!(client.members("k").await, Ok(Some(found(&["ada"]))));
@@ -2623,17 +2589,11 @@ type Ended = (&'static str, BTreeMap<&'static str, String>);
 impl ClientSpans {
     /// The names of the spans begun so far.
     fn started(&self) -> Vec<&'static str> {
-        self.1
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        self.1.lock().clone()
     }
 
     fn ended(&self) -> Vec<Ended> {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        self.0.lock().clone()
     }
 }
 
@@ -2644,7 +2604,7 @@ struct ClientSpan {
 
 impl Drop for ClientSpan {
     fn drop(&mut self) {
-        let mut into = self.into.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut into = self.into.lock();
         into.push(self.ended.clone());
     }
 }
@@ -2688,10 +2648,7 @@ impl Tracer for ClientSpans {
     }
 
     fn dial(&self, name: &'static str) -> Option<Box<dyn Span>> {
-        self.1
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(name);
+        self.1.lock().push(name);
         Some(Box::new(ClientSpan {
             ended: (name, BTreeMap::new()),
             into: Arc::clone(&self.0),

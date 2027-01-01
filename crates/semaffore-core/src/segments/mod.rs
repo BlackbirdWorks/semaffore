@@ -27,6 +27,7 @@ use crate::{Waiter, report::ContentDigest};
 use arc_swap::ArcSwap;
 use flight::Flights;
 use lru::Answered;
+use parking_lot::Mutex;
 use semaffore_config::Layout;
 use semaffore_config::MissingKey;
 use semaffore_config::SegmentDefinition;
@@ -40,8 +41,6 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 use std::hash::RandomState;
 use std::sync::Arc;
-use std::sync::Mutex;
-use std::sync::MutexGuard;
 use std::sync::Weak;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU64;
@@ -315,7 +314,7 @@ struct Kept {
 impl Kept {
     /// Does a flag set hold a segment that shares this? A segment that only its binding holds counts no more.
     fn in_use(&self) -> bool {
-        lock(&self.sharers).iter().any(|s| s.strong_count() > 1)
+        self.sharers.lock().iter().any(|s| s.strong_count() > 1)
     }
 }
 
@@ -405,7 +404,7 @@ impl LookupSegment {
     /// May the segment hold its set whole? The set layout, a cache, and the setting.
     /// The generation to read the held set in; `None` when it is not due, or its format is not read.
     fn due_epoch(&self, now: Duration) -> Option<u64> {
-        let due = lock(&self.hold_due);
+        let due = self.hold_due.lock();
         let skip = self.unsupported.load(Ordering::Acquire) || due.is_some_and(|due| now < due);
         let epoch = (!skip).then(|| self.epoch.load(Ordering::Acquire));
         drop(due);
@@ -518,7 +517,7 @@ struct SnapshotSet {
 impl SnapshotSet {
     /// Drop all that was read.
     fn clear(&self) {
-        let mut seen = lock(&self.seen_version);
+        let mut seen = self.seen_version.lock();
         self.members.store(Arc::new(None));
         *seen = None;
         self.clears.fetch_add(1, Ordering::AcqRel);
@@ -533,19 +532,23 @@ impl SnapshotSet {
         }
         drop(seen);
         // the load in flight publishes nothing: who takes the set from now on starts a read of its own
-        *lock(&self.first) = Arc::default();
+        *self.first.lock() = Arc::default();
     }
 
     /// As [`Kept::in_use`].
     fn in_use(&self) -> bool {
-        lock(&self.sharers).iter().any(|s| s.strong_count() > 1)
+        self.sharers.lock().iter().any(|s| s.strong_count() > 1)
     }
 }
 
 impl SnapshotSegment {
     /// What was said of `key`, which this segment follows from now on.
     fn said(&self, key: &str) -> Arc<meta::SaidCell> {
-        Arc::clone(lock(&self.said).get_or_insert_with(|| self.state.said_of(key)))
+        Arc::clone(
+            self.said
+                .lock()
+                .get_or_insert_with(|| self.state.said_of(key)),
+        )
     }
 }
 
@@ -888,12 +891,6 @@ enum Answers {
 /// A map keyed by names that the configuration holds (segments, flags, attribute paths), never by what a request sends:
 /// a faster hasher than `SipHash`, randomly seeded.
 type NameMap<V> = HashMap<String, V, foldhash::fast::RandomState>;
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
 
 impl Segments {
     /// Define a snapshot segment; it answers by `on_error` until [`Segments::refresh`] has loaded it.

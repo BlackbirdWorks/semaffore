@@ -2,11 +2,12 @@
 //! `resolver/inflight.go`, `newCall`: `context.WithoutCancel`). The clock of the call bound is paused: every wait for
 //! the store is a wait for its event.
 
+use parking_lot::Mutex;
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::{Pin, pin};
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use rstest::rstest;
@@ -32,10 +33,7 @@ struct Timed(Mutex<Vec<(String, Duration, LookupOutcome)>>);
 impl LookupTimer for Timed {
     fn ran(&self, connection: &Arc<str>, took: Duration, outcome: LookupOutcome) {
         let ran = (connection.to_string(), took, outcome);
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(ran);
+        self.0.lock().push(ran);
     }
 }
 
@@ -247,12 +245,7 @@ async fn an_abandoned_call_is_timed_and_counted(
         }
         rig.store.ended(1).await;
     }
-    let timed = rig
-        .timed
-        .0
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone();
+    let timed = rig.timed.0.lock().clone();
     let ran = ("c".to_owned(), took, outcome);
     assert_eq!(timed, vec![ran; 5]);
     let counts = connection_counts([&Arc::new(rig.segments)]);

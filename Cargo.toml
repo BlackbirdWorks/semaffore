@@ -85,6 +85,8 @@ num-traits = { version = "0.2", default-features = false, features = ["std"] }
 governor = { version = "0.10", default-features = false, features = ["std"] }
 # maps that requests read while background work writes, locked by shard
 dashmap = "6"
+# the synchronous locks: a panic under one leaves no poison to recover from, and a lock is one byte (already in the tree)
+parking_lot = "0.12"
 # the request, header and URI types that hyper, axum and the AWS SDK share
 http = "1"
 # socket options that tokio does not set

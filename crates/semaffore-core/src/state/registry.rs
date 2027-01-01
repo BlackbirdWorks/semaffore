@@ -1,8 +1,9 @@
 //! The registry: the one place that publishes snapshots, and what a publication tells.
 
+use parking_lot::Mutex;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use arc_swap::ArcSwap;
 use semaffore_config::ApiKey;
@@ -152,7 +153,7 @@ impl Registry {
     /// assert!(!registry.retell_members());
     /// ```
     pub fn follow_members(&self, limits: InlineLimits) {
-        let mut writer = self.writer();
+        let mut writer = self.writer.lock();
         writer.members = Some(limits);
         let running = Snapshot::clone(&self.load());
         self.publish(&mut writer, running);
@@ -164,7 +165,7 @@ impl Registry {
     /// same members tell no change, and the set they replace is let go. Whether it did; false, at the cost of one
     /// pointer comparison per segment, when no set was replaced.
     pub fn retell_members(&self) -> bool {
-        let mut writer = self.writer();
+        let mut writer = self.writer.lock();
         let Writer {
             members: Some(limits),
             looked,
@@ -184,7 +185,7 @@ impl Registry {
 
     /// The admin keys of a bootstrap file that was read again; the running snapshot follows at once.
     pub fn set_admin_keys(&self, admin: Vec<ApiKey>) {
-        let mut writer = self.writer();
+        let mut writer = self.writer.lock();
         if *writer.admin == admin {
             return;
         }
@@ -233,7 +234,7 @@ impl Registry {
     /// assert_eq!(second.0.load(Ordering::Relaxed), 0);
     /// ```
     pub fn count_into(&self, ledger: Arc<impl RetainCounters + 'static>) {
-        let mut writer = self.writer();
+        let mut writer = self.writer.lock();
         if writer.usage.is_some() {
             return;
         }
@@ -259,7 +260,7 @@ impl Registry {
     /// assert_eq!(registry.publications().differences, 0);
     /// ```
     pub fn tell_changes(&self, sink: Arc<dyn ChangeSink>) {
-        let mut writer = self.writer();
+        let mut writer = self.writer.lock();
         sink.revalidate(&self.load());
         writer.sink = Some(sink);
     }
@@ -267,7 +268,7 @@ impl Registry {
     /// Tell the sink what time changed between `from` and `now`, while no publication runs: the change is computed on
     /// the flag sets that are served, and is in order with theirs.
     pub(crate) fn tell_dated(&self, from: i128, now: i128) -> usize {
-        let writer = self.writer();
+        let writer = self.writer.lock();
         let sink = writer.sink.as_ref().filter(|sink| sink.is_listening());
         let told = sink.map_or(0, |sink| {
             Change::tell_dated(sink.as_ref(), &self.load(), from, now)
@@ -317,7 +318,7 @@ impl Registry {
 
     /// Publish a complete new snapshot.
     pub fn store(&self, snapshot: Snapshot) {
-        self.publish(&mut self.writer(), snapshot);
+        self.publish(&mut self.writer.lock(), snapshot);
     }
 
     /// Count what a merge kept and made, and publish the snapshot it made, if it made one.
@@ -365,10 +366,6 @@ impl Registry {
             sets_reused: self.sets_reused.load(Ordering::Relaxed),
             differences: self.differences.load(Ordering::Relaxed),
         }
-    }
-
-    fn writer(&self) -> MutexGuard<'_, Writer> {
-        self.writer.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn publish(&self, writer: &mut Writer, mut snapshot: Snapshot) {

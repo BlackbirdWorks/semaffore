@@ -1,9 +1,10 @@
 //! What one object or prefix that the store refuses, or that the relay cannot use, does to the schedule of its place:
 //! nothing. The next pass comes after the interval, so the other flag sets of the place follow their changes.
 
+use parking_lot::Mutex;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use rstest::rstest;
@@ -180,7 +181,7 @@ struct Waits {
 
 impl Waiter for Waits {
     fn wait(&self, delay: Duration) -> BoxFuture<'_, ()> {
-        let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut seen = self.seen.lock();
         seen.0.push(delay.as_secs());
         let at = seen.0.len();
         if at == 1 {
@@ -222,7 +223,7 @@ async fn polled_asked(
     places: Option<Arc<Places>>,
 ) -> (Seen, Result<(), RefreshError>) {
     let (waits, checked) = run(of_s, broken, statuses, places).await;
-    let seen = waits.seen.lock().unwrap_or_else(PoisonError::into_inner);
+    let seen = waits.seen.lock();
     (seen.clone(), checked)
 }
 
@@ -435,11 +436,7 @@ async fn a_refusal_and_an_asked_wait_in_one_pass(
 ) {
     let faults = Broken::Always(vec![refused, Broken::Throttled("segs/s.yaml")]);
     let (lane, _) = run(of_s, faults, &SpanStatuses::of("poll"), None).await;
-    let (waits, keys) = lane
-        .seen
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone();
+    let (waits, keys) = lane.seen.lock().clone();
     let told = lane
         .status
         .report()

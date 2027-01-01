@@ -3,7 +3,7 @@
 use super::{
     Arc, BTreeMap, Break, Bucket, Cache, FLAG, KEY_AAA, KEY_BBB, Loader, LoaderConfig,
     ManualWaiter, PANICS, PollSettings, ROOT, Readiness, Registry, Schedule, SetSource, Source,
-    SourceError, Spread, Status, Waiter, empty, loader, lock, look, not_listed, put, refused, run,
+    SourceError, Spread, Status, Waiter, empty, loader, look, not_listed, put, refused, run,
     run_lanes, source, strings, test_timeout, unparsable, watch,
 };
 use rstest::rstest;
@@ -14,15 +14,15 @@ fn broken_block(files: &Bucket) {
 }
 
 fn block_removed(files: &Bucket) {
-    lock(&files.files).remove("d/g.yaml");
+    files.files.lock().remove("d/g.yaml");
 }
 
 fn block_unlisted(files: &Bucket) {
-    lock(&files.down).push("d/");
+    files.down.lock().push("d/");
 }
 
 fn panics(files: &Bucket) {
-    lock(&files.down).push(PANICS);
+    files.down.lock().push(PANICS);
 }
 
 #[rstest]
@@ -42,8 +42,8 @@ async fn a_restored_flag_set_stays_only_while_its_connection_cannot_say_it_is_go
 ) {
     let (files, cache) = source(both);
     run(&files, &cache, "").await;
-    lock(&files.files).remove(remove);
-    lock(&files.down).extend_from_slice(unlisted);
+    files.files.lock().remove(remove);
+    files.down.lock().extend_from_slice(unlisted);
     let got = run(&files, &cache, "").await;
     assert_eq!(got, (strings(want), strings(saved)));
     let (served, _) = run(&files, &cache, "").await;
@@ -55,13 +55,13 @@ async fn a_restored_flag_set_stays_only_while_its_connection_cannot_say_it_is_go
 async fn a_root_that_is_gone_empties_neither_the_relay_nor_the_copy() {
     let (files, cache) = source(true);
     run(&files, &cache, "").await;
-    lock(&files.down).push(ROOT);
+    files.down.lock().push(ROOT);
     for restart in ["first", "second"] {
         let (served, saved) = run(&files, &cache, "").await;
         assert_eq!(served, ["a:1", "b:1"], "{restart}: served");
         assert_eq!(saved, ["a", "b"], "{restart}: saved");
     }
-    lock(&files.down).clear();
+    files.down.lock().clear();
     let (served, _) = run(&files, &cache, "").await;
     assert_eq!(served, ["a:1", "b:1"], "the root is back");
 }
@@ -110,13 +110,13 @@ async fn the_copy_of_the_flags_block_is_not_restored_under_other_sources(
     let [old, new] = [KEY_AAA, KEY_BBB].map(word_of);
     let (files, cache) = source(false);
     put(&files, "d/g.yaml", FLAG);
-    *lock(&files.default_keys) = vec![old.clone()];
+    *files.default_keys.lock() = vec![old.clone()];
     run(&files, &cache, "d/g.yaml").await;
 
     // the block now names files that cannot be read, and has a key that never read the old ones
-    lock(&files.down).push("e/");
-    fallback.clone_into(&mut lock(&files.fallback));
-    *lock(&files.default_keys) = vec![old, new];
+    files.down.lock().push("e/");
+    fallback.clone_into(&mut files.fallback.lock());
+    *files.default_keys.lock() = vec![old, new];
     for restart in ["first", "second"] {
         let got = run(&files, &cache, path).await;
         // the refused copy stays on disk until a pass serves `default`
@@ -175,7 +175,7 @@ async fn the_run_ends_and_writes_the_copy_however_the_stop_arrives(
     stop_by(stop);
     let joined = tokio::time::timeout(test_timeout(), task).await;
     assert!(matches!(joined, Ok(Ok(()))), "the run ends");
-    let saved: Vec<String> = lock(&cache.0).iter().map(|set| set.name.clone()).collect();
+    let saved: Vec<String> = cache.0.lock().iter().map(|set| set.name.clone()).collect();
     assert_eq!(saved, want);
 }
 
@@ -238,9 +238,9 @@ async fn a_source_that_cannot_be_listed_keeps_what_it_published_and_reads_nothin
         Step {
             name: "one source down, the shared flag file changed",
             change: |files| {
-                lock(&files.down).push("one/");
+                files.down.lock().push("one/");
                 let two = FLAG.to_owned() + &FLAG.replace("f:", "g:");
-                lock(&files.files).insert("f.yaml".to_owned(), two);
+                files.files.lock().insert("f.yaml".to_owned(), two);
             },
             want: &["a:1", "b:2"],
             readiness: Readiness::Ready("degraded"),
@@ -248,14 +248,14 @@ async fn a_source_that_cannot_be_listed_keeps_what_it_published_and_reads_nothin
         Step {
             name: "its flag set file removed while it is down",
             change: |files| {
-                lock(&files.files).remove("one/a.yaml");
+                files.files.lock().remove("one/a.yaml");
             },
             want: &["a:1", "b:2"],
             readiness: Readiness::Ready("degraded"),
         },
         Step {
             name: "listed again",
-            change: |files| lock(&files.down).clear(),
+            change: |files| files.down.lock().clear(),
             want: &["b:2"],
             readiness: Readiness::Ready("serving"),
         },
@@ -287,7 +287,10 @@ async fn a_source_that_cannot_be_listed_keeps_what_it_published_and_reads_nothin
 }
 
 fn over_the_request_limit(files: &Bucket) {
-    lock(&files.fails).insert("one/a.yaml", || SourceError::Throttled);
+    files
+        .fails
+        .lock()
+        .insert("one/a.yaml", || SourceError::Throttled);
 }
 
 /// Who the flag set `a` shares its claim with.
@@ -352,8 +355,8 @@ async fn a_restored_flag_set_that_the_source_cannot_give_yields_to_a_live_one(
     }
 
     // the source gives the file again: the earlier source has the claim
-    lock(&files.fails).clear();
-    lock(&files.down).clear();
+    files.fails.lock().clear();
+    files.down.lock().clear();
     put(&files, "one/a.yaml", &set);
     check(&files, &cache, claim, "a", "given again").await;
 }

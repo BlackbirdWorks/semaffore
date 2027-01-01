@@ -2459,14 +2459,14 @@ async fn block_only_ready(
     url: &str,
     ops: u16,
     bound: Option<Bound>,
-    seen: &std::sync::Mutex<String>,
+    seen: &parking_lot::Mutex<String>,
 ) -> bool {
     let answer = async |url: &str| match http.get(url).send().await {
         Ok(r) => (r.status().is_success(), r.status().as_u16(), r.text().await),
         Err(e) => (false, 0, Err(e)),
     };
     let ready = answer(url).await;
-    *seen.lock().unwrap() = format!("/readyz: {} {:?}", ready.1, ready.2);
+    *seen.lock() = format!("/readyz: {} {:?}", ready.1, ready.2);
     if !ready.0 {
         return false;
     }
@@ -2477,8 +2477,8 @@ async fn block_only_ready(
     let info = info.2.unwrap_or_default();
     let info: Value = serde_json::from_str(&info).unwrap_or_default();
     let sources = &info["config"]["flagSources"];
-    let said = seen.lock().unwrap().clone();
-    *seen.lock().unwrap() = format!("{said} /info flagSources: {sources}");
+    let said = seen.lock().clone();
+    *seen.lock() = format!("{said} /info flagSources: {sources}");
     match bound {
         Bound::Said => sources["startTimedOut"] == true,
         Bound::Cut => sources["invalid"][0]["reason"]
@@ -2542,12 +2542,12 @@ async fn block_only_answers(read: BlockRead) -> [(u16, String, Value); 2] {
     let mut answers = Vec::new();
     for (who, (api, ops)) in ["go", "semaffore"].into_iter().zip(ports) {
         let url = format!("http://127.0.0.1:{api}/readyz");
-        let seen = std::sync::Mutex::new(String::new());
+        let seen = parking_lot::Mutex::new(String::new());
         let diag = || {
             let out = Command::new("docker").args(["logs", &id]).output().unwrap();
             format!(
                 "last answers: {}\ngo: {}{}\nsemaffore: {}",
-                seen.lock().unwrap(),
+                seen.lock(),
                 String::from_utf8_lossy(&out.stdout),
                 String::from_utf8_lossy(&out.stderr),
                 std::fs::read_to_string(dir.path().join("semaffore.log")).unwrap_or_default()
@@ -2867,12 +2867,12 @@ async fn stream_pair(
     let http = reqwest::Client::new();
     let bases = ports.map(|port| format!("http://127.0.0.1:{port}"));
     for base in &bases {
-        let seen = std::sync::Mutex::new(String::new());
+        let seen = parking_lot::Mutex::new(String::new());
         let diag = || {
             let out = Command::new("docker").args(["logs", &id]).output().unwrap();
             format!(
                 "last answers: {}\ngo: {}{}\nsemaffore: {}",
-                seen.lock().unwrap(),
+                seen.lock(),
                 String::from_utf8_lossy(&out.stdout),
                 String::from_utf8_lossy(&out.stderr),
                 std::fs::read_to_string(dir.join("semaffore.log")).unwrap_or_default()

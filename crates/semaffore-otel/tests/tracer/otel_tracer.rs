@@ -1,9 +1,10 @@
 //! `OtelTracer`: one table per method, and the scopes of the spans of a request and its background work.
 
+use parking_lot::Mutex;
 use rstest::rstest;
 use semaffore_testhelpers::ManualTicker;
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 use std::time::Duration;
 
 use opentelemetry::Key;
@@ -349,12 +350,12 @@ struct Recording {
 
 impl Recording {
     fn names(&self) -> Vec<String> {
-        let given = self.given.lock().unwrap_or_else(PoisonError::into_inner);
+        let given = self.given.lock();
         given.names.clone()
     }
 
     fn service(&self) -> Option<String> {
-        let given = self.given.lock().unwrap_or_else(PoisonError::into_inner);
+        let given = self.given.lock();
         given.service.clone()
     }
 }
@@ -362,11 +363,7 @@ impl Recording {
 impl SpanExporter for Recording {
     fn export(&self, batch: Vec<SpanData>) -> impl Future<Output = OTelSdkResult> + Send {
         let names = batch.into_iter().map(|span| span.name.into_owned());
-        self.given
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .names
-            .extend(names);
+        self.given.lock().names.extend(names);
         std::future::ready(Ok(()))
     }
 
@@ -378,7 +375,7 @@ impl SpanExporter for Recording {
     }
 
     fn set_resource(&mut self, resource: &Resource) {
-        let mut given = self.given.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut given = self.given.lock();
         given.service = resource
             .get(&Key::from_static_str("service.name"))
             .map(|value| value.to_string());

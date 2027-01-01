@@ -7,9 +7,10 @@
 //! holds any more is exported and then dropped. Nothing is kept on disk and nothing is shared between replicas: the sink
 //! adds the records up.
 
+use parking_lot::Mutex;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use semaffore_core::{RetainCounters, SetCounters, UsageRecord, UsageSlot};
 
@@ -98,10 +99,6 @@ impl UsageLedger {
         Self::default()
     }
 
-    fn book(&self) -> MutexGuard<'_, Book> {
-        self.book.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
     /// The counters of the named flags of a flag set (semaphore `Retain`): called when a flag set is published, never
     /// by a request. The counter of a flag that an earlier generation held is the same one.
     #[must_use]
@@ -110,7 +107,7 @@ impl UsageLedger {
         flag_set: &str,
         flags: impl Iterator<Item = &'a str>,
     ) -> Arc<SetCounters> {
-        let mut book = self.book();
+        let mut book = self.book.lock();
         let held_flags = book.slots.entry(flag_set.to_owned()).or_default();
         let set = Arc::new(SetCounters::new(flag_set, flags, |flag| {
             let held = held_flags.entry(flag.to_owned()).or_default();
@@ -141,7 +138,7 @@ impl UsageLedger {
     /// ```
     #[must_use]
     pub fn counters(&self) -> usize {
-        self.book().slots.values().map(BTreeMap::len).sum()
+        self.book.lock().slots.values().map(BTreeMap::len).sum()
     }
 
     /// Number of counter sets the ledger holds: those of the published flag sets, and the dropped ones that the next
@@ -159,7 +156,7 @@ impl UsageLedger {
     /// ```
     #[must_use]
     pub fn sets(&self) -> usize {
-        self.book().sets.len()
+        self.book.lock().sets.len()
     }
 
     /// Number of times the counters of a flag set were made ([`Self::retain`]).
@@ -201,7 +198,7 @@ impl UsageLedger {
     /// ```
     #[must_use]
     pub fn drain_at(&self, now: i64) -> Vec<UsageRecord> {
-        let mut book = self.book();
+        let mut book = self.book.lock();
         book.fold_sets();
         let mut out = Vec::new();
         book.slots.retain(|flag_set, flags| {

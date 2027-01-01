@@ -1,6 +1,6 @@
 use rstest::rstest;
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
 use semaffore_core::{Readiness, SetSource};
@@ -597,7 +597,7 @@ async fn a_held_flag_set_goes_once_the_new_place_does_not_find_its_file(
     let rig = Rig::start(&[Arc::clone(&double)]);
     rig.passes(1).await;
     assert_eq!(rig.serves("x"), Some(1), "before");
-    *double.denied.lock().unwrap_or_else(PoisonError::into_inner) = Some(case.denied);
+    *double.denied.lock() = Some(case.denied);
     if case.delete {
         double.files().remove("sets/x.yaml");
     }
@@ -651,7 +651,7 @@ async fn a_source_denied_after_it_listed_nothing_is_degraded_not_empty(
     let rig = Rig::start(&[Arc::clone(&double)]);
     rig.passes(1).await;
     assert_eq!(rig.status.readiness(), case.before, "before");
-    *double.denied.lock().unwrap_or_else(PoisonError::into_inner) = Some(case.denied);
+    *double.denied.lock() = Some(case.denied);
     rig.schedule.tick();
     rig.passes(2).await;
     assert_eq!(rig.status.readiness(), case.want, "/readyz");

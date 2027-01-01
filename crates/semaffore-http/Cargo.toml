@@ -60,6 +60,7 @@ workspace = true
 sha2.workspace = true
 
 [dev-dependencies]
+parking_lot.workspace = true
 semaffore-loader = { path = "../semaffore-loader" }
 futures-util = { workspace = true, features = ["sink", "std"] }
 jsonschema = { version = "0.61", default-features = false }

@@ -2,7 +2,7 @@
 
 use super::{
     Arc, Break, Bucket, Cache, Child, Context, FixedClock, Registry, Restarted, SET_KEY,
-    SourceError, Status, Unchanged, capture_logs, down, loader, lock, look, put, set_key, then,
+    SourceError, Status, Unchanged, capture_logs, down, loader, look, put, set_key, then,
 };
 use futures_util::FutureExt as _;
 use rstest::rstest;
@@ -23,7 +23,7 @@ fn keyed_files() -> (Arc<Bucket>, Cache, String, String) {
         ("s.yaml", HIDDEN_SEGMENT.to_owned()),
         ("one/a.yaml", format!("apiKeys: [{key}]\n{body}")),
     ] {
-        lock(&files.files).insert(name.to_owned(), text);
+        files.files.lock().insert(name.to_owned(), text);
     }
     (
         files,
@@ -34,7 +34,10 @@ fn keyed_files() -> (Arc<Bucket>, Cache, String, String) {
 }
 
 fn cut_pass(files: &Bucket) {
-    lock(&files.fails).insert("p/a.yaml", || SourceError::Throttled);
+    files
+        .fails
+        .lock()
+        .insert("p/a.yaml", || SourceError::Throttled);
 }
 
 fn over_bounds(files: &Bucket) {
@@ -48,17 +51,17 @@ fn over_bounds(files: &Bucket) {
 
 fn every_file_unreadable(files: &Bucket) {
     for name in ["p/a.yaml", "p/b.yaml"] {
-        lock(&files.fails).insert(name, down);
+        files.fails.lock().insert(name, down);
     }
 }
 
 fn listing_refused(files: &Bucket) {
-    lock(&files.down).push("p/");
+    files.down.lock().push("p/");
     every_file_unreadable(files);
 }
 
 fn prefix_empty(files: &Bucket) {
-    lock(&files.files).retain(|name, _| !name.starts_with("p/"));
+    files.files.lock().retain(|name, _| !name.starts_with("p/"));
 }
 
 fn one_file_broken(files: &Bucket) {
@@ -67,7 +70,7 @@ fn one_file_broken(files: &Bucket) {
 
 fn segments_broken(files: &Bucket) {
     put(files, "s.yaml", "segments: [");
-    lock(&files.fails).insert("p/a.yaml", down);
+    files.fails.lock().insert("p/a.yaml", down);
 }
 
 /// What a request without a key and one with the old key got that they must not.
@@ -112,7 +115,7 @@ async fn a_flag_set_file_turned_public_never_serves_what_was_read_under_its_keys
     let (relay, _) = loader(&files, &cache, "", &registry, &status);
     let mut steps = semaffore_testhelpers::Steps::new(relay);
     steps.pass().await;
-    let keyed = lock(&files.files).clone();
+    let keyed = files.files.lock().clone();
     assert!(registry.load().resolve(&key).is_some(), "keyed");
     if keys_refused_in_between {
         put(&files, "one/a.yaml", &format!("apiKeys: ['']\n{open}"));
@@ -128,8 +131,8 @@ async fn a_flag_set_file_turned_public_never_serves_what_was_read_under_its_keys
     assert_eq!(logs.lines_with(TOLD), told.saturating_add(1));
 
     // what is read under the public definition is served without a key
-    lock(&files.down).clear();
-    lock(&files.fails).clear();
+    files.down.lock().clear();
+    files.fails.lock().clear();
     put(&files, "one/a.yaml", &open);
     for (file, text) in keyed.iter().filter(|(file, _)| *file != "one/a.yaml") {
         put(&files, file, text);
@@ -171,7 +174,7 @@ async fn a_saved_keyed_flag_set_is_not_served_without_a_key_after_a_restart(
         ));
     }
     // the copy that is left, with the flag set file out of reach too
-    lock(&files.down).push("one/");
+    files.down.lock().push("one/");
     let looked = look(&files, &cache, "").await;
     let at = "restart without the store";
     leaks.extend(behind_the_keys(&looked.registry, &key, at, segments_broke));
@@ -250,7 +253,7 @@ async fn a_public_definition_reads_again_what_a_keyed_build_parsed(
         put(&files, "s.yaml", HIDDEN_SEGMENT);
     }
     put(&files, "one/a.yaml", &format!("{rename}{open}"));
-    lock(&files.fails).insert("p/a.yaml", down);
+    files.fails.lock().insert("p/a.yaml", down);
     steps.pass().await;
     let leaks = behind_the_keys(&registry, &key, "public", false);
     assert_eq!(leaks, Vec::<String>::new());
@@ -277,7 +280,10 @@ async fn a_cut_public_pass_does_not_take_a_waiting_keyed_build() {
     let mut steps = semaffore_testhelpers::Steps::new(relay);
     steps.pass().await;
     put(&files, "one/a.yaml", &open);
-    lock(&files.fails).insert("p/a.yaml", || SourceError::Throttled);
+    files
+        .fails
+        .lock()
+        .insert("p/a.yaml", || SourceError::Throttled);
     for pass in ["first", "second"] {
         steps.pass().await;
         let snapshot = registry.load();
@@ -317,7 +323,10 @@ async fn a_keyed_file_that_yields_to_a_public_one_keeps_its_content() {
     );
     put(&files, "one/a.yaml", &keyed);
     for name in ["p/a.yaml", "p/b.yaml"] {
-        lock(&files.fails).insert(name, || SourceError::failed("down"));
+        files
+            .fails
+            .lock()
+            .insert(name, || SourceError::failed("down"));
     }
     steps.pass().await;
     let flags = registry.load().resolve(&key).map(|set| set.flags.len());
@@ -376,8 +385,11 @@ const PUBLIC_SEGMENTED: &str =
     "name: n\npublic: true\nflags:\n  - key: z.yaml\n  - prefix: q/\nsegments:\n  - key: t.yaml\n";
 
 fn fail_segments(files: &Bucket) {
-    lock(&files.down).push("t.yaml");
-    lock(&files.fails).insert("t.yaml", || SourceError::failed("down"));
+    files.down.lock().push("t.yaml");
+    files
+        .fails
+        .lock()
+        .insert("t.yaml", || SourceError::failed("down"));
 }
 
 #[rstest]
@@ -394,7 +406,7 @@ async fn a_public_file_that_takes_a_name_after_a_restart_never_gets_the_keyed_se
         let looked = look(&files, &cache, "").await;
         leaks.extend(keyed_members(&looked.registry, restart).await);
     }
-    lock(&files.down).push("one/");
+    files.down.lock().push("one/");
     let looked = look(&files, &cache, "").await;
     leaks.extend(keyed_members(&looked.registry, "without the store").await);
     assert_eq!(leaks, Vec::<String>::new());
@@ -409,7 +421,7 @@ async fn a_public_file_that_took_a_name_never_gets_the_keyed_segments() {
     let (relay, _) = loader(&files, &cache, "", &registry, &status);
     let mut steps = semaffore_testhelpers::Steps::new(relay);
     steps.pass().await;
-    lock(&files.down).push("q/");
+    files.down.lock().push("q/");
     put(
         &files,
         "one/b.yaml",
@@ -440,7 +452,7 @@ async fn a_public_file_that_took_a_name_keeps_its_content_without_the_keyed_segm
     let (relay, _) = loader(&files, &cache, "", &registry, &status);
     let mut steps = semaffore_testhelpers::Steps::new(relay);
     steps.pass().await;
-    lock(&files.down).push("q.yaml");
+    files.down.lock().push("q.yaml");
     put(&files, "one/a.yaml", "name: [");
     put(
         &files,
@@ -454,7 +466,10 @@ async fn a_public_file_that_took_a_name_keeps_its_content_without_the_keyed_segm
         public.is_some_and(|set| set.flags.contains_key("other"))
     };
     assert!(other(), "the public file takes the name");
-    lock(&files.fails).insert("o.yaml", || SourceError::failed("down"));
+    files
+        .fails
+        .lock()
+        .insert("o.yaml", || SourceError::failed("down"));
     for pass in ["first", "second"] {
         steps.pass().await;
         leaks.extend(keyed_members(&registry, pass).await);
@@ -478,7 +493,7 @@ async fn a_public_file_that_took_a_name_keeps_its_content_without_the_keyed_segm
 #[tokio::test]
 async fn a_public_definition_never_takes_a_kept_flag_file_of_a_keyed_one(#[case] what: Unchanged) {
     let (files, cache, open, _) = keyed_files();
-    lock(&files.markers).insert("p/a.yaml", "same");
+    files.markers.lock().insert("p/a.yaml", "same");
     let (registry, status) = (Arc::new(Registry::default()), Arc::new(Status::new()));
     let (relay, _) = loader(&files, &cache, "", &registry, &status);
     let mut steps = semaffore_testhelpers::Steps::new(relay);
@@ -502,7 +517,7 @@ async fn a_public_definition_never_takes_a_kept_segments_file_of_a_keyed_one(
     #[case] what: Unchanged,
 ) {
     let (files, _) = named_files();
-    lock(&files.markers).insert("s.yaml", "same");
+    files.markers.lock().insert("s.yaml", "same");
     let cache = Cache::default();
     let (registry, status) = (Arc::new(Registry::default()), Arc::new(Status::new()));
     let (relay, _) = loader(&files, &cache, "", &registry, &status);
@@ -532,7 +547,7 @@ async fn a_parse_of_an_abandoned_keyed_pass_never_answers_a_public_read() {
     let (relay, _) = loader(&files, &cache, "", &registry, &status);
     let mut steps = semaffore_testhelpers::Steps::new(relay);
     steps.pass().await;
-    lock(&files.markers).insert("p/a.yaml", "same");
+    files.markers.lock().insert("p/a.yaml", "same");
     // large, so that its parse still runs after the first poll of the pass
     let large: String = (0..20_000)
         .map(|i| HIDDEN.replace("secret-flag", &format!("secret-flag-{i}")))
@@ -558,7 +573,7 @@ async fn a_segments_parse_of_an_abandoned_keyed_pass_never_answers_a_public_read
     let (relay, _) = loader(&files, &cache, "", &registry, &status);
     let mut steps = semaffore_testhelpers::Steps::new(relay);
     steps.pass().await;
-    lock(&files.markers).insert("s.yaml", "same");
+    files.markers.lock().insert("s.yaml", "same");
     let many = "m, ".repeat(100_000 / 5);
     put(
         &files,
@@ -586,7 +601,9 @@ async fn a_segments_parse_of_an_abandoned_keyed_pass_never_answers_a_public_read
 #[tokio::test]
 async fn a_public_flag_set_turned_keyed_keeps_serving_through_a_failed_flag_file_read() {
     let (files, cache, open, key) = keyed_files();
-    let keyed = lock(&files.files)
+    let keyed = files
+        .files
+        .lock()
         .get("one/a.yaml")
         .cloned()
         .unwrap_or_default();
@@ -597,7 +614,10 @@ async fn a_public_flag_set_turned_keyed_keeps_serving_through_a_failed_flag_file
     steps.pass().await;
     put(&files, "one/a.yaml", &keyed);
     put(&files, "p/a.yaml", OTHER);
-    lock(&files.fails).insert("p/a.yaml", || SourceError::failed("down"));
+    files
+        .fails
+        .lock()
+        .insert("p/a.yaml", || SourceError::failed("down"));
     for pass in ["first", "second"] {
         steps.pass().await;
         let snapshot = registry.load();

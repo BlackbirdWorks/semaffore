@@ -1,7 +1,8 @@
 //! The source port: its values, and the methods that it gives to an implementation that has only `list` and `read`.
 //! `list` and `read` are the implementor's.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use parking_lot::Mutex;
+use std::sync::Arc;
 
 use rstest::rstest;
 use semaffore_core::{
@@ -163,10 +164,7 @@ impl Source for Forgetful {
     }
 
     fn forget_listing(&self, place: &str) {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(place.to_owned());
+        self.0.lock().push(place.to_owned());
     }
 }
 
@@ -181,10 +179,7 @@ fn forget_listing(#[case] place: &str) {
     let limit = Arc::new(Limit::new(1, clock));
     let source = Limited::behind(inner, Arc::clone(&limit));
     source.forget_listing(place);
-    assert_eq!(
-        *forgotten.lock().unwrap_or_else(PoisonError::into_inner),
-        [place]
-    );
+    assert_eq!(*forgotten.lock(), [place]);
     assert!(limit.take().is_ok(), "no request was taken");
 }
 

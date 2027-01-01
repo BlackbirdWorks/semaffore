@@ -159,12 +159,12 @@ async fn the_version_follows_the_served_content_of_a_file() {
     let version = |rig: &Rig| rig.registry.load().resolve(KEY).map(|s| s.version.clone());
     mem.put("a.yaml", &named("fa", 2));
     mem.put("b.yaml", &named("fb", 5));
-    mem.down.lock().unwrap().insert("a.yaml".to_owned());
+    mem.down.lock().insert("a.yaml".to_owned());
     rig.loader.pass().await;
     assert_eq!(value(&rig, "fa").await, Some(1), "old a stands in");
     assert_eq!(value(&rig, "fb").await, Some(5));
     let held = version(&rig);
-    mem.down.lock().unwrap().clear();
+    mem.down.lock().clear();
     rig.loader.pass().await;
     assert_eq!(value(&rig, "fa").await, Some(2), "a recovers");
     assert_ne!(version(&rig), held, "the version changes with the content");
@@ -203,7 +203,7 @@ async fn a_due_step_of_a_shared_flag_file_is_advanced_once() {
     clock.0.store(after.as_second(), Ordering::SeqCst);
     // both sets then stand in with their own copy of what they served
     mem.put("f.yaml", &stepped);
-    mem.down.lock().unwrap().insert("f.yaml".to_owned());
+    mem.down.lock().insert("f.yaml".to_owned());
     rig.loader.pass().await;
     let registry = rig.registry.load();
     let one = registry.resolve(KEY).unwrap();
@@ -443,7 +443,7 @@ async fn a_place_that_another_lane_names_is_not_forgotten() {
     let (mut one, mut two) = (lane(0, "one/"), lane(1, "two/"));
     one.marked_pass(&AtomicBool::new(false)).await;
     two.marked_pass(&AtomicBool::new(false)).await;
-    let told = || std::mem::take(&mut *mem.forgotten.lock().unwrap());
+    let told = || std::mem::take(&mut *mem.forgotten.lock());
     mem.put("one/s.yaml", &set("one", "own/"));
     one.marked_pass(&AtomicBool::new(false)).await;
     assert_eq!(told(), Vec::<String>::new(), "the other lane names it");
@@ -470,7 +470,7 @@ async fn a_place_that_no_flag_set_names_is_forgotten() {
     );
     let mut rig = rig_over(&mem);
     rig.loader.pass().await;
-    let told = || std::mem::take(&mut *mem.forgotten.lock().unwrap());
+    let told = || std::mem::take(&mut *mem.forgotten.lock());
     assert_eq!(told(), Vec::<String>::new(), "first load");
     mem.put("sets/s.yaml", SET);
     rig.loader.pass().await;

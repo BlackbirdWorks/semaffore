@@ -1,7 +1,7 @@
 use rstest::rstest;
 use semaffore_testhelpers::word_of;
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, PoisonError};
 
 use semaffore_core::{Readiness, SetSource, SourceError};
 use semaffore_testhelpers::{capture_logs, test_timeout};
@@ -226,10 +226,7 @@ async fn a_pass_that_overlaps_a_release_puts_no_older_content_back(#[case] case:
     if let Some(file) = case.broken {
         doubles[1].put(file, "{");
     }
-    *doubles[1]
-        .denied
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = case.denied;
+    *doubles[1].denied.lock() = case.denied;
     doubles[1].block.store(true, Ordering::SeqCst);
     loop {
         let before = *rig.status.subscribe().borrow();
@@ -316,16 +313,10 @@ async fn a_cut_pass_keeps_the_last_full_read_of_a_losing_set(#[case] case: CutPa
     // held in its listing: a pass that is cut keeps its listing for the next ones, so a flag set file that changed
     // after it is not read
     rig.hold_pass(&doubles[1]).await;
-    *doubles[1]
-        .read_fails
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = Some(|| SourceError::Throttled);
+    *doubles[1].read_fails.lock() = Some(|| SourceError::Throttled);
     doubles[1].put("f.yaml", &three);
     if case.set_file.is_some() {
-        *doubles[1]
-            .set_fails
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = case.set_file;
+        *doubles[1].set_fails.lock() = case.set_file;
         doubles[1].put("sets/x.yaml", &format!("{z}#\n"));
     }
     doubles[1].let_go();
@@ -566,10 +557,7 @@ async fn a_released_build_keeps_its_own_segment_provider() {
     rig.tick_until("the winner is gone", || rig.segmented("z"))
         .await;
     rig.end_pass(&doubles[1]).await;
-    *doubles[1]
-        .denied
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = Some("seg/");
+    *doubles[1].denied.lock() = Some("seg/");
     doubles[1].put("f.yaml", TWO);
     for _ in 0..3 {
         let next = rig.status.subscribe().borrow().saturating_add(1);
@@ -582,10 +570,7 @@ async fn a_released_build_keeps_its_own_segment_provider() {
         rig.segmented("z"),
         "the segments of the build that was served"
     );
-    *doubles[1]
-        .denied
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = None;
+    *doubles[1].denied.lock() = None;
     rig.tick_until("the new flags are served", || rig.serves("z") == Some(2))
         .await;
     rig.stopped().await;
@@ -754,10 +739,7 @@ async fn a_last_read_hands_on_the_current_api_keys() {
     // the key is rotated in a pass that the request limit cuts. Every change comes while the pass of that place is held in
     // its listing: a pass that is cut keeps its listing, and would never read a flag set file that changed after it
     rig.hold_pass(&doubles[1]).await;
-    *doubles[1]
-        .read_fails
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = Some(|| SourceError::Throttled);
+    *doubles[1].read_fails.lock() = Some(|| SourceError::Throttled);
     doubles[1].put("sets/x.yaml", &format!("{rotated}#\n"));
     doubles[1].put("f.yaml", &format!("{TWO}#\n"));
     doubles[1].let_go();
@@ -1167,10 +1149,7 @@ async fn a_throttled_set_file_alone_keeps_the_last_full_read_of_a_losing_set(
     doubles[1].put("f.yaml", TWO);
     hand.read(1).await;
     assert_eq!(hand.serves("z"), None, "it loses");
-    *doubles[1]
-        .set_fails
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = Some(|| SourceError::Throttled);
+    *doubles[1].set_fails.lock() = Some(|| SourceError::Throttled);
     let file = doubles[1].files().get("sets/x.yaml").cloned();
     doubles[1].put("sets/x.yaml", &format!("{}#\n", file.unwrap_or_default()));
     hand.read(1).await;
@@ -1192,19 +1171,11 @@ async fn a_narrower_prefix_that_was_never_listed_keeps_the_whole_version() {
     let mut hand = Hand::new(std::slice::from_ref(&double));
     hand.read(0).await;
     assert_eq!(hand.serves("x"), Some(2), "read");
-    double
-        .unlisted
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .push("p/a/");
+    double.unlisted.lock().push("p/a/");
     double.put("sets/x.yaml", &format!("{}#\n", set("p/a/")));
     hand.read(0).await;
     assert_eq!(hand.serves("x"), Some(2), "cannot be listed");
-    double
-        .unlisted
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clear();
+    double.unlisted.lock().clear();
     hand.read(0).await;
     assert_eq!(hand.serves("x"), Some(1), "listed");
 }

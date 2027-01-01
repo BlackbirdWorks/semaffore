@@ -1,9 +1,10 @@
 //! The flusher on a recording sink and injected ticks: no timer, no sleep.
 
+use parking_lot::Mutex;
 use rstest::rstest;
 use semaffore_testhelpers::count;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
 use semaffore_core::{
@@ -881,7 +882,7 @@ impl Span for WatchSpan {
             && key == "semaphore.exporter.events"
             && value != Attr::Int(0)
         {
-            self.queued.lock().unwrap().push(flusher.state().queued);
+            self.queued.lock().push(flusher.state().queued);
         }
     }
 
@@ -910,7 +911,7 @@ async fn set_tracer(#[case] set: usize, #[case] want: [Vec<u64>; 2]) {
     }
     count(&ledger, "tenant", "a", 10);
     flusher.flush(&ManualWaiter::new()).await;
-    let told = watches.map(|watch| watch.queued.lock().unwrap().clone());
+    let told = watches.map(|watch| watch.queued.lock().clone());
     assert_eq!(told, want);
 }
 
@@ -930,7 +931,7 @@ async fn queued_holds_every_record_of_a_flush_that_starts() {
         count(&ledger, "tenant", flag, 10);
     }
     flusher.flush(&ManualWaiter::new()).await;
-    assert_eq!(*watch.queued.lock().unwrap(), [3]);
+    assert_eq!(*watch.queued.lock(), [3]);
     assert_eq!(flusher.state().queued, 0);
 }
 

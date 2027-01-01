@@ -1,10 +1,11 @@
 //! The bulk answers that are 304 by the tag of their inputs (semaphore `handler/ofrep/bulk_tag_test.go`, issue 464).
 //! Every relay derives the same tag, so a 304 with an `in-` tag is one that no flag was evaluated for.
 
+use parking_lot::Mutex;
 use semaffore_testhelpers::snapshot_of;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::common::sample_value;
 use axum::Extension;
@@ -806,12 +807,12 @@ struct Files(Arc<Mutex<BTreeMap<String, String>>>);
 
 impl Files {
     fn put(&self, key: &str, body: &str) {
-        let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut held = self.0.lock();
         held.insert(key.to_owned(), body.to_owned());
     }
 
     fn get(&self, key: &str) -> Option<String> {
-        let held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let held = self.0.lock();
         held.get(key).cloned()
     }
 }
@@ -819,7 +820,7 @@ impl Files {
 impl Source for Files {
     fn list<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
         Box::pin(async move {
-            let held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            let held = self.0.lock();
             Ok(held
                 .iter()
                 .filter(|(key, _)| key.starts_with(prefix))
@@ -1003,7 +1004,7 @@ struct Recorded(Spans, usize);
 
 impl Parent for Spans {
     fn child(&self, name: &str, _: SpanKind) -> Box<dyn Span> {
-        let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut all = self.0.lock();
         all.push((name.to_owned(), Vec::new()));
         Box::new(Recorded(self.clone(), all.len().saturating_sub(1)))
     }
@@ -1017,7 +1018,7 @@ impl Span for Recorded {
     }
 
     fn set(&mut self, key: &'static str, _: Attr) {
-        let mut all = (self.0).0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut all = (self.0).0.lock();
         if let Some((_, keys)) = all.get_mut(self.1) {
             keys.push(key);
         }
@@ -1077,11 +1078,7 @@ async fn post_ofrep_v1_evaluate_flags_etag_spans(
     let trace = Trace::on(Arc::new(spans.clone()));
     let got = relay.send_traced(ask(VIP), tag, trace).await;
     assert_eq!(got.remembered, held);
-    let got = spans
-        .0
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone();
+    let got = spans.0.lock().clone();
     let started: Vec<&str> = got.iter().map(|(name, _)| name.as_str()).collect();
     assert_eq!(started, names);
     let bulk = got.first().map(|(_, keys)| keys.contains(&COUNT));
@@ -1097,7 +1094,7 @@ async fn a_request_holds_no_count_of_the_relay_snapshot_while_its_body_arrives()
     let during = Arc::new(Mutex::new(0));
     let (registry, seen) = (Arc::clone(&relay.state.registry), Arc::clone(&during));
     let body = futures_util::stream::once(async move {
-        *seen.lock().unwrap_or_else(PoisonError::into_inner) = Arc::strong_count(&registry.load());
+        *seen.lock() = Arc::strong_count(&registry.load());
         Ok::<_, std::convert::Infallible>(VIP)
     });
     let request = Request::builder()
@@ -1113,10 +1110,7 @@ async fn a_request_holds_no_count_of_the_relay_snapshot_while_its_body_arrives()
     )
     .await;
     assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(
-        *during.lock().unwrap_or_else(PoisonError::into_inner),
-        before
-    );
+    assert_eq!(*during.lock(), before);
 }
 
 /// One background read of the connection `v` of the flag set `tenant`; the number of segments it could not read.
@@ -1183,7 +1177,7 @@ async fn post_ofrep_v1_evaluate_flags_etag_cold_relay(#[case] asks: Asks) {
         .send_traced(ask(VIP), Some(&issued.tag), trace)
         .await;
     assert_eq!((got.status, got.remembered), HIT);
-    let got = spans.0.lock().unwrap_or_else(PoisonError::into_inner);
+    let got = spans.0.lock();
     let counted = got.iter().any(|(_, keys)| keys.contains(&COUNT));
     assert_eq!((got.len(), counted), (1, false));
 }

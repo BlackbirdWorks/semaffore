@@ -18,10 +18,11 @@ mod saves;
 #[cfg(test)]
 mod segments;
 
+use parking_lot::Mutex;
 use semaffore_testhelpers::word_of;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use semaffore_config::{ApiKey, Entry};
@@ -40,10 +41,6 @@ use semaffore_testhelpers::{
 use tokio::sync::watch;
 
 const FLAG: &str = "f:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n";
-
-fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
-    value.lock().unwrap_or_else(PoisonError::into_inner)
-}
 
 /// In `down`: the root itself is gone.
 const ROOT: &str = "/";
@@ -85,7 +82,7 @@ struct Bucket {
 impl Bucket {
     /// The marker of a file: its content, unless the row keeps it over a write.
     fn marker(&self, key: &str, text: &str) -> Version {
-        let kept = lock(&self.markers).get(key).copied();
+        let kept = self.markers.lock().get(key).copied();
         Version::new(kept.unwrap_or(text))
     }
 }
@@ -96,14 +93,16 @@ impl Source for Bucket {
             self.listed
                 .send_modify(|listed| *listed = listed.saturating_add(1));
             assert!(self.held.subscribe().wait_for(|held| !held).await.is_ok());
-            assert!(!lock(&self.down).contains(&PANICS), "the double panics");
-            if lock(&self.down).contains(&ROOT) {
+            assert!(!self.down.lock().contains(&PANICS), "the double panics");
+            if self.down.lock().contains(&ROOT) {
                 return Err(SourceError::RootUnavailable);
             }
-            if lock(&self.down).iter().any(|down| prefix.starts_with(down)) {
+            if self.down.lock().iter().any(|down| prefix.starts_with(down)) {
                 return Err(SourceError::failed("down"));
             }
-            Ok(lock(&self.files)
+            Ok(self
+                .files
+                .lock()
                 .iter()
                 .filter(|(key, _)| key.starts_with(prefix))
                 .map(|(key, text)| ObjectInfo {
@@ -118,10 +117,12 @@ impl Source for Bucket {
 
     fn read<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Object, SourceError>> {
         Box::pin(async move {
-            if let Some(failure) = lock(&self.fails).get(key) {
+            if let Some(failure) = self.fails.lock().get(key) {
                 return Err(failure());
             }
-            let text = lock(&self.files)
+            let text = self
+                .files
+                .lock()
                 .get(key)
                 .cloned()
                 .ok_or(SourceError::NotFound)?;
@@ -162,7 +163,7 @@ const SAVE_PANICS: usize = 2;
 
 impl SnapshotCache for Cache {
     fn restore(&mut self) -> BoxFuture<'_, Vec<Arc<SetRecord>>> {
-        Box::pin(async move { lock(&self.0).clone() })
+        Box::pin(async move { self.0.lock().clone() })
     }
 
     fn save<'a>(&'a mut self, sets: &'a [Arc<SetRecord>]) -> BoxFuture<'a, bool> {
@@ -182,7 +183,7 @@ impl SnapshotCache for Cache {
             if wrong == SAVE_FAILS {
                 return false;
             }
-            *lock(&self.0) = sets.to_vec();
+            *self.0.lock() = sets.to_vec();
             self.2.fetch_add(1, Ordering::Relaxed);
             true
         })
@@ -225,18 +226,21 @@ fn loader(
         } else {
             (Some(default_key.to_owned()), None)
         };
-        let fallback = lock(&files.fallback).clone();
+        let fallback = files.fallback.lock().clone();
+        let api_keys = files
+            .default_keys
+            .lock()
+            .iter()
+            .cloned()
+            .map(ApiKey::from)
+            .collect();
         DefaultSet {
             connection: if fallback.is_empty() {
                 "c".to_owned()
             } else {
                 fallback
             },
-            api_keys: lock(&files.default_keys)
-                .iter()
-                .cloned()
-                .map(ApiKey::from)
-                .collect(),
+            api_keys,
             segments: Vec::new(),
             sources: vec![Entry {
                 connection: None,
@@ -248,11 +252,11 @@ fn loader(
     let store: Arc<dyn Store> = Arc::<MemoryStore>::clone(&files.store);
     let apart = files.apart.load(Ordering::Relaxed);
     let unreachable = Arc::new(Bucket::default());
-    lock(&unreachable.down).push("two/");
+    unreachable.down.lock().push("two/");
     let unreachable: Arc<dyn Source> = unreachable;
     let places = 2_usize.saturating_add(usize::from(default_set.is_some()));
     let cfg = LoaderConfig {
-        unusable: lock(&files.unusable).clone(),
+        unusable: files.unusable.lock().clone(),
         set_sources: ["one/", "two/"]
             .into_iter()
             .map(|prefix| SetSource {
@@ -269,7 +273,7 @@ fn loader(
         Arc::clone(status),
     )
     .with_cache(Box::new(cache.clone()))
-    .with_refused_span_headers(&lock(&files.refused))
+    .with_refused_span_headers(&files.refused.lock())
     .with_segments(SegmentSetup {
         states: ConnStates::default(),
         call: semaffore_core::CallBound::default(),
@@ -304,12 +308,12 @@ async fn look(files: &Arc<Bucket>, cache: &Cache, default_key: &str) -> Looked {
     let mut seen = status.subscribe();
     let want = u64::try_from(places).unwrap_or_default();
     // a place whose source is down may never be read; else wait until each place has answered
-    let source_down = lock(&files.down)
+    let source_down = files.down.lock()
         .iter()
         .any(|down| [ROOT, PANICS, "one/", "two/"].contains(down))
         || files.apart.load(Ordering::Relaxed)
         // a place whose only file cannot be read, with no copy of its own, is not read either
-        || !lock(&files.fails).is_empty();
+        || !files.fails.lock().is_empty();
     let looked = tokio::time::timeout(
         test_timeout(),
         seen.wait_for(|passes| *passes >= want && (source_down || status.flag_sources_read())),
@@ -332,7 +336,7 @@ async fn look(files: &Arc<Bucket>, cache: &Cache, default_key: &str) -> Looked {
     stop.send_replace(true);
     let joined = tokio::time::timeout(test_timeout(), task).await;
     assert!(matches!(joined, Ok(Ok(()))), "the loop is joined");
-    let mut saved: Vec<String> = lock(&cache.0).iter().map(|set| set.name.clone()).collect();
+    let mut saved: Vec<String> = cache.0.lock().iter().map(|set| set.name.clone()).collect();
     saved.sort();
     Looked {
         readiness: status.readiness(),
@@ -360,7 +364,7 @@ async fn look(files: &Arc<Bucket>, cache: &Cache, default_key: &str) -> Looked {
 
 fn source(both: bool) -> (Arc<Bucket>, Cache) {
     let files = Arc::new(Bucket::default());
-    let mut all = lock(&files.files);
+    let mut all = files.files.lock();
     all.insert("f.yaml".to_owned(), FLAG.to_owned());
     all.insert(
         "one/a.yaml".to_owned(),
@@ -380,15 +384,23 @@ fn source(both: bool) -> (Arc<Bucket>, Cache) {
 type Break = fn(&Bucket);
 
 fn empty(files: &Bucket) {
-    lock(&files.files).insert("one/a.yaml".to_owned(), String::new());
+    files
+        .files
+        .lock()
+        .insert("one/a.yaml".to_owned(), String::new());
 }
 
 fn refused(files: &Bucket) {
-    lock(&files.fails).insert("one/a.yaml", || SourceError::Denied);
+    files
+        .fails
+        .lock()
+        .insert("one/a.yaml", || SourceError::Denied);
 }
 
 fn saved_keys(cache: &Cache) -> Vec<String> {
-    let mut keys: Vec<String> = lock(&cache.0)
+    let mut keys: Vec<String> = cache
+        .0
+        .lock()
         .iter()
         .flat_map(|set| set.api_keys.iter().map(|key| key.expose().to_owned()))
         .collect();
@@ -418,7 +430,7 @@ fn seen(looked: &Looked) -> (Vec<String>, Vec<String>, Vec<String>) {
 const fn as_it_is(_: &Bucket) {}
 
 fn not_listed(files: &Bucket) {
-    lock(&files.down).push("one/");
+    files.down.lock().push("one/");
 }
 
 /// A read that fails.
@@ -431,7 +443,10 @@ fn strings(of: &[&str]) -> Vec<String> {
 }
 
 fn unparsable(files: &Bucket) {
-    lock(&files.files).insert("one/a.yaml".to_owned(), "name: [".to_owned());
+    files
+        .files
+        .lock()
+        .insert("one/a.yaml".to_owned(), "name: [".to_owned());
 }
 
 /// Passes of a relay that started from the copy, on the ticks of the test.
@@ -498,7 +513,7 @@ impl Restarted {
 }
 
 fn put(files: &Bucket, name: &str, text: &str) {
-    lock(&files.files).insert(name.to_owned(), text.to_owned());
+    files.files.lock().insert(name.to_owned(), text.to_owned());
 }
 
 fn set_key() -> String {
@@ -514,10 +529,10 @@ fn then(
 ) {
     match what {
         Unchanged::Refused => {
-            lock(&files.fails).insert(key, || SourceError::Denied);
+            files.fails.lock().insert(key, || SourceError::Denied);
         }
         Unchanged::Rewritten => put(files, key, rewritten),
-        Unchanged::Unlisted => lock(&files.down).push(listing),
+        Unchanged::Unlisted => files.down.lock().push(listing),
     }
 }
 

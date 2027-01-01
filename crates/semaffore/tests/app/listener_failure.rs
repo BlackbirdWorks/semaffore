@@ -1,8 +1,9 @@
 //! A listener that ends with an error stops the relay: the other one is drained, the error names the failed listener,
 //! and a second error is logged, not dropped.
 
+use parking_lot::Mutex;
 use std::io;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use rstest::rstest;
 use semaffore::app::{RunError, join_listeners};
@@ -23,9 +24,7 @@ async fn serves(
     drained: Arc<Mutex<bool>>,
 ) -> Result<(), RunError> {
     let _ = halted.wait_for(|stop| *stop).await;
-    if let Ok(mut flag) = drained.lock() {
-        *flag = true;
-    }
+    *drained.lock() = true;
     Ok(())
 }
 
@@ -50,7 +49,7 @@ mod join_listeners {
             text.starts_with(&format!("{failing} listener 127.0.0.1:1")),
             "{text}"
         );
-        assert_eq!(drained.lock().map(|d| *d).ok(), Some(true));
+        assert!(*drained.lock());
     }
 }
 

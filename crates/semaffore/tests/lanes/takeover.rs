@@ -1,8 +1,8 @@
 use rstest::rstest;
 use semaffore_testhelpers::snapshot_of;
 use semaffore_testhelpers::word_of;
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, PoisonError};
 
 use semaffore_core::{
     FlagSetState, IncompleteSource, Readiness, SetRecord, SetSource, SourceError,
@@ -101,7 +101,7 @@ async fn a_place_that_takes_over_keeps_what_it_cannot_read_yet(#[case] case: Pla
     let rig = Rig::start(&[Arc::clone(&a)]);
     rig.passes(1).await;
     assert_eq!(rig.serves("x"), Some(1), "served");
-    *a.read_fails.lock().unwrap_or_else(PoisonError::into_inner) = Some(case.error);
+    *a.read_fails.lock() = Some(case.error);
     let before = *rig.status.subscribe().borrow();
     // another spelling of the prefix: a new place that covers the flag set file
     rig.sources.send_replace(vec![SetSource {
@@ -143,12 +143,8 @@ async fn a_taken_over_flag_set_is_saved_under_the_prefix_of_its_new_place() {
         }
     };
     assert!(under("sets/").await, "as read");
-    *a.read_fails.lock().unwrap_or_else(PoisonError::into_inner) =
-        Some(|| SourceError::failed("down"));
-    a.unlisted
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .push("");
+    *a.read_fails.lock() = Some(|| SourceError::failed("down"));
+    a.unlisted.lock().push("");
     let before = *rig.status.subscribe().borrow();
     rig.sources.send_replace(vec![SetSource {
         connection: "c0".to_owned(),
@@ -197,10 +193,7 @@ async fn a_taken_over_flag_set_stands_in_for_its_own_file_only(#[case] case: Tak
     if let Some(key) = case.other {
         double.put("sets/a.yaml", &set(key));
     }
-    *double
-        .read_fails
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = Some(|| SourceError::failed("down"));
+    *double.read_fails.lock() = Some(|| SourceError::failed("down"));
     let before = *rig.status.subscribe().borrow();
     // another spelling of the prefix: a new place that covers the flag set file
     rig.sources.send_replace(vec![SetSource {
@@ -306,15 +299,9 @@ async fn a_taken_over_flag_set_keeps_the_last_good_content_of_each_file(#[case] 
     let rig = Rig::start(&[Arc::clone(&double)]);
     rig.passes(1).await;
     assert_eq!(rig.serves("x"), Some(2), "served");
-    *double
-        .list_fails
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = case.listing;
-    *double
-        .unreadable
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = case.first.0.to_vec();
-    *double.denied.lock().unwrap_or_else(PoisonError::into_inner) = case.first.1;
+    *double.list_fails.lock() = case.listing;
+    *double.unreadable.lock() = case.first.0.to_vec();
+    *double.denied.lock() = case.first.1;
     if case.changed {
         double.put("p/f.yaml", TWO);
     }
@@ -325,14 +312,8 @@ async fn a_taken_over_flag_set_keeps_the_last_good_content_of_each_file(#[case] 
     assert_eq!(rig.serves("x"), case.want.0, "first");
     let segmented = case.entries.contains("segments:");
     assert_eq!(rig.segmented("x"), segmented, "segments");
-    *double
-        .list_fails
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = None;
-    *double
-        .unreadable
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = case.later.to_vec();
+    *double.list_fails.lock() = None;
+    *double.unreadable.lock() = case.later.to_vec();
     rig.schedule.tick();
     rig.passes(before.saturating_add(3)).await;
     assert_eq!(rig.serves("x"), case.want.1, "later");
@@ -421,7 +402,7 @@ async fn a_file_that_leaves_a_taken_over_flag_set_is_forgotten(#[case] case: Fil
             "sets/w.yaml",
             "name: w\npublic: true\nflags:\n  - prefix: q/\n",
         );
-        *double.denied.lock().unwrap_or_else(PoisonError::into_inner) = Some("q/");
+        *double.denied.lock() = Some("q/");
     }
     let rig = Rig::start(&[Arc::clone(&double)]);
     rig.passes(1).await;
@@ -433,10 +414,7 @@ async fn a_file_that_leaves_a_taken_over_flag_set_is_forgotten(#[case] case: Fil
     rig.schedule.tick();
     rig.passes(before.saturating_add(3)).await;
     assert_eq!(rig.serves("x"), Some(1), "the file left");
-    *double
-        .unreadable
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = vec!["p/g.yaml"];
+    *double.unreadable.lock() = vec!["p/g.yaml"];
     double.put("p/g.yaml", &ONE.replace("one:", "g-again:"));
     double.put("sets/x.yaml", &set(all));
     rig.schedule.tick();
@@ -473,11 +451,7 @@ async fn a_dropped_file_is_not_handed_over_by_a_flag_set_that_failed_whole() {
     rig.passes(2).await;
     assert_eq!(rig.serves("x"), Some(2), "failed whole: what was served");
     // the file comes back changed and cannot be read, and only a new place reads that
-    double
-        .unreadable
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .push("p/g.yaml");
+    double.unreadable.lock().push("p/g.yaml");
     double.put("p/g.yaml", &ONE.replace("one:", "g-again:"));
     double.put("sets/x.yaml", &set(both, "seg/s.yaml"));
     let before = *rig.status.subscribe().borrow();
@@ -501,12 +475,12 @@ async fn a_taken_over_flag_set_does_not_hold_back_another_file_of_its_name() {
         "sets/a.yaml",
         "name: x\npublic: true\nflags:\n  - key: g.yaml\nsegments:\n  - prefix: seg/\n",
     );
-    *double.denied.lock().unwrap_or_else(PoisonError::into_inner) = Some("seg/");
+    *double.denied.lock() = Some("seg/");
     let before = *rig.status.subscribe().borrow();
     rig.respell();
     rig.passes(before.saturating_add(2)).await;
     assert_eq!(rig.serves("x"), None, "never without its segments");
-    *double.denied.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    *double.denied.lock() = None;
     let before = *rig.status.subscribe().borrow();
     rig.sources.send_replace(vec![SetSource {
         connection: "c0".to_owned(),
@@ -814,11 +788,7 @@ async fn a_taken_over_flag_set_kept_unread_hands_its_content_on() {
         rig.passes(before.saturating_add(2)).await;
         assert_eq!(rig.serves("x"), Some(2), "kept at {prefix}");
     }
-    double
-        .unreadable
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .push("f.yaml");
+    double.unreadable.lock().push("f.yaml");
     double.put(
         "g.yaml",
         &TWO.replace("one", "three").replace("two", "four"),
@@ -875,11 +845,7 @@ async fn a_taken_over_flag_set_yields_while_its_file_cannot_be_used(#[case] case
     assert_eq!(behind(), Some(1), "served");
     match case.content {
         Some(content) => doubles[0].put("sets/x.yaml", content),
-        None => doubles[0]
-            .unreadable
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push("sets/x.yaml"),
+        None => doubles[0].unreadable.lock().push("sets/x.yaml"),
     }
     let before = *rig.status.subscribe().borrow();
     let sources = (0..doubles.len()).map(|at| SetSource {
@@ -997,7 +963,7 @@ async fn a_segments_prefix_that_cannot_be_listed_is_told(#[case] case: SegmentsP
     let logs = capture_logs();
     let double = Double::new(&format!("{SET}segments:\n  - prefix: seg/\n"), ONE);
     double.put("seg/s.yaml", SEGMENTS);
-    let deny = || *double.denied.lock().unwrap_or_else(PoisonError::into_inner) = Some("seg/");
+    let deny = || *double.denied.lock() = Some("seg/");
     if !case.built {
         deny();
     }
@@ -1044,10 +1010,7 @@ async fn an_abandoned_pass_leaves_no_rejected_count_behind() {
         &asks,
     );
     double.put("g.yaml", &ONE.replace("one:", "g:"));
-    *double
-        .hang_read
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = Some("g.yaml");
+    *double.hang_read.lock() = Some("g.yaml");
     let rig = Rig::start(&[Arc::clone(&double)]);
     double.parked().await;
     rig.bound.tick();
@@ -1140,7 +1103,7 @@ async fn a_build_that_is_not_served_keeps_the_segments_file_listed(#[case] case:
     rig.schedule.tick();
     rig.passes(2).await;
     double.put("sets/x.yaml", SEGMENTED);
-    *double.denied.lock().unwrap_or_else(PoisonError::into_inner) = Some("seg/s.yaml");
+    *double.denied.lock() = Some("seg/s.yaml");
     rig.schedule.tick();
     rig.passes(3).await;
     assert_eq!(listed(), before, "the listing fails");
@@ -1170,7 +1133,7 @@ async fn a_fixed_file_is_not_given_the_segments_of_another_file_of_its_name() {
     rig.passes(2).await;
     assert_eq!(rig.serves("x"), Some(1), "the other file");
     double.put("sets/x.yaml", &set("seg/s.yaml"));
-    *double.denied.lock().unwrap_or_else(PoisonError::into_inner) = Some("seg/s.yaml");
+    *double.denied.lock() = Some("seg/s.yaml");
     rig.schedule.tick();
     rig.passes(3).await;
     let report = rig.status.report();
@@ -1226,7 +1189,7 @@ async fn the_saved_copy_of_a_fixed_file_keeps_its_segments() {
     rig.schedule.tick();
     rig.passes(3).await;
     double.put("sets/x.yaml", SEGMENTED);
-    *double.denied.lock().unwrap_or_else(PoisonError::into_inner) = Some("seg/s.yaml");
+    *double.denied.lock() = Some("seg/s.yaml");
     rig.schedule.tick();
     rig.passes(4).await;
     assert_eq!(rig.serves("x"), Some(1), "fixed");
@@ -1277,7 +1240,7 @@ async fn the_saved_copy_of_a_fixed_file_keeps_the_build_order_of_its_segments() 
     rig.schedule.tick();
     rig.passes(2).await;
     double.put("sets/x.yaml", &set("seg/t.yaml", "seg/s.yaml"));
-    *double.denied.lock().unwrap_or_else(PoisonError::into_inner) = Some("seg/s.yaml");
+    *double.denied.lock() = Some("seg/s.yaml");
     rig.schedule.tick();
     rig.passes(3).await;
     assert_eq!(rig.serves("x"), Some(1), "fixed");
@@ -1357,7 +1320,7 @@ async fn a_fixed_file_has_its_own_segments_until_it_serves_again(#[case] case: F
         rig.passes(passes).await;
     }
     assert_eq!(rig.serves("x"), None, "revoked");
-    *double.denied.lock().unwrap_or_else(PoisonError::into_inner) = Some("seg/s.yaml");
+    *double.denied.lock() = Some("seg/s.yaml");
     double.put("sets/x.yaml", SEGMENTED);
     if case.flags_break {
         double.put("f.yaml", "{");

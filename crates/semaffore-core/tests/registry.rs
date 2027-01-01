@@ -1,7 +1,8 @@
 //! The publication of snapshots. Keys are made at run time and never told.
 
+use parking_lot::Mutex;
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 use std::time::Duration;
 
 use rstest::rstest;
@@ -48,10 +49,7 @@ impl RetainCounters for Retained {
     fn retain(&self, set: &str, flags: &mut dyn Iterator<Item = &str>) -> Arc<SetCounters> {
         let names: Vec<String> = flags.map(str::to_owned).collect();
         let counters = SetCounters::new(set, names.iter().map(String::as_str), |_| Arc::default());
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push((set.to_owned(), names));
+        self.0.lock().push((set.to_owned(), names));
         Arc::new(counters)
     }
 }
@@ -69,7 +67,7 @@ fn count_into(#[case] stored_first: bool) {
     if !stored_first {
         registry.store(snapshot(1));
     }
-    let asked = ledger.0.lock().unwrap_or_else(PoisonError::into_inner);
+    let asked = ledger.0.lock();
     assert_eq!(*asked, [("one".to_owned(), vec!["f".to_owned()])]);
 }
 

@@ -7,8 +7,8 @@ use rstest::rstest;
 use semaffore_loader::RefreshError;
 use semaffore_otel::{RuntimeMetrics, Settings, Variables};
 use semaffore_testhelpers::word_of;
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
 use semaffore_config::ApiKey;
@@ -160,10 +160,7 @@ async fn a_pass_that_works_starts_the_wait_before_a_restart_again(
     rig.schedule.tick();
     rig.waited(3).await;
     double.put("f.yaml", TWO);
-    *double
-        .unreadable
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = unreadable.to_vec();
+    *double.unreadable.lock() = unreadable.to_vec();
     rig.restart(&double);
     // the first pass of the lane that works, then its wait for the next one
     rig.waited(4).await;
@@ -269,10 +266,7 @@ async fn a_restarted_lane_keeps_what_was_served(#[case] down: Down, #[case] want
             // a new version of each, so the new lane has to read it
             double.put("f.yaml", TWO);
             double.put("sets/x.yaml", &format!("{SET}# changed\n"));
-            *double
-                .unreadable
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner) = vec![key];
+            *double.unreadable.lock() = vec![key];
         }
         Down::InvalidSetFile => double.put("sets/x.yaml", "name: ["),
         Down::Removed => {
@@ -313,10 +307,7 @@ async fn a_restarted_lane_whose_first_pass_fails_keeps_what_was_served(#[case] f
     double.panics.store(false, Ordering::SeqCst);
     double.hang.store(false, Ordering::SeqCst);
     double.put("sets/x.yaml", &format!("{SET}# changed\n"));
-    *double
-        .unreadable
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = vec!["sets/x.yaml"];
+    *double.unreadable.lock() = vec!["sets/x.yaml"];
     rig.schedule.tick();
     rig.passes(4).await;
     assert_eq!(rig.flags_of_x(), Some(1));
@@ -345,10 +336,7 @@ async fn a_restarted_lane_whose_listing_fails_is_not_of_a_place_never_read() {
     rig.passes(5).await;
     double.fail.store(false, Ordering::SeqCst);
     double.put("sets/x.yaml", &format!("{SET}# changed\n"));
-    *double
-        .unreadable
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = vec!["sets/x.yaml"];
+    *double.unreadable.lock() = vec!["sets/x.yaml"];
     rig.schedule.tick();
     rig.passes(6).await;
     assert_eq!(
@@ -367,18 +355,11 @@ async fn a_restarted_lane_holds_a_flag_set_until_it_reads_or_misses_its_file() {
     rig.passes(1).await;
     rig.end_the_lane(&double, 2).await;
     double.put("sets/x.yaml", &format!("{SET}# changed\n"));
-    *double
-        .unreadable
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = vec!["sets/x.yaml"];
+    *double.unreadable.lock() = vec!["sets/x.yaml"];
     rig.restart(&double);
     rig.passes(3).await;
     assert_eq!(rig.flags_of_x(), Some(1), "held");
-    double
-        .unreadable
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clear();
+    double.unreadable.lock().clear();
     double.put("f.yaml", TWO);
     rig.schedule.tick();
     rig.passes(4).await;
@@ -431,10 +412,7 @@ async fn a_restarted_lane_keeps_what_was_restored() {
     assert_eq!(rig.flags_of_x(), Some(1), "restored");
     rig.end_the_lane(&double, 2).await;
     double.fail.store(false, Ordering::SeqCst);
-    *double
-        .unreadable
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = vec!["sets/x.yaml"];
+    *double.unreadable.lock() = vec!["sets/x.yaml"];
     rig.restart(&double);
     rig.passes(3).await;
     assert_eq!(rig.flags_of_x(), Some(1), "after the restart");
@@ -462,10 +440,7 @@ async fn a_restarted_block_lane_keeps_each_flag_file(
     rig.end_the_lane(&double, 2).await;
     double.put("setblock/f.yaml", &(flag("one") + &flag("wasp")));
     double.put("setblock/g.yaml", &(flag("bee") + "# changed\n"));
-    *double
-        .unreadable
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = unreadable.to_vec();
+    *double.unreadable.lock() = unreadable.to_vec();
     rig.restart(&double);
     rig.passes(3).await;
     assert_eq!(rig.serves("default"), Some(want));

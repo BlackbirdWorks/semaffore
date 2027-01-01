@@ -4,6 +4,7 @@ use super::{
     Chunk, EARLY_PAUSE, Fanout, FlushSettings, FlushStats, Flusher, KeepLedger, Parked, Pass,
     Queue, Sent, cut, flag_set_of, go_first, share,
 };
+use parking_lot::Mutex;
 use semaffore_core::AttemptId;
 use semaffore_core::Component;
 use semaffore_core::ExporterState;
@@ -15,9 +16,7 @@ use semaffore_core::Waiter;
 use semaffore_eval::Clock;
 use std::collections::BTreeSet;
 use std::sync::Arc;
-use std::sync::Mutex;
 use std::sync::OnceLock;
-use std::sync::PoisonError;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicI64;
 use std::sync::atomic::AtomicU64;
@@ -126,10 +125,7 @@ impl Flusher {
     }
 
     pub(super) fn failed_now(&self) {
-        *self
-            .last_error_at
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = self.clock.as_ref().map(|clock| clock.now());
+        *self.last_error_at.lock() = self.clock.as_ref().map(|clock| clock.now());
     }
 
     /// The task of the flusher ended: the state of the exporter says `stopped` from now on.
@@ -207,8 +203,8 @@ impl Flusher {
     /// The uses that are owed: taken from the ledger and not yet written, including those of a flush that was cut off.
     #[must_use]
     pub fn owed_count(&self) -> i64 {
-        let owed = self.queue.owed();
-        let parked = self.parked.lock().unwrap_or_else(PoisonError::into_inner);
+        let owed = self.queue.owed.lock();
+        let parked = self.parked.lock();
         parked
             .iter()
             .flat_map(|p| p.records.iter())
@@ -224,8 +220,8 @@ impl Flusher {
     #[must_use]
     pub fn state(&self) -> ExporterState {
         // both held: a record moves from the flush to one of them under its lock, so it is seen once
-        let owed = self.queue.owed();
-        let parked = self.parked.lock().unwrap_or_else(PoisonError::into_inner);
+        let owed = self.queue.owed.lock();
+        let parked = self.parked.lock();
         let kept = parked
             .iter()
             .fold(owed.len(), |n, chunk| n.saturating_add(chunk.records.len()));
@@ -246,10 +242,7 @@ impl Flusher {
             (false, true, false) if self.timed_out.load(Ordering::Relaxed) => "timeout",
             (false, true, false) => "other",
         };
-        let last_error_at = *self
-            .last_error_at
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let last_error_at = *self.last_error_at.lock();
         ExporterState {
             name: self.name.clone(),
             kind: self.sink.kind(),
@@ -310,14 +303,11 @@ impl Flusher {
     /// store that fails is not asked again at every drain (Go `flushNow`, `flushPause`).
     pub(super) async fn flush_early(&self, waiter: &dyn Waiter) {
         // a tick may have sent them meanwhile
-        if self.queue.owed().len() < self.queue.early_at {
+        if self.queue.owed.lock().len() < self.queue.early_at {
             return;
         }
         {
-            let mut pause = self
-                .early_pause
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
+            let mut pause = self.early_pause.lock();
             let now = Instant::now();
             if pause.1.is_some_and(|until| now < until) {
                 return;
@@ -329,10 +319,7 @@ impl Flusher {
         let failed = self
             .flush_within(waiter, self.settings.timeout, false)
             .await;
-        let mut pause = self
-            .early_pause
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut pause = self.early_pause.lock();
         // the pause counts from the failure, however long the store took to fail (Go `pauseUntil`)
         *pause = if failed {
             let until = Instant::now().checked_add(self.early_pause_after(pause.0));
@@ -354,7 +341,7 @@ impl Flusher {
         if drain {
             self.fanout.deliver(&self.queue, self.clock.as_deref());
         }
-        let mut owed = self.queue.owed();
+        let mut owed = self.queue.owed.lock();
         // re-armed only when the owed records are strictly under the bound: an episode that ends at exactly the bound
         // and goes over again is the same episode
         if owed.len() < self.queue.bound {
@@ -372,7 +359,7 @@ impl Flusher {
     /// Keep records of the flush that runs: they leave the in-flight count under the lock that makes them owed, so a
     /// concurrent [`Flusher::owed_count`] sees them once.
     pub(super) fn hand_back<'a>(&self, chunks: impl IntoIterator<Item = &'a [UsageRecord]>) {
-        let mut owed = self.queue.owed();
+        let mut owed = self.queue.owed.lock();
         for records in chunks {
             owed.extend(records.iter().cloned());
             self.release(records);
@@ -396,7 +383,6 @@ impl Flusher {
         let asked: Vec<(AttemptId, String)> = self
             .parked
             .lock()
-            .unwrap_or_else(PoisonError::into_inner)
             .iter()
             .map(|chunk| (chunk.attempt, chunk.flag_set.clone()))
             .collect();
@@ -448,7 +434,7 @@ impl Flusher {
     }
 
     pub(super) fn unpark(&self, attempt: AttemptId) -> Option<Parked> {
-        let mut parked = self.parked.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut parked = self.parked.lock();
         let at = parked.iter().position(|chunk| chunk.attempt == attempt)?;
         Some(parked.remove(at))
     }
@@ -456,7 +442,7 @@ impl Flusher {
     /// A parked chunk that was not applied is owed again. It moves under the lock of `owed`, taken first as in
     /// [`Flusher::state`], so that a concurrent reader sees its records once.
     pub(super) fn owe_parked(&self, attempt: AttemptId) {
-        let mut owed = self.queue.owed();
+        let mut owed = self.queue.owed.lock();
         if let Some(chunk) = self.unpark(attempt) {
             owed.extend(chunk.records);
             self.queue.trim(&mut owed);
@@ -523,11 +509,7 @@ impl Flusher {
             read_only: false,
         };
         // a flush that only settles lost answers asks the store too
-        let had_parked = !self
-            .parked
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .is_empty();
+        let had_parked = !self.parked.lock().is_empty();
         let mut blocked = self.settle_parked(&mut pass).await;
         // a flag set whose lost answer the store could not settle sends nothing now: the flush did not do its work, even
         // when no new count of that set is owed
@@ -561,7 +543,7 @@ impl Flusher {
 
     /// Go `sendOrder`: the flag sets whose write ran out a flush go after the others.
     pub(super) fn slow_last(&self, chunks: &mut [Chunk]) {
-        let slow = self.slow.lock().unwrap_or_else(PoisonError::into_inner);
+        let slow = self.slow.lock();
         chunks.sort_by_key(|chunk| flag_set_of(chunk).is_some_and(|set| slow.contains(set)));
     }
 
@@ -571,7 +553,7 @@ impl Flusher {
         let Some(set) = flag_set else {
             return;
         };
-        let mut slow = self.slow.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut slow = self.slow.lock();
         if done {
             slow.remove(set);
         } else if alone && pass.over() {
@@ -590,8 +572,7 @@ impl Flusher {
     ) -> bool {
         let mut unreached = false;
         let mut stopped_at = chunks.len();
-        let mut resume =
-            std::mem::take(&mut *self.resume.lock().unwrap_or_else(PoisonError::into_inner));
+        let mut resume = std::mem::take(&mut *self.resume.lock());
         resume.set = None;
         let mut cut = false;
         // the flag set that was sent first: it had the flush to itself

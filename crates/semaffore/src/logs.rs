@@ -1,9 +1,10 @@
 //! The log lines of the relay: the stock formatters of `tracing-subscriber`, written by the stock non-blocking writer of
 //! `tracing-appender`.
 
+use parking_lot::Mutex;
 use std::io::Write;
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender};
-use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use semaffore_config::LogFormat;
@@ -135,10 +136,7 @@ impl Output {
     /// ```
     pub fn write_out(mut self) {
         // the guard of the library gives up after about a second: the wait for the queued lines is here, before it
-        let reached = self
-            .reached
-            .get_mut()
-            .unwrap_or_else(PoisonError::into_inner);
+        let reached = self.reached.get_mut();
         loop {
             let dropped = self.drops.dropped_lines();
             let _ = self.writer.write_all(MARK);

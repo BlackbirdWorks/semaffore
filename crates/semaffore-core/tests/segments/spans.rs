@@ -1,6 +1,7 @@
 //! `client_span` and `sent_span`: the client span of a call to a store.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use parking_lot::Mutex;
+use std::sync::Arc;
 
 use rstest::rstest;
 use semaffore_core::{Attr, Command, Parent, Span, SpanEnd, SpanKind, SpanLink, SpanNames, Trace};
@@ -11,17 +12,11 @@ struct Log(Arc<Mutex<Vec<String>>>);
 
 impl Log {
     fn push(&self, line: String) {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(line);
+        self.0.lock().push(line);
     }
 
     fn lines(&self) -> Vec<String> {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        self.0.lock().clone()
     }
 }
 

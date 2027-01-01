@@ -4,10 +4,11 @@
 
 pub mod common;
 
+use parking_lot::Mutex;
 use semaffore_testhelpers::LogBuffer;
 use semaffore_testhelpers::ManualTicker;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
@@ -262,7 +263,7 @@ impl SpanExporter for Inner {
     }
 
     fn set_resource(&mut self, resource: &Resource) {
-        let mut service = self.service.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut service = self.service.lock();
         *service = resource
             .get(&Key::from_static_str("service.name"))
             .map(|value| value.to_string());
@@ -491,7 +492,7 @@ fn span_exporter_set_resource(#[case] name: &'static str) {
     let service = Arc::clone(&inner.service);
     let mut exporter = span_wrapper(inner);
     exporter.set_resource(&Resource::builder_empty().with_service_name(name).build());
-    let seen = service.lock().unwrap_or_else(PoisonError::into_inner);
+    let seen = service.lock();
     assert_eq!(seen.as_deref(), Some(name));
 }
 

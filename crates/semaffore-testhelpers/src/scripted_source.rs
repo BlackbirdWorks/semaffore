@@ -1,12 +1,13 @@
 //! A flag source whose files and faults a test scripts.
 
+use parking_lot::Mutex;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use semaffore_core::{BoxFuture, Object, ObjectInfo, Source, SourceError, Version};
 use tokio::sync::Semaphore;
 
-use crate::script::{Faults, Hold, lock, took};
+use crate::script::{Faults, Hold, took};
 
 /// What a fault of the source is set on.
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
@@ -80,7 +81,7 @@ impl ScriptedSource {
     /// semaffore_testhelpers::ScriptedSource::default().put("a.yaml", "x: 1");
     /// ```
     pub fn put(&self, key: &str, body: &str) {
-        lock(&self.files).insert(key.to_owned(), body.to_owned());
+        self.files.lock().insert(key.to_owned(), body.to_owned());
     }
 
     /// Removes a file.
@@ -89,7 +90,7 @@ impl ScriptedSource {
     /// semaffore_testhelpers::ScriptedSource::default().remove("a.yaml");
     /// ```
     pub fn remove(&self, key: &str) {
-        lock(&self.files).remove(key);
+        self.files.lock().remove(key);
     }
 
     /// Every following listing of exactly `prefix` fails with `error`.
@@ -152,7 +153,7 @@ impl ScriptedSource {
     #[must_use]
     pub fn hold_lists(&self) -> Arc<Hold> {
         let hold = Arc::new(Hold::new());
-        *lock(&self.hold) = Some(Arc::clone(&hold));
+        *self.hold.lock() = Some(Arc::clone(&hold));
         hold
     }
 
@@ -174,7 +175,7 @@ impl ScriptedSource {
     /// ```
     #[must_use]
     pub fn lists(&self) -> u64 {
-        *lock(&self.lists)
+        *self.lists.lock()
     }
 
     /// The reads made so far, failed ones included.
@@ -184,7 +185,7 @@ impl ScriptedSource {
     /// ```
     #[must_use]
     pub fn reads(&self) -> u64 {
-        *lock(&self.reads)
+        *self.reads.lock()
     }
 
     /// Every key that was asked for by a read.
@@ -194,7 +195,7 @@ impl ScriptedSource {
     /// ```
     #[must_use]
     pub fn read_keys(&self) -> BTreeSet<String> {
-        lock(&self.read_keys).clone()
+        self.read_keys.lock().clone()
     }
 
     fn listing(&self, prefix: &str) -> Result<Vec<ObjectInfo>, SourceError> {
@@ -205,7 +206,9 @@ impl ScriptedSource {
         if let Some(error) = fault {
             return Err(error);
         }
-        Ok(lock(&self.files)
+        Ok(self
+            .files
+            .lock()
             .iter()
             .filter(|(key, _)| key.starts_with(prefix))
             .map(|(key, body)| ObjectInfo {
@@ -221,7 +224,7 @@ impl ScriptedSource {
         if let Some(error) = self.faults.take(&Target::Read(key.to_owned())) {
             return Err(error);
         }
-        let body = lock(&self.files).get(key).cloned();
+        let body = self.files.lock().get(key).cloned();
         let body = body.ok_or(SourceError::NotFound)?;
         Ok(Object {
             key: key.to_owned(),
@@ -236,11 +239,11 @@ impl Source for ScriptedSource {
     fn list<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
         Box::pin(async move {
             {
-                let mut lists = lock(&self.lists);
+                let mut lists = self.lists.lock();
                 *lists = lists.saturating_add(1);
             }
             self.listed.add_permits(1);
-            let hold = lock(&self.hold).clone();
+            let hold = self.hold.lock().clone();
             if let Some(hold) = hold {
                 hold.pass().await;
             }
@@ -251,10 +254,10 @@ impl Source for ScriptedSource {
     fn read<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Object, SourceError>> {
         Box::pin(async move {
             {
-                let mut reads = lock(&self.reads);
+                let mut reads = self.reads.lock();
                 *reads = reads.saturating_add(1);
             }
-            lock(&self.read_keys).insert(key.to_owned());
+            self.read_keys.lock().insert(key.to_owned());
             self.file(key)
         })
     }

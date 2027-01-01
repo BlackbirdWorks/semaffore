@@ -15,16 +15,17 @@ mod passes;
 use super::BreakerState;
 use super::gate::Gate;
 use crate::store::{Command, MetaFault, MetaRead, SdkMeta, StoreError};
+use parking_lot::{Mutex, MutexGuard};
 use std::collections::{HashMap, HashSet};
 use std::num::NonZeroUsize;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
-use super::{FileId, MetaTable, Segments, lock};
+use super::{FileId, MetaTable, Segments};
 use crate::{
     segments::ReadClass,
     trace::{Attr, BackgroundSpan, Component, SharedTracer},
@@ -320,7 +321,7 @@ struct Tick<'a> {
 impl ConnState {
     /// The cell of `key`: the one its followers hold, or an empty one when it has none.
     pub(super) fn said_of(&self, key: &str) -> Arc<SaidCell> {
-        let mut said = lock(&self.said);
+        let mut said = self.said.lock();
         if let Some(cell) = said.get(key).and_then(Weak::upgrade) {
             return cell;
         }
@@ -337,7 +338,7 @@ impl ConnState {
 
     /// The cell of `key` when a snapshot follows it.
     fn live_said(&self, key: &str) -> Option<Arc<SaidCell>> {
-        lock(&self.said).get(key).and_then(Weak::upgrade)
+        self.said.lock().get(key).and_then(Weak::upgrade)
     }
 
     /// Keeps how the last call ended.
@@ -364,7 +365,7 @@ impl ConnState {
     /// The call of a lookup or of a pull ended: tells the first failure and the recovery, once each.
     pub(super) fn observe_call(&self, connection: &str, result: Result<(), StoreError>) {
         self.record(result.is_ok());
-        let mut calls = lock(&self.calls);
+        let mut calls = self.calls.lock();
         match (result, *calls) {
             (Ok(()), Calls::Working) => {}
             (Ok(()), Calls::Unknown) => {
@@ -391,19 +392,19 @@ impl ConnState {
 
     /// May the metadata be read now? A denied connection is not read until its try is due.
     fn due(&self, now: Duration) -> bool {
-        lock(&self.off).is_none_or(|(due, _)| now >= due)
+        self.off.lock().is_none_or(|(due, _)| now >= due)
     }
 
     /// Is the read denied (off)?
     #[must_use]
     pub fn is_off(&self) -> bool {
-        lock(&self.off).is_some()
+        self.off.lock().is_some()
     }
 
     /// Record what one read found: one warning for the change into the denial, one wait that doubles from a minute to
     /// 15 minutes while the denial lasts, and only an answer ends it.
     fn observe(&self, connection: &str, denied: bool, answered: bool, now: Duration) -> Verdict {
-        let mut off = lock(&self.off);
+        let mut off = self.off.lock();
         if denied {
             let wait = if let Some((_, wait)) = *off {
                 wait.saturating_mul(2).min(META_RECHECK_MAX)
@@ -526,7 +527,7 @@ impl ConnStates {
         if !file.has_digest() {
             return Arc::new(make(None));
         }
-        let mut units = lock(&self.units);
+        let mut units = self.units.lock();
         units.retain(|_, (_, held)| held.strong_count() > 0);
         if let Some(unit) = units.get(file).and_then(|(_, held)| held.upgrade()) {
             return unit;
@@ -544,13 +545,13 @@ impl ConnStates {
 
     /// Held while a flag set takes or leaves segments of a binding, so that who holds what does not change beneath it.
     pub(super) fn adopting(&self) -> MutexGuard<'_, ()> {
-        lock(&self.holders)
+        self.holders.lock()
     }
 
     /// The state of a connection, made on first use.
     #[must_use]
     pub fn of(&self, connection: &str) -> Arc<ConnState> {
-        let mut conns = lock(&self.conns);
+        let mut conns = self.conns.lock();
         // asked for each call to a store: the name is copied once, when the connection is first seen
         if let Some(state) = conns.get(connection) {
             return Arc::clone(state);

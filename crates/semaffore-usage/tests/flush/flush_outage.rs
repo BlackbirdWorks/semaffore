@@ -1,8 +1,9 @@
 //! A usage store that stops answering: the flush ends, the operator is told once, and no count is lost or doubled. The
 //! clock is paused: the times below are virtual.
 
+use parking_lot::Mutex;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use jiff::Timestamp;
@@ -41,7 +42,7 @@ impl Store {
             let n = self.attempts.fetch_add(1, Ordering::SeqCst);
             return Err(UsageError::Lost(AttemptId(n)));
         }
-        self.applied.lock().unwrap().extend_from_slice(records);
+        self.applied.lock().extend_from_slice(records);
         Ok(())
     }
 
@@ -49,7 +50,6 @@ impl Store {
         let mut got: Vec<_> = self
             .applied
             .lock()
-            .unwrap()
             .iter()
             .map(|r| (r.flag_set.clone(), r.last_used, r.count))
             .collect();
@@ -226,7 +226,7 @@ impl UsageSink for OneInTime {
         Box::pin(async {
             Store::unanswered(later(self.takes)).await;
             let set = records.first().map(|r| r.flag_set.clone());
-            self.written.lock().unwrap().extend(set);
+            self.written.lock().extend(set);
             Ok(())
         })
     }
@@ -262,7 +262,7 @@ async fn every_flag_set_of_a_slow_store_is_written_in_turn(
         }
         flusher.flush(&TimerWaiter).await;
     }
-    assert_eq!(*sink.written.lock().unwrap(), want);
+    assert_eq!(*sink.written.lock(), want);
 }
 
 /// `onExhausted: drop`: a slow flush that ends between two batches drops nothing, and the warning says so.
@@ -315,7 +315,7 @@ impl UsageSink for OneHung {
             if set == "a" && !self.lost.swap(true, Ordering::SeqCst) {
                 return Err(UsageError::Lost(AttemptId(1)));
             }
-            self.applied.lock().unwrap().push(set);
+            self.applied.lock().push(set);
             Ok(())
         })
     }
@@ -348,7 +348,7 @@ async fn a_hung_question_about_a_lost_answer_holds_back_its_flag_set_only() {
         count(&ledger, "b", i64::from(round));
         flusher.flush(&TimerWaiter).await;
         assert_eq!(
-            *sink.applied.lock().unwrap(),
+            *sink.applied.lock(),
             vec!["b"; usize::try_from(round).unwrap()],
             "flush {round}"
         );
@@ -452,7 +452,6 @@ impl Steady {
         let names: Vec<String> = (from..to).map(|n| format!("f{n:04}")).collect();
         self.applied
             .lock()
-            .unwrap()
             .iter()
             .filter(|r| r.flag_set == "s" && names.contains(&r.flag))
             .map(|r| r.count)
@@ -472,7 +471,7 @@ impl UsageSink for Steady {
     ) -> BoxFuture<'a, Result<(), UsageError>> {
         Box::pin(async {
             Store::unanswered(later(self.takes)).await;
-            self.applied.lock().unwrap().extend_from_slice(records);
+            self.applied.lock().extend_from_slice(records);
             Ok(())
         })
     }
@@ -544,7 +543,7 @@ async fn a_chunk_cut_by_the_end_of_the_flush_is_dropped_only_when_the_retries_ar
     flusher.flush(&TimerWaiter).await;
     assert_eq!(flusher.state().usage_dropped, dropped);
     flusher.flush(&TimerWaiter).await;
-    let written = i64::try_from(sink.applied.lock().unwrap().len()).unwrap();
+    let written = i64::try_from(sink.applied.lock().len()).unwrap();
     assert_eq!(written, 2_i64.saturating_sub(dropped));
     assert_eq!(flusher.owed_count(), 0);
 }
@@ -568,7 +567,7 @@ async fn a_hung_question_at_shutdown_leaves_the_healthy_flag_sets_the_drain_wind
     count(&ledger, "b", 2);
     let (_stop, stopped) = tokio::sync::watch::channel(true);
     flusher.run(&TimerWaiter, stopped).await;
-    assert_eq!(*sink.applied.lock().unwrap(), vec!["b"]);
+    assert_eq!(*sink.applied.lock(), vec!["b"]);
     assert_eq!(
         (flusher.owed_count(), flusher.state().usage_dropped),
         (1, 0)
@@ -603,7 +602,7 @@ impl UsageSink for HungSet {
                 });
             }
             let uses = records.iter().map(|r| (r.flag_set.clone(), r.last_used));
-            self.applied.lock().unwrap().extend(uses);
+            self.applied.lock().extend(uses);
             Ok(())
         })
     }
@@ -647,7 +646,7 @@ async fn one_unanswered_flag_set_leaves_the_others_written_within_two_flushes(
             count(&ledger, set, round.saturating_mul(3600));
         }
         flusher.flush(&TimerWaiter).await;
-        let healthy = sink.applied.lock().unwrap().len();
+        let healthy = sink.applied.lock().len();
         let due = usize::try_from(round.saturating_sub(1))
             .unwrap()
             .saturating_mul(2);
@@ -656,7 +655,7 @@ async fn one_unanswered_flag_set_leaves_the_others_written_within_two_flushes(
     sink.healed.store(true, Ordering::SeqCst);
     flusher.flush(&TimerWaiter).await;
     flusher.flush(&TimerWaiter).await;
-    let mut got = sink.applied.lock().unwrap().clone();
+    let mut got = sink.applied.lock().clone();
     got.sort_unstable();
     let want: Vec<(String, i64)> = ["a", "b", "c"]
         .iter()
@@ -704,7 +703,7 @@ impl UsageSink for NeverA {
                 Store::unanswered(deadline).await;
                 return Err(UsageError::Unavailable);
             }
-            self.0.lock().unwrap().push(set);
+            self.0.lock().push(set);
             Ok(())
         })
     }
@@ -729,7 +728,7 @@ async fn a_flag_set_whose_write_hangs_goes_last() {
         flusher.flush(&TimerWaiter).await;
     }
     // the first flush is spent on `a`; `b` gets the records of every flush from the second on
-    assert_eq!(sink.0.lock().unwrap().len(), 4);
+    assert_eq!(sink.0.lock().len(), 4);
 }
 
 /// The first write of flag set `a` loses its answer just before the flush ends; the first of `b` gets what is left and
@@ -761,7 +760,7 @@ impl UsageSink for Remainder {
         Box::pin(async move {
             let set = records.first().map(|r| r.flag_set.clone()).unwrap();
             let first = {
-                let mut order = self.order.lock().unwrap();
+                let mut order = self.order.lock();
                 let first = !order.contains(&set);
                 order.push(set.clone());
                 first
@@ -796,5 +795,5 @@ async fn a_flag_set_that_got_the_rest_of_a_flush_is_not_slow() {
     count(&ledger, "b", 2);
     flusher.flush(&TimerWaiter).await;
     flusher.flush(&TimerWaiter).await;
-    assert_eq!(*sink.order.lock().unwrap(), ["a", "b", "b", "a"]);
+    assert_eq!(*sink.order.lock(), ["a", "b", "b", "a"]);
 }

@@ -1,7 +1,8 @@
 //! `Budget`: what the bytes of the collector bodies count, one table per counter.
 
+use parking_lot::{Condvar, Mutex};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
 
 use axum::Router;
 use axum::body::{Body, Bytes};
@@ -36,7 +37,7 @@ struct Gate {
 
 impl Gate {
     fn open(&self) {
-        *self.open.lock().expect("gate") = true;
+        *self.open.lock() = true;
         self.opened.notify_all();
     }
 }
@@ -48,8 +49,8 @@ impl EventSink for Gate {
 
     fn accept(&self, _event: ClientEvent) -> bool {
         self.entered.fetch_add(1, Ordering::SeqCst);
-        let open = self.open.lock().expect("gate");
-        drop(self.opened.wait_while(open, |open| !*open).expect("gate"));
+        let mut open = self.open.lock();
+        self.opened.wait_while(&mut open, |open| !*open);
         true
     }
 }

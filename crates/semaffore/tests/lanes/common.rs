@@ -1,9 +1,10 @@
+use parking_lot::{Mutex, MutexGuard};
 use semaffore_core::{Asked, PassTrace, SharedTracer};
 use semaffore_otel::{OtelTracer, Settings, Variables};
 use semaffore_testhelpers::word_of;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use semaffore_core::{
@@ -140,7 +141,7 @@ struct Answered(Arc<Mutex<Vec<String>>>, String);
 
 impl Drop for Answered {
     fn drop(&mut self) {
-        let mut answered = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut answered = self.0.lock();
         answered.push(std::mem::take(&mut self.1));
     }
 }
@@ -151,12 +152,7 @@ struct HeldDrop<'a>(&'a Double);
 impl Drop for HeldDrop<'_> {
     fn drop(&mut self) {
         self.0.dropping.send_modify(|n| *n = n.saturating_add(1));
-        let _ = self
-            .0
-            .let_go
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .recv_timeout(test_timeout());
+        let _ = self.0.let_go.lock().recv_timeout(test_timeout());
     }
 }
 
@@ -215,7 +211,7 @@ impl Double {
     }
 
     pub(crate) fn files(&self) -> MutexGuard<'_, BTreeMap<String, String>> {
-        self.files.lock().unwrap_or_else(PoisonError::into_inner)
+        self.files.lock()
     }
 
     pub(crate) fn put(&self, key: &str, text: &str) {
@@ -223,10 +219,7 @@ impl Double {
     }
 
     pub(crate) fn date(&self, key: &'static str, seconds: u64) {
-        self.dates
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(key, seconds);
+        self.dates.lock().insert(key, seconds);
     }
 
     pub(crate) fn lists(&self) -> u64 {
@@ -254,11 +247,7 @@ impl Double {
         if self.block.load(Ordering::SeqCst) {
             self.parked.send_modify(|n| *n = n.saturating_add(1));
             // a thread that is blocked until the test lets it go: such a row declares workers to spare
-            let _ = self
-                .let_go
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .recv_timeout(test_timeout());
+            let _ = self.let_go.lock().recv_timeout(test_timeout());
             // told to panic while it was held: the pass it is in fails once it is let go
             let panics = self.panics.load(Ordering::SeqCst);
             assert!(!panics, "the store panicked");
@@ -323,19 +312,11 @@ impl Double {
 impl Double {
     /// The error of a key that is set to be refused.
     fn refusal(&self, key: &str) -> Result<(), SourceError> {
-        let refused = *self
-            .refused_read
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let refused = *self.refused_read.lock();
         if refused == Some(key) {
             return Err(SourceError::Throttled);
         }
-        if self
-            .unreadable
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .contains(&key)
-        {
+        if self.unreadable.lock().contains(&key) {
             return Err(SourceError::failed("down"));
         }
         Ok(())
@@ -348,16 +329,9 @@ impl Source for Double {
         key: &'a str,
     ) -> BoxFuture<'a, (Result<Vec<ObjectInfo>, SourceError>, bool)> {
         Box::pin(async move {
-            self.headed
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push(key.to_owned());
+            self.headed.lock().push(key.to_owned());
             self.heads.send_modify(|n| *n = n.saturating_add(1));
-            let hangs = *self
-                .hang_head
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                == Some(key);
+            let hangs = *self.hang_head.lock() == Some(key);
             if hangs {
                 self.parked.send_modify(|n| *n = n.saturating_add(1));
                 std::future::pending::<()>().await;
@@ -374,14 +348,11 @@ impl Source for Double {
     }
 
     fn asked_wait(&self) -> Option<Asked> {
-        *self.wait.lock().unwrap_or_else(PoisonError::into_inner)
+        *self.wait.lock()
     }
 
     fn request_limit(&self) -> Option<u32> {
-        let throttled = self
-            .throttled
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let throttled = self.throttled.lock();
         throttled.map(|_| 7)
     }
 
@@ -392,39 +363,24 @@ impl Source for Double {
                 self.lists.send_modify(|n| *n = n.saturating_add(1));
                 return Err(SourceError::Waiting { until: asked.until });
             }
-            let held = *self
-                .hang_list
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
+            let held = *self.hang_list.lock();
             if held == Some(prefix) {
                 self.parked.send_modify(|n| *n = n.saturating_add(1));
                 std::future::pending::<()>().await;
             }
-            let throttled = *self
-                .throttled
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
+            let throttled = *self.throttled.lock();
             if throttled == Some(prefix) {
                 return Err(SourceError::Throttled);
             }
-            let refused = self
-                .unlisted
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .contains(&prefix);
-            if refused
-                || *self.denied.lock().unwrap_or_else(PoisonError::into_inner) == Some(prefix)
-            {
+            let refused = self.unlisted.lock().contains(&prefix);
+            if refused || *self.denied.lock() == Some(prefix) {
                 return Err(SourceError::Denied);
             }
             // only the listing of the flag set files is a pass of the place; the listing of a flag file is part of it
             if prefix.starts_with("set") {
                 self.lists.send_modify(|n| *n = n.saturating_add(1));
                 self.steer().await?;
-                let fails = *self
-                    .list_fails
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner);
+                let fails = *self.list_fails.lock();
                 if let Some(error) = fails {
                     return Err(error());
                 }
@@ -433,7 +389,7 @@ impl Source for Double {
                 self.file_lists.fetch_add(1, Ordering::SeqCst);
             }
             let files = self.files();
-            let dates = self.dates.lock().unwrap_or_else(PoisonError::into_inner);
+            let dates = self.dates.lock();
             Ok(files
                 .iter()
                 .filter(|(key, _)| key.starts_with(prefix))
@@ -450,21 +406,11 @@ impl Source for Double {
     fn read<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Object, SourceError>> {
         Box::pin(async move {
             let _ended = Answered(Arc::clone(&self.answered), key.to_owned());
-            self.asked
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push(key.to_owned());
-            let slow = self
-                .slow_read
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .take_if(|name| *name == key);
+            self.asked.lock().push(key.to_owned());
+            let slow = self.slow_read.lock().take_if(|name| *name == key);
             if let Some(pass) = self.pass.get() {
                 let traced = (key.to_owned(), pass.current().is_on());
-                self.traced
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .push(traced);
+                self.traced.lock().push(traced);
             }
             // a read that is held answers with what the file held when it was asked for
             let held = slow.and_then(|_| self.files().get(key).cloned());
@@ -477,7 +423,6 @@ impl Source for Double {
             let in_slow_prefix = self
                 .slow_prefix
                 .lock()
-                .unwrap_or_else(PoisonError::into_inner)
                 .is_some_and(|prefix| key.starts_with(prefix));
             if in_slow_prefix {
                 let held = self.held_reads.fetch_add(1, Ordering::SeqCst);
@@ -489,11 +434,7 @@ impl Source for Double {
                 }
                 self.held_reads.fetch_sub(1, Ordering::SeqCst);
             }
-            let panics = self
-                .panic_read
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .take_if(|name| *name == key);
+            let panics = self.panic_read.lock().take_if(|name| *name == key);
             if panics.is_some() {
                 self.parked.send_modify(|n| *n = n.saturating_add(1));
                 if let Ok(permit) = self.slow_gate.acquire().await {
@@ -501,27 +442,17 @@ impl Source for Double {
                 }
             }
             assert!(panics.is_none(), "the store panicked");
-            let hangs = self
-                .hang_read
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .take_if(|name| *name == key);
+            let hangs = self.hang_read.lock().take_if(|name| *name == key);
             if hangs.is_some() {
                 self.parked.send_modify(|n| *n = n.saturating_add(1));
                 std::future::pending::<()>().await;
             }
-            let fails = *self
-                .read_fails
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
+            let fails = *self.read_fails.lock();
             if let Some(error) = fails.filter(|_| !key.starts_with("sets/")) {
                 self.failed_reads.fetch_add(1, Ordering::SeqCst);
                 return Err(error());
             }
-            let fails = *self
-                .set_fails
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
+            let fails = *self.set_fails.lock();
             if let Some(error) = fails.filter(|_| key.starts_with("sets/")) {
                 return Err(error());
             }
@@ -532,7 +463,6 @@ impl Source for Double {
             let modified = self
                 .dates
                 .lock()
-                .unwrap_or_else(PoisonError::into_inner)
                 .get(key)
                 .and_then(|at| std::time::UNIX_EPOCH.checked_add(Duration::from_secs(*at)));
             Ok(Object {
@@ -926,16 +856,12 @@ pub(crate) fn with_key(name: &str, key: &str, file: &str) -> String {
 
 impl SnapshotCache for Kept {
     fn restore(&mut self) -> BoxFuture<'_, Vec<Arc<SetRecord>>> {
-        let records = self
-            .0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
+        let records = self.0.lock().clone();
         Box::pin(async { records })
     }
 
     fn save<'a>(&'a mut self, sets: &'a [Arc<SetRecord>]) -> BoxFuture<'a, bool> {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = sets.to_vec();
+        *self.0.lock() = sets.to_vec();
         Box::pin(async { true })
     }
 }
@@ -1001,10 +927,7 @@ impl Hand {
         double: &Double,
         hang: &'static str,
     ) {
-        *double
-            .hang_read
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(hang);
+        *double.hang_read.lock() = Some(hang);
         let abandoned = AtomicBool::new(true);
         if let Some(lane) = self.lanes.get_mut(place) {
             let ended = tokio::select! {
@@ -1220,7 +1143,7 @@ pub(crate) fn slow_objects_of_info(rig: &Rig) -> serde_json::Value {
 }
 
 pub(crate) fn asked(double: &Double, key: &str) -> usize {
-    let asked = double.asked.lock().unwrap_or_else(PoisonError::into_inner);
+    let asked = double.asked.lock();
     asked.iter().filter(|name| *name == key).count()
 }
 
@@ -1276,10 +1199,7 @@ pub(crate) const START: Duration = Duration::from_secs(40);
 
 /// How many reads of keys with `prefix` have ended.
 pub(crate) fn answered_under(double: &Double, prefix: &str) -> usize {
-    let answered = double
-        .answered
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
+    let answered = double.answered.lock();
     answered
         .iter()
         .filter(|key| key.starts_with(prefix))

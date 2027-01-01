@@ -9,10 +9,11 @@
 //! to [`MAX_HOLD`] of them. So a breaker that probed too early is let through again soon, and a store that answers
 //! probes while its lookups keep failing is soon tried no oftener than by the breakers' own cool-down.
 
+use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use futures_util::future::{Either, select};
@@ -352,10 +353,6 @@ impl<P: Clone> Recovery<P> {
         Some(claim)
     }
 
-    fn nodes(&self) -> MutexGuard<'_, Nodes<P>> {
-        self.nodes.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
     /// Notes the lookups of a call that failed, to be asked about: one probe for each node, `node` naming the node of
     /// a lookup and `ask` its probe.
     ///
@@ -374,7 +371,7 @@ impl<P: Clone> Recovery<P> {
         node: impl Fn(C) -> usize,
         ask: impl Fn(C) -> Option<P>,
     ) {
-        let mut nodes = self.nodes();
+        let mut nodes = self.nodes.lock();
         for lookup in failed {
             let node = node(lookup);
             if nodes.asked.len() < MAX_ASKED
@@ -405,7 +402,7 @@ impl<P: Clone> Recovery<P> {
         if !self.noted.load(Ordering::Acquire) {
             return;
         }
-        let mut nodes = self.nodes();
+        let mut nodes = self.nodes.lock();
         let running = self.turn.load(Ordering::Acquire) & RUNNING != 0;
         for lookup in served {
             let node = node(lookup);
@@ -420,7 +417,7 @@ impl<P: Clone> Recovery<P> {
 
     /// Forgets the counted nodes that the store no longer has.
     fn forget_gone(&self, serves: impl Fn(usize) -> bool) {
-        let mut nodes = self.nodes();
+        let mut nodes = self.nodes.lock();
         nodes.keep(serves);
         self.noted.store(nodes.noted(), Ordering::Release);
         drop(nodes);
@@ -429,12 +426,12 @@ impl<P: Clone> Recovery<P> {
     /// Is there no node to ask about?
     #[must_use]
     pub fn idle(&self) -> bool {
-        self.nodes().asked.is_empty()
+        self.nodes.lock().asked.is_empty()
     }
 
     /// The probes of one round: those of the nodes that are not held back.
     fn to_ask(&self) -> Vec<(usize, P)> {
-        let mut nodes = self.nodes();
+        let mut nodes = self.nodes.lock();
         let due = nodes.asked.iter_mut().filter_map(|asked| {
             if asked.hold > 0 {
                 asked.hold = asked.hold.saturating_sub(1);
@@ -450,7 +447,8 @@ impl<P: Clone> Recovery<P> {
     /// Is every node that is noted held back, with no try unanswered since? The time of a round does not run then: the
     /// store answered.
     fn all_held(&self) -> bool {
-        self.nodes()
+        self.nodes
+            .lock()
             .asked
             .iter()
             .all(|asked| asked.held && !asked.down)
@@ -458,7 +456,7 @@ impl<P: Clone> Recovery<P> {
 
     /// Takes the answers of one try of each node. True when one of them is to be counted now.
     fn settle(&self, answers: &[(usize, Probed)]) -> bool {
-        let mut nodes = self.nodes();
+        let mut nodes = self.nodes.lock();
         let mut counts = false;
         for (node, probed) in answers {
             counts |= nodes.settle(*node, probed.answers());
@@ -572,7 +570,7 @@ impl<P: Clone> Claim<P> {
                 link.report(Note::NotOpened);
                 // of one server, what failed during a round that was given up starts nothing (as in semaphore)
                 if !link.cluster() {
-                    self.recovery.nodes().asked.clear();
+                    self.recovery.nodes.lock().asked.clear();
                     self.begin();
                 }
             }

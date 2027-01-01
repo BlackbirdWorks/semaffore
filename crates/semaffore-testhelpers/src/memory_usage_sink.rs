@@ -1,13 +1,14 @@
 //! [`MemoryUsageSink`], the one usage sink double of the workspace. A test that needs a new behaviour of the
 //! [`UsageSink`] port from a double adds it here, so that a change of the port is made in one place.
 
+use parking_lot::Mutex;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use semaffore_core::{AttemptId, BoxFuture, Settlement, UsageError, UsageRecord, UsageSink};
 
-use crate::script::{Faults, Hold, lock};
+use crate::script::{Faults, Hold};
 
 /// What a standing fault of the sink is set on.
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
@@ -85,7 +86,7 @@ impl MemoryUsageSink {
     ///     .script([Err(semaffore_core::UsageError::ReadOnly), Ok(())]);
     /// ```
     pub fn script(&self, answers: impl IntoIterator<Item = Result<(), UsageError>>) {
-        lock(&self.script).extend(answers);
+        self.script.lock().extend(answers);
     }
 
     /// Every following export fails with `error`.
@@ -125,7 +126,7 @@ impl MemoryUsageSink {
     /// semaffore_testhelpers::MemoryUsageSink::new().panic_next(1);
     /// ```
     pub fn panic_next(&self, count: u32) {
-        *lock(&self.panics) = count;
+        *self.panics.lock() = count;
     }
 
     /// Takes every fault and panic away, and the answers of the script that are left.
@@ -135,8 +136,8 @@ impl MemoryUsageSink {
     /// ```
     pub fn recover(&self) {
         self.faults.clear();
-        lock(&self.script).clear();
-        *lock(&self.panics) = 0;
+        self.script.lock().clear();
+        *self.panics.lock() = 0;
     }
 
     /// Holds every following export until the handle lets it go. An export that is let go still takes the time of
@@ -148,7 +149,7 @@ impl MemoryUsageSink {
     #[must_use]
     pub fn hold(&self) -> Arc<Hold> {
         let hold = Arc::new(Hold::new());
-        *lock(&self.hold) = Some(Arc::clone(&hold));
+        *self.hold.lock() = Some(Arc::clone(&hold));
         hold
     }
 
@@ -159,7 +160,7 @@ impl MemoryUsageSink {
     /// semaffore_testhelpers::MemoryUsageSink::new().takes(std::time::Duration::from_secs(8));
     /// ```
     pub fn takes(&self, time: Duration) {
-        *lock(&self.takes) = Some(time);
+        *self.takes.lock() = Some(time);
     }
 
     /// A `Lost` answer applies the batch, as a transaction whose answer was lost on the way back.
@@ -168,7 +169,7 @@ impl MemoryUsageSink {
     /// semaffore_testhelpers::MemoryUsageSink::new().apply_when_lost();
     /// ```
     pub fn apply_when_lost(&self) {
-        *lock(&self.applied_on_loss) = true;
+        *self.applied_on_loss.lock() = true;
     }
 
     /// Answer the next [`UsageSink::settle`] calls with these, in order.
@@ -178,7 +179,7 @@ impl MemoryUsageSink {
     ///     .settlements([semaffore_core::Settlement::Applied]);
     /// ```
     pub fn settlements(&self, answers: impl IntoIterator<Item = Settlement>) {
-        lock(&self.settlements).extend(answers);
+        self.settlements.lock().extend(answers);
     }
 
     /// What [`UsageSink::settle`] answers once no answer of [`MemoryUsageSink::settlements`] is left;
@@ -188,7 +189,7 @@ impl MemoryUsageSink {
     /// semaffore_testhelpers::MemoryUsageSink::new().settles(semaffore_core::Settlement::Unknown);
     /// ```
     pub fn settles(&self, settlement: Settlement) {
-        *lock(&self.standing) = Some(settlement);
+        *self.standing.lock() = Some(settlement);
     }
 
     /// The batches recorded so far, in the order their exports ended.
@@ -198,7 +199,7 @@ impl MemoryUsageSink {
     /// ```
     #[must_use]
     pub fn batches(&self) -> Vec<Vec<UsageRecord>> {
-        lock(&self.batches).clone()
+        self.batches.lock().clone()
     }
 
     /// The records of [`MemoryUsageSink::batches`], one after the other.
@@ -208,7 +209,7 @@ impl MemoryUsageSink {
     /// ```
     #[must_use]
     pub fn written(&self) -> Vec<UsageRecord> {
-        lock(&self.batches).concat()
+        self.batches.lock().concat()
     }
 
     /// The sum of the counts of the recorded batches, by flag set and flag.
@@ -219,7 +220,7 @@ impl MemoryUsageSink {
     #[must_use]
     pub fn totals(&self) -> BTreeMap<(String, String), i64> {
         let mut out = BTreeMap::new();
-        for record in lock(&self.batches).iter().flatten() {
+        for record in self.batches.lock().iter().flatten() {
             let total = out
                 .entry((record.flag_set.clone(), record.flag.clone()))
                 .or_insert(0_i64);
@@ -236,7 +237,7 @@ impl MemoryUsageSink {
     /// ```
     #[must_use]
     pub fn chunks(&self) -> Vec<(String, usize)> {
-        lock(&self.chunks).clone()
+        self.chunks.lock().clone()
     }
 
     /// How many times [`UsageSink::settle`] was asked.
@@ -246,7 +247,7 @@ impl MemoryUsageSink {
     /// ```
     #[must_use]
     pub fn settled(&self) -> u64 {
-        *lock(&self.settled)
+        *self.settled.lock()
     }
 
     /// How many times [`UsageSink::abandon`] was called.
@@ -256,17 +257,17 @@ impl MemoryUsageSink {
     /// ```
     #[must_use]
     pub fn abandoned(&self) -> u64 {
-        *lock(&self.abandoned)
+        *self.abandoned.lock()
     }
 
     async fn scripted(&self, records: &[UsageRecord], index: usize) -> Result<(), UsageError> {
         let flag_set = records
             .first()
             .map_or_else(String::new, |record| record.flag_set.clone());
-        lock(&self.chunks).push((flag_set.clone(), index));
+        self.chunks.lock().push((flag_set.clone(), index));
         self.waited().await;
         assert!(!self.panics_now(), "the sink double panics on a flush");
-        let scripted = lock(&self.script).pop_front();
+        let scripted = self.script.lock().pop_front();
         let answer = scripted.unwrap_or_else(|| {
             self.faults
                 .take(&Target::Every)
@@ -274,26 +275,26 @@ impl MemoryUsageSink {
                 .map_or(Ok(()), Err)
         });
         let lost = matches!(answer, Err(UsageError::Lost(_)));
-        if answer.is_ok() || (lost && *lock(&self.applied_on_loss)) {
-            lock(&self.batches).push(records.to_vec());
+        if answer.is_ok() || (lost && *self.applied_on_loss.lock()) {
+            self.batches.lock().push(records.to_vec());
         }
         answer.map_err(|error| self.opened(error))
     }
 
     /// Whether this export is one of those that panic, counted off.
     fn panics_now(&self) -> bool {
-        let mut left = lock(&self.panics);
+        let mut left = self.panics.lock();
         let panics = *left > 0;
         *left = left.saturating_sub(1);
         panics
     }
 
     async fn waited(&self) {
-        let hold = lock(&self.hold).clone();
+        let hold = self.hold.lock().clone();
         if let Some(hold) = hold {
             hold.pass().await;
         }
-        let takes = *lock(&self.takes);
+        let takes = *self.takes.lock();
         if let Some(time) = takes {
             tokio::time::sleep(time).await;
         }
@@ -305,7 +306,7 @@ impl MemoryUsageSink {
             return error;
         };
         {
-            let mut attempts = lock(&self.attempts);
+            let mut attempts = self.attempts.lock();
             while !attempts.given.insert(id) {
                 id = id.wrapping_add(1);
             }
@@ -327,15 +328,15 @@ impl UsageSink for MemoryUsageSink {
     fn settle(&self, attempt: AttemptId) -> BoxFuture<'_, Settlement> {
         Box::pin(async move {
             {
-                let mut settled = lock(&self.settled);
+                let mut settled = self.settled.lock();
                 *settled = settled.saturating_add(1);
             }
-            let next = lock(&self.settlements).pop_front();
+            let next = self.settlements.lock().pop_front();
             let settlement = next
-                .or_else(|| *lock(&self.standing))
+                .or_else(|| *self.standing.lock())
                 .unwrap_or(Settlement::NotApplied);
             if settlement != Settlement::Unknown {
-                lock(&self.attempts).open.remove(&attempt.0);
+                self.attempts.lock().open.remove(&attempt.0);
             }
             settlement
         })
@@ -343,10 +344,10 @@ impl UsageSink for MemoryUsageSink {
 
     fn abandon(&self, attempt: AttemptId) {
         {
-            let mut abandoned = lock(&self.abandoned);
+            let mut abandoned = self.abandoned.lock();
             *abandoned = abandoned.saturating_add(1);
         }
-        lock(&self.attempts).open.remove(&attempt.0);
+        self.attempts.lock().open.remove(&attempt.0);
     }
 
     fn kind(&self) -> &'static str {
@@ -354,6 +355,6 @@ impl UsageSink for MemoryUsageSink {
     }
 
     fn open_attempts(&self) -> usize {
-        lock(&self.attempts).open.len()
+        self.attempts.lock().open.len()
     }
 }

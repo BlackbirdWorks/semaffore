@@ -922,17 +922,17 @@ fn read_request(stream: &mut std::net::TcpStream) -> Vec<u8> {
 }
 
 /// An OTLP collector double: keeps every byte it is sent and answers each request with 200.
-fn collector() -> (u16, Arc<std::sync::Mutex<Vec<u8>>>) {
+fn collector() -> (u16, Arc<parking_lot::Mutex<Vec<u8>>>) {
     use std::io::Write as _;
     let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = socket.local_addr().unwrap().port();
-    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = Arc::new(parking_lot::Mutex::new(Vec::new()));
     let kept = Arc::clone(&seen);
     std::thread::spawn(move || {
         for stream in socket.incoming() {
             let Ok(mut stream) = stream else { break };
             let request = read_request(&mut stream);
-            kept.lock().unwrap().extend_from_slice(&request);
+            kept.lock().extend_from_slice(&request);
             let _ = stream
                 .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
         }
@@ -1008,8 +1008,8 @@ fn segment_files() -> tempfile::TempDir {
 }
 
 /// The names of spans and commands that no export holds yet.
-fn not_exported(exported: &std::sync::Mutex<Vec<u8>>) -> Vec<&'static str> {
-    let text = String::from_utf8_lossy(&exported.lock().unwrap()).into_owned();
+fn not_exported(exported: &parking_lot::Mutex<Vec<u8>>) -> Vec<&'static str> {
+    let text = String::from_utf8_lossy(&exported.lock()).into_owned();
     [
         "segments snapshot refresh",
         "segments version check",

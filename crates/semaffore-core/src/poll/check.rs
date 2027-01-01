@@ -298,7 +298,7 @@ pub async fn run_bounded(
     gated: bool,
     waiter: &dyn Waiter,
 ) -> Verdict {
-    let last = std::sync::Mutex::new(None::<(Class, &'static str)>);
+    let last = parking_lot::Mutex::new(None::<(Class, &'static str)>);
     let tries = std::sync::atomic::AtomicU32::new(0);
     let retry = async {
         loop {
@@ -319,9 +319,7 @@ pub async fn run_bounded(
                     if !cures {
                         return Check::Failed(class, detail);
                     }
-                    *last
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((class, detail));
+                    *last.lock() = Some((class, detail));
                 }
             }
             waiter.wait(CHECK_RETRY_EVERY).await;
@@ -330,7 +328,7 @@ pub async fn run_bounded(
     let mut skipped = false;
     let check = tokio::select! {
         done = retry => done,
-        () = waiter.wait(bound) => match *last.lock().unwrap_or_else(std::sync::PoisonError::into_inner) {
+        () = waiter.wait(bound) => match *last.lock() {
             Some((Class::NotUsed, _)) => {
                 skipped = true;
                 Check::Passed
@@ -474,7 +472,7 @@ pub enum CheckOutcome {
 pub struct CheckTally {
     total: u32,
     /// Passed, failed and skipped.
-    counts: std::sync::Mutex<(u32, u32, u32)>,
+    counts: parking_lot::Mutex<(u32, u32, u32)>,
 }
 
 impl CheckTally {
@@ -483,17 +481,14 @@ impl CheckTally {
     pub const fn new(total: u32) -> Self {
         Self {
             total,
-            counts: std::sync::Mutex::new((0, 0, 0)),
+            counts: parking_lot::Mutex::new((0, 0, 0)),
         }
     }
 
     /// Record one connection; the last one logs `connections checked`.
     pub fn record(&self, outcome: CheckOutcome) {
         let (passed, failed, skipped) = {
-            let mut counts = self
-                .counts
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut counts = self.counts.lock();
             match outcome {
                 CheckOutcome::Passed => counts.0 = counts.0.saturating_add(1),
                 CheckOutcome::Failed => counts.1 = counts.1.saturating_add(1),

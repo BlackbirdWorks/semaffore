@@ -322,9 +322,9 @@ mod rows {
     async fn a_stream_goes_over_tls_on_a_listener_that_serves_streams(#[case] h1_only: bool) {
         let pki = pki();
         let (events, received) = tokio::sync::mpsc::channel::<&'static str>(1);
-        let received = Arc::new(std::sync::Mutex::new(Some(received)));
+        let received = Arc::new(parking_lot::Mutex::new(Some(received)));
         let route = get(move || async move {
-            let events = received.lock().expect("lock").take().expect("one request");
+            let events = received.lock().take().expect("one request");
             let parts = futures_util::stream::unfold(events, |mut events| async move {
                 let event = events.recv().await?;
                 Some((Ok::<_, std::convert::Infallible>(event), events))
@@ -1070,9 +1070,9 @@ mod rows {
         } = pki();
         let (parts, received) = tokio::sync::mpsc::channel::<axum::body::Bytes>(64);
         let (dropped, cut) = oneshot::channel::<()>();
-        let ends = Arc::new(std::sync::Mutex::new(Some((received, dropped))));
+        let ends = Arc::new(parking_lot::Mutex::new(Some((received, dropped))));
         let route = get(move || async move {
-            let (received, dropped) = ends.lock().expect("lock").take().expect("one request");
+            let (received, dropped) = ends.lock().take().expect("one request");
             let parts = futures_util::stream::unfold(
                 (received, dropped),
                 |(mut received, dropped)| async move {

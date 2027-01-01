@@ -1,7 +1,8 @@
 //! Several exporters of one ledger: each has a queue of its own, so what one store does is nothing to the others.
 
+use parking_lot::Mutex;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use rstest::rstest;
@@ -33,7 +34,7 @@ impl Default for Store {
 
 impl Store {
     fn applied(&self) -> Vec<(String, i64)> {
-        let mut got = self.applied.lock().unwrap().clone();
+        let mut got = self.applied.lock().clone();
         got.sort_unstable();
         got
     }
@@ -54,7 +55,7 @@ impl UsageSink for Store {
                 return Err(UsageError::Unavailable);
             }
             let taken = records.iter().map(|r| (r.flag.clone(), r.count));
-            self.applied.lock().unwrap().extend(taken);
+            self.applied.lock().extend(taken);
             Ok(())
         })
     }

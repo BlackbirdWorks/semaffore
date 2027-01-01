@@ -1,13 +1,14 @@
 //! The S3 requests of a poll that finds nothing changed, and a store that throttles or stops answering after a good
 //! start: the relay process against a store in the test that counts the requests it gets.
 
+use parking_lot::Mutex;
 use rstest::rstest;
 use semaffore_testhelpers::word_of;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
@@ -77,11 +78,11 @@ impl Store {
     }
 
     fn set_mode(&self, mode: Mode) {
-        self.seen.lock().unwrap().mode = mode;
+        self.seen.lock().mode = mode;
     }
 
     fn passes(&self) -> Vec<Counts> {
-        self.seen.lock().unwrap().passes.clone()
+        self.seen.lock().passes.clone()
     }
 
     fn list(&self, query: &BTreeMap<String, String>) -> String {
@@ -138,7 +139,7 @@ async fn serve(
         .and_then(|value| value.to_str().ok())
         .is_some_and(|value| value.starts_with("attempt=1;"));
     let mode = {
-        let mut seen = store.seen.lock().unwrap();
+        let mut seen = store.seen.lock();
         if listing
             && first_try
             && query.get("prefix").is_some_and(|p| p == "sets/")

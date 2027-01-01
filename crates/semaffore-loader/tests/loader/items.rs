@@ -1,8 +1,9 @@
 //! The methods of the loader, each on one pass over files in memory.
 
+use parking_lot::Mutex;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use rstest::rstest;
@@ -207,7 +208,7 @@ async fn with_reload(#[case] follows: bool) -> Result<(), Box<dyn std::error::Er
     let (seen, served) = (Arc::clone(&waits), Arc::clone(&registry));
     let asked = AtomicBool::new(false);
     run_until(loader, waits, move || {
-        if seen.0.lock().unwrap().is_empty() {
+        if seen.0.lock().is_empty() {
             return false;
         }
         if !asked.swap(true, Ordering::SeqCst) {
@@ -391,7 +392,7 @@ struct Waits(Mutex<Vec<Duration>>);
 
 impl Waiter for Waits {
     fn wait(&self, delay: Duration) -> BoxFuture<'_, ()> {
-        self.0.lock().unwrap().push(delay);
+        self.0.lock().push(delay);
         Box::pin(std::future::pending())
     }
 }
@@ -440,10 +441,10 @@ async fn with_start_clock(
     let waits = Arc::new(Waits::default());
     let seen = Arc::clone(&waits);
     run_until(loader, Arc::clone(&waits), move || {
-        !seen.0.lock().unwrap().is_empty()
+        !seen.0.lock().is_empty()
     })
     .await?;
-    let first = waits.0.lock().unwrap().first().copied();
+    let first = waits.0.lock().first().copied();
     assert_eq!(first.map(|wait| wait <= Duration::from_secs(1)), Some(soon));
     Ok(())
 }
@@ -465,10 +466,10 @@ async fn with_start_timeout(
     let waits = Arc::new(Waits::default());
     let seen = Arc::clone(&waits);
     run_until(loader, Arc::clone(&waits), move || {
-        !seen.0.lock().unwrap().is_empty()
+        !seen.0.lock().is_empty()
     })
     .await?;
-    let first = waits.0.lock().unwrap().first().copied();
+    let first = waits.0.lock().first().copied();
     assert_eq!(first.map(|wait| wait <= Duration::from_secs(1)), Some(soon));
     Ok(())
 }
@@ -486,7 +487,7 @@ impl SnapshotCache for Memory {
     }
 
     fn save<'a>(&'a mut self, sets: &'a [Arc<SetRecord>]) -> BoxFuture<'a, bool> {
-        *self.saved.lock().unwrap() = sets.to_vec();
+        *self.saved.lock() = sets.to_vec();
         Box::pin(async { true })
     }
 }
@@ -503,11 +504,8 @@ async fn saved_of(
     let files = Arc::new(files(names, PLAIN));
     let loader = loader_over(files, &Arc::new(Registry::default())).with_cache(Box::new(cache));
     let seen = Arc::clone(&saved);
-    run_until(loader, Arc::default(), move || {
-        !seen.lock().unwrap().is_empty()
-    })
-    .await?;
-    let records = saved.lock().unwrap().clone();
+    run_until(loader, Arc::default(), move || !seen.lock().is_empty()).await?;
+    let records = saved.lock().clone();
     Ok(records)
 }
 
@@ -546,7 +544,7 @@ async fn with_cache_restores(#[case] saved: bool) -> Result<(), Box<dyn std::err
     let waits = Arc::new(Waits::default());
     let seen = Arc::clone(&waits);
     run_until(loader, Arc::clone(&waits), move || {
-        !seen.0.lock().unwrap().is_empty()
+        !seen.0.lock().is_empty()
     })
     .await?;
     assert_eq!(registry.load().told_set("a").is_some(), saved);
@@ -633,7 +631,7 @@ impl Tracer for Operations {
     }
 
     fn background(&self, _: Component, operation: &str) -> Box<dyn Span> {
-        self.0.lock().unwrap().push(operation.to_owned());
+        self.0.lock().push(operation.to_owned());
         Box::new(NoSpan)
     }
 }
@@ -649,7 +647,7 @@ async fn with_tracer(#[case] passes: usize, #[case] want: &[&str]) {
     for _ in 0..passes {
         steps.pass().await;
     }
-    assert_eq!(*tracer.0.lock().unwrap(), want);
+    assert_eq!(*tracer.0.lock(), want);
 }
 
 #[rstest]

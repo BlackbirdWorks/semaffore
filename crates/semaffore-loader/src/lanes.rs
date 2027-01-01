@@ -11,9 +11,10 @@ mod answers;
 
 use crate::Loader;
 use crate::loader::Content;
+use parking_lot::Mutex;
 use semaffore_core::SetRecord;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use semaffore_config::ApiKey;
 use semaffore_eval::Clock;

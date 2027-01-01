@@ -1,7 +1,8 @@
 //! The content of a flag file: how it was read, its parse, and why one is refused.
 
+use parking_lot::Mutex;
 use std::collections::{BTreeMap, HashMap};
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::{Arc, Weak};
 
 use semaffore_config::UnknownKeys;
 use semaffore_eval::Queries;
@@ -172,14 +173,14 @@ pub(crate) struct Parses(Mutex<HashMap<ContentDigest, Weak<Parse>>>);
 impl Parses {
     /// The parse of this content, when an object refers to one.
     pub(crate) fn find(&self, digest: &ContentDigest) -> Option<Arc<Parse>> {
-        let held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let held = self.0.lock();
         held.get(digest).and_then(Weak::upgrade)
     }
 
     /// Keep a parse for as long as the caller, or a later one, holds what is returned; the parse another lane kept
     /// first for this content is the one that stays.
     pub(crate) fn keep(&self, digest: ContentDigest, parse: Parse) -> Arc<Parse> {
-        let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut held = self.0.lock();
         held.retain(|_, parse| parse.strong_count() > 0);
         if let Some(first) = held.get(&digest).and_then(Weak::upgrade) {
             return first;
@@ -191,7 +192,7 @@ impl Parses {
 
     /// How many parses some object refers to.
     pub(crate) fn len(&self) -> usize {
-        let held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let held = self.0.lock();
         held.values().filter(|p| p.strong_count() > 0).count()
     }
 }

@@ -9,9 +9,10 @@
 //! shard dials, one dial at a time: every waiting request sees its result, and no request's end cancels it. A request
 //! that ends unanswered starts the dial too, as its bound may be shorter than the wait for one.
 
+use parking_lot::Mutex;
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use arc_swap::{ArcSwap, ArcSwapOption};
@@ -94,7 +95,7 @@ impl<N: Node> Shard<N> {
     /// Ends the dialling task and waits for its end; the shard dials no more.
     pub async fn close(&self) {
         let task = {
-            let mut dialing = self.dialing.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut dialing = self.dialing.lock();
             dialing.closed = true;
             dialing.task.take()
         };
@@ -147,7 +148,7 @@ impl<N: Node> Shard<N> {
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return;
         };
-        let mut dialing = self.dialing.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut dialing = self.dialing.lock();
         if dialing.closed
             || dialing
                 .task
@@ -207,12 +208,7 @@ impl<N: Node> Drop for Unanswered<'_, N> {
 
 impl<N> Drop for Shard<N> {
     fn drop(&mut self) {
-        let task = self
-            .dialing
-            .get_mut()
-            .unwrap_or_else(PoisonError::into_inner)
-            .task
-            .take();
+        let task = self.dialing.get_mut().task.take();
         if let Some(task) = task {
             task.abort();
         }
@@ -344,7 +340,6 @@ impl Shards {
         let recent = self
             .loaded
             .lock()
-            .unwrap_or_else(PoisonError::into_inner)
             .is_some_and(|at| at.elapsed() < REFRESH_PAUSE);
         !recent && self.loading.claim_now()
     }
@@ -374,7 +369,7 @@ impl Shards {
             self.replace(Table { ranges, shards }).await;
             self.stale.store(false, Ordering::Relaxed);
         }
-        *self.loaded.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
+        *self.loaded.lock() = Some(Instant::now());
     }
 
     /// Makes the table from the first seed that says the slots, all seeds asked at once, each within `bound`; false

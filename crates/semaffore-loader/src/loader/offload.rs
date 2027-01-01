@@ -80,9 +80,10 @@ async fn resume<T>(ended: Result<T, tokio::task::JoinError>) -> T {
 
 #[cfg(test)]
 mod tests {
+    use parking_lot::Mutex;
     use rstest::rstest;
     use std::io::Write;
-    use std::sync::{Arc, Mutex, PoisonError};
+    use std::sync::Arc;
 
     use super::Offload;
 
@@ -91,10 +92,7 @@ mod tests {
 
     impl Write for Logs {
         fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.0
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .extend_from_slice(buf);
+            self.0.lock().extend_from_slice(buf);
             Ok(buf.len())
         }
 
@@ -121,8 +119,7 @@ mod tests {
             () = std::future::ready(()) => {}
         }
         assert_eq!(offload.run(2, || 7).await, 7);
-        let told = String::from_utf8_lossy(&logs.0.lock().unwrap_or_else(PoisonError::into_inner))
-            .into_owned();
+        let told = String::from_utf8_lossy(&logs.0.lock()).into_owned();
         assert_eq!(
             told.matches("the parse of a fetched document panicked")
                 .count(),

@@ -1,8 +1,9 @@
 //! The warnings of the segments (semaphore `resolver/oversize.go`): an id over the limit, and a segment that is missing
 //! in the store and comes back. One state for each segment, however many flag sets hold it; no id in any line.
 
+use parking_lot::Mutex;
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use rstest::rstest;
@@ -17,10 +18,7 @@ struct Written(Arc<Mutex<Vec<u8>>>);
 
 impl std::io::Write for Written {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .extend_from_slice(bytes);
+        self.0.lock().extend_from_slice(bytes);
         Ok(bytes.len())
     }
 
@@ -32,7 +30,7 @@ impl std::io::Write for Written {
 impl Written {
     /// The lines since the last call.
     fn take(&self) -> Vec<String> {
-        let bytes = std::mem::take(&mut *self.0.lock().unwrap());
+        let bytes = std::mem::take(&mut *self.0.lock());
         String::from_utf8(bytes)
             .unwrap()
             .lines()

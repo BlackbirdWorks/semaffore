@@ -1,8 +1,9 @@
 //! A panic inside the usage flusher is told at error level and the flusher goes on: it writes at a later tick, and
 //! `/info` shows it. Ticks are injected, nothing sleeps.
 
+use parking_lot::Mutex;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
 
 use jiff::Timestamp;
 use rstest::rstest;
@@ -150,7 +151,7 @@ impl UsageSink for CountsThenPanics {
                 panic!("the sink double panics on a flush");
             }
             let flags = records.iter().map(|record| record.flag.clone());
-            self.written.lock().unwrap().extend(flags);
+            self.written.lock().extend(flags);
             Ok(())
         })
     }
@@ -193,7 +194,7 @@ async fn a_stop_around_a_panic_still_drains_what_is_owed(#[case] in_the_pause: b
     stop.send_replace(true);
     until("the flusher ends", || watched.is_finished()).await;
     assert_eq!(
-        (sink.written.lock().unwrap().clone(), flusher.owed_count()),
+        (sink.written.lock().clone(), flusher.owed_count()),
         (vec!["b".to_owned()], 0)
     );
 }

@@ -16,6 +16,7 @@ use aws_sdk_s3::config::ResponseChecksumValidation;
 use aws_sdk_s3::error::ProvideErrorMetadata;
 use aws_sdk_sts::operation::assume_role_with_web_identity::AssumeRoleWithWebIdentityError;
 use jiff::Timestamp;
+use parking_lot::Mutex;
 use semaffore_config::ChecksumMode;
 use semaffore_config::CredentialsKind;
 use semaffore_config::S3Connection;
@@ -35,7 +36,6 @@ use semaffore_core::SpanKind;
 use semaffore_core::resolve_secret_with;
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::Mutex;
 use std::sync::OnceLock;
 use std::sync::atomic::Ordering;
 
@@ -378,10 +378,7 @@ impl S3Source {
     }
 
     pub(super) fn waiting(&self) -> Option<Asked> {
-        self.hold
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .asked(self.clock.elapsed())
+        self.hold.lock().asked(self.clock.elapsed())
     }
 
     /// Fails while the store's wait runs: nothing is sent.
@@ -405,10 +402,7 @@ impl S3Source {
         };
         let now = (self.wall)();
         let wait = hold::wait_of(value, now);
-        self.hold
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .extend(self.clock.elapsed(), wait, now);
+        self.hold.lock().extend(self.clock.elapsed(), wait, now);
         // a wait of zero holds nothing (zero, a past date, an unreadable value)
         if !wait.is_zero() {
             self.stats.holds.fetch_add(1, Ordering::AcqRel);
@@ -487,19 +481,13 @@ impl S3Source {
         paged: &mut bool,
     ) -> Result<Vec<ObjectInfo>, SourceError> {
         // a listing the request limit stopped resumes after its last good page (semaphore keeps the same pages)
-        let (mut token, mut found) = self
-            .partial
-            .lock()
-            .map_err(|_| SourceError::failed("cache"))?
-            .remove(prefix)
-            .unwrap_or_default();
+        let (mut token, mut found) = self.partial.lock().remove(prefix).unwrap_or_default();
         loop {
             self.held()?;
             if let Err(err) = self.take() {
                 if matches!(err, SourceError::Throttled) {
                     self.partial
                         .lock()
-                        .map_err(|_| SourceError::failed("cache"))?
                         .insert(prefix.to_owned(), (token, found));
                 }
                 return Err(err);

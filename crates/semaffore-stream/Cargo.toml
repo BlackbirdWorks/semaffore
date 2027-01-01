@@ -18,6 +18,7 @@ tokio = { workspace = true, features = ["macros", "sync"] }
 tracing.workspace = true
 
 [dev-dependencies]
+parking_lot.workspace = true
 futures-util = { workspace = true, features = ["std"] }
 rstest.workspace = true
 semaffore-eval = { path = "../semaffore-eval" }

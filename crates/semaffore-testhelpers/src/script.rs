@@ -1,15 +1,11 @@
 //! What the scripted doubles share: a hold on the calls, and the faults a test has set.
 
+use parking_lot::Mutex;
 use std::collections::BTreeMap;
-use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use tokio::sync::{Semaphore, SemaphorePermit};
 
 use crate::within_test_timeout;
-
-pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
 
 /// Takes `count` permits for good, within the test guard: whether they came.
 pub(crate) async fn took(permits: &Semaphore, what: &str, count: u32) -> bool {
@@ -109,16 +105,16 @@ impl<K, E> Default for Faults<K, E> {
 
 impl<K: Ord, E: Clone> Faults<K, E> {
     pub(crate) fn set(&self, target: K, left: Option<u32>, error: E) {
-        lock(&self.0).insert(target, (left, error));
+        self.0.lock().insert(target, (left, error));
     }
 
     pub(crate) fn clear(&self) {
-        lock(&self.0).clear();
+        self.0.lock().clear();
     }
 
     /// The error of this call, counted off.
     pub(crate) fn take(&self, target: &K) -> Option<E> {
-        lock(&self.0).get_mut(target).and_then(counted_off)
+        self.0.lock().get_mut(target).and_then(counted_off)
     }
 }
 

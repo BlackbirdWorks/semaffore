@@ -4,8 +4,9 @@ use semaffore_testhelpers::segment_stats;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use parking_lot::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, mpsc};
+use std::sync::mpsc;
 use std::time::Duration;
 
 use futures_util::FutureExt as _;
@@ -137,7 +138,7 @@ impl Store for Counted {
     }
 
     fn members<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Option<Members>, StoreError>> {
-        let set = self.ids.lock().unwrap().iter().collect();
+        let set = self.ids.lock().iter().collect();
         self.reads.fetch_add(1, Ordering::SeqCst);
         Box::pin(async move { Ok(Some(set)) })
     }
@@ -236,7 +237,7 @@ async fn held_pull(loaded: bool, written: &[&'static str]) -> HeldPull {
 
     let (open, gate) = mpsc::channel::<()>();
     let occupied = tokio::task::spawn_blocking(move || gate.recv());
-    *store.ids.lock().unwrap() = written.to_vec();
+    *store.ids.lock() = written.to_vec();
     store.rest.put_version("ver", "2");
     let waiter = Arc::new(ManualWaiter::new());
     let passes = Arc::new(Passes::default());
@@ -348,7 +349,7 @@ fn a_first_load_forgotten_while_it_is_compared_is_read_anew(
     one_blocking_thread().block_on(async {
         let held = held_pull(false, &["alice"]).await;
         let again = held.reload_takes_it_anew().await;
-        *held.store.ids.lock().unwrap() = written_anew.to_vec();
+        *held.store.ids.lock() = written_anew.to_vec();
         let mut refresh = Box::pin(again.refresh());
         assert_eq!((&mut refresh).now_or_never(), None);
 
