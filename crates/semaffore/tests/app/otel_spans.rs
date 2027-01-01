@@ -1334,7 +1334,17 @@ async fn a_cut_request_has_a_status_in_the_duration_metric(
     let routes = Router::new()
         .route(
             "/stuck",
-            post(|_body: axum::body::Bytes| async { std::future::pending::<()>().await }),
+            // as the evaluation routes: a body that is late is answered 400
+            post(|body: Body| async {
+                let read = axum::body::to_bytes(body, 16);
+                if tokio::time::timeout(semaffore_http::READ_TIMEOUT, read)
+                    .await
+                    .is_err()
+                {
+                    return StatusCode::BAD_REQUEST;
+                }
+                std::future::pending().await
+            }),
         )
         .route(
             "/unread",
