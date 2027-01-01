@@ -143,6 +143,30 @@ pub trait SegmentLookup {
     /// ```
     fn answer(&self, segment: &str, subject: Option<&Value>) -> SegmentAnswer;
 
+    /// Is the borrowed subject a member of the segment, and how is that known?
+    ///
+    /// Avoids allocating a JSON string when the attribute is a string or the targeting key.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_rules::{NoSegments, SegmentLookup, SegmentState, Subject};
+    ///
+    /// assert_eq!(
+    ///     NoSegments.answer_subject("beta", Some(Subject::Text("user-1"))).state,
+    ///     SegmentState::Unknown
+    /// );
+    /// ```
+    fn answer_subject(&self, segment: &str, subject: Option<Subject<'_>>) -> SegmentAnswer {
+        let owned = match subject {
+            None => None,
+            Some(Subject::Text(text)) => Some(Cow::Owned(Value::String(text.to_owned()))),
+            Some(Subject::Flag(flag)) => Some(Cow::Owned(Value::Bool(flag))),
+            Some(Subject::Json(value)) => Some(Cow::Borrowed(value)),
+        };
+        self.answer(segment, owned.as_deref())
+    }
+
     /// The membership alone.
     fn state(&self, segment: &str, subject: Option<&Value>) -> SegmentState {
         self.answer(segment, subject).state
@@ -155,6 +179,13 @@ pub struct NoSegments;
 
 impl SegmentLookup for NoSegments {
     fn answer(&self, _segment: &str, _subject: Option<&Value>) -> SegmentAnswer {
+        SegmentAnswer {
+            state: SegmentState::Unknown,
+            status: SegmentStatus::Healthy,
+        }
+    }
+
+    fn answer_subject(&self, _segment: &str, _subject: Option<Subject<'_>>) -> SegmentAnswer {
         SegmentAnswer {
             state: SegmentState::Unknown,
             status: SegmentStatus::Healthy,
@@ -327,6 +358,11 @@ fn compare_text<'a>(
     let Operand::Str(have) = left else {
         return None;
     };
+    if have.is_ascii()
+        && let Some(matched) = compare_ascii_text(have, op, folded)
+    {
+        return Some(matched);
+    }
     let have = folds.lowered(have);
     match op {
         CompareOp::Co => Some(have.contains(folded)),
@@ -339,6 +375,30 @@ fn compare_text<'a>(
         | CompareOp::Lt
         | CompareOp::Ge
         | CompareOp::Le => from_ordering(op, have.cmp(folded)),
+    }
+}
+
+/// Zero-allocation comparison for ASCII inputs against a pre-folded literal.
+fn compare_ascii_text(have: &str, op: CompareOp, folded: &str) -> Option<bool> {
+    match op {
+        CompareOp::Eq => Some(have.eq_ignore_ascii_case(folded)),
+        CompareOp::Ne => Some(!have.eq_ignore_ascii_case(folded)),
+        CompareOp::Sw => Some(
+            have.get(..folded.len())
+                .is_some_and(|head| head.eq_ignore_ascii_case(folded)),
+        ),
+        CompareOp::Ew => Some(
+            have.len()
+                .checked_sub(folded.len())
+                .and_then(|start| have.get(start..))
+                .is_some_and(|tail| tail.eq_ignore_ascii_case(folded)),
+        ),
+        CompareOp::Gt
+        | CompareOp::Lt
+        | CompareOp::Ge
+        | CompareOp::Le
+        | CompareOp::Co
+        | CompareOp::In => None,
     }
 }
 
@@ -552,14 +612,14 @@ impl Notes<'_, '_> {
         self.steps = self.steps.saturating_add(steps);
     }
 
-    /// Ask about the term at `index`, and note that it was asked and what its status is.
-    fn ask(
+    /// Ask about the term at `index` using a borrowed subject, and note that it was asked and what its status is.
+    fn ask_subject(
         &mut self,
         segments: &dyn SegmentLookup,
         (index, segment): (usize, &str),
-        subject: Option<&Value>,
+        subject: Option<Subject<'_>>,
     ) -> SegmentState {
-        let answer = segments.answer(segment, subject);
+        let answer = segments.answer_subject(segment, subject);
         self.asked |= bit(index);
         self.status = self.status.max(Some(answer.status));
         answer.state
@@ -663,8 +723,8 @@ impl Query {
         if notes.status.is_some() {
             for (index, term) in self.terms.iter().enumerate() {
                 if notes.asked & bit(index) == 0 {
-                    let subject = resolve(ctx, &term.path).ok().and_then(Resolved::json);
-                    notes.ask(segments, (index, &term.name), subject.as_deref());
+                    let subject = subject_ref(ctx, &term.path);
+                    notes.ask_subject(segments, (index, &term.name), subject);
                 }
             }
         }
@@ -743,8 +803,8 @@ impl Query {
         };
         // a path that cannot be read is a missing subject, never a failed rule (semaphore `compiled.go`:
         // a segment term takes the state of the lookup and resolves nothing)
-        let subject = resolve(ctx, &term.path).ok().and_then(Resolved::json);
-        match notes.ask(segments, (index, &term.name), subject.as_deref()) {
+        let subject = subject_ref(ctx, &term.path);
+        match notes.ask_subject(segments, (index, &term.name), subject) {
             SegmentState::Member => Match::Yes,
             SegmentState::NotMember => Match::No,
             SegmentState::Unknown => Match::Unknown,

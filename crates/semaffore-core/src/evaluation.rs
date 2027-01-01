@@ -15,7 +15,7 @@ use std::sync::Arc;
 use futures_util::future::join_all;
 use semaffore_eval::{Clock, Context, EvalInputs, Folds, Outcome, evaluate, evaluate_folding};
 use semaffore_rules::{
-    EvalContext, SegmentAnswer, SegmentLookup, SegmentState, SegmentStatus, SegmentTerm,
+    EvalContext, SegmentAnswer, SegmentLookup, SegmentState, SegmentStatus, SegmentTerm, Subject,
 };
 
 use crate::{
@@ -111,6 +111,22 @@ impl SegmentLookup for Unprovided {
         SegmentAnswer {
             state: SegmentState::NotMember,
             status: if subject.and_then(segment_id).is_some() {
+                SegmentStatus::NotConfigured
+            } else {
+                SegmentStatus::None
+            },
+        }
+    }
+
+    fn answer_subject(&self, _segment: &str, subject: Option<Subject<'_>>) -> SegmentAnswer {
+        let has_id = match subject {
+            Some(Subject::Text(text)) => !text.is_empty(),
+            Some(Subject::Json(value)) => id_of(value).is_some(),
+            Some(Subject::Flag(_)) | None => false,
+        };
+        SegmentAnswer {
+            state: SegmentState::NotMember,
+            status: if has_id {
                 SegmentStatus::NotConfigured
             } else {
                 SegmentStatus::None
@@ -252,13 +268,26 @@ where
 /// set) a bulk waits for the slowest, not for their sum. Groups that share a lookup segment are asked one after another,
 /// as semaphore asks all of them: the probe of a half-open breaker ends before the next group asks.
 async fn fetch<'t, T>(
-    groups: Vec<(Arc<Segments>, T)>,
+    mut groups: Vec<(Arc<Segments>, T)>,
     eval_ctx: &EvalContext<'_>,
     trace: Trace,
 ) -> Groups<Prefetched>
 where
     T: IntoIterator<Item = &'t SegmentTerm> + Clone + Send,
 {
+    if groups.is_empty() {
+        return Groups::default();
+    }
+    if groups.len() == 1 {
+        let mut out = Groups::default();
+        if let Some((segments, terms)) = groups.pop() {
+            let got = segments
+                .prefetch_terms_traced(terms, eval_ctx, &trace)
+                .await;
+            out.push(segments, got);
+        }
+        return out;
+    }
     let calls = chains(groups).into_iter().map(|chain| {
         let trace = &trace;
         async move {
@@ -371,13 +400,20 @@ pub async fn evaluate_entry_in<'a>(
     clock: &(dyn Clock + Send + Sync),
     span: &mut Child,
 ) -> Outcome<'a> {
-    let batches = Batches::gather(set, Some([entry]), ctx, span).await;
-    let mut outcome = evaluate(
-        entry,
-        key,
-        ctx,
-        EvalInputs::new(clock, batches.lookup(set, entry)),
-    );
+    let mut outcome = match (entry.never_asks(), set.segments_for(entry)) {
+        (true, _) | (false, None) => evaluate(entry, key, ctx, EvalInputs::new(clock, &Unprovided)),
+        (false, Some(segments)) => {
+            let eval_ctx = ctx.eval_context();
+            let trace = span.trace();
+            let prefetched = segments
+                .prefetch_terms_traced(entry.segment_terms(), &eval_ctx, &trace)
+                .await;
+            if span.is_on() {
+                describe_store(span, prefetched.tally());
+            }
+            evaluate(entry, key, ctx, EvalInputs::new(clock, &prefetched))
+        }
+    };
     hold_nothing_dynamic(set, (key, entry), &mut outcome);
     set.failures.note(&set.name, key, &outcome.rule_failures);
     set.failures.note_cost(&set.name, key, outcome.costly_rule);
@@ -479,6 +515,49 @@ impl<'a, 'c> BulkEvaluation<'a, 'c> {
         }
         let content = self.set.pre_tag(self.wanted)?;
         let eval_ctx = self.ctx.eval_context();
+        let answers = if self.wanted.is_empty()
+            && let Some(whole) = self.set.whole_looked_up()
+        {
+            self.whole_tag_answers(whole, &eval_ctx)
+        } else {
+            self.chosen_tag_answers(&eval_ctx)
+        };
+        Some(TagInputs {
+            content,
+            dynamic: true,
+            answers,
+        })
+    }
+
+    fn whole_tag_answers(
+        &self,
+        whole: &crate::pretag::WholeLookedUp,
+        eval_ctx: &EvalContext<'_>,
+    ) -> String {
+        let resolved: Vec<[char; 2]> = whole
+            .unique
+            .iter()
+            .map(|(segments, term)| {
+                let fetched = segments
+                    .as_ref()
+                    .and_then(|handle| self.batches.groups.get(&handle.0));
+                let answer = fetched.and_then(|fetched| fetched.answer_to(term, eval_ctx));
+                answer.map_or(['-', '-'], letters)
+            })
+            .collect();
+        let mut answers = String::with_capacity(whole.order.len().saturating_mul(2));
+        for &idx in &whole.order {
+            let pair = usize::try_from(idx)
+                .ok()
+                .and_then(|at| resolved.get(at))
+                .copied()
+                .unwrap_or(['-', '-']);
+            answers.extend(pair);
+        }
+        answers
+    }
+
+    fn chosen_tag_answers(&self, eval_ctx: &EvalContext<'_>) -> String {
         let mut answers = String::new();
         for (_, entry) in self.chosen().filter(|(_, entry)| !entry.never_asks()) {
             let segments = self.set.segments_for(entry);
@@ -487,15 +566,11 @@ impl<'a, 'c> BulkEvaluation<'a, 'c> {
                 segments.is_none_or(|segments| segments.static_digest(&term.name).is_none())
             });
             for term in looked_up {
-                let answer = fetched.and_then(|fetched| fetched.answer_to(term, &eval_ctx));
+                let answer = fetched.and_then(|fetched| fetched.answer_to(term, eval_ctx));
                 answers.extend(answer.map_or(['-', '-'], letters));
             }
         }
-        Some(TagInputs {
-            content,
-            dynamic: true,
-            answers,
-        })
+        answers
     }
 
     /// Evaluates the flags. Between two flags it yields to the runtime once enough steps are spent, so other requests and

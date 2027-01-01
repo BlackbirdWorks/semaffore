@@ -72,14 +72,14 @@ pub enum Literal {
 /// assert_eq!(list.len(), 3);
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StrList(Vec<String>);
+pub struct StrList(Box<[Box<str>]>);
 
 impl StrList {
     /// Whether `item` is in the list, in this case of letters.
     #[must_use]
     pub fn contains(&self, item: &str) -> bool {
         self.0
-            .binary_search_by(|held| held.as_str().cmp(item))
+            .binary_search_by(|held| held.as_ref().cmp(item))
             .is_ok()
     }
 
@@ -115,7 +115,7 @@ impl StrList {
 impl From<Vec<String>> for StrList {
     fn from(mut list: Vec<String>) -> Self {
         list.sort_unstable();
-        Self(list)
+        Self(list.into_iter().map(String::into_boxed_str).collect())
     }
 }
 
@@ -131,7 +131,7 @@ impl From<Vec<String>> for StrList {
 /// assert_eq!(list.len(), 3);
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct IntList(Vec<i64>);
+pub struct IntList(Box<[i64]>);
 
 impl IntList {
     /// Whether `item` is in the list.
@@ -172,7 +172,7 @@ impl IntList {
 impl From<Vec<i64>> for IntList {
     fn from(mut list: Vec<i64>) -> Self {
         list.sort_unstable();
-        Self(list)
+        Self(list.into_boxed_slice())
     }
 }
 

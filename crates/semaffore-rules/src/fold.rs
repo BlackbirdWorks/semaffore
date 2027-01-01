@@ -35,9 +35,14 @@ pub fn lower_char(c: char) -> char {
 
 /// [`lower`] for one comparison: ASCII that is already in lower case, the usual attribute, is not copied.
 pub(crate) fn lowered(text: &str) -> Cow<'_, str> {
-    if !text.is_ascii() {
-        Cow::Owned(lower(text))
-    } else if text.bytes().any(|b| b.is_ascii_uppercase()) {
+    let mut upper = false;
+    for byte in text.bytes() {
+        if !byte.is_ascii() {
+            return Cow::Owned(lower(text));
+        }
+        upper |= byte.is_ascii_uppercase();
+    }
+    if upper {
         Cow::Owned(text.to_ascii_lowercase())
     } else {
         Cow::Borrowed(text)

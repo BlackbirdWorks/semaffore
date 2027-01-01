@@ -24,7 +24,7 @@ use super::call::Admitted;
 use super::gate::Gate;
 use super::{
     Answers, LookupSegment, MAX_IDS_PER_COMMAND, Normalize, Permit, Prefetched, Segments,
-    SnapshotSegment, Why, flight::Part, flight::Told, meta::UnknownReason, normalize_id,
+    SnapshotSegment, Why, flight::Part, flight::Told, meta::UnknownReason, normalize_id_cow,
 };
 use crate::store::{Command, count, count_u64};
 use crate::{poll, trace::Attr, trace::Child, trace::SpanKind, trace::Trace};
@@ -57,15 +57,30 @@ impl Segments {
         ctx: &EvalContext<'_>,
         trace: &Trace,
     ) -> Prefetched {
-        let terms: Vec<&SegmentTerm> = terms.into_iter().collect();
+        let mut iter = terms.into_iter();
+        let Some(first) = iter.next() else {
+            return Prefetched::default();
+        };
+        let Some(second) = iter.next() else {
+            if !self.defines(&first.name) {
+                return Prefetched::default();
+            }
+            let Some(id) = borrowed_id(ctx, &first.path) else {
+                return Prefetched::default();
+            };
+            let pair = [(first.name.as_str(), id.as_ref())];
+            return self.prefetch_traced(&pair, trace).await;
+        };
+        let mut collected = vec![first, second];
+        collected.extend(iter);
         // a few terms are compared with each other: no hashed collection for the usual single flag
-        if terms.len() <= SMALL_BATCH {
-            let ids = self.few_ids(terms, ctx);
+        if collected.len() <= SMALL_BATCH {
+            let ids = self.few_ids(collected, ctx);
             let wanted: Vec<(&str, &str)> =
                 ids.iter().map(|(name, id)| (*name, id.as_ref())).collect();
             return self.prefetch_traced(&wanted, trace).await;
         }
-        let (subjects, named) = self.named_subjects(terms, ctx);
+        let (subjects, named) = self.named_subjects(collected, ctx);
         let wanted = distinct_pairs(&subjects, named);
         self.prefetch_traced(&wanted, trace).await
     }
@@ -378,7 +393,7 @@ impl Segments {
         snap: &SnapshotSegment,
         raw: &str,
     ) -> SegmentAnswer {
-        let Ok(id) = normalize_id(snap.spec.normalize, raw, self.max_id) else {
+        let Ok(id) = normalize_id_cow(snap.spec.normalize, raw, self.max_id) else {
             snap.oversize
                 .note(name, raw.len(), self.max_id, self.clock.as_ref());
             return healthy(SegmentState::NotMember);
@@ -420,7 +435,7 @@ impl Segments {
         raw: &'w str,
         now: Duration,
     ) -> Result<Settled, Miss<'w>> {
-        let Ok(id) = normalize_id(seg.spec.normalize, raw, self.max_id) else {
+        let Ok(id) = normalize_id_cow(seg.spec.normalize, raw, self.max_id) else {
             seg.oversize
                 .note(name, raw.len(), self.max_id, self.clock.as_ref());
             return Ok(Settled::Unsent); // over the limit
@@ -445,7 +460,7 @@ impl Segments {
         Err(Miss {
             segment: name.to_owned(),
             raw,
-            id,
+            id: id.into_owned(),
             epoch: seg.epoch.load(Ordering::Acquire),
             lead: None,
         })

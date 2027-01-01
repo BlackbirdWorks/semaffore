@@ -36,6 +36,7 @@ use semaffore_rules::SegmentAnswer;
 use semaffore_rules::SegmentState;
 use semaffore_rules::SegmentTerm;
 use semaffore_rules::fold;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -147,33 +148,54 @@ pub fn meta_key(prefix: &str, name: &str) -> String {
     format!("{prefix}{{{name}}}:meta")
 }
 
+/// [`normalize_id`] without allocating when `id` is already normalized.
+pub(crate) fn normalize_id_cow(
+    norm: Normalize,
+    id: &str,
+    max: usize,
+) -> Result<Cow<'_, str>, TooLong> {
+    match norm {
+        // checked first: an id over the limit comes from the request and is not copied
+        Normalize::None if max > 0 && id.len() > max => Err(TooLong),
+        Normalize::None => Ok(Cow::Borrowed(id)),
+        Normalize::TrimLower => normalize_trim_lower(id, max),
+    }
+}
+
+fn normalize_trim_lower(id: &str, max: usize) -> Result<Cow<'_, str>, TooLong> {
+    let over = |len: usize| max > 0 && len > max;
+    let trimmed = id.trim();
+    if trimmed
+        .bytes()
+        .all(|byte| byte.is_ascii() && !byte.is_ascii_uppercase())
+    {
+        return if over(trimmed.len()) {
+            Err(TooLong)
+        } else {
+            Ok(Cow::Borrowed(trimmed))
+        };
+    }
+    // lowercasing changes the length both ways, so the lowercased length is counted before the copy
+    let mut len = 0_usize;
+    let too_long = max > 0
+        && trimmed.chars().map(fold::lower_char).any(|c| {
+            len = len.saturating_add(c.len_utf8());
+            over(len)
+        });
+    if too_long {
+        Err(TooLong)
+    } else {
+        Ok(Cow::Owned(fold::lower(trimmed)))
+    }
+}
+
 /// The id as it is cached and looked up (semaphore `resolver.KeyWithin`): `trim-lower` trims the Unicode white space
 /// and lower-cases rune by rune, see [`fold`].
 ///
 /// # Errors
 /// [`TooLong`] when the normalised id is over `max` bytes (`max` 0 means no limit).
 pub fn normalize_id(norm: Normalize, id: &str, max: usize) -> Result<String, TooLong> {
-    let over = |len: usize| max > 0 && len > max;
-    match norm {
-        // checked first: an id over the limit comes from the request and is not copied
-        Normalize::None if over(id.len()) => Err(TooLong),
-        Normalize::None => Ok(id.to_owned()),
-        Normalize::TrimLower => {
-            let trimmed = id.trim();
-            // lowercasing changes the length both ways, so the lowercased length is counted before the copy
-            let mut len = 0_usize;
-            let too_long = max > 0
-                && trimmed.chars().map(fold::lower_char).any(|c| {
-                    len = len.saturating_add(c.len_utf8());
-                    over(len)
-                });
-            if too_long {
-                Err(TooLong)
-            } else {
-                Ok(fold::lower(trimmed))
-            }
-        }
-    }
+    normalize_id_cow(norm, id, max).map(Cow::into_owned)
 }
 
 /// An id longer than the limit: it is not a member and is never sent to the store.
@@ -877,11 +899,19 @@ pub struct Prefetched {
     refused: Vec<Refused>,
 }
 
-/// The answers of one prefetch. A list while they are few; above [`SMALL_BATCH`] by id, then by segment name, so a
-/// lookup borrows both and an id, which comes from the request, is held once however many segments are asked about it.
-#[derive(Debug)]
+/// The answers of one prefetch. Empty or one pair inline without a `Vec`; a list while they are few; above
+/// [`SMALL_BATCH`] by id, then by segment name, so a lookup borrows both and an id, which comes from the request, is
+/// held once however many segments are asked about it.
+#[derive(Debug, Default)]
 enum Answers {
-    Few(Vec<(String, String, SegmentAnswer)>),
+    #[default]
+    Empty,
+    One {
+        id: Box<str>,
+        segment: Box<str>,
+        answer: SegmentAnswer,
+    },
+    Few(Vec<(Box<str>, Box<str>, SegmentAnswer)>),
     Many {
         /// Keyed by the id, which the request names: the randomly seeded `SipHash` of the standard library.
         ids: HashMap<String, NameMap<SegmentAnswer>>,
