@@ -150,17 +150,16 @@ struct KeySettings {
 /// The fault of `apiKeys` or `public` in a file that another fault stopped the reader of first, else `error`: such a
 /// file is never served, not from its last good content either.
 fn settings_fault(text: &str, error: ConfigError) -> ConfigError {
+    let fault = if matches!(error, ConfigError::SetFileKeys { .. }) {
+        error
+    } else {
+        match yaml::from_str::<Option<KeySettings>>(text).map_err(key_fault) {
+            Err(fault @ ConfigError::SetFileKeys { .. }) => fault,
+            Ok(_) | Err(_) => return error,
+        }
+    };
     // a text that does not read at all says nothing of its keys, wherever the reader met them
-    if let Err(unread) = yaml::from_str::<Value>(text) {
-        return unread;
-    }
-    if matches!(error, ConfigError::SetFileKeys { .. }) {
-        return error;
-    }
-    match yaml::from_str::<Option<KeySettings>>(text).map_err(key_fault) {
-        Err(fault @ ConfigError::SetFileKeys { .. }) => fault,
-        Ok(_) | Err(_) => error,
-    }
+    yaml::from_str::<Value>(text).err().unwrap_or(fault)
 }
 
 /// The fields of a [`SetFile`] that may be shown.
