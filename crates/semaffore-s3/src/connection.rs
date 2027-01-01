@@ -350,7 +350,15 @@ impl S3Source {
 
     /// The client span of one operation, with the name and attributes of the AWS SDK for Go.
     pub(super) fn span(&self, name: &str, method: &'static str) -> Child {
-        let mut span = self.pass.current().child(name, SpanKind::Client);
+        Self::named(self.pass.current().child(name, SpanKind::Client), method)
+    }
+
+    /// The span of a call that belongs to no pass: the start-up check has a trace of its own.
+    pub(super) fn root_span(&self, name: &'static str, method: &'static str) -> Child {
+        Self::named(self.pass.root_client(name), method)
+    }
+
+    fn named(mut span: Child, method: &'static str) -> Child {
         span.set_with("rpc.system", || Attr::Str("aws-api".to_owned()));
         span.set_with("rpc.service", || Attr::Str("S3".to_owned()));
         span.set_with("rpc.method", || Attr::Str(method.to_owned()));

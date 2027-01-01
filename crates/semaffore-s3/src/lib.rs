@@ -10,7 +10,8 @@
 //! 3, `retry.maxBackoff` 20 s) and the SDK's standard retry mode.
 //!
 //! Tracing: each operation of a flag source pass is one client span, `S3.ListObjectsV2` or `S3.GetObject`, as the Go SDK
-//! names it, however many attempts it takes. It carries no bucket, key or error text.
+//! names it, however many attempts it takes. The start-up check is `S3.HeadBucket`, the root of a trace of its own. No
+//! span carries a bucket, key or error text.
 
 mod connection;
 
@@ -646,7 +647,7 @@ impl Awaited for S3Source {
             if let Some(asked) = self.waiting() {
                 return Check::Failed(Class::Waiting(asked.until), "");
             }
-            let span = self.span("S3.HeadBucket", "HeadBucket");
+            let span = self.root_span("S3.HeadBucket", "HeadBucket");
             let sent = self.client.head_bucket().bucket(&self.bucket).send().await;
             end(span, sent.is_ok());
             let Err(err) = sent else {
