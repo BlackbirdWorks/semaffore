@@ -54,6 +54,38 @@ pub struct Signals {
     pub hard: CancellationToken,
     /// Cancelled when the source of signals panicked before the first one: the relay stops as for a signal and the run
     /// fails, see [`crate::app::stopped_for`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use std::time::Duration;
+    ///
+    /// use semaffore::signals::{Drain, StopSignals, spawn_signals};
+    /// use semaffore_core::{BoxFuture, Status, TimerWaiter};
+    ///
+    /// struct Broken;
+    ///
+    /// impl StopSignals for Broken {
+    ///     fn next(&mut self) -> BoxFuture<'_, ()> {
+    ///         Box::pin(async { panic!("the source of signals is gone") })
+    ///     }
+    /// }
+    ///
+    /// # tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {
+    /// let drain = Drain {
+    ///     status: Arc::new(Status::new()),
+    ///     limiter: None,
+    ///     delay: Duration::ZERO,
+    ///     waiter: Arc::new(TimerWaiter),
+    /// };
+    /// let signals = spawn_signals(Ok(Broken), drain);
+    /// // the shutdown starts as for a signal, and `lost` says why
+    /// signals.signalled.cancelled().await;
+    /// assert!(signals.lost.is_cancelled());
+    /// signals.task.abort();
+    /// # });
+    /// ```
     pub lost: CancellationToken,
     /// When the drain delay ended: the clock of the shutdown timeout starts there.
     pub drained_at: Arc<OnceLock<tokio::time::Instant>>,

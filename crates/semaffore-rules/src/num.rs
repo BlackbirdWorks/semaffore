@@ -53,9 +53,17 @@ pub fn is_integral(value: f64) -> bool {
 
 /// Go's `strconv.ParseFloat(text, 64)`.
 ///
-/// `None` is a syntax error; a value out of range is infinite, as Go returns it
-/// with `ErrRange`. Beside decimal numbers Go reads hexadecimal floats (`0x1p3`), `inf`, `infinity` and `nan` in any
-/// case, and underscores between digits (`1_000`).
+/// `None` is a syntax error, or a value out of range: Go returns such a value with `ErrRange`, which the query library
+/// reads as not a number. Beside decimal numbers Go reads hexadecimal floats (`0x1p3`), `inf`, `infinity` and `nan` in
+/// any case, and underscores between digits (`1_000`).
+///
+/// ```
+/// use semaffore_rules::num::go_parse_float;
+///
+/// assert_eq!(go_parse_float("0x1p3"), Some(8.0));
+/// assert_eq!(go_parse_float("1e999"), None);
+/// assert_eq!(go_parse_float("inf"), Some(f64::INFINITY));
+/// ```
 #[must_use]
 pub fn go_parse_float(text: &str) -> Option<f64> {
     if text.contains('_') {

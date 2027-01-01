@@ -82,6 +82,9 @@ because each job waits for a runner of its own; a check is a step (or a group of
 | `task ci` | all the required ones but the coverage floor (`task coverage`) |
 
 The nightly workflow runs Miri on the pure crates and AddressSanitizer on the workspace.
+Its `drift` job records the rows of `tools/golden/golden.yaml` again at semaphore `main` and compares them with the
+recorded files; it does not compare the copies in `provider_tests/` (`tools/golden/scenarios.yaml`) or the answers of
+semaphore written into Rust sources (`tools/golden/README.md`).
 The fuzz targets, their seeds and dictionaries, and what to do with a crashing input are in [fuzz/README.md](../../fuzz/README.md).
 The claude-review workflow posts one review comment on the owner's pull requests; it is a report, never a gate.
 

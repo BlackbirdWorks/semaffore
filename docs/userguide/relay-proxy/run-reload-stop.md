@@ -46,6 +46,7 @@ Important rules to know:
 - Semaffore and Semaphore cannot read each other's `cacheDir`. Give each an empty directory of its own. If Semaffore finds a Semaphore directory, it leaves the files as they are, logs one `warn` and runs without a cache.
 - For the bootstrap `flags` block, a saved copy is restored only when its `sources` and `segments` match the current config, and API-keyed vs. public mode matches.
 - For flag set files, a saved copy is restored only under a `flagSets.sources` prefix that equals or covers the prefix it was read under.
+- A flag set file, or a file of the `flags` block, that cannot be read after a restart (for example one that does not parse) is answered from its saved copy, as a running relay keeps the last good content, until a good version is read.
 
 ## Live reload (`SIGHUP`)
 
