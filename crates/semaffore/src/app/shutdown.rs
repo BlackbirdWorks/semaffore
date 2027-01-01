@@ -275,6 +275,31 @@ pub async fn end_run<T: Future<Output = ()>>(
     outcome
 }
 
+/// What a run that ended with `outcome` returns: one stopped because the source of its stop signals was `lost` fails
+/// as a hard stop, however clean the shutdown was; an error it already had stays.
+///
+/// ```
+/// use semaffore::app::{RunError, stopped_for};
+/// use tokio_util::sync::CancellationToken;
+///
+/// let lost = CancellationToken::new();
+/// assert!(stopped_for(Ok(()), &lost).is_ok());
+/// lost.cancel();
+/// assert!(matches!(stopped_for(Ok(()), &lost), Err(RunError::HardStop)));
+/// ```
+///
+/// # Errors
+/// [`RunError::HardStop`] when `lost` is cancelled and `outcome` was clean, else `outcome`.
+pub fn stopped_for(
+    outcome: Result<(), RunError>,
+    lost: &CancellationToken,
+) -> Result<(), RunError> {
+    if lost.is_cancelled() {
+        return outcome.and(Err(RunError::HardStop));
+    }
+    outcome
+}
+
 fn stopped_hard() -> RunError {
     tracing::error!("shutdown: stopped hard by a second signal, what was cut is not waited for");
     RunError::HardStop

@@ -41,7 +41,7 @@ use listeners::{Listeners, bind_all, limits, serve_listeners};
 pub use listeners::{join_listeners, listen_queue};
 pub use shutdown::{
     Bounds, HARD_STOP_LOG_WAIT, Held, LogWait, RUNTIME_SHUTDOWN, TELEMETRY_BOUND, cut_by_hard_stop,
-    drain_delay, end_run, last_lines_written, start_watchdog, stop_tasks, tell_bounds,
+    drain_delay, end_run, last_lines_written, start_watchdog, stop_tasks, stopped_for, tell_bounds,
 };
 use shutdown::{Ended, OpenStreams, Shutdown, bounds_of, finish};
 pub use tasks::spawn_flusher;
@@ -83,7 +83,8 @@ pub enum RunError {
     /// connection, its kind and endpoint, the class and what to check.
     #[error("the start failed: {0}")]
     ConnectionFailed(String),
-    /// A second SIGTERM or SIGINT ended the shutdown at once (semaphore `hardStop`): the exit code is 1.
+    /// A second SIGTERM or SIGINT ended the shutdown at once (semaphore `hardStop`), or the source of the stop signals
+    /// was lost ([`stopped_for`]): the exit code is 1.
     #[error("shutdown: stopped hard by a second signal")]
     HardStop,
     /// A background task outlived the shutdown bound and was aborted.
@@ -460,7 +461,7 @@ async fn run_logged(
         builds,
     };
     finish(
-        outcome,
+        stopped_for(outcome, &signals.lost),
         Shutdown {
             ended,
             telemetry,
