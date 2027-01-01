@@ -4146,7 +4146,8 @@ async fn both_relays_say_when_the_flags_were_last_confirmed(
         behind
             .until(&side, "the first pass", |s| s[counted] == 1)
             .await;
-        confirmed.push(behind.info(&side).await["config"]["staleness"]["lastConfirmed"].is_string());
+        confirmed
+            .push(behind.info(&side).await["config"]["staleness"]["lastConfirmed"].is_string());
         behind.halt(&side);
     }
     assert_eq!(confirmed, [want, want], "go, semaffore");
