@@ -199,6 +199,17 @@ fn lookup<'a>(path: &[String], env: &Env<'_, 'a>) -> Result<Option<Val<'a>>, Eva
             None => return Ok(None),
         },
     };
+    if rest.is_empty() {
+        return Ok(match current {
+            Val::Null => None,
+            found @ (Val::Bool(_)
+            | Val::Num(_)
+            | Val::Str(_)
+            | Val::Json(_)
+            | Val::List(_)
+            | Val::Data) => Some(found),
+        });
+    }
     walk(current, rest, env.budget)
 }
 
@@ -466,7 +477,9 @@ impl Var {
 
     fn eval<'a>(&'a self, env: &Env<'_, 'a>) -> Result<Val<'a>, EvalError> {
         // a variable that the data around an operator answers is not looked up in the element
-        if let Some(found) = self.answered_around(env)? {
+        if env.binders.is_some()
+            && let Some(found) = self.answered_around(env)?
+        {
             return Ok(found);
         }
         match self {
@@ -476,6 +489,9 @@ impl Var {
                 extra,
                 ..
             } => {
+                if extra.is_empty() && default.is_none() && matches!(env.scope, Scope::Top) {
+                    return Ok(lookup(path, env)?.unwrap_or(Val::Null));
+                }
                 for operand in extra {
                     operand.eval(&env.unbound())?;
                 }

@@ -66,11 +66,17 @@ impl Budget {
 
     /// Read `bytes` of text.
     pub(super) fn work(&self, bytes: usize) -> Result<(), EvalError> {
+        if bytes == 0 {
+            return Ok(());
+        }
         self.touch(bytes.div_ceil(BYTES_PER_STEP))
     }
 
     /// Read `bytes` of a name or a short text that a node of the rule mostly pays for: only a long one costs more.
     pub(super) fn skim(&self, bytes: usize) -> Result<(), EvalError> {
+        if bytes < BYTES_PER_STEP {
+            return Ok(());
+        }
         self.touch(bytes / BYTES_PER_STEP)
     }
 

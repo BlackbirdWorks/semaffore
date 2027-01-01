@@ -3,11 +3,12 @@
 
 use crate::tag;
 use crate::{
-    Admitted, CloseUnread, JSON, READ_TIMEOUT, ReadError, bulk_response, json_body, matches_tag,
-    request::BodyError,
+    Admitted, CloseUnread, JSON, READ_TIMEOUT, ReadError, bulk_response, json_body,
+    json_bytes_response, matches_tag, request::BodyError,
 };
 use std::borrow::Cow;
 use std::collections::BTreeSet;
+use std::fmt::Write as _;
 use std::sync::Arc;
 
 use axum::Extension;
@@ -19,10 +20,9 @@ use axum::response::Response;
 use http_body_util::LengthLimitError;
 use percent_encoding::percent_decode_str;
 use semaffore_eval::{AnswerMetadata, Context, ErrorCode, NoKey, Outcome, Reason};
-use semaffore_rules::num::{float_to_int, is_integral};
 use serde::ser::SerializeMap;
 use serde::{Serialize, Serializer};
-use serde_json::{Map, Number, Value};
+use serde_json::Value;
 use utoipa::ToSchema;
 
 use semaffore_config::gojson;
@@ -44,9 +44,9 @@ const LEGACY_CACHEABLE: &str = "gofeatureflag_cacheable";
 const RULE_NAME: &str = "evaluatedRuleName";
 const DEFAULT_RULE: &str = "semaphore_defaultRule";
 const SEGMENT_STATUS: &str = "semaphore_segmentStatus";
-const MAX_CONVERT_DEPTH: u8 = 16;
-/// The room the buffer of a bulk answer starts with for each flag: a usual item with a little metadata.
-const BULK_ITEM_BYTES: usize = 192;
+/// Initial per-flag buffer reservation for a streamed bulk JSON body.
+const BULK_ITEM_BYTES: usize = 144;
+const HEX: [u8; 16] = *b"0123456789abcdef";
 
 #[derive(Serialize, ToSchema)]
 #[schema(as = serverEvaluationSuccess)]
@@ -118,22 +118,41 @@ struct Metadata<'a> {
 
 impl Metadata<'_> {
     fn held(&self) -> impl Iterator<Item = (&str, &Value)> {
+        let all_scalar = self.held.all_scalar();
+        let drop_cacheable = self.drop_cacheable && self.held.has_cacheable();
         self.held
             .iter()
-            .filter(|(_, v)| matches!(v, Value::Bool(_) | Value::String(_) | Value::Number(_)))
-            .filter(|(name, _)| {
-                !(self.drop_cacheable && [CACHEABLE, LEGACY_CACHEABLE].contains(name))
+            .filter(move |(_, v)| {
+                all_scalar || matches!(v, Value::Bool(_) | Value::String(_) | Value::Number(_))
+            })
+            .filter(move |(name, _)| {
+                !(drop_cacheable && [CACHEABLE, LEGACY_CACHEABLE].contains(name))
             })
     }
 
     fn is_empty(&self) -> bool {
-        self.added.iter().all(Option::is_none) && self.held().next().is_none()
+        if self.added.iter().any(Option::is_some) {
+            return false;
+        }
+        if self.held.is_empty() {
+            return true;
+        }
+        if self.held.all_scalar() && !(self.drop_cacheable && self.held.has_cacheable()) {
+            return false;
+        }
+        self.held().next().is_none()
     }
 }
 
 impl Serialize for Metadata<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut map = serializer.serialize_map(None)?;
+        if self.added.iter().all(Option::is_none) {
+            for (name, value) in self.held() {
+                map.serialize_entry(name, value)?;
+            }
+            return map.end();
+        }
         let mut added = ADDED
             .into_iter()
             .zip(self.added)
@@ -237,11 +256,13 @@ impl ReadError {
     }
 }
 
-async fn read_context(
+async fn read_eval_context(
     headers: &HeaderMap,
     body: Body,
-    limit: u64,
-) -> Result<Option<Map<String, Value>>, ReadError> {
+    settings: &crate::Settings,
+    read_flag_list: bool,
+) -> Result<Option<(Context, BTreeSet<String>)>, ReadError> {
+    let limit = settings.max_body_bytes;
     let declared = declared_length(headers);
     if declared == Some(0) {
         return Ok(None);
@@ -257,7 +278,25 @@ async fn read_context(
         return Ok(None);
     }
     // a body `null` decodes to an empty request in Go: the context is missing, which is not a bad body
-    crate::request::decode_context(&bytes).map_err(|_| ReadError::Bad)
+    crate::decode_eval_context(
+        &bytes,
+        settings.allow_context_date_time,
+        read_flag_list,
+        &settings.context_enrichment,
+    )
+    .map_err(|_| ReadError::Bad)
+}
+
+fn invalid_context_response(key: &str, error_details: String) -> Response {
+    json_body(
+        StatusCode::BAD_REQUEST,
+        &EvaluateError {
+            error_code: "INVALID_CONTEXT",
+            error_details,
+            reason: "ERROR",
+            key,
+        },
+    )
 }
 
 fn declared_length(headers: &HeaderMap) -> Option<u64> {
@@ -267,96 +306,151 @@ fn declared_length(headers: &HeaderMap) -> Option<u64> {
         .and_then(|v| v.parse::<u64>().ok())
 }
 
-async fn read_limited(body: Body, limit: u64) -> Result<Bytes, ReadError> {
-    let max = usize::try_from(limit).unwrap_or(usize::MAX);
-    let read = tokio::time::timeout(READ_TIMEOUT, to_bytes(body, max));
-    read.await.map_err(|_| ReadError::Late)?.map_err(|err| {
-        let mut source: Option<&(dyn std::error::Error + 'static)> =
-            std::error::Error::source(&err);
-        while let Some(inner) = source {
-            if inner.is::<LengthLimitError>() {
-                return ReadError::TooLarge(limit);
-            }
-            source = inner.source();
-        }
-        ReadError::Bad
-    })
-}
-
-/// Go reads every request number as a float64, at any depth, so an integer beyond 2^53 is rounded; a whole number
-/// becomes an integer down to [`MAX_CONVERT_DEPTH`] levels (`convertWholeNumbers`). The recursion is bounded by the
-/// JSON reader, which refuses a body of 128 or more levels.
-fn whole_numbers(value: &mut Value, depth: u8) {
-    match value {
-        Value::Number(n) => {
-            if let Some(float) = n.as_f64() {
-                let whole = float_to_int(float)
-                    .filter(|_| depth <= MAX_CONVERT_DEPTH && is_integral(float));
-                if let Some(read) = whole.map(Number::from).or_else(|| Number::from_f64(float)) {
-                    *n = read;
-                }
-            }
-        }
-        Value::Object(map) => {
-            for inner in map.values_mut() {
-                whole_numbers(inner, depth.saturating_add(1));
-            }
-        }
-        Value::Array(list) => {
-            for inner in list {
-                whole_numbers(inner, depth.saturating_add(1));
-            }
-        }
-        Value::Null | Value::Bool(_) | Value::String(_) => {}
+fn write_meta_prefix(out: &mut Vec<u8>, first: &mut bool) {
+    if *first {
+        out.extend_from_slice(b",\"metadata\":{");
+        *first = false;
+    } else {
+        out.push(b',');
     }
 }
 
-fn strip_date(allow: bool, context: &mut Map<String, Value>) {
-    if allow {
+fn write_metadata_entry(out: &mut Vec<u8>, first: &mut bool, name: &str, value: &Value) {
+    write_meta_prefix(out, first);
+    gojson::write_str(out, name);
+    out.push(b':');
+    gojson::write_value(out, value);
+}
+
+fn write_added_entry(out: &mut Vec<u8>, first: &mut bool, name: &str, entry: Added<'_>) {
+    write_meta_prefix(out, first);
+    gojson::write_str(out, name);
+    out.push(b':');
+    match entry {
+        Added::Set => out.extend_from_slice(b"true"),
+        Added::Text(text) => gojson::write_str(out, text),
+    }
+}
+
+/// Write `,"metadata":{...}` in Go-JSON format in one pass; writes nothing when empty.
+fn write_metadata_field(out: &mut Vec<u8>, metadata: &Metadata<'_>) {
+    let mut first = true;
+    if metadata.added.iter().all(Option::is_none) {
+        if metadata.held.is_empty() {
+            return;
+        }
+        for (name, value) in metadata.held() {
+            write_metadata_entry(out, &mut first, name, value);
+        }
+        if !first {
+            out.push(b'}');
+        }
         return;
     }
-    for name in ["semaphore", "gofeatureflag"] {
-        if let Some(Value::Object(reserved)) = context.get_mut(name) {
-            reserved.remove("currentDateTime");
+    let mut added = ADDED
+        .into_iter()
+        .zip(metadata.added)
+        .filter_map(|(name, value)| Some((name, value?)))
+        .peekable();
+    for (name, value) in metadata.held() {
+        while let Some((before, entry)) = added.next_if(|(other, _)| *other < name) {
+            write_added_entry(out, &mut first, before, entry);
+        }
+        if added.peek().is_none_or(|(other, _)| *other != name) {
+            write_metadata_entry(out, &mut first, name, value);
         }
     }
-}
-
-fn eval_context(mut context: Map<String, Value>, enrichment: &Arc<Map<String, Value>>) -> Context {
-    let key = match context.remove("targetingKey") {
-        Some(Value::String(key)) => key,
-        _ => String::new(),
-    };
-    for value in context.values_mut() {
-        whole_numbers(value, 0);
+    for (name, entry) in added {
+        write_added_entry(out, &mut first, name, entry);
     }
-    let mut ctx = Context {
-        key,
-        anonymous: false,
-        attributes: context,
-        enrichment: Arc::clone(enrichment),
-    };
-    ctx.anonymous = ctx.attribute("anonymous") == Some(&Value::Bool(true));
-    ctx
+    if !first {
+        out.push(b'}');
+    }
 }
 
-fn flag_list(context: &Map<String, Value>) -> BTreeSet<String> {
-    let list = |name: &str| {
-        context
-            .get(name)
-            .and_then(|v| v.get("flagList"))
-            .and_then(Value::as_array)
-            .map(|items| {
-                items
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_owned)
-                    .collect::<BTreeSet<_>>()
-            })
+/// Write an OFREP single evaluation response directly in Go-JSON format.
+fn write_single_json(out: &mut Vec<u8>, key: &str, outcome: &Outcome<'_>, metadata: &Metadata<'_>) {
+    out.extend_from_slice(b"{\"key\":");
+    gojson::write_str(out, key);
+    if outcome.reason != Reason::Disabled
+        && let Some(value) = outcome.value.as_deref()
+    {
+        out.extend_from_slice(b",\"value\":");
+        gojson::write_value(out, value);
+    }
+    out.extend_from_slice(b",\"reason\":\"");
+    out.extend_from_slice(ofrep_reason(outcome.reason).as_bytes());
+    out.extend_from_slice(b"\",\"variant\":");
+    gojson::write_str(out, &outcome.variation);
+    write_metadata_field(out, metadata);
+    out.extend_from_slice(b"}\n");
+}
+
+/// Write one OFREP bulk item directly in Go-JSON format matching [`Item`] field order.
+fn write_bulk_item_json(out: &mut Vec<u8>, key: &str, outcome: &Outcome<'_>, legacy_only: bool) {
+    let failed = outcome.reason == Reason::Error;
+    let metadata = Metadata {
+        held: outcome.metadata,
+        added: added(outcome, legacy_only, false),
+        drop_cacheable: outcome.dynamic_segment,
     };
-    list("semaphore")
-        .or_else(|| list("gofeatureflag"))
-        .unwrap_or_default()
+    out.extend_from_slice(b"{\"key\":");
+    gojson::write_str(out, key);
+    if !matches!(outcome.reason, Reason::Disabled | Reason::Error)
+        && let Some(value) = outcome.value.as_deref()
+    {
+        out.extend_from_slice(b",\"value\":");
+        gojson::write_value(out, value);
+    }
+    out.extend_from_slice(b",\"reason\":\"");
+    let reason = if failed {
+        "ERROR"
+    } else {
+        ofrep_reason(outcome.reason)
+    };
+    out.extend_from_slice(reason.as_bytes());
+    out.extend_from_slice(b"\",\"variant\":");
+    let variant = if failed { "" } else { &outcome.variation };
+    gojson::write_str(out, variant);
+    write_metadata_field(out, &metadata);
+    if failed {
+        out.extend_from_slice(b",\"errorCode\":\"");
+        out.extend_from_slice(error_code(outcome).as_bytes());
+        out.extend_from_slice(b"\",\"errorDetails\":");
+        gojson::write_str(out, &details(outcome, key));
+    }
+    out.push(b'}');
+}
+
+fn map_body_error(err: &axum::Error, limit: u64) -> ReadError {
+    let mut source: Option<&(dyn std::error::Error + 'static)> = std::error::Error::source(err);
+    while let Some(inner) = source {
+        if inner.is::<LengthLimitError>() {
+            return ReadError::TooLarge(limit);
+        }
+        source = inner.source();
+    }
+    ReadError::Bad
+}
+
+async fn read_limited(body: Body, limit: u64) -> Result<Bytes, ReadError> {
+    let max = usize::try_from(limit).unwrap_or(usize::MAX);
+    let mut collect = std::pin::pin!(to_bytes(body, max));
+    // Skip timer registration and clock reads when the body is already buffered or empty.
+    if let Some(ready) = std::future::poll_fn(|cx| {
+        std::task::Poll::Ready(match collect.as_mut().poll(cx) {
+            std::task::Poll::Ready(result) => Some(result),
+            std::task::Poll::Pending => None,
+        })
+    })
+    .await
+    {
+        return ready.map_err(|err| map_body_error(&err, limit));
+    }
+    tokio::time::timeout(READ_TIMEOUT, collect)
+        .await
+        .map_err(|_| ReadError::Late)?
+        .map_err(|err| map_body_error(&err, limit))
 }
 
 const fn ofrep_reason(reason: Reason) -> &'static str {
@@ -485,13 +579,16 @@ fn flag_set_of(
 }
 
 /// The flag key of the path, its escapes decoded, one U+FFFD for each byte that is not UTF-8, as Go writes it.
-fn flag_key_of(path: &str) -> String {
+fn flag_key_of(path: &str) -> Cow<'_, str> {
     let raw = path
         .strip_prefix(EVALUATE_BULK)
         .and_then(|rest| rest.strip_prefix('/'))
         .unwrap_or_default();
+    if !raw.as_bytes().contains(&b'%') {
+        return Cow::Borrowed(raw);
+    }
     let bytes: Cow<'_, [u8]> = percent_decode_str(raw).into();
-    BodyError::utf8_lossy_per_byte(&bytes).into_owned()
+    Cow::Owned(BodyError::utf8_lossy_per_byte(&bytes).into_owned())
 }
 
 /// Evaluate one flag (OFREP).
@@ -532,34 +629,18 @@ pub async fn evaluate_one(
     };
     // after the authentication: the `Path` extractor would answer a bad key before it, in its own words
     let flag_key = flag_key_of(uri.path());
-    let context = match read_context(&headers, body, state.settings.max_body_bytes).await {
+    let context = match read_eval_context(&headers, body, &state.settings, false).await {
         Ok(context) => context,
         Err(err) => {
-            return err.closing(json_body(
-                StatusCode::BAD_REQUEST,
-                &EvaluateError {
-                    error_code: "INVALID_CONTEXT",
-                    error_details: err.details(),
-                    reason: "ERROR",
-                    key: &flag_key,
-                },
-            ));
+            return err.closing(invalid_context_response(&flag_key, err.details()));
         }
     };
-    let Some(mut context) = context else {
-        return json_body(
-            StatusCode::BAD_REQUEST,
-            &EvaluateError {
-                error_code: "INVALID_CONTEXT",
-                error_details: "Semaphore requires an evaluation context in the request."
-                    .to_owned(),
-                reason: "ERROR",
-                key: &flag_key,
-            },
+    let Some((ctx, _)) = context else {
+        return invalid_context_response(
+            &flag_key,
+            "Semaphore requires an evaluation context in the request.".to_owned(),
         );
     };
-    strip_date(state.settings.allow_context_date_time, &mut context);
-    let ctx = eval_context(context, &state.settings.context_enrichment);
     let details_text = || format!("Error while evaluating the flag: {flag_key}");
     let asked = Asked {
         set: set.as_deref(),
@@ -604,28 +685,67 @@ pub async fn evaluate_one(
         ),
         drop_cacheable: outcome.dynamic_segment,
     };
-    let value = if outcome.reason == Reason::Disabled {
-        None
-    } else {
-        outcome.value.as_deref()
-    };
-    json_body(
-        StatusCode::OK,
-        &Single {
-            key: &flag_key,
-            value,
-            reason: ofrep_reason(outcome.reason),
-            variant: &outcome.variation,
-            metadata,
-        },
-    )
+    let mut bytes = Vec::with_capacity(256);
+    write_single_json(&mut bytes, &flag_key, &outcome, &metadata);
+    json_bytes_response(StatusCode::OK, bytes)
 }
 
-fn tag_of(body: &[u8]) -> String {
+struct StackHeader {
+    bytes: [u8; 64],
+    len: usize,
+}
+
+impl StackHeader {
+    const fn new() -> Self {
+        Self {
+            bytes: [0; 64],
+            len: 0,
+        }
+    }
+
+    fn push_byte(&mut self, byte: u8) {
+        if let Some(slot) = self.bytes.get_mut(self.len) {
+            *slot = byte;
+            self.len = self.len.saturating_add(1);
+        }
+    }
+
+    fn push_hex(&mut self, src: &[u8]) {
+        for &byte in src {
+            if let Some(&hi) = HEX.get(usize::from(byte >> 4)) {
+                self.push_byte(hi);
+            }
+            if let Some(&lo) = HEX.get(usize::from(byte & 0x0f)) {
+                self.push_byte(lo);
+            }
+        }
+    }
+
+    fn as_bytes(&self) -> &[u8] {
+        self.bytes.get(..self.len).unwrap_or_default()
+    }
+}
+
+impl std::fmt::Write for StackHeader {
+    fn write_str(&mut self, text: &str) -> std::fmt::Result {
+        let src = text.as_bytes();
+        let end = self.len.checked_add(src.len()).ok_or(std::fmt::Error)?;
+        let dst = self.bytes.get_mut(self.len..end).ok_or(std::fmt::Error)?;
+        dst.copy_from_slice(src);
+        self.len = end;
+        Ok(())
+    }
+}
+
+fn tag_of(body: &[u8]) -> HeaderValue {
     // the library of TLS: its assembly is faster than plain Rust on a processor without SHA instructions
     let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA1_FOR_LEGACY_USE_ONLY, body);
-    let hex = semaffore_core::hex(digest.as_ref());
-    format!("\"{}-{hex}\"", body.len())
+    let mut buf = StackHeader::new();
+    buf.push_byte(b'"');
+    let _ = write!(buf, "{}-", body.len());
+    buf.push_hex(digest.as_ref());
+    buf.push_byte(b'"');
+    HeaderValue::from_bytes(buf.as_bytes()).unwrap_or_else(|_| HeaderValue::from_static("\"\""))
 }
 
 /// Go `countUsage`: the answer holds the flags of the list that the set holds (all when the list is empty), each once,
@@ -773,26 +893,23 @@ pub async fn evaluate_bulk(
             Err(refusal) => return Refusal::response(refusal),
         };
     }
-    let context = match read_context(&headers, body, state.settings.max_body_bytes).await {
+    let context = match read_eval_context(&headers, body, &state.settings, true).await {
         Ok(context) => context,
         Err(err) => {
             let answer = json_body(StatusCode::BAD_REQUEST, &invalid_context(err.details()));
             return err.closing(answer);
         }
     };
-    let Some(mut context) = context else {
+    let Some((ctx, wanted)) = context else {
         return json_body(
             StatusCode::BAD_REQUEST,
             &invalid_context("Semaphore requires an evaluation context in the request.".to_owned()),
         );
     };
-    strip_date(state.settings.allow_context_date_time, &mut context);
     let set = match checked_set(&state, &headers, compared, (set, trace.as_ref())).await {
         Ok(set) => set,
         Err(response) => return response,
     };
-    let wanted = flag_list(&context);
-    let ctx = eval_context(context, &state.settings.context_enrichment);
     let legacy_only = state.settings.disable_semaphore_metadata;
     // Go `AllFlagsState`: the span of the bulk evaluation, a child of the server span
     let mut span = trace
@@ -839,48 +956,62 @@ pub async fn evaluate_bulk(
         return counted(&state, set.as_deref(), &wanted, response);
     }
     let tag = known.or(looked_up);
-    let outcomes = match bulk {
-        Some(bulk) => bulk.evaluate(&*state.clock).await,
-        None => Vec::new(),
-    };
-    note_count(&mut span, outcomes.len());
+    let (count, bytes, all_repeatable) =
+        evaluate_bulk_body(bulk, &*state.clock, legacy_only, stream.as_deref()).await;
+    note_count(&mut span, count);
     drop(span);
     count_usage(&state, set.as_deref(), &wanted);
-    written(&headers, &outcomes, legacy_only, streams, tag)
-}
-
-/// The answer of an evaluation: under its input tag, or under the tag of its body where the date decides it.
-fn written(
-    headers: &HeaderMap,
-    outcomes: &[(&str, Outcome<'_>)],
-    legacy_only: bool,
-    event_streams: Option<[sse::EventStream<'_>; 1]>,
-    tag: Option<HeaderValue>,
-) -> Response {
-    let room = outcomes.len().saturating_mul(BULK_ITEM_BYTES);
-    let bulk = Bulk {
-        flags: Items {
-            outcomes,
-            legacy_only,
-        },
-        event_streams,
-    };
-    let mut bytes = gojson::to_vec_sized(&bulk, room).unwrap_or_default();
-    bytes.push(b'\n');
     match tag {
         // a failure that the inputs do not decide must not be confirmed by them: no tag, so the next poll evaluates
-        Some(tag) => answer(bytes, repeatable(outcomes).then_some(tag)),
-        None => tagged(headers, bytes),
+        Some(tag) => answer(bytes, all_repeatable.then_some(tag)),
+        None => tagged(&headers, bytes),
     }
 }
 
-/// Whether every failure of the answer is one that the same inputs give again.
-fn repeatable(outcomes: &[(&str, Outcome<'_>)]) -> bool {
-    outcomes.iter().all(|(_, outcome)| {
-        outcome
-            .error_code
-            .is_none_or(ErrorCode::follows_from_inputs)
-    })
+async fn evaluate_bulk_body(
+    bulk: Option<BulkEvaluation<'_, '_>>,
+    clock: &(dyn semaffore_eval::Clock + Send + Sync),
+    legacy_only: bool,
+    stream: Option<&[u8]>,
+) -> (usize, Vec<u8>, bool) {
+    let Some(bulk) = bulk else {
+        let mut bytes = Vec::with_capacity(32);
+        bytes.extend_from_slice(b"{\"flags\":[]");
+        finish_bulk_bytes(&mut bytes, stream);
+        return (0, bytes, true);
+    };
+    let room = bulk
+        .flag_count()
+        .saturating_mul(BULK_ITEM_BYTES)
+        .saturating_add(32);
+    let mut bytes = Vec::with_capacity(room);
+    bytes.extend_from_slice(b"{\"flags\":[");
+    let mut first = true;
+    let mut all_repeatable = true;
+    let count = bulk
+        .evaluate_each(clock, |key, outcome| {
+            if first {
+                first = false;
+            } else {
+                bytes.push(b',');
+            }
+            all_repeatable &= outcome
+                .error_code
+                .is_none_or(ErrorCode::follows_from_inputs);
+            write_bulk_item_json(&mut bytes, key, &outcome, legacy_only);
+        })
+        .await;
+    finish_bulk_bytes(&mut bytes, stream);
+    (count, bytes, all_repeatable)
+}
+
+fn finish_bulk_bytes(bytes: &mut Vec<u8>, stream: Option<&[u8]>) {
+    bytes.push(b']');
+    if let Some(stream_bytes) = stream {
+        bytes.extend_from_slice(b",\"eventStreams\":");
+        bytes.extend_from_slice(stream_bytes);
+    }
+    bytes.extend_from_slice(b"}\n");
 }
 
 /// The 304 for a request that holds `tag`.
@@ -905,7 +1036,6 @@ fn answer(bytes: Vec<u8>, tag: Option<HeaderValue>) -> Response {
 /// Go `writeTagged`, for an answer that the date decides: the tag of its body, a 304 when the request holds it.
 fn tagged(headers: &HeaderMap, bytes: Vec<u8>) -> Response {
     let tag = tag_of(&bytes);
-    let tag = HeaderValue::from_str(&tag).unwrap_or_else(|_| HeaderValue::from_static("\"\""));
     not_modified(Some(&tag), headers).unwrap_or_else(|| answer(bytes, Some(tag)))
 }
 
@@ -972,4 +1102,170 @@ fn names_of(snapshot: &Snapshot, set: Option<&Arc<FlagSetState>>) -> (String, Ve
         return (String::new(), keyless);
     }
     (set.name.clone(), vec![set.name.clone()])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    use semaffore_eval::SegmentStatus;
+    use serde_json::json;
+
+    fn meta(entries: impl IntoIterator<Item = (&'static str, Value)>) -> AnswerMetadata {
+        let map: BTreeMap<String, Value> = entries
+            .into_iter()
+            .map(|(k, v)| (k.to_owned(), v))
+            .collect();
+        AnswerMetadata::from_config(Some(&semaffore_config::Metadata::from(map)))
+    }
+
+    fn base_outcome(
+        metadata: &AnswerMetadata,
+        reason: Reason,
+        value: Option<Value>,
+    ) -> Outcome<'_> {
+        Outcome {
+            variation: Cow::Borrowed("on"),
+            value: value.map(Cow::Owned),
+            reason,
+            error_code: None,
+            no_key: None,
+            cacheable: matches!(reason, Reason::Static | Reason::TargetingMatch),
+            dynamic_segment: false,
+            metadata,
+            rule_name: None,
+            rule_failures: Vec::new(),
+            costly_rule: None,
+            segment_status: SegmentStatus::None,
+            track_events: true,
+            version: None,
+        }
+    }
+
+    fn parity_cases<'a>(
+        plain_meta: &'a AnswerMetadata,
+        cache_meta: &'a AnswerMetadata,
+        empty_meta: &'a AnswerMetadata,
+    ) -> Vec<(&'static str, Outcome<'a>)> {
+        vec![
+            (
+                "static-plain",
+                base_outcome(plain_meta, Reason::Static, Some(json!("v<1>&\u{2028}"))),
+            ),
+            (
+                "targeting-override",
+                Outcome {
+                    rule_name: Some(Cow::Borrowed("vip")),
+                    segment_status: SegmentStatus::Stale,
+                    ..base_outcome(cache_meta, Reason::TargetingMatch, Some(json!(100.0)))
+                },
+            ),
+            (
+                "default-dynamic-drops-cacheable",
+                Outcome {
+                    cacheable: false,
+                    dynamic_segment: true,
+                    segment_status: SegmentStatus::StoreError,
+                    ..base_outcome(cache_meta, Reason::Default, Some(json!(true)))
+                },
+            ),
+            (
+                "disabled",
+                base_outcome(empty_meta, Reason::Disabled, Some(json!(true))),
+            ),
+            (
+                "err-missing-key",
+                Outcome {
+                    error_code: Some(ErrorCode::TargetingKeyMissing),
+                    no_key: Some(NoKey::Missing),
+                    ..base_outcome(plain_meta, Reason::Error, None)
+                },
+            ),
+            (
+                "err-empty-bucketing-key",
+                Outcome {
+                    error_code: Some(ErrorCode::TargetingKeyMissing),
+                    no_key: Some(NoKey::EmptyValue),
+                    ..base_outcome(empty_meta, Reason::Error, None)
+                },
+            ),
+            (
+                "err-general",
+                Outcome {
+                    error_code: Some(ErrorCode::General),
+                    ..base_outcome(empty_meta, Reason::Error, None)
+                },
+            ),
+        ]
+    }
+
+    fn check_single_parity(key: &str, out: &Outcome<'_>, legacy_only: bool) {
+        let metadata = Metadata {
+            held: out.metadata,
+            added: added(out, legacy_only, out.cacheable),
+            drop_cacheable: out.dynamic_segment,
+        };
+        let value = (out.reason != Reason::Disabled)
+            .then_some(out.value.as_deref())
+            .flatten();
+        let mut got = Vec::new();
+        write_single_json(&mut got, key, out, &metadata);
+        let mut want = gojson::to_vec(&Single {
+            key,
+            value,
+            reason: ofrep_reason(out.reason),
+            variant: &out.variation,
+            metadata,
+        })
+        .expect("serde single");
+        want.push(b'\n');
+        assert_eq!(got, want, "single key={key} legacy_only={legacy_only}");
+    }
+
+    fn check_bulk_parity(outcomes: &[(&str, Outcome<'_>)], legacy_only: bool) {
+        let advertised = sse::Advertised::new("https://relay.example/", Some(9));
+        let stream = [advertised.of(None)];
+        let stream_bytes = gojson::to_vec(&stream).expect("stream json");
+        let mut want = gojson::to_vec(&Bulk {
+            flags: Items {
+                outcomes,
+                legacy_only,
+            },
+            event_streams: Some(stream),
+        })
+        .expect("serde bulk");
+        want.push(b'\n');
+
+        let mut got = Vec::new();
+        got.extend_from_slice(b"{\"flags\":[");
+        for (idx, (key, out)) in outcomes.iter().enumerate() {
+            if idx > 0 {
+                got.push(b',');
+            }
+            write_bulk_item_json(&mut got, key, out, legacy_only);
+        }
+        finish_bulk_bytes(&mut got, Some(&stream_bytes));
+        assert_eq!(got, want, "bulk legacy_only={legacy_only}");
+    }
+
+    #[test]
+    fn direct_writers_match_serde_for_single_and_bulk() {
+        let plain_meta = meta([("team", json!("core")), ("note", json!("a<b>&\u{2028}"))]);
+        let cache_meta = meta([
+            ("semaphore_cacheable", json!(false)),
+            ("gofeatureflag_cacheable", json!(false)),
+            ("evaluatedRuleName", json!("old-rule")),
+            ("ignored", json!([1, 2])),
+            ("z", json!("x\u{2029}y")),
+        ]);
+        let empty_meta = AnswerMetadata::default();
+        let outcomes = parity_cases(&plain_meta, &cache_meta, &empty_meta);
+        for legacy_only in [false, true] {
+            for (key, out) in &outcomes {
+                check_single_parity(key, out, legacy_only);
+            }
+            check_bulk_parity(&outcomes, legacy_only);
+        }
+    }
 }

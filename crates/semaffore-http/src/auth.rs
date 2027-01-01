@@ -56,8 +56,14 @@ impl Refusal {
 /// once spaces and tabs are trimmed, no control character. Bytes from 0x80 up are fine (letters of any script, and
 /// Latin-1 bytes that are no UTF-8 at all): such a value is a key, and a wrong one when no flag set has it.
 fn is_key(candidate: &[u8]) -> bool {
-    candidate.iter().any(|b| !matches!(b, b' ' | b'\t'))
-        && candidate.iter().all(|&b| b >= 0x20 && b != 0x7F)
+    let mut has_non_ws = false;
+    for &b in candidate {
+        if b < 0x20 || b == 0x7F {
+            return false;
+        }
+        has_non_ws |= !matches!(b, b' ' | b'\t');
+    }
+    has_non_ws
 }
 
 fn bearer_token(value: &[u8]) -> Option<&[u8]> {

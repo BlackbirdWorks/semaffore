@@ -37,7 +37,7 @@ use axum::http::uri::PathAndQuery;
 use percent_encoding::percent_decode_str;
 use std::borrow::Cow;
 use std::convert::Infallible;
-use std::future::{Future, Ready, ready};
+use std::future::Future;
 use std::panic::AssertUnwindSafe;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -50,12 +50,9 @@ use axum::extract::{Request, State};
 use axum::http::{HeaderName, HeaderValue, Method, StatusCode, Version, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use futures_util::FutureExt;
-use futures_util::future::Either;
 use semaffore_eval::Clock;
 use serde::Serialize;
 use tower_service::Service;
-use tracing::Instrument as _;
 use utoipa::ToSchema;
 
 use crate::{
@@ -358,7 +355,9 @@ impl Clocked for Arc<dyn Elapsed> {
 
 impl<C: Clocked> Drop for Pending<C> {
     fn drop(&mut self) {
-        if let Some(line) = self.line.take() {
+        if let Some(line) = self.line.take()
+            && Line::detailed()
+        {
             line.write(self.held.clock().elapsed(), Line::CLIENT_CLOSED, 0, None);
         }
     }
@@ -424,6 +423,145 @@ where
     }
 }
 
+struct FinishState {
+    pending: Pending<Arc<Shared>>,
+    cors: cors::Request,
+    health: bool,
+    unread_body: bool,
+}
+
+impl FinishState {
+    fn finish(mut self, mut response: Response) -> Response {
+        let Self {
+            pending,
+            cors,
+            health,
+            unread_body,
+        } = &mut self;
+        pending
+            .held
+            .finish(&mut response, cors, *health, *unread_body);
+        if let Some(line) = pending.line.take() {
+            told(&line, pending.held.clock(), &response);
+        }
+        response
+    }
+}
+
+pin_project_lite::pin_project! {
+    #[project = MainFutureInnerProj]
+    enum MainFutureInner<F> {
+        Ready {
+            response: Option<Response>,
+        },
+        Running {
+            #[pin]
+            future: F,
+            state: Option<FinishState>,
+        },
+    }
+}
+
+pin_project_lite::pin_project! {
+    /// Concrete unboxed future of [`MainService`]: avoids allocating a `Box` per request.
+    pub struct MainFuture<F> {
+        #[pin]
+        inner: MainFutureInner<F>,
+        // the span of the IDs of a traced request that reached the inner service
+        ids: Option<tracing::Span>,
+    }
+
+    impl<F> PinnedDrop for MainFuture<F> {
+        // a client that went away drops the request: what is logged from here, its line included, carries the IDs
+        fn drop(this: Pin<&mut Self>) {
+            let mut this = this.project();
+            let _entered = this.ids.as_ref().map(tracing::Span::enter);
+            this.inner.set(MainFutureInner::Ready { response: None });
+        }
+    }
+}
+
+impl<F> MainFuture<F> {
+    const fn ready(response: Response) -> Self {
+        Self {
+            inner: MainFutureInner::Ready {
+                response: Some(response),
+            },
+            ids: None,
+        }
+    }
+
+    const fn running(future: F, state: FinishState, ids: Option<tracing::Span>) -> Self {
+        Self {
+            inner: MainFutureInner::Running {
+                future,
+                state: Some(state),
+            },
+            ids,
+        }
+    }
+}
+
+impl<F> Future for MainFuture<F>
+where
+    F: Future<Output = Result<Response, Infallible>>,
+{
+    type Output = Result<Response, Infallible>;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let this = self.project();
+        // every line logged while the request runs or is answered carries the IDs, the one of a panic included
+        let _entered = this.ids.as_ref().map(tracing::Span::enter);
+        match this.inner.project() {
+            MainFutureInnerProj::Ready { response } => {
+                Poll::Ready(Ok(response.take().unwrap_or_else(panic_response)))
+            }
+            MainFutureInnerProj::Running { future, state } => poll_running(future, state, cx),
+        }
+    }
+}
+
+fn poll_running<F>(
+    future: Pin<&mut F>,
+    state: &mut Option<FinishState>,
+    cx: &mut Context<'_>,
+) -> Poll<Result<Response, Infallible>>
+where
+    F: Future<Output = Result<Response, Infallible>>,
+{
+    let polled = std::panic::catch_unwind(AssertUnwindSafe(|| future.poll(cx)));
+    let response = match polled {
+        Ok(Poll::Pending) => return Poll::Pending,
+        Ok(Poll::Ready(Ok(response))) => response,
+        Ok(Poll::Ready(Err(never))) => match never {},
+        Err(payload) => panicked(payload),
+    };
+    let response = match state.take() {
+        Some(finish) => finish.finish(response),
+        None => response,
+    };
+    Poll::Ready(Ok(response))
+}
+
+fn finish_immediate(
+    shared: &Shared,
+    ids: Option<&tracing::Span>,
+    line: Option<&Line>,
+    mut response: Response,
+    (cors, health, unread_body): (&cors::Request, bool, bool),
+) -> Response {
+    shared.finish(&mut response, cors, health, unread_body);
+    match ids {
+        Some(span) => told_in(span, line, shared, &response),
+        None => {
+            if let Some(line) = line {
+                told(line, shared.clock.as_ref(), &response);
+            }
+        }
+    }
+    response
+}
+
 impl<S> Service<Request> for MainService<S>
 where
     S: Service<Request, Response = Response, Error = Infallible>,
@@ -431,11 +569,8 @@ where
 {
     type Response = Response;
     type Error = Infallible;
-    /// An answer made here is ready at once and nothing is boxed for it; a routed request is boxed.
-    type Future = Either<
-        Ready<Result<Response, Infallible>>,
-        Pin<Box<dyn Future<Output = Result<Response, Infallible>> + Send>>,
-    >;
+    /// Concrete unboxed future: zero heap allocation per request.
+    type Future = MainFuture<S::Future>;
 
     fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Infallible>> {
         self.inner.poll_ready(cx)
@@ -488,51 +623,61 @@ where
             }
         };
         let shared = &self.shared;
-        // every line logged while the request runs, is answered or is dropped carries the IDs
         let written = line.is_some() || matches!(routed, Routed::Panicked | Routed::Future(_));
-        let ids = traced
-            .or_else(|| written.then(|| ids_span(arrival.trace_link)))
-            .unwrap_or_else(tracing::Span::none);
+        let ids = traced.filter(|span| !span.is_none()).or_else(|| {
+            written
+                .then(|| arrival.trace_link.map(|link| ids_span(Some(link))))
+                .flatten()
+        });
+        let meta = (&cors, health, unread_body);
         let future = match routed {
-            Routed::Answered(mut response) => {
-                self.shared
-                    .finish(&mut response, &cors, health, unread_body);
-                told_in(&ids, line.as_ref(), shared, &response);
-                return Either::Left(ready(Ok(response)));
+            Routed::Answered(response) => {
+                return MainFuture::ready(finish_immediate(
+                    shared,
+                    ids.as_ref(),
+                    line.as_ref(),
+                    response,
+                    meta,
+                ));
             }
             Routed::Stream(refusal) => {
                 let mut response = refusal.respond();
-                self.shared
-                    .finish(&mut response, &cors, health, unread_body);
+                shared.finish(&mut response, &cors, health, unread_body);
                 refusal.after(&mut response);
-                told_in(&ids, line.as_ref(), shared, &response);
-                return Either::Left(ready(Ok(response)));
+                if let Some(span) = &ids {
+                    told_in(span, line.as_ref(), shared, &response);
+                } else if let Some(line) = line.as_ref() {
+                    told(line, shared.clock.as_ref(), &response);
+                }
+                return MainFuture::ready(response);
             }
-            Routed::Panicked => None,
-            Routed::Future(future) => Some(future),
+            Routed::Panicked => {
+                let response = ids
+                    .as_ref()
+                    .map_or_else(panic_response, |span| span.in_scope(panic_response));
+                return MainFuture::ready(finish_immediate(
+                    shared,
+                    ids.as_ref(),
+                    line.as_ref(),
+                    response,
+                    meta,
+                ));
+            }
+            Routed::Future(future) => future,
         };
-        let mut pending = Pending {
-            line,
-            held: Arc::clone(shared),
-        };
-        let answered = async move {
-            let mut response = match future {
-                Some(future) => match AssertUnwindSafe(future).catch_unwind().await {
-                    Ok(Ok(response)) => response,
-                    Ok(Err(never)) => match never {},
-                    Err(payload) => panicked(payload),
+        MainFuture::running(
+            future,
+            FinishState {
+                pending: Pending {
+                    line,
+                    held: Arc::clone(shared),
                 },
-                None => panic_response(),
-            };
-            pending
-                .held
-                .finish(&mut response, &cors, health, unread_body);
-            if let Some(line) = pending.line.take() {
-                told(&line, pending.held.clock(), &response);
-            }
-            Ok(response)
-        };
-        Either::Right(Box::pin(answered.instrument(ids)))
+                cors,
+                health,
+                unread_body,
+            },
+            ids,
+        )
     }
 }
 
@@ -723,6 +868,9 @@ fn rewrite(request: &mut Request) {
     }
     let path = request.uri().path();
     let cleaned = clean_path(path);
+    if matches!(cleaned, Cow::Borrowed(_)) && !path.as_bytes().contains(&b'%') {
+        return;
+    }
     let plain = plain_segments(&cleaned);
     // nearly every request: nothing is built
     if plain == path {

@@ -72,14 +72,66 @@ impl std::fmt::Debug for KeyId {
     }
 }
 
+/// A hash bucket of [`Snapshot::by_key`]: avoids a `Vec` allocation for the common uncollided key.
+#[derive(Debug, Clone)]
+enum KeyBucket {
+    One(KeyEntry),
+    Many(Vec<KeyEntry>),
+}
+
+impl KeyBucket {
+    const fn as_slice(&self) -> &[KeyEntry] {
+        match self {
+            Self::One(entry) => std::slice::from_ref(entry),
+            Self::Many(entries) => entries.as_slice(),
+        }
+    }
+
+    const fn as_mut_slice(&mut self) -> &mut [KeyEntry] {
+        match self {
+            Self::One(entry) => std::slice::from_mut(entry),
+            Self::Many(entries) => entries.as_mut_slice(),
+        }
+    }
+
+    fn push_unique(&mut self, entry: KeyEntry) {
+        if self.as_slice().iter().any(|known| known.key == entry.key) {
+            return;
+        }
+        self.push(entry);
+    }
+
+    fn push(&mut self, entry: KeyEntry) {
+        match self {
+            Self::One(_) => {
+                let first = std::mem::replace(self, Self::Many(Vec::new()));
+                if let (Self::One(first), Self::Many(entries)) = (first, self) {
+                    entries.reserve(2);
+                    entries.push(first);
+                    entries.push(entry);
+                }
+            }
+            Self::Many(entries) => entries.push(entry),
+        }
+    }
+
+    fn into_vec(self) -> Vec<KeyEntry> {
+        match self {
+            Self::One(entry) => vec![entry],
+            Self::Many(entries) => entries,
+        }
+    }
+}
+
 /// Everything the requests read, as of one load.
 #[derive(Debug, Clone, Default)]
 pub struct Snapshot {
     /// Which publication of the registry this is; 0 for a snapshot that was not published.
     pub(super) number: u64,
     pub(super) sets: BTreeMap<String, Arc<FlagSetState>>,
-    /// Keyed by a randomly seeded hash of the key; the match inside a bucket is constant time (semaphore `keyindex`).
-    by_key: HashMap<u64, Vec<KeyEntry>>,
+    /// Keyed by a randomly seeded `SipHash` of the key; `foldhash` avoids double-SipHashing the `u64` key on every
+    /// lookup. The match inside a bucket is constant time (semaphore `keyindex`).
+    by_key: HashMap<u64, KeyBucket, foldhash::fast::RandomState>,
     /// What `by_key` is keyed with.
     pub(super) hasher: KeyHasher,
     /// The bytes of the longest key of `by_key`: a longer one is refused without being hashed, as in Go.
@@ -178,7 +230,7 @@ impl Snapshot {
 
     fn of(previous: &Self, sets: Vec<Arc<FlagSetState>>) -> Self {
         let mut named = BTreeMap::new();
-        let mut by_key: HashMap<u64, Vec<KeyEntry>> = HashMap::new();
+        let mut by_key: HashMap<u64, KeyBucket, foldhash::fast::RandomState> = HashMap::default();
         let mut keyless: Vec<Arc<FlagSetState>> = Vec::new();
         let mut longest_key = 0_usize;
         // the public flag set tells its failures into the log of the flag sets it is made of
@@ -191,15 +243,18 @@ impl Snapshot {
             }
             for key in &set.api_keys {
                 longest_key = longest_key.max(key.expose().len());
-                let bucket = by_key
-                    .entry(previous.hasher.hash(key.expose()))
-                    .or_default();
-                if !bucket.iter().any(|known| known.key == *key) {
-                    bucket.push(KeyEntry {
-                        key: key.clone(),
-                        set: Arc::clone(&set),
-                        admin: false,
-                    });
+                let entry = KeyEntry {
+                    key: key.clone(),
+                    set: Arc::clone(&set),
+                    admin: false,
+                };
+                match by_key.entry(previous.hasher.hash(key.expose())) {
+                    std::collections::hash_map::Entry::Vacant(slot) => {
+                        slot.insert(KeyBucket::One(entry));
+                    }
+                    std::collections::hash_map::Entry::Occupied(mut slot) => {
+                        slot.get_mut().push_unique(entry);
+                    }
                 }
             }
             named.entry(set.name.clone()).or_insert(set);
@@ -429,7 +484,11 @@ impl Snapshot {
 
     /// Give every flag set of this snapshot its usage counters; `before` is the snapshot it follows.
     pub(super) fn attach_counters(&self, ledger: &dyn RetainCounters, before: &Self) {
-        let routed = self.by_key.values().flatten().map(|entry| &entry.set);
+        let routed = self
+            .by_key
+            .values()
+            .flat_map(KeyBucket::as_slice)
+            .map(|entry| &entry.set);
         for set in self.sets.values().chain(routed).chain(&self.keyless) {
             set.attach_counters(ledger, before.sets.get(&set.name).map(AsRef::as_ref));
         }
@@ -446,6 +505,7 @@ impl Snapshot {
         }
         self.by_key
             .get(&self.hasher.hash(key))?
+            .as_slice()
             .iter()
             .find(|known| constant_time_eq(known.key.expose(), key))
             .filter(|known| !known.admin)
@@ -492,7 +552,11 @@ impl Snapshot {
     /// ```
     #[must_use]
     pub fn routes_to(&self, id: KeyId, name: &str) -> bool {
-        let bucket = self.by_key.get(&id.0).into_iter().flatten();
+        let bucket = self
+            .by_key
+            .get(&id.0)
+            .into_iter()
+            .flat_map(KeyBucket::as_slice);
         let mut held = bucket.filter(|known| !known.admin);
         held.any(|known| known.set.name == name)
     }
@@ -502,12 +566,18 @@ impl Snapshot {
         if Arc::ptr_eq(&self.hasher.0, &hasher.0) {
             return;
         }
-        for entry in std::mem::take(&mut self.by_key).into_values().flatten() {
-            let bucket = self
-                .by_key
-                .entry(hasher.hash(entry.key.expose()))
-                .or_default();
-            bucket.push(entry);
+        for entry in std::mem::take(&mut self.by_key)
+            .into_values()
+            .flat_map(KeyBucket::into_vec)
+        {
+            match self.by_key.entry(hasher.hash(entry.key.expose())) {
+                std::collections::hash_map::Entry::Vacant(slot) => {
+                    slot.insert(KeyBucket::One(entry));
+                }
+                std::collections::hash_map::Entry::Occupied(mut slot) => {
+                    slot.get_mut().push(entry);
+                }
+            }
         }
         self.hasher = hasher.clone();
     }
@@ -516,7 +586,7 @@ impl Snapshot {
     /// lookup and never reads the admin keys: its time cannot tell their number or lengths.
     pub(super) fn guard(&mut self, admin: Arc<Vec<ApiKey>>) {
         let held: HashSet<&str> = admin.iter().map(ApiKey::expose).collect();
-        for entry in self.by_key.values_mut().flatten() {
+        for entry in self.by_key.values_mut().flat_map(KeyBucket::as_mut_slice) {
             entry.admin = held.contains(entry.key.expose());
         }
         self.admin = admin;

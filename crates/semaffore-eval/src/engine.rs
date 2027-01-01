@@ -8,8 +8,11 @@ use semaffore_rules::{EvalContext, Evaluated, Folds, Query, SegmentLookup, Segme
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::hash::Hasher as _;
+use std::sync::{Arc, OnceLock};
 
+use fnv::FnvHasher;
+use semaffore_config::gojson;
 use serde::{Serialize, Serializer};
 use serde_json::{Map, Value};
 
@@ -82,8 +85,12 @@ impl Context {
     /// ```
     #[must_use]
     pub fn eval_context(&self) -> EvalContext<'_> {
-        EvalContext::new(&self.attributes, &self.key, self.anonymous)
-            .with_enrichment(&self.enrichment)
+        let base = EvalContext::new(&self.attributes, &self.key, self.anonymous);
+        if self.enrichment.is_empty() {
+            base
+        } else {
+            base.with_enrichment(&self.enrichment)
+        }
     }
 
     /// Every attribute an evaluation can read, as one map in the order of the names: what stands for the context where
@@ -367,28 +374,44 @@ impl Outcome<'_> {
     }
 }
 
-/// The variation values of a stage in their JSON form.
+/// The precomputed evaluation metadata for one targeting rule.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum Values {
-    /// By the place of the variation in [`semaffore_config::Variations`], which holds the names: a map would hold each
-    /// name again and take room for eleven entries in every flag. None for a value that JSON cannot carry.
-    Ready(Box<[Option<Value>]>),
-    /// A stage built for one request converts the one value it serves.
-    OnDemand,
+struct PreparedRule {
+    condition: Condition,
+    plan: Option<PercentagePlan>,
+    variation_index: Option<usize>,
+    requires_bucketing: bool,
+    dynamic: bool,
+}
+
+/// The precomputed evaluation metadata for the default rule.
+#[derive(Debug, Clone, PartialEq)]
+struct PreparedDefault {
+    plan: Option<PercentagePlan>,
+    variation_index: Option<usize>,
+    requires_bucketing: bool,
+    dynamic: bool,
 }
 
 /// The flag as it serves between two dates of its scheduled steps.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub(crate) struct Stage {
-    pub(crate) flag: Arc<Flag>,
-    /// What each targeting rule asks of the context, by the place of the rule.
-    queries: Box<[Condition]>,
-    /// The percentage buckets of each targeting rule, by the place of the rule, and of the default rule.
-    plans: Box<[Option<PercentagePlan>]>,
-    default_plan: Option<PercentagePlan>,
-    values: Values,
+    pub(crate) flag: Flag,
+    rules: Box<[PreparedRule]>,
+    default_rule: Option<PreparedDefault>,
     /// The one copy of the flag's metadata: steps do not change it.
-    pub(crate) metadata: Arc<AnswerMetadata>,
+    pub(crate) metadata: AnswerMetadata,
+    /// The 64-bit FNV-1a hash of the JSON of the flag as loaded, computed on first use.
+    content_hash: OnceLock<Option<u64>>,
+}
+
+impl PartialEq for Stage {
+    fn eq(&self, other: &Self) -> bool {
+        self.flag == other.flag
+            && self.rules == other.rules
+            && self.default_rule == other.default_rule
+            && self.metadata == other.metadata
+    }
 }
 
 /// The query of a rule, settled when the flag is loaded.
@@ -401,68 +424,84 @@ enum Condition {
     Never,
 }
 
-fn plan_of(rule: &Rule) -> Option<PercentagePlan> {
+fn plan_of(
+    rule: &Rule,
+    variations: Option<&semaffore_config::Variations>,
+) -> Option<PercentagePlan> {
     let shares = rule.percentage.as_ref().filter(|p| !p.is_empty())?;
-    Some(PercentagePlan::new(shares))
+    Some(PercentagePlan::new(shares, variations))
 }
 
-pub(crate) fn json_values(flag: &Flag) -> Values {
-    Values::Ready(
-        flag.variations()
-            .into_iter()
-            .flat_map(semaffore_config::Variations::iter)
-            .map(|(_, value)| Some(value.clone()))
-            .collect(),
-    )
+fn condition_of(rule: &Rule, queries: &Queries) -> Condition {
+    match rule.query.as_deref() {
+        None => Condition::Always,
+        Some(text) if text.trim().is_empty() => Condition::Always,
+        Some(text) => queries
+            .shared(text)
+            .map_or(Condition::Never, Condition::Query),
+    }
 }
 
 impl Stage {
-    pub(crate) fn new(
-        flag: Arc<Flag>,
-        queries: &Queries,
-        metadata: Arc<AnswerMetadata>,
-        values: Values,
-    ) -> Self {
-        let condition = |rule: &Rule| match rule.query.as_deref() {
-            None => Condition::Always,
-            Some(text) if text.trim().is_empty() => Condition::Always,
-            Some(text) => queries
-                .shared(text)
-                .map_or(Condition::Never, Condition::Query),
-        };
+    pub(crate) fn new(flag: Flag, queries: &Queries, metadata: AnswerMetadata) -> Self {
+        let variations = flag.variations();
+        let rules = flag
+            .targeting
+            .iter()
+            .flatten()
+            .map(|rule| PreparedRule {
+                condition: condition_of(rule, queries),
+                plan: plan_of(rule, variations),
+                variation_index: rule
+                    .variation
+                    .as_deref()
+                    .and_then(|name| variations?.position(name)),
+                requires_bucketing: rule_requires_bucketing(rule),
+                dynamic: is_dynamic(rule),
+            })
+            .collect();
+        let default_rule = flag.default_rule.as_ref().map(|rule| PreparedDefault {
+            plan: plan_of(rule, variations),
+            variation_index: rule
+                .variation
+                .as_deref()
+                .and_then(|name| variations?.position(name)),
+            requires_bucketing: rule_requires_bucketing(rule),
+            dynamic: is_dynamic(rule),
+        });
         Self {
-            queries: flag.targeting.iter().flatten().map(condition).collect(),
-            plans: flag.targeting.iter().flatten().map(plan_of).collect(),
-            default_plan: flag.default_rule.as_ref().and_then(plan_of),
-            values,
+            rules,
+            default_rule,
             metadata,
             flag,
+            content_hash: OnceLock::new(),
         }
     }
 
-    /// The query of the targeting rule at `rule_index`.
-    fn condition(&self, rule_index: usize) -> &Condition {
-        self.queries.get(rule_index).unwrap_or(&Condition::Never)
+    pub(crate) fn content_hash(&self) -> Option<u64> {
+        *self.content_hash.get_or_init(|| {
+            let text = gojson::to_vec(&self.flag).ok()?;
+            let mut hasher = FnvHasher::default();
+            hasher.write(&text);
+            Some(hasher.finish())
+        })
     }
 
-    fn plan(&self, rule_index: usize) -> Option<&PercentagePlan> {
-        self.plans.get(rule_index)?.as_ref()
+    fn prepared_rule(&self, rule_index: usize) -> Option<&PreparedRule> {
+        self.rules.get(rule_index)
     }
 
-    /// The value of a variation.
+    /// The value of a variation, using the pre-resolved index when present.
     #[must_use]
-    pub(crate) fn value(&self, variation: &str) -> Option<Cow<'_, Value>> {
-        match &self.values {
-            Values::Ready(values) => {
-                let at = self.flag.variations()?.position(variation)?;
-                values.get(at)?.as_ref().map(Cow::Borrowed)
-            }
-            Values::OnDemand => self.flag.variations()?.get(variation).map(Cow::Borrowed),
-        }
+    pub(crate) fn value_at(&self, variation: &str, index: Option<usize>) -> Option<Cow<'_, Value>> {
+        let variations = self.flag.variations()?;
+        index
+            .map_or_else(|| variations.get(variation), |at| variations.value_at(at))
+            .map(Cow::Borrowed)
     }
 
     /// The metadata of the flag.
-    pub(crate) fn metadata(&self) -> &AnswerMetadata {
+    pub(crate) const fn metadata(&self) -> &AnswerMetadata {
         &self.metadata
     }
 }
@@ -637,7 +676,7 @@ impl Tally {
 }
 
 fn rule_matches<'c>(
-    stage: &Stage,
+    condition: &Condition,
     (rule_index, rule): (usize, &Rule),
     (ctx, folds): (&'c Context, &mut Folds<'c>),
     inputs: EvalInputs<'_>,
@@ -646,7 +685,7 @@ fn rule_matches<'c>(
     let EvalInputs {
         segments, steps, ..
     } = inputs;
-    let query = match stage.condition(rule_index) {
+    let query = match condition {
         Condition::Always => return true,
         Condition::Query(query) => query,
         Condition::Never => return false,
@@ -685,18 +724,18 @@ fn rule_matches<'c>(
 }
 
 fn rule_variation<'a>(
-    (rule, plan): (&'a Rule, Option<&PercentagePlan>),
+    (rule, plan, fixed_index): (&'a Rule, Option<&'a PercentagePlan>, Option<usize>),
     flag_key: &str,
     key: &str,
     now: Option<i128>,
-) -> Option<&'a str> {
+) -> Option<(&'a str, Option<usize>)> {
     if rule.progressive_rollout.is_some() {
-        return progressive(rule, flag_key, key, now?);
+        return progressive(rule, flag_key, key, now?).map(|name| (name, None));
     }
-    if let (Some(plan), Some(percentages)) = (plan, rule.percentage.as_ref()) {
-        return plan.serving(percentages, flag_key, key);
+    if let Some(plan) = plan {
+        return plan.serving(flag_key, key);
     }
-    rule.variation.as_deref()
+    rule.variation.as_deref().map(|name| (name, fixed_index))
 }
 
 /// What an evaluation reads besides the flag and the context: the time and the segments.
@@ -897,6 +936,7 @@ fn experiment_over(flag: &Flag, now: Option<i128>) -> bool {
 #[derive(Clone, Copy)]
 struct Chosen<'a> {
     variation: &'a str,
+    variation_index: Option<usize>,
     reason: Reason,
     /// The targeting rule that answered; `None` for the default rule.
     rule_index: Option<usize>,
@@ -916,25 +956,39 @@ fn targeted<'a, 'c>(
 ) -> Result<Option<Chosen<'a>>, Unservable> {
     let rules = stage.flag.targeting.as_deref().unwrap_or(&[]);
     for (rule_index, rule) in rules.iter().enumerate() {
-        if key.is_empty() && rule_requires_bucketing(rule) {
+        let Some(prepared) = stage.prepared_rule(rule_index) else {
+            return Err(Unservable);
+        };
+        if key.is_empty() && prepared.requires_bucketing {
             return Err(Unservable);
         }
         if rule.disable.unwrap_or(false)
-            || !rule_matches(stage, (rule_index, rule), (ctx, &mut *folds), inputs, tally)
+            || !rule_matches(
+                &prepared.condition,
+                (rule_index, rule),
+                (ctx, &mut *folds),
+                inputs,
+                tally,
+            )
         {
             continue;
         }
-        let Some(variation) = rule_variation((rule, stage.plan(rule_index)), flag_key, key, now)
-        else {
+        let Some((variation, variation_index)) = rule_variation(
+            (rule, prepared.plan.as_ref(), prepared.variation_index),
+            flag_key,
+            key,
+            now,
+        ) else {
             return Err(Unservable);
         };
-        let reason = if is_dynamic(rule) {
+        let reason = if prepared.dynamic {
             Reason::TargetingMatchSplit
         } else {
             Reason::TargetingMatch
         };
         return Ok(Some(Chosen {
             variation,
+            variation_index,
             reason,
             rule_index: Some(rule_index),
             cacheable: rule.progressive_rollout.is_none() && static_flag,
@@ -949,18 +1003,24 @@ fn by_default<'a>(
     (flag_key, key, static_flag): (&str, &str, bool),
     now: Option<i128>,
 ) -> Result<Chosen<'a>, Unservable> {
-    let Some(default) = stage.flag.default_rule.as_ref() else {
+    let (Some(default), Some(prepared)) = (
+        stage.flag.default_rule.as_ref(),
+        stage.default_rule.as_ref(),
+    ) else {
         return Err(Unservable);
     };
-    if key.is_empty() && rule_requires_bucketing(default) {
+    if key.is_empty() && prepared.requires_bucketing {
         return Err(Unservable);
     }
-    let Some(variation) =
-        rule_variation((default, stage.default_plan.as_ref()), flag_key, key, now)
-    else {
+    let Some((variation, variation_index)) = rule_variation(
+        (default, prepared.plan.as_ref(), prepared.variation_index),
+        flag_key,
+        key,
+        now,
+    ) else {
         return Err(Unservable);
     };
-    let reason = if is_dynamic(default) {
+    let reason = if prepared.dynamic {
         Reason::Split
     } else if stage.flag.targeting.as_ref().is_none_or(Vec::is_empty) {
         Reason::Static
@@ -969,6 +1029,7 @@ fn by_default<'a>(
     };
     Ok(Chosen {
         variation,
+        variation_index,
         reason,
         rule_index: None,
         cacheable: default.progressive_rollout.is_none() && static_flag,
@@ -982,7 +1043,7 @@ fn served<'a>(stage: &'a Stage, chosen: Chosen<'a>, tally: Tally) -> Outcome<'a>
         rule_failures: tally.failures,
         costly_rule: tally.costly,
         segment_status: tally.status,
-        value: stage.value(chosen.variation),
+        value: stage.value_at(chosen.variation, chosen.variation_index),
         variation: Cow::Borrowed(chosen.variation),
         reason: chosen.reason,
         error_code: None,

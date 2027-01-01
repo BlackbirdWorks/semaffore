@@ -75,3 +75,58 @@ async fn post_ofrep_v1_evaluate_flags_errors(
     assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
     assert_eq!(answer["errorCode"], "INVALID_CONTEXT");
 }
+
+#[tokio::test]
+async fn direct_gojson_escapes_html_separators_and_merges_metadata() {
+    let yaml = "
+alpha:
+  variations: {on: \"a<b>&\\u2028\", off: \"z\"}
+  metadata: {team: core, note: \"x\\u2029y\"}
+  defaultRule: {variation: on}
+disabled:
+  variations: {on: true}
+  disable: true
+  defaultRule: {variation: on}
+broken:
+  variations: {on: true}
+  defaultRule: {percentage: {on: 100}}
+";
+    let flags = semaffore_testhelpers::flags(yaml).expect("flags").0;
+    let queries = Queries::for_flags(flags.values());
+    let registry = Arc::new(Registry::default());
+    registry.store(snapshot_of(vec![semaffore_testhelpers::flag_set(
+        "open".to_owned(),
+        Vec::new(),
+        (flags, queries),
+        "v".to_owned(),
+        Arc::default(),
+    )]));
+    let app = router(app_state(registry, Settings::default()));
+    let request = Request::post("/ofrep/v1/evaluate/flags")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(r#"{"context":{}}"#))
+        .expect("request");
+    let response = match app.oneshot(request).await {
+        Ok(response) => response,
+        Err(never) => match never {},
+    };
+    assert_eq!(response.status(), StatusCode::OK);
+    let raw = String::from_utf8(
+        response
+            .into_body()
+            .collect()
+            .await
+            .expect("body")
+            .to_bytes()
+            .to_vec(),
+    )
+    .expect("utf8");
+    let want = concat!(
+        r#"{"flags":["#,
+        r#"{"key":"alpha","value":"a\u003cb\u003e\u0026\u2028","reason":"STATIC","variant":"on","metadata":{"note":"x\u2029y","team":"core"}},"#,
+        r#"{"key":"broken","reason":"ERROR","variant":"","errorCode":"TARGETING_KEY_MISSING","errorDetails":"Error: Empty targeting key"},"#,
+        r#"{"key":"disabled","reason":"DISABLED","variant":"SdkDefault"}"#,
+        "]}\n",
+    );
+    assert_eq!(raw, want);
+}

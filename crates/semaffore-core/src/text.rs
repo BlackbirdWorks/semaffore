@@ -2,6 +2,8 @@
 
 use std::borrow::Cow;
 
+const HEX: [u8; 16] = *b"0123456789abcdef";
+
 /// Lower-case hex of bytes.
 ///
 /// # Examples
@@ -11,12 +13,16 @@ use std::borrow::Cow;
 /// ```
 #[must_use]
 pub fn hex(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len().saturating_mul(2));
-    for byte in bytes {
-        out.extend(char::from_digit(u32::from(byte >> 4), 16));
-        out.extend(char::from_digit(u32::from(byte & 0x0f), 16));
+    let mut out = Vec::with_capacity(bytes.len().saturating_mul(2));
+    for &byte in bytes {
+        if let Some(&hi) = HEX.get(usize::from(byte >> 4)) {
+            out.push(hi);
+        }
+        if let Some(&lo) = HEX.get(usize::from(byte & 0x0f)) {
+            out.push(lo);
+        }
     }
-    out
+    String::from_utf8(out).unwrap_or_default()
 }
 
 /// The text of a document as semaphore's YAML reader takes it.

@@ -480,9 +480,32 @@ pub(super) fn contained(a: &Val<'_>, b: &Val<'_>, budget: &Budget) -> Result<boo
         return Ok(false);
     };
     budget.touch(list.len())?;
+    if let (Val::Str(needle), Elems::Raw(raw)) = (a, list) {
+        return str_in_raw(needle.as_str(), raw, budget);
+    }
     for element in list.iter() {
         budget.work(text_len(&element).saturating_add(text_len(a)))?;
         if holds_or_spans(&element, a, budget)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Fast path for `needle in [...]` against a raw JSON literal array without `Cow<Val>` wrapping.
+fn str_in_raw(needle: &str, raw: &[Value], budget: &Budget) -> Result<bool, EvalError> {
+    let needle_val = Val::Str(Text::Borrowed(needle));
+    for item in raw {
+        if let Value::String(text) = item {
+            budget.work(text.len().saturating_add(needle.len()))?;
+            if text == needle {
+                return Ok(true);
+            }
+            continue;
+        }
+        let element = Val::from_json(item);
+        budget.work(text_len(&element).saturating_add(needle.len()))?;
+        if holds_or_spans(&element, &needle_val, budget)? {
             return Ok(true);
         }
     }

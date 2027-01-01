@@ -104,6 +104,29 @@ async fn evaluate_entry_in(
     );
 }
 
+// The counts of the connection after the same flag was evaluated twice: an id that is looked up is counted once, also
+// when it was not in the memory of the relay.
+#[rstest]
+#[tokio::test]
+async fn a_lookup_of_one_flag_is_counted_once() {
+    let set = set(Segment::Lookup);
+    let entry = set.flags.get_key_value("asks").unwrap();
+    for _ in 0..2 {
+        let _ = semaffore_core::evaluate_entry_in(
+            &set,
+            (entry.0, entry.1),
+            &user("ann"),
+            &FixedClock::epoch(),
+            &mut Child::default(),
+        )
+        .await;
+    }
+    let held = set.segments.iter().map(|handle| handle.0.as_ref());
+    let counts = semaffore_core::connection_counts(held);
+    let got = counts.get("v").map(|v| (v.lookups, v.cache_hits));
+    assert_eq!(got, Some((2, 1)));
+}
+
 // `names`: the keys asked, all for none.
 #[rstest]
 #[case::all(&[], 2)]
@@ -141,6 +164,46 @@ async fn tag_inputs(
     let bulk = BulkEvaluation::prepare(&set, &wanted, &context, &mut Child::default()).await;
     let got = bulk.tag_inputs().unwrap();
     assert_eq!((got.dynamic, got.answers.as_str()), want);
+}
+
+// Flags that share a segment term: the term is looked up once for the whole set, and the tag still has the letters of
+// each term of each flag, in the order of the flags, as a list of every flag gives them. `ann` is a member of `s` only.
+#[rstest]
+#[case::the_whole_set(&[])]
+#[case::every_flag_listed(&["a", "b", "c", "d"])]
+#[tokio::test]
+async fn tag_inputs_of_flags_that_share_terms(#[case] names: &[&str]) {
+    const FLAG_FILE: &str = "a:\n  variations: {on: true}\n  targeting:\n    - {query: 'targetingKey in segment(\"s\")', variation: on}\n  defaultRule: {variation: on}\nb:\n  variations: {on: true}\n  targeting:\n    - {query: 'targetingKey in segment(\"t\")', variation: on}\n  defaultRule: {variation: on}\nc:\n  variations: {on: true}\n  targeting:\n    - {query: 'targetingKey in segment(\"s\")', variation: on}\n  defaultRule: {variation: on}\nd:\n  variations: {on: true}\n  targeting:\n    - {query: 'targetingKey in segment(\"t\") or targetingKey in segment(\"s\")', variation: on}\n  defaultRule: {variation: on}\n";
+    let flags = semaffore_testhelpers::flags(FLAG_FILE).unwrap().0;
+    let queries = Queries::for_flags(flags.values());
+    let terms: BTreeMap<_, _> = flags
+        .iter()
+        .map(|(key, flag)| (key.clone(), queries.segment_terms(flag)))
+        .collect();
+    let store = Arc::new(MemoryStore::new());
+    store.put_set("s", &["ann"]);
+    store.put_set("t", &["bob"]);
+    let mut segments = Segments::new(Arc::new(ManualTicker::default()), 0);
+    segments.add_store("v", Arc::<MemoryStore>::clone(&store));
+    for name in ["s", "t"] {
+        segments.add_lookup(name, semaffore_testhelpers::lookup_spec(name.to_owned()));
+    }
+    let set = semaffore_testhelpers::flag_set(
+        "a".to_owned(),
+        Vec::new(),
+        (flags, queries),
+        "1".to_owned(),
+        Arc::default(),
+    )
+    .with_segments(terms, Some(SegmentsHandle(Arc::new(segments))));
+    // the table of the whole set is made when a set goes into a snapshot
+    let set = semaffore_testhelpers::snapshot_of(vec![set])
+        .public()
+        .unwrap();
+    let wanted = keys(names);
+    let context = user("ann");
+    let bulk = BulkEvaluation::prepare(&set, &wanted, &context, &mut Child::default()).await;
+    assert_eq!(bulk.tag_inputs().unwrap().answers, "mhnhmhnhmh");
 }
 
 // `want`: the flags answered with their variations.

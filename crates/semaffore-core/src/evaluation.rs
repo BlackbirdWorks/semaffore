@@ -15,7 +15,7 @@ use std::sync::Arc;
 use futures_util::future::join_all;
 use semaffore_eval::{Clock, Context, EvalInputs, Folds, Outcome, evaluate, evaluate_folding};
 use semaffore_rules::{
-    EvalContext, SegmentAnswer, SegmentLookup, SegmentState, SegmentStatus, SegmentTerm,
+    EvalContext, SegmentAnswer, SegmentLookup, SegmentState, SegmentStatus, SegmentTerm, Subject,
 };
 
 use crate::{
@@ -111,6 +111,22 @@ impl SegmentLookup for Unprovided {
         SegmentAnswer {
             state: SegmentState::NotMember,
             status: if subject.and_then(segment_id).is_some() {
+                SegmentStatus::NotConfigured
+            } else {
+                SegmentStatus::None
+            },
+        }
+    }
+
+    fn answer_subject(&self, _segment: &str, subject: Option<Subject<'_>>) -> SegmentAnswer {
+        let has_id = match subject {
+            Some(Subject::Text(text)) => !text.is_empty(),
+            Some(Subject::Json(value)) => id_of(value).is_some(),
+            Some(Subject::Flag(_)) | None => false,
+        };
+        SegmentAnswer {
+            state: SegmentState::NotMember,
+            status: if has_id {
                 SegmentStatus::NotConfigured
             } else {
                 SegmentStatus::None
@@ -252,13 +268,26 @@ where
 /// set) a bulk waits for the slowest, not for their sum. Groups that share a lookup segment are asked one after another,
 /// as semaphore asks all of them: the probe of a half-open breaker ends before the next group asks.
 async fn fetch<'t, T>(
-    groups: Vec<(Arc<Segments>, T)>,
+    mut groups: Vec<(Arc<Segments>, T)>,
     eval_ctx: &EvalContext<'_>,
     trace: Trace,
 ) -> Groups<Prefetched>
 where
     T: IntoIterator<Item = &'t SegmentTerm> + Clone + Send,
 {
+    if groups.is_empty() {
+        return Groups::default();
+    }
+    if groups.len() == 1 {
+        let mut out = Groups::default();
+        if let Some((segments, terms)) = groups.pop() {
+            let got = segments
+                .prefetch_terms_traced(terms, eval_ctx, &trace)
+                .await;
+            out.push(segments, got);
+        }
+        return out;
+    }
     let calls = chains(groups).into_iter().map(|chain| {
         let trace = &trace;
         async move {
@@ -288,15 +317,26 @@ impl Batches {
         let eval_ctx = ctx.eval_context();
         let trace = span.trace();
         let listed = entries.map(|entries| terms_of(set, entries).into_list());
-        let groups = if let Some(listed) = listed {
-            fetch(listed, &eval_ctx, trace).await
-        } else {
-            let whole = set
-                .whole_terms()
-                .iter()
-                .map(|(SegmentsHandle(segments), terms)| (Arc::clone(segments), terms))
-                .collect();
-            fetch(whole, &eval_ctx, trace).await
+        let groups = match listed {
+            Some(listed) => fetch(listed, &eval_ctx, trace).await,
+            None => match set.whole_terms() {
+                [] => Groups::default(),
+                [(SegmentsHandle(segments), terms)] => {
+                    let got = segments
+                        .prefetch_terms_traced(terms.iter(), &eval_ctx, &trace)
+                        .await;
+                    let mut out = Groups::default();
+                    out.push(Arc::clone(segments), got);
+                    out
+                }
+                many => {
+                    let whole = many
+                        .iter()
+                        .map(|(SegmentsHandle(segments), terms)| (Arc::clone(segments), terms))
+                        .collect();
+                    fetch(whole, &eval_ctx, trace).await
+                }
+            },
         };
         if span.is_on() {
             let mut total = SegmentTally::default();
@@ -324,7 +364,7 @@ fn hold_nothing_dynamic(
     (key, entry): (&str, &FlagEntry),
     outcome: &mut Outcome<'_>,
 ) {
-    if !entry.segment_terms().is_empty() && set.uses_dynamic_segment(key) {
+    if !entry.segment_terms().is_empty() && set.uses_dynamic_segment_for_term_flag(key) {
         outcome.cacheable = false;
         outcome.dynamic_segment = true;
     }
@@ -371,13 +411,28 @@ pub async fn evaluate_entry_in<'a>(
     clock: &(dyn Clock + Send + Sync),
     span: &mut Child,
 ) -> Outcome<'a> {
-    let batches = Batches::gather(set, Some([entry]), ctx, span).await;
-    let mut outcome = evaluate(
-        entry,
-        key,
-        ctx,
-        EvalInputs::new(clock, batches.lookup(set, entry)),
-    );
+    let mut outcome = match (entry.never_asks(), set.segments_for(entry)) {
+        (true, _) | (false, None) => evaluate(entry, key, ctx, EvalInputs::new(clock, &Unprovided)),
+        (false, Some(segments)) => {
+            let eval_ctx = ctx.eval_context();
+            let trace = span.trace();
+            if let [term] = entry.segment_terms() {
+                let one = segments.prefetch_one_traced(term, &eval_ctx, &trace).await;
+                if span.is_on() {
+                    describe_store(span, one.tally());
+                }
+                evaluate(entry, key, ctx, EvalInputs::new(clock, &one))
+            } else {
+                let prefetched = segments
+                    .prefetch_terms_traced(entry.segment_terms(), &eval_ctx, &trace)
+                    .await;
+                if span.is_on() {
+                    describe_store(span, prefetched.tally());
+                }
+                evaluate(entry, key, ctx, EvalInputs::new(clock, &prefetched))
+            }
+        }
+    };
     hold_nothing_dynamic(set, (key, entry), &mut outcome);
     set.failures.note(&set.name, key, &outcome.rule_failures);
     set.failures.note_cost(&set.name, key, outcome.costly_rule);
@@ -479,6 +534,70 @@ impl<'a, 'c> BulkEvaluation<'a, 'c> {
         }
         let content = self.set.pre_tag(self.wanted)?;
         let eval_ctx = self.ctx.eval_context();
+        let answers = if self.wanted.is_empty()
+            && let Some(whole) = self.set.whole_looked_up()
+        {
+            self.whole_tag_answers(whole, &eval_ctx)
+        } else {
+            self.chosen_tag_answers(&eval_ctx)
+        };
+        Some(TagInputs {
+            content,
+            dynamic: true,
+            answers,
+        })
+    }
+
+    fn resolve_one_tag_answer(
+        &self,
+        segments: Option<&SegmentsHandle>,
+        term: &SegmentTerm,
+        eval_ctx: &EvalContext<'_>,
+    ) -> [char; 2] {
+        let fetched = segments.and_then(|handle| self.batches.groups.get(&handle.0));
+        fetched
+            .and_then(|fetched| fetched.answer_to(term, eval_ctx))
+            .map_or(['-', '-'], letters)
+    }
+
+    fn whole_tag_answers(
+        &self,
+        whole: &crate::pretag::WholeLookedUp,
+        eval_ctx: &EvalContext<'_>,
+    ) -> String {
+        let mut answers = String::with_capacity(whole.order.len().saturating_mul(2));
+        if whole.unique.len() <= 8 {
+            let mut resolved = [['-', '-']; 8];
+            for ((segments, term), slot) in whole.unique.iter().zip(&mut resolved) {
+                *slot = self.resolve_one_tag_answer(segments.as_ref(), term, eval_ctx);
+            }
+            for &idx in &whole.order {
+                let pair = usize::try_from(idx)
+                    .ok()
+                    .and_then(|at| resolved.get(at))
+                    .copied()
+                    .unwrap_or(['-', '-']);
+                answers.extend(pair);
+            }
+            return answers;
+        }
+        let resolved: Vec<[char; 2]> = whole
+            .unique
+            .iter()
+            .map(|(segments, term)| self.resolve_one_tag_answer(segments.as_ref(), term, eval_ctx))
+            .collect();
+        for &idx in &whole.order {
+            let pair = usize::try_from(idx)
+                .ok()
+                .and_then(|at| resolved.get(at))
+                .copied()
+                .unwrap_or(['-', '-']);
+            answers.extend(pair);
+        }
+        answers
+    }
+
+    fn chosen_tag_answers(&self, eval_ctx: &EvalContext<'_>) -> String {
         let mut answers = String::new();
         for (_, entry) in self.chosen().filter(|(_, entry)| !entry.never_asks()) {
             let segments = self.set.segments_for(entry);
@@ -487,22 +606,52 @@ impl<'a, 'c> BulkEvaluation<'a, 'c> {
                 segments.is_none_or(|segments| segments.static_digest(&term.name).is_none())
             });
             for term in looked_up {
-                let answer = fetched.and_then(|fetched| fetched.answer_to(term, &eval_ctx));
+                let answer = fetched.and_then(|fetched| fetched.answer_to(term, eval_ctx));
                 answers.extend(answer.map_or(['-', '-'], letters));
             }
         }
-        Some(TagInputs {
-            content,
-            dynamic: true,
-            answers,
-        })
+        answers
     }
 
-    /// Evaluates the flags. Between two flags it yields to the runtime once enough steps are spent, so other requests and
-    /// the probes are answered meanwhile; the steps limit nothing.
-    pub async fn evaluate(self, clock: &(dyn Clock + Send + Sync)) -> Vec<(&'a str, Outcome<'a>)> {
+    /// Evaluates the flags, handing each `(key, outcome)` to `on_outcome` in key order without allocating a result
+    /// list. Returns the number of flags evaluated. Between two flags it yields to the runtime once enough steps are
+    /// spent, so other requests and the probes are answered meanwhile; the steps limit nothing.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::collections::BTreeSet;
+    ///
+    /// use semaffore_core::{BulkEvaluation, Child};
+    /// use semaffore_eval::{Context, Queries};
+    /// use semaffore_testhelpers::{FixedClock, flag_set, flags};
+    ///
+    /// # tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {
+    /// let file = "a:\n  variations: {on: true}\n  defaultRule: {variation: on}\n";
+    /// let flags = flags(file).unwrap().0;
+    /// let queries = Queries::for_flags(flags.values());
+    /// let parts = (flags, queries);
+    /// let set = flag_set("s".to_owned(), Vec::new(), parts, "1".to_owned(), Default::default());
+    /// let (wanted, context) = (BTreeSet::new(), Context::default());
+    /// let bulk = BulkEvaluation::prepare(&set, &wanted, &context, &mut Child::default()).await;
+    /// let clock = FixedClock::epoch();
+    /// let mut keys = Vec::new();
+    /// assert_eq!(bulk.evaluate_each(&clock, |key, _| keys.push(key)).await, 1);
+    /// assert_eq!(keys, ["a"]);
+    /// # });
+    /// ```
+    pub async fn evaluate_each(
+        self,
+        clock: &(dyn Clock + Send + Sync),
+        mut on_outcome: impl FnMut(&'a str, Outcome<'a>),
+    ) -> usize {
         let set = self.set;
-        let mut out = Vec::with_capacity(self.flag_count());
+        let only_lookup = match self.batches.groups.list() {
+            [] => Some(None),
+            [(_, only)] if set.segments.is_some() => Some(Some(only)),
+            _ => None,
+        };
+        let mut count = 0_usize;
         let mut spent = 0_usize;
         // one for the request: the flags that compare one attribute fold it once
         let mut folds = Folds::default();
@@ -512,14 +661,30 @@ impl<'a, 'c> BulkEvaluation<'a, 'c> {
                 tokio::task::yield_now().await;
             }
             let steps = Cell::new(FLAG_STEPS);
-            let inputs = EvalInputs::new(clock, self.batches.lookup(set, entry)).counting(&steps);
+            let lookup: &dyn SegmentLookup = match only_lookup {
+                Some(None) => &Unprovided,
+                Some(Some(only)) => only,
+                None => self.batches.lookup(set, entry),
+            };
+            let inputs = EvalInputs::new(clock, lookup).counting(&steps);
             let mut outcome = evaluate_folding(entry, key, self.ctx, inputs, &mut folds);
             hold_nothing_dynamic(set, (key, entry), &mut outcome);
             spent = spent.saturating_add(steps.get());
             set.failures.note(&set.name, key, &outcome.rule_failures);
             set.failures.note_cost(&set.name, key, outcome.costly_rule);
-            out.push((key.as_str(), outcome));
+            on_outcome(key.as_str(), outcome);
+            count = count.saturating_add(1);
         }
+        count
+    }
+
+    /// Evaluates the flags. Between two flags it yields to the runtime once enough steps are spent, so other requests and
+    /// the probes are answered meanwhile; the steps limit nothing.
+    pub async fn evaluate(self, clock: &(dyn Clock + Send + Sync)) -> Vec<(&'a str, Outcome<'a>)> {
+        let mut out = Vec::with_capacity(self.flag_count());
+        let _ = self
+            .evaluate_each(clock, |key, outcome| out.push((key, outcome)))
+            .await;
         out
     }
 }

@@ -63,26 +63,28 @@ pub(super) fn distinct_pairs<'a>(
 /// flag cost no hashed collection.
 pub(in crate::segments) const SMALL_BATCH: usize = 8;
 
-impl Default for Answers {
-    fn default() -> Self {
-        Self::Few(Vec::new())
-    }
-}
-
 impl Answers {
     pub(in crate::segments) fn get(&self, segment: &str, id: &str) -> Option<&SegmentAnswer> {
         match self {
+            Self::Empty => None,
+            Self::One {
+                id: held_id,
+                segment: held_seg,
+                answer,
+            } => (held_id.as_ref() == id && held_seg.as_ref() == segment).then_some(answer),
             Self::Few(list) => list
                 .iter()
-                .find(|(of, name, _)| of == id && name == segment)
+                .find(|(of, name, _)| of.as_ref() == id && name.as_ref() == segment)
                 .map(|(_, _, answer)| answer),
             Self::Many { ids, .. } => ids.get(id)?.get(segment),
         }
     }
 
-    /// Room for `pairs` answers: a hashed table is sized once instead of growing while it is filled.
+    /// Room for `pairs` answers: zero or one inline without a `Vec`, a hashed table above [`SMALL_BATCH`].
     pub(in crate::segments) fn sized(pairs: usize) -> Self {
-        if pairs > SMALL_BATCH {
+        if pairs <= 1 {
+            Self::Empty
+        } else if pairs > SMALL_BATCH {
             Self::Many {
                 ids: HashMap::new(),
                 expected: pairs,
@@ -94,36 +96,83 @@ impl Answers {
 
     pub(in crate::segments) fn insert(&mut self, segment: &str, id: &str, answer: SegmentAnswer) {
         match self {
-            Self::Few(list) => {
-                if let Some(held) = list
-                    .iter_mut()
-                    .find(|(of, name, _)| of == id && name == segment)
+            Self::Empty => {
+                *self = Self::One {
+                    id: id.into(),
+                    segment: segment.into(),
+                    answer,
+                };
+            }
+            Self::One {
+                id: held_id,
+                segment: held_seg,
+                answer: held_answer,
+            } => {
+                if held_id.as_ref() == id && held_seg.as_ref() == segment {
+                    *held_answer = answer;
+                    return;
+                }
+                let prev = std::mem::replace(self, Self::Empty);
+                if let Self::One {
+                    id: prev_id,
+                    segment: prev_seg,
+                    answer: prev_answer,
+                } = prev
                 {
-                    held.2 = answer;
-                } else {
-                    // [`Self::sized`] chose the list: at most [`SMALL_BATCH`] pairs are asked
-                    list.push((id.to_owned(), segment.to_owned(), answer));
+                    *self = Self::Few(vec![
+                        (prev_id, prev_seg, prev_answer),
+                        (id.into(), segment.into(), answer),
+                    ]);
                 }
             }
-            Self::Many { ids, expected } => {
-                if let Some(segments) = ids.get_mut(id) {
-                    segments.insert(segment.to_owned(), answer);
-                } else {
-                    // a request with one targeting key, the usual one, asks every pair of its first id
-                    let room = if ids.is_empty() { *expected } else { 0 };
-                    let mut segments = NameMap::with_capacity_and_hasher(
-                        room,
-                        foldhash::fast::RandomState::default(),
-                    );
-                    segments.insert(segment.to_owned(), answer);
-                    ids.insert(id.to_owned(), segments);
-                }
-            }
+            Self::Few(list) => Self::insert_few(list, segment, id, answer),
+            Self::Many { ids, expected } => Self::insert_many(ids, *expected, segment, id, answer),
+        }
+    }
+
+    fn insert_few(
+        list: &mut Vec<(Box<str>, Box<str>, SegmentAnswer)>,
+        segment: &str,
+        id: &str,
+        answer: SegmentAnswer,
+    ) {
+        if let Some(held) = list
+            .iter_mut()
+            .find(|(of, name, _)| of.as_ref() == id && name.as_ref() == segment)
+        {
+            held.2 = answer;
+        } else {
+            list.push((id.into(), segment.into(), answer));
+        }
+    }
+
+    fn insert_many(
+        ids: &mut HashMap<String, NameMap<SegmentAnswer>>,
+        expected: usize,
+        segment: &str,
+        id: &str,
+        answer: SegmentAnswer,
+    ) {
+        if let Some(segments) = ids.get_mut(id) {
+            segments.insert(segment.to_owned(), answer);
+        } else {
+            // a request with one targeting key, the usual one, asks every pair of its first id
+            let room = if ids.is_empty() { expected } else { 0 };
+            let mut segments =
+                NameMap::with_capacity_and_hasher(room, foldhash::fast::RandomState::default());
+            segments.insert(segment.to_owned(), answer);
+            ids.insert(id.to_owned(), segments);
         }
     }
 
     pub(in crate::segments) fn extend(&mut self, other: Self) {
         match other {
+            Self::Empty => {}
+            Self::One {
+                id,
+                segment,
+                answer,
+            } => self.insert(&segment, &id, answer),
             Self::Few(list) => {
                 for (id, segment, answer) in list {
                     self.insert(&segment, &id, answer);
@@ -140,13 +189,14 @@ impl Answers {
     }
 
     pub(in crate::segments) fn values(&self) -> impl Iterator<Item = &SegmentAnswer> {
-        let (few, many) = match self {
-            Self::Few(list) => (Some(list), None),
-            Self::Many { ids, .. } => (None, Some(ids)),
+        let (one, few, many) = match self {
+            Self::Empty => (None, None, None),
+            Self::One { answer, .. } => (Some(answer), None, None),
+            Self::Few(list) => (None, Some(list), None),
+            Self::Many { ids, .. } => (None, None, Some(ids)),
         };
-        few.into_iter()
-            .flatten()
-            .map(|(_, _, answer)| answer)
+        one.into_iter()
+            .chain(few.into_iter().flatten().map(|(_, _, answer)| answer))
             .chain(
                 many.into_iter()
                     .flat_map(HashMap::values)
@@ -204,15 +254,27 @@ impl Prefetched {
     }
 }
 
+const UNASKED: SegmentAnswer = SegmentAnswer {
+    state: SegmentState::NotMember,
+    status: SegmentStatus::None,
+};
+
 impl SegmentLookup for Prefetched {
     /// An attribute that is no identifier, and a pair that was not asked (a segment nobody defines), is not a member.
     fn answer(&self, segment: &str, subject: Option<&Value>) -> SegmentAnswer {
-        self.held(segment, subject)
-            .copied()
-            .unwrap_or(SegmentAnswer {
-                state: SegmentState::NotMember,
-                status: SegmentStatus::None,
-            })
+        self.held(segment, subject).copied().unwrap_or(UNASKED)
+    }
+
+    fn answer_subject(&self, segment: &str, subject: Option<Subject<'_>>) -> SegmentAnswer {
+        let id = match subject {
+            Some(Subject::Text(text)) if !text.is_empty() => Cow::Borrowed(text),
+            Some(Subject::Json(value)) => match id_of(value) {
+                Some(id) => id,
+                None => return UNASKED,
+            },
+            Some(Subject::Text(_) | Subject::Flag(_)) | None => return UNASKED,
+        };
+        self.answers.get(segment, &id).copied().unwrap_or(UNASKED)
     }
 }
 

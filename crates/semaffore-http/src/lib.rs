@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
-use axum::response::{IntoResponse, Response};
+use axum::response::Response;
 use semaffore_config::gojson;
 use semaffore_core::FlagSetState;
 use semaffore_stream::limiter::Reason;
@@ -58,7 +58,7 @@ pub use listen::{
 pub use ofrep::{evaluate_bulk, evaluate_one};
 pub use otel_info::{OpenTelemetryInfo, SignalInfo};
 pub use request::{
-    BodyError, EvaluationContext, EvaluationRequest, FlagConfigurationRequest, decode_context,
+    BodyError, EvaluationContext, EvaluationRequest, FlagConfigurationRequest, decode_eval_context,
     decode_flag_list,
 };
 pub use server::{
@@ -164,14 +164,19 @@ struct StreamInfo {
     websocket: TransportInfo,
 }
 
+pub(crate) fn json_bytes_response(status: StatusCode, bytes: Vec<u8>) -> Response {
+    let mut response = Response::new(Body::from(bytes));
+    *response.status_mut() = status;
+    let mut headers = HeaderMap::with_capacity(SINGLE_HEADERS);
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(JSON));
+    *response.headers_mut() = headers;
+    response
+}
+
 fn json_body(status: StatusCode, value: &impl Serialize) -> Response {
     let mut bytes = gojson::to_vec(value).unwrap_or_default();
     bytes.push(b'\n');
-    let mut response = (status, bytes).into_response();
-    response
-        .headers_mut()
-        .insert(header::CONTENT_TYPE, HeaderValue::from_static(JSON));
-    response
+    json_bytes_response(status, bytes)
 }
 
 fn matches_tag(headers: &HeaderMap, tag: &[u8]) -> bool {
@@ -195,6 +200,9 @@ struct TransportInfo {
     registered: u64,
     refused: RefusedInfo,
 }
+
+/// The headers a single JSON answer can hold once the main port finishes it.
+const SINGLE_HEADERS: usize = 10;
 
 /// The headers a bulk answer can hold by the time it is written: its own, those of every answer of the main port, a
 /// CORS grant, and the date and length of HTTP/2.

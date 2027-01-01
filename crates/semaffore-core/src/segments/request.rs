@@ -24,8 +24,9 @@ use super::call::Admitted;
 use super::gate::Gate;
 use super::{
     Answers, LookupSegment, MAX_IDS_PER_COMMAND, Normalize, Permit, Prefetched, Segments,
-    SnapshotSegment, Why, flight::Part, flight::Told, meta::UnknownReason, normalize_id,
+    SnapshotSegment, Why, flight::Part, flight::Told, meta::UnknownReason, normalize_id_cow,
 };
+use crate::evaluation::SegmentTally;
 use crate::store::{Command, count, count_u64};
 use crate::{poll, trace::Attr, trace::Child, trace::SpanKind, trace::Trace};
 use futures_util::future::join_all;
@@ -33,9 +34,12 @@ use semaffore_config::Layout;
 use semaffore_config::MissingKey;
 use semaffore_rules::EvalContext;
 use semaffore_rules::SegmentAnswer;
+use semaffore_rules::SegmentLookup;
 use semaffore_rules::SegmentState;
 use semaffore_rules::SegmentStatus;
 use semaffore_rules::SegmentTerm;
+use semaffore_rules::Subject;
+use serde_json::Value;
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -46,7 +50,206 @@ use std::time::Duration;
 /// The id of each attribute that the terms of a batch name.
 type Subjects<'a, 'c> = HashMap<&'a Vec<String>, Option<Cow<'c, str>>, foldhash::fast::RandomState>;
 
+/// Zero-allocation result for a single-term non-traced lookup hit.
+pub(crate) enum OneLookup<'a> {
+    Empty,
+    Hit {
+        segment: &'a str,
+        id: Cow<'a, str>,
+        answer: SegmentAnswer,
+        tally: SegmentTally,
+    },
+    Full(Prefetched),
+}
+
+impl OneLookup<'_> {
+    pub(crate) const fn tally(&self) -> SegmentTally {
+        match self {
+            Self::Empty => SegmentTally {
+                hits: 0,
+                misses: 0,
+                coalesced: 0,
+                store_calls: 0,
+                unanswered: 0,
+                failed: false,
+                timed_out: false,
+                error_class: None,
+            },
+            Self::Hit { tally, .. } => *tally,
+            Self::Full(prefetched) => prefetched.tally(),
+        }
+    }
+}
+
+impl SegmentLookup for OneLookup<'_> {
+    fn answer(&self, segment: &str, subject: Option<&Value>) -> SegmentAnswer {
+        const UNASKED: SegmentAnswer = SegmentAnswer {
+            state: SegmentState::NotMember,
+            status: SegmentStatus::None,
+        };
+        match self {
+            Self::Empty => UNASKED,
+            Self::Full(prefetched) => prefetched.answer(segment, subject),
+            Self::Hit {
+                segment: held_seg,
+                id: held_id,
+                answer,
+                ..
+            } => {
+                if segment != *held_seg {
+                    return UNASKED;
+                }
+                let Some(id) = subject.and_then(crate::evaluation::id_of) else {
+                    return UNASKED;
+                };
+                if id.as_ref() == held_id.as_ref() {
+                    *answer
+                } else {
+                    UNASKED
+                }
+            }
+        }
+    }
+
+    fn answer_subject(&self, segment: &str, subject: Option<Subject<'_>>) -> SegmentAnswer {
+        const UNASKED: SegmentAnswer = SegmentAnswer {
+            state: SegmentState::NotMember,
+            status: SegmentStatus::None,
+        };
+        match self {
+            Self::Empty => UNASKED,
+            Self::Full(prefetched) => prefetched.answer_subject(segment, subject),
+            Self::Hit {
+                segment: held_seg,
+                id: held_id,
+                answer,
+                ..
+            } => {
+                if segment != *held_seg {
+                    return UNASKED;
+                }
+                let id = match subject {
+                    Some(Subject::Text(text)) if !text.is_empty() => Cow::Borrowed(text),
+                    Some(Subject::Json(value)) => match crate::evaluation::id_of(value) {
+                        Some(id) => id,
+                        None => return UNASKED,
+                    },
+                    Some(Subject::Text(_) | Subject::Flag(_)) | None => return UNASKED,
+                };
+                if id.as_ref() == held_id.as_ref() {
+                    *answer
+                } else {
+                    UNASKED
+                }
+            }
+        }
+    }
+}
+
+fn count_unanswered(answers: &Answers) -> u64 {
+    match answers {
+        Answers::Empty => 0,
+        Answers::One { answer, .. } => u64::from(answer.state == SegmentState::Unknown),
+        Answers::Few(_) | Answers::Many { .. } => count_u64(
+            answers
+                .values()
+                .filter(|answer| answer.state == SegmentState::Unknown)
+                .count(),
+        ),
+    }
+}
+
 impl Segments {
+    /// Fast path for a flag with exactly one `segment()` term: avoids `Box<str>` and `Prefetched` allocation on
+    /// non-traced static, snapshot, rejected, and cache hits.
+    pub(crate) async fn prefetch_one_traced<'a>(
+        &self,
+        term: &'a SegmentTerm,
+        ctx: &EvalContext<'a>,
+        trace: &Trace,
+    ) -> OneLookup<'a> {
+        let Some(id) = borrowed_id(ctx, &term.path) else {
+            return OneLookup::Empty;
+        };
+        let name = term.name.as_str();
+        if !trace.is_on()
+            && let Some((answer, tally)) = self.try_one_hit(name, id.as_ref())
+        {
+            return OneLookup::Hit {
+                segment: name,
+                id,
+                answer,
+                tally,
+            };
+        }
+        if !self.defines(name) {
+            return OneLookup::Empty;
+        }
+        OneLookup::Full(self.prefetch_traced(&[(name, id.as_ref())], trace).await)
+    }
+
+    fn try_one_hit(&self, name: &str, raw: &str) -> Option<(SegmentAnswer, SegmentTally)> {
+        if !self.statics.is_empty()
+            && let Some(set) = self.statics.get(name)
+        {
+            let state = if set.contains(raw) {
+                SegmentState::Member
+            } else {
+                SegmentState::NotMember
+            };
+            return Some((healthy(state), SegmentTally::default()));
+        }
+        if !self.rejected.is_empty() && self.rejected.contains_key(name) {
+            let answer = SegmentAnswer {
+                state: SegmentState::NotMember,
+                status: SegmentStatus::NotConfigured,
+            };
+            return Some((answer, SegmentTally::default()));
+        }
+        if !self.snapshots.is_empty()
+            && let Some(snap) = self.snapshots.get(name)
+        {
+            let answer = self.snapshot_state(name, snap, raw);
+            let tally = SegmentTally {
+                unanswered: u64::from(answer.state == SegmentState::Unknown),
+                ..SegmentTally::default()
+            };
+            return Some((answer, tally));
+        }
+        if !self.lookups.is_empty()
+            && let Some(seg) = self.lookups.get(name)
+        {
+            return self.try_one_lookup_hit(name, seg, raw);
+        }
+        None
+    }
+
+    fn try_one_lookup_hit(
+        &self,
+        name: &str,
+        seg: &LookupSegment,
+        raw: &str,
+    ) -> Option<(SegmentAnswer, SegmentTally)> {
+        let settled = self
+            .cached_or_miss(name, seg, raw, self.clock.elapsed())
+            .ok()?;
+        let (answer, hits) = match settled {
+            Settled::Cached(state) => (healthy(state), 1),
+            Settled::Unsent => (healthy(SegmentState::NotMember), 0),
+            Settled::Unsupported => {
+                seg.state.count_unknown(UnknownReason::UnsupportedFormat);
+                let state = resolve(seg.spec.on_error, SegmentState::Unknown);
+                (after_call(state, true), 0)
+            }
+        };
+        let tally = SegmentTally {
+            hits,
+            unanswered: u64::from(answer.state == SegmentState::Unknown),
+            ..SegmentTally::default()
+        };
+        Some((answer, tally))
+    }
+
     /// Answer the memberships a flag's rules can need for one evaluation.
     ///
     /// The attribute of each term is the id, the terms of segments that nobody defines are left out (they match nobody). Call it once for a flag, or once for
@@ -57,15 +260,30 @@ impl Segments {
         ctx: &EvalContext<'_>,
         trace: &Trace,
     ) -> Prefetched {
-        let terms: Vec<&SegmentTerm> = terms.into_iter().collect();
+        let mut iter = terms.into_iter();
+        let Some(first) = iter.next() else {
+            return Prefetched::default();
+        };
+        let Some(second) = iter.next() else {
+            if !self.defines(&first.name) {
+                return Prefetched::default();
+            }
+            let Some(id) = borrowed_id(ctx, &first.path) else {
+                return Prefetched::default();
+            };
+            let pair = [(first.name.as_str(), id.as_ref())];
+            return self.prefetch_traced(&pair, trace).await;
+        };
+        let mut collected = vec![first, second];
+        collected.extend(iter);
         // a few terms are compared with each other: no hashed collection for the usual single flag
-        if terms.len() <= SMALL_BATCH {
-            let ids = self.few_ids(terms, ctx);
+        if collected.len() <= SMALL_BATCH {
+            let ids = self.few_ids(collected, ctx);
             let wanted: Vec<(&str, &str)> =
                 ids.iter().map(|(name, id)| (*name, id.as_ref())).collect();
             return self.prefetch_traced(&wanted, trace).await;
         }
-        let (subjects, named) = self.named_subjects(terms, ctx);
+        let (subjects, named) = self.named_subjects(collected, ctx);
         let wanted = distinct_pairs(&subjects, named);
         self.prefetch_traced(&wanted, trace).await
     }
@@ -181,41 +399,64 @@ impl Segments {
             ..Prefetched::default()
         };
         let mut misses = Vec::new();
-        let now = self.clock.elapsed();
+        let mut now: Option<Duration> = None;
+        let single = wanted.len() == 1;
         for &(name, raw) in wanted {
-            if out.answers.get(name, raw).is_some() {
+            if !single && out.answers.get(name, raw).is_some() {
                 continue;
             }
-            if let Some(set) = self.statics.get(name) {
-                let state = if set.contains(raw) {
-                    SegmentState::Member
-                } else {
-                    SegmentState::NotMember
-                };
-                out.answers.insert(name, raw, healthy(state));
-            } else if self.rejected.contains_key(name) {
-                let answer = SegmentAnswer {
-                    state: SegmentState::NotMember,
-                    status: SegmentStatus::NotConfigured,
-                };
-                out.answers.insert(name, raw, answer);
-            } else if let Some(snap) = self.snapshots.get(name) {
-                out.answers
-                    .insert(name, raw, self.snapshot_state(name, snap, raw));
-            } else if let Some(seg) = self.lookups.get(name) {
-                misses.extend(self.look_up((name, seg), raw, now, &mut out));
+            if let Some(miss) = self.prefetch_one_pair(name, raw, &mut now, &mut out) {
+                misses.push(miss);
             }
         }
         if !misses.is_empty() {
-            self.round(misses, now, &mut out, trace).await;
+            let at = *now.get_or_insert_with(|| self.clock.elapsed());
+            self.round(misses, at, &mut out, trace).await;
         }
-        out.tally.unanswered = count_u64(
-            out.answers
-                .values()
-                .filter(|answer| answer.state == SegmentState::Unknown)
-                .count(),
-        );
+        out.tally.unanswered = count_unanswered(&out.answers);
         out
+    }
+
+    fn prefetch_one_pair<'w>(
+        &self,
+        name: &str,
+        raw: &'w str,
+        now: &mut Option<Duration>,
+        out: &mut Prefetched,
+    ) -> Option<Miss<'w>> {
+        if !self.statics.is_empty()
+            && let Some(set) = self.statics.get(name)
+        {
+            let state = if set.contains(raw) {
+                SegmentState::Member
+            } else {
+                SegmentState::NotMember
+            };
+            out.answers.insert(name, raw, healthy(state));
+            return None;
+        }
+        if !self.rejected.is_empty() && self.rejected.contains_key(name) {
+            let answer = SegmentAnswer {
+                state: SegmentState::NotMember,
+                status: SegmentStatus::NotConfigured,
+            };
+            out.answers.insert(name, raw, answer);
+            return None;
+        }
+        if !self.snapshots.is_empty()
+            && let Some(snap) = self.snapshots.get(name)
+        {
+            out.answers
+                .insert(name, raw, self.snapshot_state(name, snap, raw));
+            return None;
+        }
+        if !self.lookups.is_empty()
+            && let Some(seg) = self.lookups.get(name)
+        {
+            let at = *now.get_or_insert_with(|| self.clock.elapsed());
+            return self.look_up((name, seg), raw, at, out);
+        }
+        None
     }
 
     /// Answer one pair of a lookup segment from what is held here; the miss when the store has to be asked.
@@ -241,7 +482,11 @@ impl Segments {
                 let state = resolve(seg.spec.on_error, SegmentState::Unknown);
                 out.answers.insert(name, raw, after_call(state, true));
             }
-            Err(miss) => return Some(miss),
+            // counted here and not in `cached_or_miss`: the fast path of one term asks it first, and comes here on a miss
+            Err(miss) => {
+                seg.state.count_lookup(false);
+                return Some(miss);
+            }
         }
         None
     }
@@ -378,7 +623,7 @@ impl Segments {
         snap: &SnapshotSegment,
         raw: &str,
     ) -> SegmentAnswer {
-        let Ok(id) = normalize_id(snap.spec.normalize, raw, self.max_id) else {
+        let Ok(id) = normalize_id_cow(snap.spec.normalize, raw, self.max_id) else {
             snap.oversize
                 .note(name, raw.len(), self.max_id, self.clock.as_ref());
             return healthy(SegmentState::NotMember);
@@ -420,7 +665,7 @@ impl Segments {
         raw: &'w str,
         now: Duration,
     ) -> Result<Settled, Miss<'w>> {
-        let Ok(id) = normalize_id(seg.spec.normalize, raw, self.max_id) else {
+        let Ok(id) = normalize_id_cow(seg.spec.normalize, raw, self.max_id) else {
             seg.oversize
                 .note(name, raw.len(), self.max_id, self.clock.as_ref());
             return Ok(Settled::Unsent); // over the limit
@@ -441,11 +686,10 @@ impl Segments {
             seg.state.count_lookup(true);
             return Ok(Settled::Cached(state));
         }
-        seg.state.count_lookup(false);
         Err(Miss {
             segment: name.to_owned(),
             raw,
-            id,
+            id: id.into_owned(),
             epoch: seg.epoch.load(Ordering::Acquire),
             lead: None,
         })

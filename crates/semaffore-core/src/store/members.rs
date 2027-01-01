@@ -75,7 +75,14 @@ impl Members {
         let Ok(len) = u32::try_from(id.len()) else {
             return;
         };
-        if self.contains(id) {
+        let hash = self.hasher.hash_one(id);
+        let exists = self.blocks.iter().any(|block| {
+            block
+                .places
+                .find(hash, |place| block.id(*place) == Some(id))
+                .is_some()
+        });
+        if exists {
             return;
         }
         let start = |block: &Block| u32::try_from(block.text.len()).ok();
@@ -88,7 +95,7 @@ impl Members {
         };
         text.push_str(id);
         let hasher = &self.hasher;
-        places.insert_unique(hasher.hash_one(id), Place { start, len }, |place| {
+        places.insert_unique(hash, Place { start, len }, |place| {
             hasher.hash_one(id_at(text, *place).unwrap_or_default())
         });
     }
@@ -115,9 +122,14 @@ impl Members {
     /// The same ids with no room for more, for a set that is complete.
     #[must_use]
     pub fn fitted(mut self) -> Self {
+        let hasher = &self.hasher;
         for block in &mut self.blocks {
             // a copy: an allocator may leave a text that is told to shrink where it is, with all its room
             block.text = block.text.as_str().to_owned();
+            let text = &block.text;
+            block
+                .places
+                .shrink_to_fit(|place| hasher.hash_one(id_at(text, *place).unwrap_or_default()));
         }
         self
     }
