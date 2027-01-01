@@ -19,5 +19,5 @@ fn version_rules(#[case] rule: &str, #[case] value: &str, #[case] want: bool) {
     let attributes = Map::from_iter([("v".to_owned(), Value::from(value))]);
     let context = EvalContext::new(&attributes, "", false);
     let got = Query::parse(rule).unwrap().matches(&context);
-    assert_eq!(got.unwrap_or(false), want);
+    assert_eq!(got, Ok(want));
 }

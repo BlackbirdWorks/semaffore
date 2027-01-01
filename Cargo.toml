@@ -32,8 +32,6 @@ publish = false
 license = "MIT"
 
 [workspace.dependencies]
-# CORS preflights of the main port
-tower-http = { version = "0.6", default-features = false, features = ["cors"] }
 # default features off where a crate picks its own: each crate names its features
 tokio = { version = "1", default-features = false }
 # the stop token of the shutdown, and the task tools of the listeners

@@ -3052,8 +3052,6 @@ dependencies = [
  "tokio-rustls",
  "tokio-tungstenite",
  "tokio-util",
- "tower-http",
- "tower-layer",
  "tower-service",
  "tracing",
  "utoipa",

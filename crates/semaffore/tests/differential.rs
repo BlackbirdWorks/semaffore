@@ -57,11 +57,6 @@ const IGNORED_HEADERS: &[(&str, &str)] = &[
 /// `random_differential.rs` reads the same table.
 const KNOWN_DIFFERENCES: &[(&[&str], &[&str], &str)] = &[
     (
-        &["method/options-preflight"],
-        &["status", "headers"],
-        "a CORS preflight is answered by `tower-http`: 200 where Go answers 204, and the allowed methods are listed without spaces; a browser takes both",
-    ),
-    (
         &["scope/goff-allflags"],
         &["status", "body"],
         "intended: GO Feature Flag native routes (/v1/allflags and the like) are out of scope, semaffore answers 404",

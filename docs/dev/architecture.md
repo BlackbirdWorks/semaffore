@@ -139,7 +139,7 @@ segments:
   - {name: staff, connection: main, mode: lookup, lru: {maxEntries: 200000}}
 ```
 
-- **Memory:** about 104 bytes per entry (ids of up to 9 bytes; longer ids cost more).
+- **Memory:** a few hundred bytes of memory per cached answer (more for long IDs).
 - **Upper bound:** more entries than the distinct ids the segment is asked about within `ttl` (30 s by default;
   `negativeTtl`, 5 s, for a non-member) do not help the answer cache, because answers expire; only reaching the size of
   the set does (see Whole sets). `shards` is accepted and has no effect.
@@ -740,9 +740,8 @@ Deliberate differences from semaphore:
   evaluated: the segments are looked up first and their answers, store errors and stale states included, are part of the
   key of the remembered tag. semaphore remembers no such answer and evaluates the flags. Status, tag, body and spans are
   the same; no rule runs here, so that poll logs and counts no failed or costly rule.
-- CORS preflights are answered by `tower-http`'s `CorsLayer`: `200` (semaphore `204`), the methods listed without
-  spaces, and none is refused: a method or header list that semaphore answers with `403` gets the grant, and the browser
-  decides from it. A request with an empty or repeated `Origin` is granted like any other.
+- The request line of a refused CORS preflight (`403`) is at `debug`; semaphore logs it at `warn` until
+  [semaphore#893](https://github.com/BlackbirdWorks/semaphore/issues/893) is done. Remove this entry when it is.
 - A slow read is forgotten under a prefix that was listed completely also when another place had trouble; semaphore
   forgets nothing then.
 
