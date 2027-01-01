@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use rstest::rstest;
 use semaffore_config::Connection;
-use semaffore_core::{Command, Store};
+use semaffore_core::{BoxFuture, Command, Store, Waiter};
 use semaffore_testhelpers::{
     ManualWaiter, capture_logs, free_port, install_logs, test_timeout, wait_until,
     within_test_timeout,
@@ -153,6 +153,20 @@ async fn listen(listener: TcpListener, node: Arc<Node>, mut stopped: oneshot::Re
         }
     }
     connections.shutdown().await;
+}
+
+/// The waiter of the rows that tick by hand: a tick ends a pause only. The bounds of a probe and of a round, the
+/// minutes of `lookupTimeout` and `timeouts.connect`, never end.
+struct Paced(Arc<ManualWaiter>);
+
+impl Waiter for Paced {
+    fn wait(&self, delay: Duration) -> BoxFuture<'_, ()> {
+        if delay >= Duration::from_mins(1) {
+            Box::pin(std::future::pending())
+        } else {
+            self.0.wait(delay)
+        }
+    }
 }
 
 async fn cluster_store(port: u16, connect: &str) -> Arc<ValkeyStore> {
@@ -394,7 +408,7 @@ async fn a_failure_that_arrives_as_the_reconnect_ends_gets_one_more_round() {
     });
     let fake = Served::start(listener, Arc::clone(&node));
     let waiter = Arc::new(ManualWaiter::new());
-    let hand = RetryWaiter(Arc::<ManualWaiter>::clone(&waiter));
+    let hand = RetryWaiter(Arc::new(Paced(Arc::clone(&waiter))));
     let store = cluster_store_waiting(node.live, "1m", Some(hand)).await;
     let key = (0..1000)
         .map(|n| format!("set-{n}"))
@@ -447,7 +461,7 @@ async fn a_node_that_the_slot_read_kept_keeps_its_count() {
     });
     let fake = Served::start(listener, Arc::clone(&node));
     let waiter = Arc::new(ManualWaiter::new());
-    let hand = RetryWaiter(Arc::<ManualWaiter>::clone(&waiter));
+    let hand = RetryWaiter(Arc::new(Paced(Arc::clone(&waiter))));
     let store = cluster_store_waiting(node.live, "1m", Some(hand)).await;
     let key = (0..1000)
         .map(|n| format!("set-{n}"))
@@ -521,7 +535,7 @@ async fn a_counted_node_that_another_slot_read_drops_is_forgotten() {
         Served::start(second, Arc::clone(&leaves)),
     ];
     let waiter = Arc::new(ManualWaiter::new());
-    let hand = RetryWaiter(Arc::<ManualWaiter>::clone(&waiter));
+    let hand = RetryWaiter(Arc::new(Paced(Arc::clone(&waiter))));
     let store = cluster_store_waiting(live, "1m", Some(hand)).await;
     let upper = [Command::Exists {
         key: key_where(|slot| slot > LAST_LIVE_SLOT),
@@ -563,4 +577,43 @@ async fn a_counted_node_that_another_slot_read_drops_is_forgotten() {
         ),
         (false, true, true, true)
     );
+}
+
+/// The bounds of a probe (`lookupTimeout`) and of a round (`timeouts.connect`) are waits of the injected waiter, not of
+/// a timer of the adapter's own.
+#[rstest]
+#[tokio::test]
+async fn a_reconnect_takes_its_bounds_from_the_waiter() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let node = Arc::new(Node {
+        live: listener.local_addr().unwrap().port(),
+        dead: free_port(),
+        refusal: "CLUSTERDOWN",
+        failed_over: AtomicBool::new(false),
+        keeps_table: AtomicBool::new(false),
+        asks_away: AtomicBool::new(false),
+        refused: AtomicUsize::new(0),
+        received: Mutex::default(),
+    });
+    let fake = Served::start(listener, Arc::clone(&node));
+    let waiter = Arc::new(ManualWaiter::new());
+    let hand = RetryWaiter(Arc::<ManualWaiter>::clone(&waiter));
+    let store = cluster_store_waiting(node.live, "2m", Some(hand)).await;
+    let before = waiter.delays().len();
+    let answer = store.round_trip(&[exists_of_the_dead_half()]).await;
+    assert!(!matches!(answer.as_deref(), Ok([Ok(_)])), "{answer:?}");
+    let bounds = [Duration::from_mins(1), Duration::from_mins(2)];
+    let asked = wait_until(EVERY, async || {
+        let delays = waiter.delays().split_off(before);
+        bounds.iter().all(|bound| delays.contains(bound))
+    })
+    .await;
+    fake.stop().await;
+    assert!(asked, "{:?}", waiter.delays().split_off(before));
+}
+
+fn exists_of_the_dead_half() -> Command {
+    Command::Exists {
+        key: key_where(|slot| slot > LAST_LIVE_SLOT),
+    }
 }

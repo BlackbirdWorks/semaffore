@@ -1,0 +1,12 @@
+# libFuzzer dictionary: the words the Valkey reply decoders look for (metadata values, the format, a scan cursor)
+"1"
+"0"
+"set"
+"keys"
+"snapshot"
+"lookup"
+"none"
+"trimLower"
+"?"
+"127.0.0.1"
+"6379"
