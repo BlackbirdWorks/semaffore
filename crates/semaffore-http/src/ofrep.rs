@@ -3,12 +3,11 @@
 
 use crate::tag;
 use crate::{
-    Admitted, CloseUnread, JSON, READ_TIMEOUT, ReadError, bulk_response, json_body,
-    json_bytes_response, matches_tag, request::BodyError,
+    Admitted, CloseUnread, JSON, READ_TIMEOUT, ReadError, bulk_response, json_body, matches_tag,
+    request::BodyError,
 };
 use std::borrow::Cow;
 use std::collections::BTreeSet;
-use std::fmt::Write as _;
 use std::sync::Arc;
 
 use axum::Extension;
@@ -44,9 +43,8 @@ const LEGACY_CACHEABLE: &str = "gofeatureflag_cacheable";
 const RULE_NAME: &str = "evaluatedRuleName";
 const DEFAULT_RULE: &str = "semaphore_defaultRule";
 const SEGMENT_STATUS: &str = "semaphore_segmentStatus";
-/// Initial per-flag buffer reservation for a streamed bulk JSON body.
-const BULK_ITEM_BYTES: usize = 144;
-const HEX: [u8; 16] = *b"0123456789abcdef";
+/// The room the buffer of a bulk answer starts with for each flag: a usual item with a little metadata.
+const BULK_ITEM_BYTES: usize = 192;
 
 #[derive(Serialize, ToSchema)]
 #[schema(as = serverEvaluationSuccess)]
@@ -304,122 +302,6 @@ fn declared_length(headers: &HeaderMap) -> Option<u64> {
         .get(header::CONTENT_LENGTH)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.parse::<u64>().ok())
-}
-
-fn write_meta_prefix(out: &mut Vec<u8>, first: &mut bool) {
-    if *first {
-        out.extend_from_slice(b",\"metadata\":{");
-        *first = false;
-    } else {
-        out.push(b',');
-    }
-}
-
-fn write_metadata_entry(out: &mut Vec<u8>, first: &mut bool, name: &str, value: &Value) {
-    write_meta_prefix(out, first);
-    gojson::write_str(out, name);
-    out.push(b':');
-    gojson::write_value(out, value);
-}
-
-fn write_added_entry(out: &mut Vec<u8>, first: &mut bool, name: &str, entry: Added<'_>) {
-    write_meta_prefix(out, first);
-    gojson::write_str(out, name);
-    out.push(b':');
-    match entry {
-        Added::Set => out.extend_from_slice(b"true"),
-        Added::Text(text) => gojson::write_str(out, text),
-    }
-}
-
-/// Write `,"metadata":{...}` in Go-JSON format in one pass; writes nothing when empty.
-fn write_metadata_field(out: &mut Vec<u8>, metadata: &Metadata<'_>) {
-    let mut first = true;
-    if metadata.added.iter().all(Option::is_none) {
-        if metadata.held.is_empty() {
-            return;
-        }
-        for (name, value) in metadata.held() {
-            write_metadata_entry(out, &mut first, name, value);
-        }
-        if !first {
-            out.push(b'}');
-        }
-        return;
-    }
-    let mut added = ADDED
-        .into_iter()
-        .zip(metadata.added)
-        .filter_map(|(name, value)| Some((name, value?)))
-        .peekable();
-    for (name, value) in metadata.held() {
-        while let Some((before, entry)) = added.next_if(|(other, _)| *other < name) {
-            write_added_entry(out, &mut first, before, entry);
-        }
-        if added.peek().is_none_or(|(other, _)| *other != name) {
-            write_metadata_entry(out, &mut first, name, value);
-        }
-    }
-    for (name, entry) in added {
-        write_added_entry(out, &mut first, name, entry);
-    }
-    if !first {
-        out.push(b'}');
-    }
-}
-
-/// Write an OFREP single evaluation response directly in Go-JSON format.
-fn write_single_json(out: &mut Vec<u8>, key: &str, outcome: &Outcome<'_>, metadata: &Metadata<'_>) {
-    out.extend_from_slice(b"{\"key\":");
-    gojson::write_str(out, key);
-    if outcome.reason != Reason::Disabled
-        && let Some(value) = outcome.value.as_deref()
-    {
-        out.extend_from_slice(b",\"value\":");
-        gojson::write_value(out, value);
-    }
-    out.extend_from_slice(b",\"reason\":\"");
-    out.extend_from_slice(ofrep_reason(outcome.reason).as_bytes());
-    out.extend_from_slice(b"\",\"variant\":");
-    gojson::write_str(out, &outcome.variation);
-    write_metadata_field(out, metadata);
-    out.extend_from_slice(b"}\n");
-}
-
-/// Write one OFREP bulk item directly in Go-JSON format matching [`Item`] field order.
-fn write_bulk_item_json(out: &mut Vec<u8>, key: &str, outcome: &Outcome<'_>, legacy_only: bool) {
-    let failed = outcome.reason == Reason::Error;
-    let metadata = Metadata {
-        held: outcome.metadata,
-        added: added(outcome, legacy_only, false),
-        drop_cacheable: outcome.dynamic_segment,
-    };
-    out.extend_from_slice(b"{\"key\":");
-    gojson::write_str(out, key);
-    if !matches!(outcome.reason, Reason::Disabled | Reason::Error)
-        && let Some(value) = outcome.value.as_deref()
-    {
-        out.extend_from_slice(b",\"value\":");
-        gojson::write_value(out, value);
-    }
-    out.extend_from_slice(b",\"reason\":\"");
-    let reason = if failed {
-        "ERROR"
-    } else {
-        ofrep_reason(outcome.reason)
-    };
-    out.extend_from_slice(reason.as_bytes());
-    out.extend_from_slice(b"\",\"variant\":");
-    let variant = if failed { "" } else { &outcome.variation };
-    gojson::write_str(out, variant);
-    write_metadata_field(out, &metadata);
-    if failed {
-        out.extend_from_slice(b",\"errorCode\":\"");
-        out.extend_from_slice(error_code(outcome).as_bytes());
-        out.extend_from_slice(b"\",\"errorDetails\":");
-        gojson::write_str(out, &details(outcome, key));
-    }
-    out.push(b'}');
 }
 
 fn map_body_error(err: &axum::Error, limit: u64) -> ReadError {
@@ -685,67 +567,28 @@ pub async fn evaluate_one(
         ),
         drop_cacheable: outcome.dynamic_segment,
     };
-    let mut bytes = Vec::with_capacity(256);
-    write_single_json(&mut bytes, &flag_key, &outcome, &metadata);
-    json_bytes_response(StatusCode::OK, bytes)
+    let value = if outcome.reason == Reason::Disabled {
+        None
+    } else {
+        outcome.value.as_deref()
+    };
+    json_body(
+        StatusCode::OK,
+        &Single {
+            key: &flag_key,
+            value,
+            reason: ofrep_reason(outcome.reason),
+            variant: &outcome.variation,
+            metadata,
+        },
+    )
 }
 
-struct StackHeader {
-    bytes: [u8; 64],
-    len: usize,
-}
-
-impl StackHeader {
-    const fn new() -> Self {
-        Self {
-            bytes: [0; 64],
-            len: 0,
-        }
-    }
-
-    fn push_byte(&mut self, byte: u8) {
-        if let Some(slot) = self.bytes.get_mut(self.len) {
-            *slot = byte;
-            self.len = self.len.saturating_add(1);
-        }
-    }
-
-    fn push_hex(&mut self, src: &[u8]) {
-        for &byte in src {
-            if let Some(&hi) = HEX.get(usize::from(byte >> 4)) {
-                self.push_byte(hi);
-            }
-            if let Some(&lo) = HEX.get(usize::from(byte & 0x0f)) {
-                self.push_byte(lo);
-            }
-        }
-    }
-
-    fn as_bytes(&self) -> &[u8] {
-        self.bytes.get(..self.len).unwrap_or_default()
-    }
-}
-
-impl std::fmt::Write for StackHeader {
-    fn write_str(&mut self, text: &str) -> std::fmt::Result {
-        let src = text.as_bytes();
-        let end = self.len.checked_add(src.len()).ok_or(std::fmt::Error)?;
-        let dst = self.bytes.get_mut(self.len..end).ok_or(std::fmt::Error)?;
-        dst.copy_from_slice(src);
-        self.len = end;
-        Ok(())
-    }
-}
-
-fn tag_of(body: &[u8]) -> HeaderValue {
+fn tag_of(body: &[u8]) -> String {
     // the library of TLS: its assembly is faster than plain Rust on a processor without SHA instructions
     let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA1_FOR_LEGACY_USE_ONLY, body);
-    let mut buf = StackHeader::new();
-    buf.push_byte(b'"');
-    let _ = write!(buf, "{}-", body.len());
-    buf.push_hex(digest.as_ref());
-    buf.push_byte(b'"');
-    HeaderValue::from_bytes(buf.as_bytes()).unwrap_or_else(|_| HeaderValue::from_static("\"\""))
+    let hex = semaffore_core::hex(digest.as_ref());
+    format!("\"{}-{hex}\"", body.len())
 }
 
 /// Go `countUsage`: the answer holds the flags of the list that the set holds (all when the list is empty), each once,
@@ -956,62 +799,48 @@ pub async fn evaluate_bulk(
         return counted(&state, set.as_deref(), &wanted, response);
     }
     let tag = known.or(looked_up);
-    let (count, bytes, all_repeatable) =
-        evaluate_bulk_body(bulk, &*state.clock, legacy_only, stream.as_deref()).await;
-    note_count(&mut span, count);
+    let outcomes = match bulk {
+        Some(bulk) => bulk.evaluate(&*state.clock).await,
+        None => Vec::new(),
+    };
+    note_count(&mut span, outcomes.len());
     drop(span);
     count_usage(&state, set.as_deref(), &wanted);
+    written(&headers, &outcomes, legacy_only, streams, tag)
+}
+
+/// The answer of an evaluation: under its input tag, or under the tag of its body where the date decides it.
+fn written(
+    headers: &HeaderMap,
+    outcomes: &[(&str, Outcome<'_>)],
+    legacy_only: bool,
+    event_streams: Option<[sse::EventStream<'_>; 1]>,
+    tag: Option<HeaderValue>,
+) -> Response {
+    let room = outcomes.len().saturating_mul(BULK_ITEM_BYTES);
+    let bulk = Bulk {
+        flags: Items {
+            outcomes,
+            legacy_only,
+        },
+        event_streams,
+    };
+    let mut bytes = gojson::to_vec_sized(&bulk, room).unwrap_or_default();
+    bytes.push(b'\n');
     match tag {
         // a failure that the inputs do not decide must not be confirmed by them: no tag, so the next poll evaluates
-        Some(tag) => answer(bytes, all_repeatable.then_some(tag)),
-        None => tagged(&headers, bytes),
+        Some(tag) => answer(bytes, repeatable(outcomes).then_some(tag)),
+        None => tagged(headers, bytes),
     }
 }
 
-async fn evaluate_bulk_body(
-    bulk: Option<BulkEvaluation<'_, '_>>,
-    clock: &(dyn semaffore_eval::Clock + Send + Sync),
-    legacy_only: bool,
-    stream: Option<&[u8]>,
-) -> (usize, Vec<u8>, bool) {
-    let Some(bulk) = bulk else {
-        let mut bytes = Vec::with_capacity(32);
-        bytes.extend_from_slice(b"{\"flags\":[]");
-        finish_bulk_bytes(&mut bytes, stream);
-        return (0, bytes, true);
-    };
-    let room = bulk
-        .flag_count()
-        .saturating_mul(BULK_ITEM_BYTES)
-        .saturating_add(32);
-    let mut bytes = Vec::with_capacity(room);
-    bytes.extend_from_slice(b"{\"flags\":[");
-    let mut first = true;
-    let mut all_repeatable = true;
-    let count = bulk
-        .evaluate_each(clock, |key, outcome| {
-            if first {
-                first = false;
-            } else {
-                bytes.push(b',');
-            }
-            all_repeatable &= outcome
-                .error_code
-                .is_none_or(ErrorCode::follows_from_inputs);
-            write_bulk_item_json(&mut bytes, key, &outcome, legacy_only);
-        })
-        .await;
-    finish_bulk_bytes(&mut bytes, stream);
-    (count, bytes, all_repeatable)
-}
-
-fn finish_bulk_bytes(bytes: &mut Vec<u8>, stream: Option<&[u8]>) {
-    bytes.push(b']');
-    if let Some(stream_bytes) = stream {
-        bytes.extend_from_slice(b",\"eventStreams\":");
-        bytes.extend_from_slice(stream_bytes);
-    }
-    bytes.extend_from_slice(b"}\n");
+/// Whether every failure of the answer is one that the same inputs give again.
+fn repeatable(outcomes: &[(&str, Outcome<'_>)]) -> bool {
+    outcomes.iter().all(|(_, outcome)| {
+        outcome
+            .error_code
+            .is_none_or(ErrorCode::follows_from_inputs)
+    })
 }
 
 /// The 304 for a request that holds `tag`.
@@ -1036,6 +865,7 @@ fn answer(bytes: Vec<u8>, tag: Option<HeaderValue>) -> Response {
 /// Go `writeTagged`, for an answer that the date decides: the tag of its body, a 304 when the request holds it.
 fn tagged(headers: &HeaderMap, bytes: Vec<u8>) -> Response {
     let tag = tag_of(&bytes);
+    let tag = HeaderValue::from_str(&tag).unwrap_or_else(|_| HeaderValue::from_static("\"\""));
     not_modified(Some(&tag), headers).unwrap_or_else(|| answer(bytes, Some(tag)))
 }
 
@@ -1102,170 +932,4 @@ fn names_of(snapshot: &Snapshot, set: Option<&Arc<FlagSetState>>) -> (String, Ve
         return (String::new(), keyless);
     }
     (set.name.clone(), vec![set.name.clone()])
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::collections::BTreeMap;
-
-    use semaffore_eval::SegmentStatus;
-    use serde_json::json;
-
-    fn meta(entries: impl IntoIterator<Item = (&'static str, Value)>) -> AnswerMetadata {
-        let map: BTreeMap<String, Value> = entries
-            .into_iter()
-            .map(|(k, v)| (k.to_owned(), v))
-            .collect();
-        AnswerMetadata::from_config(Some(&semaffore_config::Metadata::from(map)))
-    }
-
-    fn base_outcome(
-        metadata: &AnswerMetadata,
-        reason: Reason,
-        value: Option<Value>,
-    ) -> Outcome<'_> {
-        Outcome {
-            variation: Cow::Borrowed("on"),
-            value: value.map(Cow::Owned),
-            reason,
-            error_code: None,
-            no_key: None,
-            cacheable: matches!(reason, Reason::Static | Reason::TargetingMatch),
-            dynamic_segment: false,
-            metadata,
-            rule_name: None,
-            rule_failures: Vec::new(),
-            costly_rule: None,
-            segment_status: SegmentStatus::None,
-            track_events: true,
-            version: None,
-        }
-    }
-
-    fn parity_cases<'a>(
-        plain_meta: &'a AnswerMetadata,
-        cache_meta: &'a AnswerMetadata,
-        empty_meta: &'a AnswerMetadata,
-    ) -> Vec<(&'static str, Outcome<'a>)> {
-        vec![
-            (
-                "static-plain",
-                base_outcome(plain_meta, Reason::Static, Some(json!("v<1>&\u{2028}"))),
-            ),
-            (
-                "targeting-override",
-                Outcome {
-                    rule_name: Some(Cow::Borrowed("vip")),
-                    segment_status: SegmentStatus::Stale,
-                    ..base_outcome(cache_meta, Reason::TargetingMatch, Some(json!(100.0)))
-                },
-            ),
-            (
-                "default-dynamic-drops-cacheable",
-                Outcome {
-                    cacheable: false,
-                    dynamic_segment: true,
-                    segment_status: SegmentStatus::StoreError,
-                    ..base_outcome(cache_meta, Reason::Default, Some(json!(true)))
-                },
-            ),
-            (
-                "disabled",
-                base_outcome(empty_meta, Reason::Disabled, Some(json!(true))),
-            ),
-            (
-                "err-missing-key",
-                Outcome {
-                    error_code: Some(ErrorCode::TargetingKeyMissing),
-                    no_key: Some(NoKey::Missing),
-                    ..base_outcome(plain_meta, Reason::Error, None)
-                },
-            ),
-            (
-                "err-empty-bucketing-key",
-                Outcome {
-                    error_code: Some(ErrorCode::TargetingKeyMissing),
-                    no_key: Some(NoKey::EmptyValue),
-                    ..base_outcome(empty_meta, Reason::Error, None)
-                },
-            ),
-            (
-                "err-general",
-                Outcome {
-                    error_code: Some(ErrorCode::General),
-                    ..base_outcome(empty_meta, Reason::Error, None)
-                },
-            ),
-        ]
-    }
-
-    fn check_single_parity(key: &str, out: &Outcome<'_>, legacy_only: bool) {
-        let metadata = Metadata {
-            held: out.metadata,
-            added: added(out, legacy_only, out.cacheable),
-            drop_cacheable: out.dynamic_segment,
-        };
-        let value = (out.reason != Reason::Disabled)
-            .then_some(out.value.as_deref())
-            .flatten();
-        let mut got = Vec::new();
-        write_single_json(&mut got, key, out, &metadata);
-        let mut want = gojson::to_vec(&Single {
-            key,
-            value,
-            reason: ofrep_reason(out.reason),
-            variant: &out.variation,
-            metadata,
-        })
-        .expect("serde single");
-        want.push(b'\n');
-        assert_eq!(got, want, "single key={key} legacy_only={legacy_only}");
-    }
-
-    fn check_bulk_parity(outcomes: &[(&str, Outcome<'_>)], legacy_only: bool) {
-        let advertised = sse::Advertised::new("https://relay.example/", Some(9));
-        let stream = [advertised.of(None)];
-        let stream_bytes = gojson::to_vec(&stream).expect("stream json");
-        let mut want = gojson::to_vec(&Bulk {
-            flags: Items {
-                outcomes,
-                legacy_only,
-            },
-            event_streams: Some(stream),
-        })
-        .expect("serde bulk");
-        want.push(b'\n');
-
-        let mut got = Vec::new();
-        got.extend_from_slice(b"{\"flags\":[");
-        for (idx, (key, out)) in outcomes.iter().enumerate() {
-            if idx > 0 {
-                got.push(b',');
-            }
-            write_bulk_item_json(&mut got, key, out, legacy_only);
-        }
-        finish_bulk_bytes(&mut got, Some(&stream_bytes));
-        assert_eq!(got, want, "bulk legacy_only={legacy_only}");
-    }
-
-    #[test]
-    fn direct_writers_match_serde_for_single_and_bulk() {
-        let plain_meta = meta([("team", json!("core")), ("note", json!("a<b>&\u{2028}"))]);
-        let cache_meta = meta([
-            ("semaphore_cacheable", json!(false)),
-            ("gofeatureflag_cacheable", json!(false)),
-            ("evaluatedRuleName", json!("old-rule")),
-            ("ignored", json!([1, 2])),
-            ("z", json!("x\u{2029}y")),
-        ]);
-        let empty_meta = AnswerMetadata::default();
-        let outcomes = parity_cases(&plain_meta, &cache_meta, &empty_meta);
-        for legacy_only in [false, true] {
-            for (key, out) in &outcomes {
-                check_single_parity(key, out, legacy_only);
-            }
-            check_bulk_parity(&outcomes, legacy_only);
-        }
-    }
 }

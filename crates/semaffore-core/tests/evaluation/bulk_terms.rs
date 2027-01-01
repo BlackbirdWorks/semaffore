@@ -146,7 +146,7 @@ async fn a_disabled_flag_asks_no_segment(#[case] wanted: &[&str], #[case] member
 }
 
 #[tokio::test]
-async fn bulk_evaluate_each_matches_evaluate_and_shared_term_tag() {
+async fn flags_that_share_a_term_answer_alike_and_are_tagged_for_each() {
     let yaml = "
 a:
   variations: {on: true, off: false}
@@ -176,23 +176,22 @@ b:
         ..Context::default()
     };
     let wanted = BTreeSet::new();
-    let first =
+    let bulk =
         semaffore_core::BulkEvaluation::prepare(&set, &wanted, &context, &mut Child::default())
             .await;
-    let tag_one = first.tag_inputs().unwrap();
-    let via_vec = first.evaluate(&Fixed).await;
+    let tag = bulk.tag_inputs().unwrap();
+    let answers = bulk.evaluate(&Fixed).await;
+    let got: Vec<_> = answers
+        .iter()
+        .map(|(key, outcome)| (*key, outcome.variation.as_ref(), outcome.reason))
+        .collect();
 
-    let second =
-        semaffore_core::BulkEvaluation::prepare(&set, &wanted, &context, &mut Child::default())
-            .await;
-    let tag_two = second.tag_inputs().unwrap();
-    let mut via_each = Vec::new();
-    let count = second
-        .evaluate_each(&Fixed, |k, o| via_each.push((k, o)))
-        .await;
-
-    assert_eq!(tag_one, tag_two);
-    assert_eq!(tag_one.answers, "mhmh");
-    assert_eq!(count, via_vec.len());
-    assert_eq!(via_each, via_vec);
+    assert_eq!(tag.answers, "mhmh");
+    assert_eq!(
+        got,
+        [
+            ("a", "on", Reason::TargetingMatch),
+            ("b", "on", Reason::TargetingMatch),
+        ]
+    );
 }
