@@ -14,6 +14,7 @@ use crate::store::MetaRead;
 use crate::store::SdkMeta;
 use crate::store::StoreError;
 use crate::store::WatchRead;
+use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -125,10 +126,22 @@ impl Segments {
     ) -> (MetaOutcome, usize, bool) {
         apply.reads = match watched {
             Ok(Some(got)) => Some(std::mem::take(&mut got.meta)),
-            Ok(None) | Err(_) => None,
+            Ok(None) => None,
+            Err(err) => {
+                apply.failure = err.clone();
+                None
+            }
         };
+        let (connection, state) = (apply.connection, apply.state);
         let (unread, any_failed, newly_bad) = self.apply_metas(apply);
-        let outcome = if let Err(err) = &*watched {
+        // from the table, not from this read: the two groups are due on different ticks, and a text of the names of one
+        // tick alone would change, and be told again, at every tick of a steady outage
+        let named = (!state.is_off())
+            .then(|| self.failed_meta_text(connection))
+            .flatten();
+        let outcome = if let Some(text) = named {
+            MetaOutcome::Failed(text)
+        } else if let Err(err) = &*watched {
             MetaOutcome::Failed(err.to_string())
         } else if any_failed {
             MetaOutcome::Failed(StoreError::Unavailable.to_string())
@@ -136,6 +149,33 @@ impl Segments {
             MetaOutcome::Ok
         };
         (outcome, unread, newly_bad)
+    }
+
+    /// One failure for each followed segment of the connection whose metadata is failed, in name order, in the words of
+    /// semaphore `applyMeta`, which joins them all (it bounds no number of names). None when none is failed.
+    fn failed_meta_text(&self, connection: &str) -> Option<String> {
+        let kind = self.stores.get(connection)?.kind();
+        let followed = self
+            .used_snapshots()
+            .filter(|(_, snap)| snap.spec.connection == connection && snap.spec.meta_key.is_some())
+            .map(|(name, _)| name)
+            .chain(
+                self.used_lookups()
+                    .filter(|(_, seg)| {
+                        seg.spec.connection == connection && seg.spec.meta_key.is_some()
+                    })
+                    .map(|(name, _)| name),
+            );
+        let table = self.meta.lock();
+        let failed: BTreeMap<&String, &StoreError> = followed
+            .filter_map(|name| Some((name, table.failed.get(name)?)))
+            .collect();
+        let lines: Vec<String> = failed
+            .iter()
+            .map(|(name, error)| format!("{kind} segment: metadata of {name:?}: {error}"))
+            .collect();
+        // one log line whatever the format of the subscriber
+        (!lines.is_empty()).then(|| lines.join("; "))
     }
 
     /// None when the connection is being read and this tick does not wait for its turn.
@@ -191,6 +231,7 @@ impl Segments {
                 MetaApply {
                     wanted: &meta_wanted,
                     reads: None,
+                    failure: StoreError::Unavailable,
                     state: &state,
                     now,
                     connection,
@@ -370,7 +411,7 @@ impl Segments {
             return true;
         }
         let table = self.meta.lock();
-        table.answered.contains(name) || table.failed.contains(name)
+        table.answered.contains(name) || table.failed.contains_key(name)
     }
 
     pub(super) fn has_unanswered_snapshot(&self) -> bool {
@@ -397,7 +438,7 @@ impl Segments {
         if table.unsupported.contains_key(name) {
             return Err(StoreError::Protocol);
         }
-        if table.failed.contains(name) {
+        if table.failed.contains_key(name) {
             return Err(StoreError::Unavailable);
         }
         if table.answered.contains(name) {
@@ -469,6 +510,7 @@ impl Segments {
         let MetaApply {
             wanted,
             reads,
+            failure,
             state,
             now,
             connection,
@@ -500,7 +542,7 @@ impl Segments {
         }
         let any_failed = !pass.failed.is_empty();
         let verdict = state.observe(connection, pass.denied, pass.answered, now);
-        let newly_bad = self.apply_meta(connection, wanted, pass, verdict);
+        let newly_bad = self.apply_meta(connection, wanted, (pass, failure), verdict);
         let unread = if settle {
             self.settle(wanted, state)
         } else {
@@ -516,7 +558,7 @@ impl Segments {
         &self,
         connection: &str,
         segs: &Keys,
-        pass: MetaPass,
+        (pass, failure): (MetaPass, StoreError),
         verdict: Verdict,
     ) -> bool {
         let MetaPass {
@@ -553,7 +595,9 @@ impl Segments {
         }
         self.keep_said(segs, &failed, &unsupported, &seen);
         table.seen.extend(seen);
-        table.failed.extend(failed);
+        table
+            .failed
+            .extend(failed.into_iter().map(|name| (name, failure.clone())));
         table.bad.extend(bad);
         newly_bad
     }
