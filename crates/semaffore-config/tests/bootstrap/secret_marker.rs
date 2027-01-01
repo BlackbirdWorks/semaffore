@@ -476,7 +476,10 @@ fn a_long_variable_name_is_cut_in_debug(#[case] key: &str) {
     "exporters:\n  u: {kind: valkey, eventType: usage, connection: fs, {M}: 1}\n",
     "yaml: exporters.u: unknown field `<name not shown>`"
 )]
-#[case::outside_them("segments: {resolver: {default: {breaker: {{M}: 1}}}}\n", "yaml: unknown field at line")]
+#[case::outside_them(
+    "segments: {resolver: {default: {breaker: {{M}: 1}}}}\n",
+    "yaml: unknown field at line"
+)]
 fn an_unknown_key_is_told_below_its_mapping(#[case] rest: &str, #[case] want: &str) {
     let yaml = format!(
         "version: 2\nconnections:\n  fs: {{type: file, path: d}}\n{}",
