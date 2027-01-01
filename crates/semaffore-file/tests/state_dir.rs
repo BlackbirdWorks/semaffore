@@ -113,8 +113,7 @@ async fn new(#[case] at: &str) {
     let saved = std::fs::read(dir.path().join("cache/snapshot.json")).unwrap();
     let envelope: Envelope = serde_json::from_slice(&saved).unwrap();
     let document = String::from_utf8(STANDARD.decode(envelope.snapshot).unwrap()).unwrap();
-    let told = format!("\"createdAt\":\"{at}\"");
-    assert!(document.contains(&told), "{document}");
+    assert!(document.contains(&format!("createdAt: {at}")), "{document}");
 }
 
 /// A clock that throws a [`Bomb`].
