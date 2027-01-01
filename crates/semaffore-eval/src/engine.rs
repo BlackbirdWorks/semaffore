@@ -488,7 +488,7 @@ impl<'a> SlotPlaces<'a> {
             })
         };
         match rule.percentage.as_ref().filter(|shares| !shares.is_empty()) {
-            Some(shares) => shares.keys().rev().map(|name| place(name)).collect(),
+            Some(shares) => shares.iter().rev().map(|(name, _)| place(name)).collect(),
             None => rule.variation.as_deref().map(place).into_iter().collect(),
         }
     }
