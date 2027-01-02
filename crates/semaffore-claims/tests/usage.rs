@@ -16,12 +16,17 @@ fn add(#[case] uses: &[(i64, i64)], #[case] before: i64, #[case] want: (i64, i64
     assert_eq!(slot.take(before), want);
 }
 
+/// Each row: after a take of one use at time 10, the uses added as `(by, time)`, the `before` of the next take and
+/// what it gives.
 #[rstest]
-#[case::the_count_and_the_time_start_again(10, (0, 10))]
-#[case::the_time_before_is_given_back(3, (0, 3))]
-fn take(#[case] before: i64, #[case] want: (i64, i64)) {
+#[case::the_count_and_the_time_start_again(&[(1, 3)], 0, (1, 3))]
+#[case::the_time_before_is_given_back(&[], 3, (0, 3))]
+fn take(#[case] then: &[(i64, i64)], #[case] before: i64, #[case] want: (i64, i64)) {
     let slot = UsageSlot::default();
     slot.add(1, 10);
     assert_eq!(slot.take(0), (1, 10));
+    for &(by, now) in then {
+        slot.add(by, now);
+    }
     assert_eq!(slot.take(before), want);
 }
