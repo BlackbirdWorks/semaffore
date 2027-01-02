@@ -10,6 +10,29 @@ const FNV_PRIME: u32 = 16_777_619;
 /// Buckets per percent point: percentages are scaled by 1000.
 pub const MULTIPLIER: f64 = 1000.0;
 
+/// FNV-1a (32 bit) prefix over the flag key, to be finished with [`hash_from`].
+pub(crate) fn fnv1a_prefix(flag_key: &str) -> u32 {
+    let mut value = FNV_OFFSET;
+    for byte in flag_key.bytes() {
+        value ^= u32::from(byte);
+        value = value.wrapping_mul(FNV_PRIME);
+    }
+    value
+}
+
+/// Finish an FNV-1a (32 bit) hash from `prefix` over the bucketing key, modulo `modulus` (0 gives 0).
+pub(crate) fn hash_from(prefix: u32, bucketing_key: &str, modulus: u32) -> u32 {
+    if modulus == 0 {
+        return 0;
+    }
+    let mut value = prefix;
+    for byte in bucketing_key.bytes() {
+        value ^= u32::from(byte);
+        value = value.wrapping_mul(FNV_PRIME);
+    }
+    value.checked_rem(modulus).unwrap_or(0)
+}
+
 /// FNV-1a (32 bit) over the flag key then the bucketing key, modulo `modulus` (0 gives 0).
 ///
 /// # Examples
@@ -22,15 +45,7 @@ pub const MULTIPLIER: f64 = 1000.0;
 /// ```
 #[must_use]
 pub fn hash(flag_key: &str, bucketing_key: &str, modulus: u32) -> u32 {
-    if modulus == 0 {
-        return 0;
-    }
-    let mut value = FNV_OFFSET;
-    for byte in flag_key.bytes().chain(bucketing_key.bytes()) {
-        value ^= u32::from(byte);
-        value = value.wrapping_mul(FNV_PRIME);
-    }
-    value.checked_rem(modulus).unwrap_or(0)
+    hash_from(fnv1a_prefix(flag_key), bucketing_key, modulus)
 }
 
 /// A float cut to `u32` the way Go does for in-range values; NaN and negative values give 0, large values and
@@ -59,10 +74,22 @@ pub fn percentage_variation<'a>(
     flag_key: &str,
     bucketing_key: &str,
 ) -> Option<&'a str> {
-    let shares = percentages.iter().map(|(name, pct)| (name.as_str(), *pct));
-    let plan = PercentagePlan::new(shares, None);
-    let place = plan.serving_place(flag_key, bucketing_key)?;
-    percentages.keys().rev().nth(place).map(String::as_str)
+    if percentages.is_empty() {
+        return None;
+    }
+    let modulus = modulus_of(percentages.values().rev().copied());
+    let bucket = hash(flag_key, bucketing_key, modulus);
+    let mut walk = Walk::default();
+    let mut names = Vec::with_capacity(percentages.len());
+    let mut hit = None;
+    for (place, (name, &pct)) in percentages.iter().rev().enumerate() {
+        let range = walk.take(place, pct);
+        if hit.is_none() && in_range(range, bucket) {
+            hit = Some(name.as_str());
+        }
+        names.push(name.as_str());
+    }
+    hit.or_else(|| walk.last.and_then(|place| names.get(place).copied()))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -164,19 +191,19 @@ impl PercentagePlan {
         }
     }
 
-    fn serving_place(&self, flag_key: &str, bucketing_key: &str) -> Option<usize> {
-        let hash = hash(flag_key, bucketing_key, self.modulus);
+    fn serving_place(&self, flag_key_hash: u32, bucketing_key: &str) -> Option<usize> {
+        let hash = hash_from(flag_key_hash, bucketing_key, self.modulus);
         let ranges = self.entries.iter().map(|entry| (entry.start, entry.end));
         place_of(ranges, hash, self.last)
     }
 
-    /// The variation name, its pre-resolved position and the place in the plan served for `(flag_key, bucketing_key)`.
+    /// The variation name, its pre-resolved position and the place in the plan served for `(flag_key_hash, bucketing_key)`.
     pub(crate) fn serving(
         &self,
-        flag_key: &str,
+        flag_key_hash: u32,
         bucketing_key: &str,
     ) -> Option<(&str, Option<usize>, usize)> {
-        let place = self.serving_place(flag_key, bucketing_key)?;
+        let place = self.serving_place(flag_key_hash, bucketing_key)?;
         self.entries
             .get(place)
             .map(|entry| (entry.name.as_ref(), entry.index, place))

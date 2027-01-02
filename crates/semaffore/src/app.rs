@@ -159,6 +159,14 @@ fn shared_state(parts: &Parts, telemetry: &Telemetry) -> (Arc<Registry>, Arc<Sta
     (registry, status)
 }
 
+/// The intervals and start bound of the flag loader and its client-requested checks.
+#[derive(Clone, Copy)]
+struct LoaderBounds {
+    poll_interval: Duration,
+    config_sync_interval: Duration,
+    start_timeout: Duration,
+}
+
 /// The loader of the flag sources, with the gate of the checks that clients ask for.
 fn make_loader(
     (config, sources, segments): (
@@ -166,7 +174,7 @@ fn make_loader(
         BTreeMap<String, Arc<dyn Source>>,
         SegmentSetup,
     ),
-    (interval, start_timeout): (Duration, Duration),
+    bounds: LoaderBounds,
     (registry, status): (&Arc<Registry>, &Arc<Status>),
     (tracer, pass_trace): (Option<&SharedTracer>, &PassTrace),
 ) -> (
@@ -182,10 +190,10 @@ fn make_loader(
     let loader = Loader::new(config, sources, Arc::clone(registry), Arc::clone(status))
         .with_clock(Arc::new(WallClock))
         .with_segments(segments)
-        .with_read_bound(Arc::new(TimerWaiter), interval)
-        .with_start_timeout(start_timeout)
+        .with_read_bound(Arc::new(TimerWaiter), bounds.poll_interval)
+        .with_start_timeout(bounds.start_timeout)
         .with_reload(changes);
-    let (places, clock) = timed_places(loader.places(), interval);
+    let (places, clock) = timed_places(loader.places(), bounds.config_sync_interval);
     let places = Arc::new(places);
     let loader = loader.with_place_map(places.map());
     let loader = match tracer {
@@ -395,10 +403,10 @@ async fn run_logged(
     tell_bounds(bounds_of(&parts));
     let ((registry, status), held) = (shared_state(&parts, &telemetry), held_stores(&parts));
     count_drops(&status, program);
-    let (connections, members) = segment_followers(&parts);
+    let ((connections, members), bounds) = (segment_followers(&parts), loader_bounds(&parts));
     let (loader, places, clock, sources) = make_loader(
         (parts.loader, parts.sources, parts.segment_setup),
-        (parts.config_sync_interval, parts.start_timeout),
+        bounds,
         (&registry, &status),
         (telemetry.tracer.as_ref(), &parts.pass_trace),
     );
@@ -490,6 +498,14 @@ async fn run_logged(
         signals.task,
     )
     .await
+}
+
+const fn loader_bounds(parts: &Parts) -> LoaderBounds {
+    LoaderBounds {
+        poll_interval: parts.poll.interval,
+        config_sync_interval: parts.config_sync_interval,
+        start_timeout: parts.start_timeout,
+    }
 }
 
 /// What the handlers share, and the owner of the builds that its requests start.

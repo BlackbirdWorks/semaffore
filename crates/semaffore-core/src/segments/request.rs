@@ -40,6 +40,7 @@ use semaffore_rules::SegmentStatus;
 use semaffore_rules::SegmentTerm;
 use semaffore_rules::Subject;
 use serde_json::Value;
+use smallvec::SmallVec;
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -51,18 +52,18 @@ use std::time::Duration;
 type Subjects<'a, 'c> = HashMap<&'a Vec<String>, Option<Cow<'c, str>>, foldhash::fast::RandomState>;
 
 /// Zero-allocation result for a single-term non-traced lookup hit.
-pub(crate) enum OneLookup<'a> {
+pub(crate) enum OneLookup<'a, 'c> {
     Empty,
     Hit {
         segment: &'a str,
-        id: Cow<'a, str>,
+        id: Cow<'c, str>,
         answer: SegmentAnswer,
         tally: SegmentTally,
     },
     Full(Prefetched),
 }
 
-impl OneLookup<'_> {
+impl OneLookup<'_, '_> {
     pub(crate) const fn tally(&self) -> SegmentTally {
         match self {
             Self::Empty => SegmentTally {
@@ -79,9 +80,32 @@ impl OneLookup<'_> {
             Self::Full(prefetched) => prefetched.tally(),
         }
     }
+
+    pub(crate) fn answer_to(
+        &self,
+        term: &SegmentTerm,
+        ctx: &EvalContext<'_>,
+    ) -> Option<SegmentAnswer> {
+        match self {
+            Self::Empty => None,
+            Self::Full(prefetched) => prefetched.answer_to(term, ctx),
+            Self::Hit {
+                segment: held_seg,
+                id: held_id,
+                answer,
+                ..
+            } => {
+                if term.name != *held_seg {
+                    return None;
+                }
+                let id = borrowed_id(ctx, &term.path)?;
+                (id.as_ref() == held_id.as_ref()).then_some(*answer)
+            }
+        }
+    }
 }
 
-impl SegmentLookup for OneLookup<'_> {
+impl SegmentLookup for OneLookup<'_, '_> {
     fn answer(&self, segment: &str, subject: Option<&Value>) -> SegmentAnswer {
         const UNASKED: SegmentAnswer = SegmentAnswer {
             state: SegmentState::NotMember,
@@ -150,7 +174,7 @@ fn count_unanswered(answers: &Answers) -> u64 {
     match answers {
         Answers::Empty => 0,
         Answers::One { answer, .. } => u64::from(answer.state == SegmentState::Unknown),
-        Answers::Few(_) | Answers::Many { .. } => count_u64(
+        Answers::Few(_) | Answers::OneId { .. } | Answers::Many { .. } => count_u64(
             answers
                 .values()
                 .filter(|answer| answer.state == SegmentState::Unknown)
@@ -159,36 +183,55 @@ fn count_unanswered(answers: &Answers) -> u64 {
     }
 }
 
+enum OneOutcome<'s, 'w> {
+    Undefined,
+    Hit(SegmentAnswer, SegmentTally),
+    Miss(&'s LookupSegment, Miss<'w>, Duration),
+}
+
 impl Segments {
     /// Fast path for a flag with exactly one `segment()` term: avoids `Box<str>` and `Prefetched` allocation on
-    /// non-traced static, snapshot, rejected, and cache hits.
-    pub(crate) async fn prefetch_one_traced<'a>(
+    /// non-traced static, snapshot, rejected, and cache hits, and avoids double-checking on a miss.
+    pub(crate) async fn prefetch_one_traced<'a, 'c>(
         &self,
         term: &'a SegmentTerm,
-        ctx: &EvalContext<'a>,
+        ctx: &EvalContext<'c>,
         trace: &Trace,
-    ) -> OneLookup<'a> {
+    ) -> OneLookup<'a, 'c> {
         let Some(id) = borrowed_id(ctx, &term.path) else {
             return OneLookup::Empty;
         };
         let name = term.name.as_str();
-        if !trace.is_on()
-            && let Some((answer, tally)) = self.try_one_hit(name, id.as_ref())
-        {
-            return OneLookup::Hit {
+        if trace.is_on() {
+            if !self.defines(name) {
+                return OneLookup::Empty;
+            }
+            return OneLookup::Full(
+                Box::pin(self.prefetch_traced(&[(name, id.as_ref())], trace)).await,
+            );
+        }
+        match self.try_one_hit(name, id.as_ref()) {
+            OneOutcome::Undefined => OneLookup::Empty,
+            OneOutcome::Hit(answer, tally) => OneLookup::Hit {
                 segment: name,
                 id,
                 answer,
                 tally,
-            };
+            },
+            OneOutcome::Miss(seg, miss, now) => {
+                seg.state.count_lookup(false);
+                let mut out = Prefetched {
+                    answers: Answers::sized(1),
+                    ..Prefetched::default()
+                };
+                Box::pin(self.round(vec![miss], now, &mut out, trace)).await;
+                out.tally.unanswered = count_unanswered(&out.answers);
+                OneLookup::Full(out)
+            }
         }
-        if !self.defines(name) {
-            return OneLookup::Empty;
-        }
-        OneLookup::Full(self.prefetch_traced(&[(name, id.as_ref())], trace).await)
     }
 
-    fn try_one_hit(&self, name: &str, raw: &str) -> Option<(SegmentAnswer, SegmentTally)> {
+    fn try_one_hit<'s, 'w>(&'s self, name: &str, raw: &'w str) -> OneOutcome<'s, 'w> {
         if !self.statics.is_empty()
             && let Some(set) = self.statics.get(name)
         {
@@ -197,14 +240,14 @@ impl Segments {
             } else {
                 SegmentState::NotMember
             };
-            return Some((healthy(state), SegmentTally::default()));
+            return OneOutcome::Hit(healthy(state), SegmentTally::default());
         }
         if !self.rejected.is_empty() && self.rejected.contains_key(name) {
             let answer = SegmentAnswer {
                 state: SegmentState::NotMember,
                 status: SegmentStatus::NotConfigured,
             };
-            return Some((answer, SegmentTally::default()));
+            return OneOutcome::Hit(answer, SegmentTally::default());
         }
         if !self.snapshots.is_empty()
             && let Some(snap) = self.snapshots.get(name)
@@ -214,40 +257,109 @@ impl Segments {
                 unanswered: u64::from(answer.state == SegmentState::Unknown),
                 ..SegmentTally::default()
             };
-            return Some((answer, tally));
+            return OneOutcome::Hit(answer, tally);
         }
         if !self.lookups.is_empty()
-            && let Some(seg) = self.lookups.get(name)
+            && let Some((key, seg)) = self.lookups.get_key_value(name)
         {
-            return self.try_one_lookup_hit(name, seg, raw);
+            return self.try_one_lookup_hit(key, seg, raw);
         }
-        None
+        OneOutcome::Undefined
     }
 
-    fn try_one_lookup_hit(
-        &self,
-        name: &str,
-        seg: &LookupSegment,
-        raw: &str,
-    ) -> Option<(SegmentAnswer, SegmentTally)> {
-        let settled = self
-            .cached_or_miss(name, seg, raw, self.clock.elapsed())
-            .ok()?;
-        let (answer, hits) = match settled {
-            Settled::Cached(state) => (healthy(state), 1),
-            Settled::Unsent => (healthy(SegmentState::NotMember), 0),
-            Settled::Unsupported => {
+    fn try_one_lookup_hit<'s, 'w>(
+        &'s self,
+        name: &Arc<str>,
+        seg: &'s LookupSegment,
+        raw: &'w str,
+    ) -> OneOutcome<'s, 'w> {
+        let now = self.clock.elapsed();
+        let (answer, hits) = match self.cached_or_miss(name, seg, raw, now) {
+            Ok(Settled::Cached(state)) => (healthy(state), 1),
+            Ok(Settled::Unsent) => (healthy(SegmentState::NotMember), 0),
+            Ok(Settled::Unsupported) => {
                 seg.state.count_unknown(UnknownReason::UnsupportedFormat);
                 let state = resolve(seg.spec.on_error, SegmentState::Unknown);
                 (after_call(state, true), 0)
             }
+            Err(miss) => return OneOutcome::Miss(seg, miss, now),
         };
         let tally = SegmentTally {
             hits,
             unanswered: u64::from(answer.state == SegmentState::Unknown),
             ..SegmentTally::default()
         };
-        Some((answer, tally))
+        OneOutcome::Hit(answer, tally)
+    }
+
+    /// Prefetch already-deduplicated `terms` (from `FlagSetState::whole_terms`) without allocating a `Vec` or `HashSet`
+    /// to collect/deduplicate them again.
+    pub(crate) async fn prefetch_unique_terms_traced(
+        &self,
+        terms: &[SegmentTerm],
+        ctx: &EvalContext<'_>,
+        trace: &Trace,
+    ) -> Prefetched {
+        if terms.is_empty() {
+            return Prefetched::default();
+        }
+        if let [only] = terms {
+            if !self.defines(&only.name) {
+                return Prefetched::default();
+            }
+            let Some(id) = borrowed_id(ctx, &only.path) else {
+                return Prefetched::default();
+            };
+            let pair = [(only.name.as_str(), id.as_ref())];
+            return self.prefetch_traced(&pair, trace).await;
+        }
+        if terms.len() <= SMALL_BATCH {
+            let ids = self.few_unique_ids(terms, ctx);
+            let wanted: SmallVec<[(&str, &str); SMALL_BATCH]> =
+                ids.iter().map(|(name, id)| (*name, id.as_ref())).collect();
+            return self.prefetch_traced(&wanted, trace).await;
+        }
+        let (subjects, named) = self.unique_subjects(terms, ctx);
+        let wanted = distinct_pairs(&subjects, named);
+        self.prefetch_traced(&wanted, trace).await
+    }
+
+    fn few_unique_ids<'a, 'c>(
+        &self,
+        terms: &'a [SegmentTerm],
+        ctx: &EvalContext<'c>,
+    ) -> SmallVec<[(&'a str, Cow<'c, str>); SMALL_BATCH]> {
+        let mut ids: SmallVec<[(&'a str, Cow<'c, str>); SMALL_BATCH]> =
+            SmallVec::with_capacity(terms.len());
+        for term in terms {
+            if !self.defines(&term.name) {
+                continue;
+            }
+            if let Some(id) = borrowed_id(ctx, &term.path)
+                && !ids.iter().any(|(name, of)| *name == term.name && *of == id)
+            {
+                ids.push((term.name.as_str(), id));
+            }
+        }
+        ids
+    }
+
+    fn unique_subjects<'a, 'c>(
+        &self,
+        terms: &'a [SegmentTerm],
+        ctx: &EvalContext<'c>,
+    ) -> (Subjects<'a, 'c>, Vec<&'a SegmentTerm>) {
+        let mut subjects: Subjects<'a, 'c> = Subjects::default();
+        let mut named = Vec::with_capacity(terms.len());
+        for term in terms {
+            if self.defines(&term.name) {
+                subjects
+                    .entry(&term.path)
+                    .or_insert_with(|| borrowed_id(ctx, &term.path));
+                named.push(term);
+            }
+        }
+        (subjects, named)
     }
 
     /// Answer the memberships a flag's rules can need for one evaluation.
@@ -411,7 +523,8 @@ impl Segments {
         }
         if !misses.is_empty() {
             let at = *now.get_or_insert_with(|| self.clock.elapsed());
-            self.round(misses, at, &mut out, trace).await;
+            // box the cold miss state machine so hit/static/snapshot futures stay small
+            Box::pin(self.round(misses, at, &mut out, trace)).await;
         }
         out.tally.unanswered = count_unanswered(&out.answers);
         out
@@ -425,14 +538,14 @@ impl Segments {
         out: &mut Prefetched,
     ) -> Option<Miss<'w>> {
         if !self.statics.is_empty()
-            && let Some(set) = self.statics.get(name)
+            && let Some((key, set)) = self.statics.get_key_value(name)
         {
             let state = if set.contains(raw) {
                 SegmentState::Member
             } else {
                 SegmentState::NotMember
             };
-            out.answers.insert(name, raw, healthy(state));
+            out.answers.insert(Arc::clone(key), raw, healthy(state));
             return None;
         }
         if !self.rejected.is_empty() && self.rejected.contains_key(name) {
@@ -440,21 +553,21 @@ impl Segments {
                 state: SegmentState::NotMember,
                 status: SegmentStatus::NotConfigured,
             };
-            out.answers.insert(name, raw, answer);
+            out.answers.insert(Arc::from(name), raw, answer);
             return None;
         }
         if !self.snapshots.is_empty()
-            && let Some(snap) = self.snapshots.get(name)
+            && let Some((key, snap)) = self.snapshots.get_key_value(name)
         {
             out.answers
-                .insert(name, raw, self.snapshot_state(name, snap, raw));
+                .insert(Arc::clone(key), raw, self.snapshot_state(name, snap, raw));
             return None;
         }
         if !self.lookups.is_empty()
-            && let Some(seg) = self.lookups.get(name)
+            && let Some((key, seg)) = self.lookups.get_key_value(name)
         {
             let at = *now.get_or_insert_with(|| self.clock.elapsed());
-            return self.look_up((name, seg), raw, at, out);
+            return self.look_up((key, seg), raw, at, out);
         }
         None
     }
@@ -462,7 +575,7 @@ impl Segments {
     /// Answer one pair of a lookup segment from what is held here; the miss when the store has to be asked.
     fn look_up<'w>(
         &self,
-        (name, seg): (&str, &LookupSegment),
+        (name, seg): (&Arc<str>, &LookupSegment),
         raw: &'w str,
         now: Duration,
         out: &mut Prefetched,
@@ -470,17 +583,18 @@ impl Segments {
         match self.cached_or_miss(name, seg, raw, now) {
             Ok(Settled::Cached(state)) => {
                 out.tally.hits = out.tally.hits.saturating_add(1);
-                out.answers.insert(name, raw, healthy(state));
+                out.answers.insert(Arc::clone(name), raw, healthy(state));
             }
             // answered, not looked up and not cached: neither a hit nor a miss
             Ok(Settled::Unsent) => {
                 out.answers
-                    .insert(name, raw, healthy(SegmentState::NotMember));
+                    .insert(Arc::clone(name), raw, healthy(SegmentState::NotMember));
             }
             Ok(Settled::Unsupported) => {
                 seg.state.count_unknown(UnknownReason::UnsupportedFormat);
                 let state = resolve(seg.spec.on_error, SegmentState::Unknown);
-                out.answers.insert(name, raw, after_call(state, true));
+                out.answers
+                    .insert(Arc::clone(name), raw, after_call(state, true));
             }
             // counted here and not in `cached_or_miss`: the fast path of one term asks it first, and comes here on a miss
             Err(miss) => {
@@ -529,9 +643,21 @@ impl Segments {
                 Err(limit) => self.refuse_capped(misses, limit, out, trace.is_on()),
             }
         }
-        for got in join_all(calls).await {
-            out.tally.add(got.tally);
-            out.answers.extend(got.answers);
+        match calls.len() {
+            0 => {}
+            1 => {
+                if let Some(call) = calls.pop() {
+                    let got = call.await;
+                    out.tally.add(got.tally);
+                    out.answers.extend(got.answers);
+                }
+            }
+            _ => {
+                for got in join_all(calls).await {
+                    out.tally.add(got.tally);
+                    out.answers.extend(got.answers);
+                }
+            }
         }
         self.hear_joined(joined, out, trace).await;
     }
@@ -559,7 +685,8 @@ impl Segments {
                         out.tally.hits = out.tally.hits.saturating_add(1);
                         seg.state.count_late_hit();
                         lead.publish(Told::answered(state));
-                        out.answers.insert(&miss.segment, miss.raw, healthy(state));
+                        out.answers
+                            .insert(Arc::clone(&miss.segment), miss.raw, healthy(state));
                         continue;
                     }
                     out.tally.misses = out.tally.misses.saturating_add(1);
@@ -610,7 +737,7 @@ impl Segments {
                 out.note_refused(&miss.segment, seg, why);
             }
             out.answers.insert(
-                &miss.segment,
+                Arc::clone(&miss.segment),
                 miss.raw,
                 after_call(resolve(seg.spec.on_error, told.state), told.failed),
             );
@@ -635,7 +762,14 @@ impl Segments {
         let held = snap.members.load();
         let state = match &**held {
             // the writer's form, or the form a set loaded by hand holds
-            Some(set) if set.contains(&id) || set.contains(raw) => SegmentState::Member,
+            Some(set)
+                if set.contains(&id)
+                    || (snap.spec.normalize != Normalize::None
+                        && id.as_ref() != raw
+                        && set.contains(raw)) =>
+            {
+                SegmentState::Member
+            }
             Some(_) => SegmentState::NotMember,
             None => SegmentState::Unknown,
         };
@@ -660,7 +794,7 @@ impl Segments {
 
     pub(super) fn cached_or_miss<'w>(
         &self,
-        name: &str,
+        name: &Arc<str>,
         seg: &LookupSegment,
         raw: &'w str,
         now: Duration,
@@ -687,7 +821,7 @@ impl Segments {
             return Ok(Settled::Cached(state));
         }
         Err(Miss {
-            segment: name.to_owned(),
+            segment: Arc::clone(name),
             raw,
             id: id.into_owned(),
             epoch: seg.epoch.load(Ordering::Acquire),
@@ -748,12 +882,12 @@ impl Segments {
             let Some((name, seg)) = self.lookups.get_key_value(&miss.segment) else {
                 continue;
             };
-            if !permits.iter().any(|permit| permit.name == *name) {
+            if !permits.iter().any(|permit| permit.name == name.as_ref()) {
                 permits.push(self.permit(name, seg, asking));
             }
             let refusal = permits
                 .iter()
-                .find(|permit| permit.name == *name)
+                .find(|permit| permit.name == name.as_ref())
                 .and_then(|permit| permit.refusal);
             if refusal.is_none() {
                 admitted.push(miss);
@@ -825,9 +959,12 @@ impl Segments {
                 }
                 continue;
             }
-            match by_set.iter_mut().find(|(name, _)| *name == miss.segment) {
+            match by_set
+                .iter_mut()
+                .find(|(name, _)| *name == miss.segment.as_ref())
+            {
                 Some((_, list)) => list.push(at),
-                None => by_set.push((miss.segment.as_str(), vec![at])),
+                None => by_set.push((miss.segment.as_ref(), vec![at])),
             }
         }
         for (name, list) in by_set {
@@ -966,7 +1103,7 @@ mod tests {
             probe_in: Duration::from_secs(7),
         };
         let miss = Miss {
-            segment: "s".to_owned(),
+            segment: Arc::from("s"),
             raw: "alice",
             id: "alice".to_owned(),
             epoch: 0,

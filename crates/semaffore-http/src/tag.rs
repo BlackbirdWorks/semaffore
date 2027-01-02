@@ -70,7 +70,7 @@ fn frame_merged_attributes(
 /// `"in-<32 hex>"`.
 fn format_input_tag(digest: &[u8; 32]) -> Option<HeaderValue> {
     let mut digits = [0_u8; DIGEST_BYTES * 2];
-    hex::encode_to_slice(digest.get(..DIGEST_BYTES)?, &mut digits).ok()?;
+    const_hex::encode_to_slice(digest.get(..DIGEST_BYTES)?, &mut digits).ok()?;
     // on the stack, so that the header value is the only allocation
     let mut tag = [0_u8; 1 + PREFIX.len() + DIGEST_BYTES * 2 + 1];
     let mut rest = tag.as_mut_slice();

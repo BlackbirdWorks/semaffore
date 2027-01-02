@@ -8,8 +8,8 @@ use tokio_util::sync::CancellationToken;
 use futures_util::StreamExt;
 use futures_util::stream::FuturesUnordered;
 
-use crate::served::{Resting, bindings, connection_down};
-use semaffore_core::{BoxFuture, Registry, Segments, Snapshot, Waiter};
+use crate::served::{Gathered, Resting, bindings, connection_down};
+use semaffore_core::{BoxFuture, Registry, Segments, Waiter};
 
 /// How often the holder looks for a held set that is due (semaphore wakes its poll loop every 100 ms).
 const HOLD_STEP: Duration = Duration::from_millis(100);
@@ -23,12 +23,12 @@ struct HeldPass {
 /// The connections with due held sets and no round running, each with its bindings, the longest waiting one first.
 /// Each binding is guarded on its own.
 fn held_work(
-    snapshot: &Snapshot,
+    served: &[Arc<Segments>],
     busy: &HashSet<String>,
     resting: &mut Resting,
 ) -> BTreeMap<String, Vec<(Duration, Arc<Segments>)>> {
     let mut work: BTreeMap<String, Vec<(Duration, Arc<Segments>)>> = BTreeMap::new();
-    for set in bindings(snapshot) {
+    for set in served {
         if resting.holds(set) {
             continue;
         }
@@ -58,7 +58,7 @@ fn held_work(
 async fn hold_round(
     connection: String,
     sets: Vec<(Duration, Arc<Segments>)>,
-    snapshot: Arc<Snapshot>,
+    registry: Arc<Registry>,
     tracer: Option<semaffore_core::SharedTracer>,
 ) -> HeldPass {
     let mut failed = 0_usize;
@@ -79,6 +79,7 @@ async fn hold_round(
     }
     // detail for the connections that are down, as every failure of a pass is (semaphore `reportErrors`)
     if news {
+        let snapshot = registry.load();
         if connection_down(&connection, bindings(&snapshot)) {
             tracing::debug!(
                 failed,
@@ -114,6 +115,7 @@ pub async fn run_holder_traced(
     tracer: Option<semaffore_core::SharedTracer>,
 ) {
     let mut resting = Resting::default();
+    let mut gathered = Gathered::default();
     let mut busy: HashSet<String> = HashSet::new();
     let mut rounds: FuturesUnordered<BoxFuture<'static, HeldPass>> = FuturesUnordered::new();
     let mut due = true;
@@ -124,10 +126,10 @@ pub async fn run_holder_traced(
             resting.round();
             // a set whose read panicked is still due, and is read again after its rest
             semaffore_core::guarded_call("segment holder", || {
-                let snapshot = registry.load();
-                for (connection, sets) in held_work(&snapshot, &busy, &mut resting) {
+                let served = gathered.of(&registry.load());
+                for (connection, sets) in held_work(served, &busy, &mut resting) {
                     busy.insert(connection.clone());
-                    let round = hold_round(connection, sets, Arc::clone(&snapshot), tracer.clone());
+                    let round = hold_round(connection, sets, Arc::clone(&registry), tracer.clone());
                     rounds.push(Box::pin(round));
                 }
             });

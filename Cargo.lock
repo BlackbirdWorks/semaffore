@@ -3805,6 +3805,7 @@ dependencies = [
  "strsim",
  "thiserror 2.0.21",
  "url",
+ "zeroize",
 ]
 
 [[package]]
@@ -3850,6 +3851,7 @@ dependencies = [
 name = "semaffore-eval"
 version = "0.1.0"
 dependencies = [
+ "bytes",
  "fnv",
  "jiff",
  "num-traits",
@@ -3894,19 +3896,21 @@ dependencies = [
  "aws-lc-rs",
  "axum",
  "base64 0.23.1",
+ "const-hex",
  "dashmap",
  "futures-util",
  "h2",
- "hex",
  "http-body-util",
  "hyper",
  "hyper-util",
  "itertools 0.14.0",
  "jiff",
  "jsonschema",
+ "memchr",
  "parking_lot",
  "pem",
  "percent-encoding",
+ "pin-project-lite",
  "proptest",
  "rcgen",
  "reqwest",
@@ -3923,6 +3927,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "smallvec",
  "socket2",
  "tempfile",
  "thiserror 2.0.21",
@@ -3933,12 +3938,14 @@ dependencies = [
  "tokio-tungstenite",
  "tokio-util",
  "tower",
+ "tower-http",
  "tower-service",
  "tracing",
  "utoipa",
  "utoipa-axum",
  "utoipa-swagger-ui",
  "x509-parser",
+ "zeroize",
 ]
 
 [[package]]
@@ -4134,6 +4141,7 @@ dependencies = [
  "arc-swap",
  "futures-util",
  "jiff",
+ "memchr",
  "parking_lot",
  "pem",
  "rcgen",

@@ -11,13 +11,25 @@ use crate::engine::{Stage, rule_requires_bucketing};
 use crate::metadata::AnswerMetadata;
 use crate::queries::Queries;
 use crate::schedule;
-use crate::written::AnswerSlot;
+use crate::written::{AnswerSlot, HeldBudget};
 
 /// How many scheduled dates after the current one have their flag ready. With the current one a [`PreparedFlag`] holds
 /// its flag at most five times (as loaded and four stages), whatever the number of steps. The dates of a rollout are
 /// far apart compared with the interval of the source passes, which prepare the next ones
 /// ([`PreparedFlag::advanced`]).
 const AHEAD: usize = 3;
+
+/// Scheduled-rollout state, boxed so unscheduled flags avoid 40 bytes inline.
+#[derive(Debug, Clone, PartialEq)]
+struct ScheduleState {
+    /// The dates of the scheduled steps, in order, each once.
+    dates: Arc<[i128]>,
+    /// The queries of this flag's rules, for the stages built later.
+    queries: Arc<Queries>,
+    /// The place in `dates` of the date of the first of `stages`.
+    first: usize,
+    stages: Box<[Arc<Stage>]>,
+}
 
 /// A flag ready to be evaluated. It reads as the [`Flag`] it was made from.
 ///
@@ -37,21 +49,21 @@ const AHEAD: usize = 3;
 /// assert!(flag.is_prepared(0));
 /// # Ok::<(), semaffore_config::ConfigError>(())
 /// ```
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct PreparedFlag {
     base: Arc<Stage>,
-    /// The dates of the scheduled steps, in order, each once; `None` without scheduled steps.
-    dates: Option<Arc<[i128]>>,
-    /// The queries of this flag's rules, for the stages built later; `None` without scheduled steps.
-    queries: Option<Arc<Queries>>,
-    /// The place in `dates` of the date of the first of `stages`.
-    first: usize,
-    stages: Box<[Arc<Stage>]>,
+    schedule: Option<Box<ScheduleState>>,
     requires_bucketing: bool,
     /// Every `segment()` term of the flag, scheduled steps included: a request does not collect them.
     segment_terms: Option<Arc<[SegmentTerm]>>,
     /// Whether an evaluation compares a date: scheduled steps, experimentation or a progressive rollout.
     reads_date: bool,
+    /// Precomputed 32-bit FNV-1a prefix of the flag key for percentage and progressive rollouts.
+    flag_key_hash: Option<u32>,
+    /// Shared budget capping memory held by cached answers across the flag's stages.
+    budget: Option<Arc<HeldBudget>>,
+    /// Top-level context attributes read by this flag, or `None` when any attribute (or date) may be read.
+    needed_attributes: Option<Box<[Box<str>]>>,
 }
 
 impl PreparedFlag {
@@ -63,7 +75,6 @@ impl PreparedFlag {
         dates.sort_unstable();
         dates.dedup();
         let metadata = AnswerMetadata::from_config(flag.metadata.as_ref());
-        let own_queries = (!dates.is_empty()).then(|| Arc::new(queries.of_flag(&flag)));
         let requires_bucketing = requires_bucketing(&flag);
         let terms = queries.segment_terms(&flag);
         let segment_terms = (!terms.is_empty()).then(|| Arc::from(terms));
@@ -75,19 +86,101 @@ impl PreparedFlag {
                 .flatten()
                 .chain(&flag.default_rule)
                 .any(|rule| rule.progressive_rollout.is_some());
-        let dates = (!dates.is_empty()).then(|| Arc::from(dates));
+        let schedule = (!dates.is_empty()).then(|| {
+            Box::new(ScheduleState {
+                dates: Arc::from(dates),
+                queries: Arc::new(queries.of_flag(&flag)),
+                first: 0,
+                stages: Box::default(),
+            })
+        });
+        let needed_attributes = needed_attributes_of(&flag, queries, reads_date);
         let mut prepared = Self {
             base: Arc::new(Stage::new(flag, queries, metadata, true)),
-            dates,
-            queries: own_queries,
-            first: 0,
-            stages: Box::default(),
+            schedule,
             requires_bucketing,
             segment_terms,
             reads_date,
+            flag_key_hash: None,
+            budget: None,
+            needed_attributes,
         };
         prepared.extend(now);
         prepared
+    }
+
+    /// Record the precomputed FNV-1a prefix of `flag_key` so rollouts skip rehashing the flag key per request.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_config::Flags;
+    /// use semaffore_eval::{PreparedFlag, Queries};
+    ///
+    /// let flags = Flags::from_yaml_noting("f: {variations: {a: 1}, defaultRule: {variation: a}}")?.0;
+    /// let queries = Queries::for_flags(flags.0.values());
+    /// let flag = PreparedFlag::new_at(flags.0["f"].clone(), &queries, i128::MIN).with_flag_key("f");
+    /// assert!(flag.variations().is_some());
+    /// # Ok::<(), semaffore_config::ConfigError>(())
+    /// ```
+    #[must_use]
+    pub fn with_flag_key(mut self, flag_key: &str) -> Self {
+        self.flag_key_hash = Some(crate::bucket::fnv1a_prefix(flag_key));
+        self
+    }
+
+    /// Attach a shared [`HeldBudget`] to every answer slot of this flag and future scheduled stages.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use semaffore_config::Flags;
+    /// use semaffore_eval::{HeldBudget, PreparedFlag, Queries};
+    ///
+    /// let flags = Flags::from_yaml_noting("f: {variations: {a: 1}, defaultRule: {variation: a}}")?.0;
+    /// let queries = Queries::for_flags(flags.0.values());
+    /// let budget = Arc::new(HeldBudget::default());
+    /// let flag = PreparedFlag::new_at(flags.0["f"].clone(), &queries, i128::MIN).with_budget(&budget);
+    /// assert_eq!(flag.held_text_bytes(), 0);
+    /// # Ok::<(), semaffore_config::ConfigError>(())
+    /// ```
+    #[must_use]
+    pub fn with_budget(mut self, budget: &Arc<HeldBudget>) -> Self {
+        self.budget = Some(Arc::clone(budget));
+        Arc::make_mut(&mut self.base).set_budget(budget);
+        if let Some(schedule) = self.schedule.as_deref_mut() {
+            for stage in &mut schedule.stages {
+                Arc::make_mut(stage).set_budget(budget);
+            }
+        }
+        self
+    }
+
+    pub(crate) const fn flag_key_hash(&self) -> Option<u32> {
+        self.flag_key_hash
+    }
+
+    /// Top-level context attributes read by this flag's rules and bucketing key, or `None` when arbitrary attributes
+    /// (JSON Logic) or context dates may be read.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_config::Flags;
+    /// use semaffore_eval::{PreparedFlag, Queries};
+    ///
+    /// let flags = Flags::from_yaml_noting(
+    ///     r#"f: {variations: {a: 1}, targeting: [{query: 'plan eq "pro"', variation: a}], defaultRule: {variation: a}}"#,
+    /// )?.0;
+    /// let queries = Queries::for_flags(flags.0.values());
+    /// let flag = PreparedFlag::new_at(flags.0["f"].clone(), &queries, i128::MIN);
+    /// assert_eq!(flag.needed_attributes().map(<[Box<str>]>::len), Some(1));
+    /// # Ok::<(), semaffore_config::ConfigError>(())
+    /// ```
+    #[must_use]
+    pub fn needed_attributes(&self) -> Option<&[Box<str>]> {
+        self.needed_attributes.as_deref()
     }
 
     /// The flag as it was loaded.
@@ -156,8 +249,13 @@ impl PreparedFlag {
     }
 
     fn slots(&self) -> impl Iterator<Item = &AnswerSlot> {
+        let extra = self
+            .schedule
+            .as_deref()
+            .into_iter()
+            .flat_map(|schedule| schedule.stages.iter());
         std::iter::once(&self.base)
-            .chain(&self.stages)
+            .chain(extra)
             .flat_map(|stage| stage.slots())
     }
 
@@ -216,7 +314,11 @@ impl PreparedFlag {
     /// Whether a scheduled date within reach of `now` has no ready stage yet: [`Self::advanced`] adds it.
     #[must_use]
     pub fn is_behind(&self, now: i128) -> bool {
-        self.window(now).1 > self.first.saturating_add(self.stages.len())
+        let Some(schedule) = self.schedule.as_deref() else {
+            return false;
+        };
+        schedule_window(&schedule.dates, now).1
+            > schedule.first.saturating_add(schedule.stages.len())
     }
 
     /// The same flag with the stages of the dates that follow `now` ready; `None` when there is nothing to add.
@@ -230,44 +332,32 @@ impl PreparedFlag {
         Some(next)
     }
 
-    /// The places in `dates` that are to be ready at `now`: the current date and [`AHEAD`] after it.
-    fn window(&self, now: i128) -> (usize, usize) {
-        let Some(dates) = self.dates.as_deref() else {
-            return (0, 0);
-        };
-        let due = dates.partition_point(|date| *date <= now);
-        (
-            due.saturating_sub(1),
-            dates.len().min(due.saturating_add(AHEAD)),
-        )
-    }
-
     /// Build the stages of the window that are not held, each from the one before.
     fn extend(&mut self, now: i128) {
-        let (Some(dates), Some(queries)) = (self.dates.as_deref(), self.queries.as_deref()) else {
+        let Some(schedule) = self.schedule.as_deref_mut() else {
             return;
         };
-        let (first, end) = self.window(now);
-        let held = self.first.saturating_add(self.stages.len());
+        let (first, end) = schedule_window(&schedule.dates, now);
+        let held = schedule.first.saturating_add(schedule.stages.len());
         if end <= held {
             return;
         }
         // from the last stage held, or from the flag as loaded without the list of its steps
-        let (from, mut current) = self.stages.last().map_or_else(
+        let (from, mut current) = schedule.stages.last().map_or_else(
             || {
-                let mut loaded = self.flag().clone();
+                let mut loaded = self.base.flag.clone();
                 loaded.scheduled_rollout = None;
                 (0, loaded)
             },
             |last| (held, last.flag.clone()),
         );
-        let mut stages: Vec<Arc<Stage>> = self
+        let mut stages: Vec<Arc<Stage>> = schedule
             .stages
             .iter()
-            .skip(first.saturating_sub(self.first))
+            .skip(first.saturating_sub(schedule.first))
             .map(Arc::clone)
             .collect();
-        let Some(&start) = dates.get(from) else {
+        let Some(&start) = schedule.dates.get(from) else {
             return;
         };
         let mut steps: Vec<(i128, &ScheduledStep)> = dated_steps(&self.base.flag)
@@ -275,21 +365,25 @@ impl PreparedFlag {
             .collect();
         steps.sort_by_key(|(date, _)| *date);
         let mut steps = steps.into_iter().peekable();
-        for (at, date) in dates.iter().enumerate().take(end).skip(from) {
+        for (at, date) in schedule.dates.iter().enumerate().take(end).skip(from) {
             while let Some((_, step)) = steps.next_if(|(due, _)| due <= date) {
                 schedule::apply_step(&mut current, step);
             }
             if at >= first {
-                stages.push(Arc::new(Stage::new(
+                let mut stage = Stage::new(
                     current.clone(),
-                    queries,
+                    &schedule.queries,
                     self.base.metadata.clone(),
                     true,
-                )));
+                );
+                if let Some(budget) = &self.budget {
+                    stage.set_budget(budget);
+                }
+                stages.push(Arc::new(stage));
             }
         }
-        self.first = first;
-        self.stages = stages.into_boxed_slice();
+        schedule.first = first;
+        schedule.stages = stages.into_boxed_slice();
     }
 
     /// The flag as loaded, before any scheduled step.
@@ -299,15 +393,15 @@ impl PreparedFlag {
 
     /// The ready flag after the scheduled steps that are due at `now`; `None` when that stage is not held.
     pub(crate) fn at(&self, now: i128) -> Option<&Stage> {
-        let Some(dates) = self.dates.as_deref() else {
+        let Some(schedule) = self.schedule.as_deref() else {
             return Some(&self.base);
         };
-        let due = dates.partition_point(|date| *date <= now);
+        let due = schedule.dates.partition_point(|date| *date <= now);
         let Some(current) = due.checked_sub(1) else {
             return Some(&self.base);
         };
-        let held = current.checked_sub(self.first)?;
-        self.stages.get(held).map(Arc::as_ref)
+        let held = current.checked_sub(schedule.first)?;
+        schedule.stages.get(held).map(Arc::as_ref)
     }
 
     /// The stage of one evaluation whose date has none ready: the due steps are applied now.
@@ -315,12 +409,27 @@ impl PreparedFlag {
         let flag =
             schedule::with_due_steps(self.flag(), now).unwrap_or_else(|| self.flag().clone());
         let empty = Queries::default();
-        let queries = self.queries.as_deref().unwrap_or(&empty);
+        let queries = self
+            .schedule
+            .as_deref()
+            .map_or(&empty, |schedule| schedule.queries.as_ref());
         Stage::new(flag, queries, self.base.metadata.clone(), false)
     }
 
     pub(crate) fn metadata(&self) -> &AnswerMetadata {
         &self.base.metadata
+    }
+}
+
+impl PartialEq for PreparedFlag {
+    fn eq(&self, other: &Self) -> bool {
+        self.base == other.base
+            && self.schedule == other.schedule
+            && self.requires_bucketing == other.requires_bucketing
+            && self.segment_terms == other.segment_terms
+            && self.reads_date == other.reads_date
+            && self.flag_key_hash == other.flag_key_hash
+            && self.needed_attributes == other.needed_attributes
     }
 }
 
@@ -330,6 +439,49 @@ impl Deref for PreparedFlag {
     fn deref(&self) -> &Flag {
         self.flag()
     }
+}
+
+/// Top-level context attributes needed to evaluate `flag`, or `None` if arbitrary attributes or dates are read.
+fn needed_attributes_of(
+    flag: &Flag,
+    queries: &Queries,
+    reads_date: bool,
+) -> Option<Box<[Box<str>]>> {
+    if reads_date {
+        return None;
+    }
+    let mut needed: Vec<Box<str>> = Vec::new();
+    let mut push_unique = |name: &str| {
+        if !needed.iter().any(|existing| existing.as_ref() == name) {
+            needed.push(name.into());
+        }
+    };
+    if let Some(path) = flag.bucketing_key.as_deref().filter(|p| !p.is_empty())
+        && let Some(first) = path.split('.').next()
+    {
+        push_unique(first);
+    }
+    for rule in flag.targeting.iter().flatten() {
+        let Some(text) = rule.query.as_deref().filter(|q| !q.trim().is_empty()) else {
+            continue;
+        };
+        let Some(query) = queries.get(text) else {
+            continue;
+        };
+        let names = query.needed_attributes()?;
+        for name in names {
+            push_unique(name);
+        }
+    }
+    Some(needed.into_boxed_slice())
+}
+
+fn schedule_window(dates: &[i128], now: i128) -> (usize, usize) {
+    let due = dates.partition_point(|date| *date <= now);
+    (
+        due.saturating_sub(1),
+        dates.len().min(due.saturating_add(AHEAD)),
+    )
 }
 
 fn dated_steps(flag: &Flag) -> impl Iterator<Item = (i128, &ScheduledStep)> {

@@ -500,15 +500,11 @@ impl Loader {
             made.segments = Some(provider);
             return handle;
         }
-        let definitions: Vec<SegmentDefinition> = read
-            .iter()
-            .flat_map(|(.., doc)| doc.segments.iter().cloned())
-            .collect();
         let files: Vec<_> = read
             .into_iter()
             .map(|(id, digest, doc)| (FileId::digested(id, digest), doc))
             .collect();
-        let built = setup.build(&definitions).checked_by_object(setup, &files);
+        let built = setup.build_by_object(&files);
         let rejected = built.rejected().count();
         // the first read of the metadata, as the segment writer's provider does at load (`probeMeta`); the watcher reads it
         // from then on, off the pass

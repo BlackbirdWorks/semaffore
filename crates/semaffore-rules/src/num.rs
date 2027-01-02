@@ -82,8 +82,7 @@ fn parse_without_underscores(text: &str) -> Option<f64> {
         Some(b'+') => (false, text.get(1..)?),
         _ => (false, text),
     };
-    let lower = body.to_ascii_lowercase();
-    if let Some(hex) = lower.strip_prefix("0x") {
+    if let Some(hex) = body.strip_prefix("0x").or_else(|| body.strip_prefix("0X")) {
         let value = parse_hex(hex).filter(|value| value.is_finite())?;
         return Some(if negative { -value } else { value });
     }
@@ -138,7 +137,7 @@ fn underscores_ok(text: &str) -> bool {
 
 /// The text after `0x`: hexadecimal digits with one optional point and a mandatory binary exponent.
 fn parse_hex(text: &str) -> Option<f64> {
-    let (mantissa, exponent) = text.split_once('p')?;
+    let (mantissa, exponent) = text.split_once(['p', 'P'])?;
     let exponent = binary_exponent(exponent)?;
     let (value, shift) = hex_mantissa(mantissa)?;
     if value == 0 {

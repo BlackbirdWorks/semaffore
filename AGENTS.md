@@ -20,6 +20,11 @@ Working rules of this repository.
   Accepted for speed, with its storage from a crate: the step that hands a full `ArrayVec<u8, 512>` of digest parts to
   SHA-256 and sends an oversize part straight through (`semaffore-config/src/framed.rs`); `std::io::BufWriter` does the
   same with one heap allocation per bulk request.
+  Accepted for speed as well: the selective single-flag evaluation context decoder
+  (`semaffore-http/src/request.rs`: `decode_eval_context_for`, `SelectiveTop`, `SelectiveContext`, `ValidateSkip`),
+  built on `serde_json`'s deserializer and falling back to `decode_eval_context` for repeated, escaped, wide, or deep
+  objects; and the per-relay cached-answer byte budget (`semaffore-eval/src/written.rs`: `HeldBudget`,
+  `HeldReservation`), since `semaffore-eval` is a pure synchronous core crate without `tokio`.
 - Reading a document: unknown keys are errors where semaphore's reader is strict. A bootstrap key that semaphore knows
   and semaffore does not implement is ignored, the relay starts, and one `warn` line names it. Refused all the same: what
   the relay cannot run without or what would widen exposure (flags, segments or usage counts through a connection with

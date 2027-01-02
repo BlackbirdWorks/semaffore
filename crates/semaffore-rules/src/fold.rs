@@ -52,5 +52,7 @@ pub(crate) fn lowered(text: &str) -> Cow<'_, str> {
 /// Lower-case a string as Go's `strings.ToLower` does.
 #[must_use]
 pub fn lower(text: &str) -> String {
-    text.chars().map(lower_char).collect()
+    let mut out = String::with_capacity(text.len());
+    out.extend(text.chars().map(lower_char));
+    out
 }

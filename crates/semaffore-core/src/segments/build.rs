@@ -340,7 +340,7 @@ impl SegmentSetup {
         let mut segments = self.bind(&effective);
         for def in effective.into_values() {
             segments.definitions.insert(
-                def.name.clone(),
+                Arc::from(def.name.as_str()),
                 Definition {
                     hash: InProcess::definition_hash(def),
                     mode: def
@@ -351,6 +351,58 @@ impl SegmentSetup {
             );
         }
         segments
+    }
+
+    /// Build segments directly from shared file units, without creating throwaway dynamic caches for definitions
+    /// that [`Segments::checked_by_object`] replaces immediately.
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use semaffore_config::SegmentsDocument;
+    /// use semaffore_core::{CallBound, ConnStates, FileId, SegmentSetup, Store, SystemTicker};
+    /// use semaffore_testhelpers::MemoryStore;
+    ///
+    /// let store: Arc<dyn Store> = Arc::new(MemoryStore::new());
+    /// let setup = SegmentSetup {
+    ///     states: ConnStates::default(),
+    ///     call: CallBound::default(),
+    ///     stores: [("a".to_owned(), store)].into(),
+    ///     prefixes: Default::default(),
+    ///     clock: Arc::new(SystemTicker::start()),
+    ///     lru: None,
+    ///     max_id: 0,
+    ///     normalize: semaffore_core::Normalize::None,
+    /// };
+    /// let body = "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: beta, connection: a, mode: lookup}\n";
+    /// let file = Arc::new(SegmentsDocument::from_yaml_noting(body).unwrap().0);
+    /// let files = [(FileId::new("audiences", "beta.yaml", body.as_bytes()), file)];
+    /// let segments = setup.build_by_object(&files);
+    /// assert_eq!(segments.checks_of("a").len(), 1);
+    /// ```
+    #[must_use]
+    pub fn build_by_object(&self, files: &[(FileId, Arc<SegmentsDocument>)]) -> Segments {
+        let mut effective: BTreeMap<&str, &SegmentDefinition> = BTreeMap::new();
+        for def in files.iter().flat_map(|(_, doc)| doc.segments.iter()) {
+            effective.entry(def.name.as_str()).or_insert(def);
+        }
+        let mut segments = Segments::new(Arc::clone(&self.clock), self.max_id);
+        segments.set_states(self.states.clone());
+        segments.set_call_bound(self.call.clone());
+        for (name, store) in &self.stores {
+            segments.add_store(name, Arc::clone(store));
+        }
+        for def in effective.into_values() {
+            let (Some(connection), None) = (&def.connection, &def.members) else {
+                segments.add_static(&def.name, def.static_members().cloned());
+                record_definition(&mut segments, def);
+                continue;
+            };
+            if !self.serves_dynamic(connection) {
+                segments.add_rejected(&def.name, connection);
+            }
+            record_definition(&mut segments, def);
+        }
+        segments.checked_by_object(self, files)
     }
 
     /// Whether the definitions of `connection` can be served.
@@ -563,6 +615,19 @@ type OwnMaps<'m> = (
     &'m mut NameMap<Arc<SnapshotSegment>>,
 );
 
+fn record_definition(segments: &mut Segments, def: &SegmentDefinition) {
+    segments.definitions.insert(
+        Arc::from(def.name.as_str()),
+        Definition {
+            hash: InProcess::definition_hash(def),
+            mode: def
+                .connection
+                .is_some()
+                .then(|| def.mode.unwrap_or(Mode::Snapshot)),
+        },
+    );
+}
+
 /// Put what the unit of the file `id` holds for `name` in the place of what the flag set made, and note in `used` the
 /// connection whose store that uses.
 fn take_shared<'f>(
@@ -572,23 +637,23 @@ fn take_shared<'f>(
     unit: &Segments,
     used: &mut HashSet<(&'f FileId, String)>,
 ) {
-    if let (Some(own), Some(shared)) = (lookups.get_mut(name), unit.lookups.get(name)) {
+    if let Some((key, shared)) = unit.lookups.get_key_value(name) {
         // no flag set holds it: nothing read before stands
         if Arc::strong_count(shared) == 1 {
             unit.forget(name);
         }
         used.insert((id, shared.spec.connection.clone()));
         shared.taken.store(true, Ordering::Release);
-        *own = Arc::clone(shared);
+        lookups.insert(Arc::clone(key), Arc::clone(shared));
     }
-    if let (Some(own), Some(shared)) = (snapshots.get_mut(name), unit.snapshots.get(name)) {
+    if let Some((key, shared)) = unit.snapshots.get_key_value(name) {
         // a set kept from the earlier content stands for the first flag set that takes it
         if Arc::strong_count(shared) == 1 && !shared.carried.swap(false, Ordering::AcqRel) {
             unit.forget(name);
         }
         used.insert((id, shared.spec.connection.clone()));
         shared.taken.store(true, Ordering::Release);
-        *own = Arc::clone(shared);
+        snapshots.insert(Arc::clone(key), Arc::clone(shared));
     }
     if let Some(own) = statics.get_mut(name) {
         let mut shared = unit.shared_statics.lock();

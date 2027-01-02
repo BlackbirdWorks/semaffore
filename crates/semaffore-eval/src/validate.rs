@@ -620,7 +620,8 @@ fn check_scheduled(flag: &Flag, variations: &Variations, found: &mut Found<'_>) 
             continue;
         }
         let path = format!("scheduledRollout[{index}]");
-        for kind in merged_faults(&merged, variations, &touched, found.every) {
+        let current_variations = merged.variations().unwrap_or(variations);
+        for kind in merged_faults(&merged, current_variations, &touched, found.every) {
             found.push((path.clone(), kind));
             if !found.every {
                 return;

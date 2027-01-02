@@ -2,6 +2,7 @@
 //! call and starts none (semaphore `resolver/inflight.go`).
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use dashmap::DashMap;
 use dashmap::mapref::entry::Entry;
@@ -43,7 +44,7 @@ pub(super) type Waiting = watch::Receiver<Option<Told>>;
 /// The flights of one segment, by id. An entry lives only while its call runs, and a call ends at its bound, whether or
 /// not a request still waits for it.
 #[derive(Debug)]
-pub(super) struct Flights(DashMap<String, (u64, Waiting)>);
+pub(super) struct Flights(DashMap<Arc<str>, (u64, Waiting)>);
 
 /// The locks of one flight map (a power of two, at least 2). The default is four for each CPU, allocated for every
 /// lookup segment; an entry is held only for an insert or a removal, so a few are enough.
@@ -59,8 +60,10 @@ impl Default for Flights {
 /// see the channel close and answer as after a failed call.
 pub(super) struct Lead {
     flights: Arc<Flights>,
-    id: String,
+    id: Arc<str>,
     tx: watch::Sender<Option<Told>>,
+    /// Avoids a second shard write lock in `Drop` after `publish` already removed the entry.
+    left: AtomicBool,
 }
 
 /// What an evaluation does about a lookup the cache could not answer.
@@ -78,7 +81,14 @@ impl Flights {
     /// Join the flight of `id`, or open one. A flight of an older generation of the segment is not joined: its answer
     /// is older than the change.
     pub(super) fn enlist(self: &Arc<Self>, id: &str, epoch: u64) -> Part {
-        let tx = match self.0.entry(id.to_owned()) {
+        // fast read-lock path for coalesced waiters: zero allocation
+        if let Some(flight) = self.0.get(id)
+            && flight.0 == epoch
+        {
+            return Part::Wait(flight.1.clone());
+        }
+        let shared: Arc<str> = Arc::from(id);
+        let tx = match self.0.entry(Arc::clone(&shared)) {
             // a caller that joins makes no channel of its own
             Entry::Occupied(flight) if flight.get().0 == epoch => {
                 return Part::Wait(flight.get().1.clone());
@@ -96,18 +106,24 @@ impl Flights {
         };
         Part::Lead(Lead {
             flights: Arc::clone(self),
-            id: id.to_owned(),
+            id: shared,
             tx,
+            left: AtomicBool::new(false),
         })
     }
 }
 
 impl Lead {
     fn leave(&self) {
+        if self.left.swap(true, Ordering::AcqRel) {
+            return;
+        }
         let own = self.tx.subscribe();
         self.flights
             .0
-            .remove_if(&self.id, |_, (_, waiting)| waiting.same_channel(&own));
+            .remove_if(self.id.as_ref(), |_, (_, waiting)| {
+                waiting.same_channel(&own)
+            });
     }
 
     /// Give the answer to every waiter and close the flight to new ones.

@@ -15,7 +15,7 @@ mod rows {
     use axum::Router;
     use axum::body::{Body, Bytes};
     use axum::extract::{Request, State};
-    use axum::http::{HeaderValue, StatusCode, Uri, header};
+    use axum::http::{HeaderValue, StatusCode, header};
     use http_body_util::BodyExt;
     use proptest::prelude::{Just, Strategy, prop_assert, prop_assert_eq, prop_oneof, proptest};
     use rstest::rstest;
@@ -545,13 +545,7 @@ mod rows {
         let wrong = sample_of(WRONG);
         let lines: [(&str, &[u8]); 1] = [("x-api-key", wrong.as_bytes())];
         let one = evaluate_one(State(relay.state.clone()), None, post(ONE, &lines)).await;
-        let bulk = evaluate_bulk(
-            State(relay.state.clone()),
-            Uri::from_static(BULK),
-            None,
-            post(BULK, &lines),
-        )
-        .await;
+        let bulk = evaluate_bulk(State(relay.state.clone()), None, post(BULK, &lines)).await;
         assert_eq!(one.status(), StatusCode::UNAUTHORIZED);
         assert_eq!(bulk.status(), StatusCode::UNAUTHORIZED);
         assert_eq!(relay.store.calls(), 0);
@@ -578,7 +572,7 @@ mod rows {
     }
 
     mod evaluate_bulk {
-        use super::{BULK, KEY, State, StatusCode, Uri, evaluate_bulk, post, relay, sample_of};
+        use super::{BULK, KEY, State, StatusCode, evaluate_bulk, post, relay, sample_of};
         use rstest::rstest;
 
         // `want`: the status, and the round trips to the segment store
@@ -592,13 +586,7 @@ mod rows {
             let lines: &[(&str, &[u8])] = &[("x-api-key", key.as_bytes())];
             let lines = if keyed { lines } else { &[] };
             let request = post(BULK, lines);
-            let got = evaluate_bulk(
-                State(relay.state.clone()),
-                Uri::from_static(BULK),
-                None,
-                request,
-            )
-            .await;
+            let got = evaluate_bulk(State(relay.state.clone()), None, request).await;
             assert_eq!((got.status(), relay.store.calls()), want);
         }
     }

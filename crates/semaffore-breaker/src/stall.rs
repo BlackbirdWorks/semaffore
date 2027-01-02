@@ -159,7 +159,9 @@ impl Stall {
     /// Stall::default().answered();
     /// ```
     pub fn answered(&self) {
-        self.tally.store(0, Ordering::Relaxed);
+        if self.tally.load(Ordering::Relaxed) != 0 {
+            self.tally.store(0, Ordering::Relaxed);
+        }
     }
 
     /// Counts a call that was not answered at `now` after `waited`. The one caller that gets the claim makes the

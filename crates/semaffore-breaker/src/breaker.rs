@@ -263,8 +263,15 @@ impl Breaker {
         machine.allow(now, self.tuning).err()
     }
 
-    // one step of the machine; a step that changes nothing writes nothing
+    // one step of the machine; a step that changes nothing writes nothing and bumps no Arc refcount
     fn change<R>(&self, step: impl Fn(&mut Machine) -> R) -> (R, Option<BreakerState>) {
+        let first = self.machine.load();
+        let mut next = **first;
+        let out = step(&mut next);
+        if next == **first {
+            return (out, None);
+        }
+        drop(first);
         let mut current = self.machine.load_full();
         loop {
             let mut next = *current;

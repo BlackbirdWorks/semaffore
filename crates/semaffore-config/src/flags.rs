@@ -574,7 +574,8 @@ fn fitted_entries(map: BTreeMap<String, Value>) -> Option<Arc<[(String, Value)]>
     }
     let entries: Arc<[(String, Value)]> = map
         .into_iter()
-        .map(|(name, mut value)| {
+        .map(|(mut name, mut value)| {
+            name.shrink_to_fit();
             fit(&mut value);
             (name, value)
         })
@@ -590,7 +591,8 @@ fn fit(value: &mut Value) {
             items.iter_mut().for_each(fit);
             items.shrink_to_fit();
         }
-        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
+        Value::String(text) => text.shrink_to_fit(),
+        Value::Null | Value::Bool(_) | Value::Number(_) => {}
     }
 }
 

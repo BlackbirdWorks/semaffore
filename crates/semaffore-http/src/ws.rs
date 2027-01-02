@@ -8,7 +8,7 @@ use crate::STREAM_TAG;
 use crate::listen::Place;
 use crate::server::MainRoute;
 use std::collections::BTreeMap;
-use std::pin::pin;
+use std::pin::{Pin, pin};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -118,7 +118,7 @@ fn message(difference: &Difference) -> Result<String, serde_json::Error> {
     let mut text = semaffore_config::gojson::to_vec_sized(&names, 128)?;
     text.push(b'\n');
     // the serialiser writes text only
-    Ok(String::from_utf8_lossy(&text).into_owned())
+    Ok(String::from_utf8(text).unwrap_or_default())
 }
 
 impl Broadcaster {
@@ -301,7 +301,7 @@ pub fn full_message(
     object(&mut text, updated)?;
     text.extend_from_slice(b"}\n");
     // the serialiser writes text only
-    Ok(String::from_utf8_lossy(&text).into_owned())
+    Ok(String::from_utf8(text).unwrap_or_default())
 }
 
 /// `"key":value`.
@@ -580,9 +580,15 @@ pub async fn serve_socket<S: Socket>(
     }
 }
 
+fn maybe_reset_silent(silent: Pin<&mut tokio::time::Sleep>, prev: Instant, next: Instant) {
+    if next != prev {
+        silent.reset(next);
+    }
+}
+
 impl<S: Socket> Connection<S> {
     fn is_allowed(&self) -> bool {
-        self.stream.is_allowed(&self.registry.load())
+        self.stream.is_allowed(&self.registry.peek())
     }
 
     async fn run(&mut self, notices: &mut broadcast::Receiver<Notice>, floor: u64) -> End {
@@ -592,7 +598,9 @@ impl<S: Socket> Connection<S> {
         // as Go's ticker, which drops the ticks that nothing took: a long write is followed by one ping, not a row of them
         pings.set_missed_tick_behavior(MissedTickBehavior::Skip);
         let mut silent_at = pong_due();
+        let mut silent = pin!(tokio::time::sleep_until(silent_at));
         loop {
+            let prev = silent_at;
             let next = tokio::select! {
                 biased;
                 () = self.slot.ended() => return End::Away,
@@ -602,18 +610,24 @@ impl<S: Socket> Connection<S> {
                     }
                     continue;
                 }
-                () = tokio::time::sleep_until(silent_at) => return End::Gone,
+                () = &mut silent => return End::Gone,
                 // one a second at most, so it holds back nothing below
                 _ = pings.tick() => Message::Ping(axum::body::Bytes::new()),
-                notice = notices.recv() => match self.deliver(notice, floor, &mut silent_at).await {
-                    Some(end) => return end,
-                    None => continue,
-                },
+                notice = notices.recv() => {
+                    if let Some(end) = self.deliver(notice, floor, &mut silent_at).await {
+                        return end;
+                    }
+                    maybe_reset_silent(silent.as_mut(), prev, silent_at);
+                    continue;
+                }
                 // last, so that a client that never stops sending holds back nothing above
-                received = self.socket.next() => match heard(received, &mut silent_at) {
-                    Some(end) => return end,
-                    None => continue,
-                },
+                received = self.socket.next() => {
+                    if let Some(end) = heard(received, &mut silent_at) {
+                        return end;
+                    }
+                    maybe_reset_silent(silent.as_mut(), prev, silent_at);
+                    continue;
+                }
             };
             if let Some(end) = self.send(next).await {
                 return end;
@@ -660,7 +674,7 @@ impl<S: Socket> Connection<S> {
         let allowed = self.stream.access();
         let (publications, registry) = (&mut self.publications, &self.registry);
         let revoked = async {
-            while allowed(&registry.load()) {
+            while allowed(&registry.peek()) {
                 if publications.changed().await.is_err() {
                     break;
                 }
@@ -674,7 +688,7 @@ impl<S: Socket> Connection<S> {
             // through is told with a close frame by the next look at the slot, not by a socket dropped without one
             () = self.slot.ended() => {
                 // the stop wins over `revoked` below, and the look would hand the message over
-                if !allowed(&registry.load()) {
+                if !allowed(&registry.peek()) {
                     return Some(End::Gone);
                 }
                 match write.as_mut().now_or_never() {

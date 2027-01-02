@@ -170,3 +170,15 @@ fn behind(#[case] with_set: bool, #[case] query: &str, #[case] want: bool) {
     let got = semaffore_http::behind(&snapshot, set, &target);
     assert_eq!(got, want);
 }
+
+#[rstest]
+#[case::at_limit(10_000, true)]
+#[case::over_limit(10_001, false)]
+fn from_query_parameter_limit(#[case] total: usize, #[case] want: bool) {
+    let mut query = String::from("flagConfigEtag=abc");
+    for idx in 1..total {
+        query.push_str("&k=");
+        query.push_str(&idx.to_string());
+    }
+    assert_eq!(Target::from_query(&query).is_some(), want);
+}

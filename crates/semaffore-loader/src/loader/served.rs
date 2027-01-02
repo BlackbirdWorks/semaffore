@@ -62,7 +62,7 @@ pub(super) struct Served {
     /// another entry is not a stand-in when the listing of this one fails.
     pub(super) listed: EntryLists,
     /// Taken over from a removed place and not built cleanly here yet: the last good content of its files.
-    pub(super) taken: Option<Vec<FileCopy>>,
+    pub(super) taken: Option<Arc<[FileCopy]>>,
 }
 
 impl Served {
@@ -74,7 +74,13 @@ impl Served {
         let served = held.last.into_files();
         let good = held.good.into_iter();
         let good = good.flat_map(|good| good.flags.into_keys().chain(good.segments.into_keys()));
-        let taken = held.taken.into_iter().flatten().map(|copy| copy.id);
+        let taken: Vec<ObjectId> = held
+            .taken
+            .as_deref()
+            .into_iter()
+            .flatten()
+            .map(|copy| copy.id.clone())
+            .collect();
         served
             .chain(held.segment_ids.into_iter().flatten())
             .chain(good)
@@ -83,7 +89,7 @@ impl Served {
 
     /// Is anything here read, or served, under API keys?
     pub(super) fn keyed(&self) -> bool {
-        let taken = self.taken.iter().flatten();
+        let taken = self.taken.as_deref().into_iter().flatten();
         self.last
             .state()
             .is_some_and(|state| !state.api_keys.is_empty())

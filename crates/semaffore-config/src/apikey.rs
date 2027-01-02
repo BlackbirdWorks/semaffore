@@ -5,6 +5,7 @@ use std::hash::{Hash, Hasher};
 
 use serde::Deserialize;
 use serde::de::{Deserializer, Error, Visitor};
+use zeroize::Zeroize as _;
 
 /// A plain string API key. `Debug` and `Display` print a fixed placeholder, so a key cannot reach a log by accident.
 ///
@@ -20,6 +21,12 @@ use serde::de::{Deserializer, Error, Visitor};
 /// ```
 #[derive(Clone)]
 pub struct ApiKey(String);
+
+impl Drop for ApiKey {
+    fn drop(&mut self) {
+        self.0.zeroize();
+    }
+}
 
 /// A key is a YAML string: a number or a boolean is refused, as semaphore refuses it (`expected a string`).
 struct TextOnly;

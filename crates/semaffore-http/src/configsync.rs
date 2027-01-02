@@ -4,6 +4,7 @@
 //! The parameters travel in the query of the bulk call, `flagConfigEtag` and `flagConfigLastModified`; the single
 //! evaluation ignores them. A value that cannot be read is as if it was not sent: a request is never refused for it.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use jiff::Timestamp;
@@ -12,6 +13,8 @@ use semaffore_core::{FlagSetState, Snapshot};
 
 const QUERY_ETAG: &str = "flagConfigEtag";
 const QUERY_LAST_MODIFIED: &str = "flagConfigLastModified";
+/// Matches Go's `url.ParseQuery` `defaultMaxParams` and `streams.rs`.
+const MAX_QUERY_PARAMETERS: usize = 10_000;
 
 /// The configuration a request names. The tag is bytes, as a Go string is: a percent escape that is not UTF-8 is kept.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,22 +33,15 @@ impl Target {
         if !raw.contains("flagConfig") && !raw.contains('%') {
             return None;
         }
+        if raw.split('&').nth(MAX_QUERY_PARAMETERS).is_some() {
+            return None;
+        }
         let mut etag: Option<Vec<u8>> = None;
         let mut modified: Option<Vec<u8>> = None;
         for pair in raw.split('&') {
-            // `url.ParseQuery` refuses a pair with a semicolon
-            if pair.contains(';') {
-                continue;
-            }
-            let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
-            // as `url.ParseQuery`: a pair that does not decode is dropped, the first value of a name is the one read
-            let (Some(name), Some(value)) = (Self::decode(name), Self::decode(value)) else {
-                continue;
-            };
-            if name == QUERY_ETAG.as_bytes() {
-                etag.get_or_insert(value);
-            } else if name == QUERY_LAST_MODIFIED.as_bytes() {
-                modified.get_or_insert(value);
+            parse_pair(pair, &mut etag, &mut modified);
+            if etag.is_some() && modified.is_some() {
+                break;
             }
         }
         let target = Self {
@@ -68,6 +64,28 @@ impl Target {
 
     const fn names_tag(&self) -> bool {
         !self.etag.is_empty()
+    }
+}
+
+fn parse_pair(pair: &str, etag: &mut Option<Vec<u8>>, modified: &mut Option<Vec<u8>>) {
+    // `url.ParseQuery` refuses a pair with a semicolon
+    if pair.contains(';') {
+        return;
+    }
+    let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+    // as `url.ParseQuery`: a pair that does not decode is dropped, the first value of a name is the one read
+    let Some(name) = Target::decode_cow(name) else {
+        return;
+    };
+    let target = if name.as_ref() == QUERY_ETAG.as_bytes() && etag.is_none() {
+        etag
+    } else if name.as_ref() == QUERY_LAST_MODIFIED.as_bytes() && modified.is_none() {
+        modified
+    } else {
+        return;
+    };
+    if let Some(decoded) = Target::decode_cow(value) {
+        *target = Some(decoded.into_owned());
     }
 }
 
@@ -107,6 +125,14 @@ pub fn behind(snapshot: &Snapshot, set: Option<&Arc<FlagSetState>>, target: &Tar
 }
 
 impl Target {
+    /// Percent decoding of a query part, borrowing when there is no `%` or `+`; none for a bad escape.
+    fn decode_cow(text: &str) -> Option<Cow<'_, [u8]>> {
+        if memchr::memchr2(b'%', b'+', text.as_bytes()).is_none() {
+            return Some(Cow::Borrowed(text.as_bytes()));
+        }
+        Self::decode(text).map(Cow::Owned)
+    }
+
     /// Percent decoding of a query part, `+` as a space; none for a bad escape. The bytes are kept as they decode.
     pub(crate) fn decode(text: &str) -> Option<Vec<u8>> {
         let mut out = Vec::with_capacity(text.len());

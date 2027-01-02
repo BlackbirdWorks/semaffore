@@ -56,6 +56,7 @@ pub use info::{
 pub use meta::{
     ConnState, ConnStates, Due, LookupOutcome, LookupTimer, PassShare, Plan, StoreCalls,
 };
+pub(crate) use request::OneLookup;
 pub use semaffore_breaker::{Breaker, BreakerState, BreakerTuning, CallOutcome};
 use semaffore_breaker::{Refusal, Turn};
 
@@ -418,7 +419,7 @@ impl Drop for Permit {
 
 /// The whole set of a lookup segment, read at `read_at` (clock offset): it answers while younger than the ttl.
 struct HeldSet {
-    members: Members,
+    members: Arc<Members>,
     read_at: Duration,
 }
 
@@ -908,10 +909,15 @@ enum Answers {
     Empty,
     One {
         id: Box<str>,
-        segment: Box<str>,
+        segment: Arc<str>,
         answer: SegmentAnswer,
     },
-    Few(Vec<(Box<str>, Box<str>, SegmentAnswer)>),
+    Few(Vec<(Box<str>, Arc<str>, SegmentAnswer)>),
+    /// Common bulk case where every segment rule asks the same single id: avoids outer `SipHash` per flag.
+    OneId {
+        id: Box<str>,
+        segments: NameMap<SegmentAnswer>,
+    },
     Many {
         /// Keyed by the id, which the request names: the randomly seeded `SipHash` of the standard library.
         ids: HashMap<String, NameMap<SegmentAnswer>>,
@@ -922,14 +928,14 @@ enum Answers {
 
 /// A map keyed by names that the configuration holds (segments, flags, attribute paths), never by what a request sends:
 /// a faster hasher than `SipHash`, randomly seeded.
-type NameMap<V> = HashMap<String, V, foldhash::fast::RandomState>;
+type NameMap<V> = HashMap<Arc<str>, V, foldhash::fast::RandomState>;
 
 impl Segments {
     /// Define a snapshot segment; it answers by `on_error` until [`Segments::refresh`] has loaded it.
     pub fn add_snapshot(&mut self, name: &str, spec: SnapshotSpec) {
         let state = self.states.of(&spec.connection);
         self.snapshots.insert(
-            name.to_owned(),
+            Arc::from(name),
             Arc::new(SnapshotSegment {
                 state,
                 said: Mutex::default(),
@@ -974,7 +980,7 @@ impl Segments {
     ) -> HashSet<usize> {
         terms
             .into_iter()
-            .filter_map(|term| self.lookups.get(&term.name))
+            .filter_map(|term| self.lookups.get(term.name.as_str()))
             .map(|segment| Arc::as_ptr(segment).addr())
             .collect()
     }

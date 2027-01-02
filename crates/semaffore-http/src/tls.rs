@@ -11,7 +11,7 @@
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
-use std::fmt::{self, Write};
+use std::fmt;
 use std::net::IpAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -122,9 +122,17 @@ pub enum CertOrigin {
     SelfSigned,
 }
 
+use zeroize::Zeroize as _;
+
 /// A text that never prints: the PEM of a private key.
 #[derive(Clone)]
 pub struct Redacted(Vec<u8>);
+
+impl Drop for Redacted {
+    fn drop(&mut self) {
+        self.0.zeroize();
+    }
+}
 
 impl Redacted {
     /// Wrap the PEM text.
@@ -783,13 +791,7 @@ fn describe(certified: &CertifiedKey, name: &str, source: CertOrigin) -> Option<
     }
     names.extend(addresses);
     let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, der.as_ref());
-    let fingerprint = digest
-        .as_ref()
-        .iter()
-        .fold(String::with_capacity(64), |mut out, byte| {
-            let _ = write!(out, "{byte:02x}");
-            out
-        });
+    let fingerprint = const_hex::encode(digest.as_ref());
     Some(ListenerInfo {
         not_before: Timestamp::from_second(validity.not_before.timestamp())
             .ok()?

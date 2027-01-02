@@ -109,6 +109,34 @@ fn fitted(#[case] more: &[&str], #[case] want: &[&str]) {
 }
 
 #[rstest]
+#[case::zero(0, &[])]
+#[case::zero_with_inserts(0, &["b", "a"])]
+#[case::preallocated(4, &["b", "a", "b"])]
+fn with_capacity(#[case] cap: usize, #[case] ids: &[&str]) {
+    let mut held = Members::with_capacity(cap);
+    for id in ids {
+        held.insert(id);
+    }
+    let mut want: Vec<String> = ids
+        .iter()
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .map(|id| (*id).to_owned())
+        .collect();
+    want.sort_unstable();
+    assert_eq!(sorted(&held), want);
+    for id in &want {
+        assert!(held.contains(id));
+    }
+    assert!(!held.contains("absent"));
+    let fitted = held.fitted();
+    assert_eq!(sorted(&fitted), want);
+    for id in &want {
+        assert!(fitted.contains(id));
+    }
+}
+
+#[rstest]
 #[case::in_another_order(&["a", "b"], &["b", "a"], true)]
 #[case::none_and_none(&[], &[], true)]
 #[case::one_more(&["a"], &["a", "b"], false)]

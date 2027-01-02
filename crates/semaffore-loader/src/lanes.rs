@@ -62,7 +62,7 @@ pub struct LaneEntry {
     /// The files `state` was built from: `/info` lists those of the flag sets in the answer, and no other.
     pub objects: Arc<[ServedObject]>,
     /// The last good content of the flag files of `state`: a place that takes the flag set over starts with it.
-    pub files: Vec<FileCopy>,
+    pub files: Arc<[FileCopy]>,
     /// Set while the lane has not kept the build that `state` shows: it is kept once a merge serves it.
     pub unkept: Option<Unkept>,
     /// The flag set file is not readable now, also when nothing is served for it (`yields` is of a served state).
@@ -113,7 +113,7 @@ impl LaneEntry {
             yields: false,
             unknown: Vec::new(),
             objects: Arc::default(),
-            files: Vec::new(),
+            files: Arc::default(),
             unkept: None,
             provider_files: None,
             unreadable: false,
@@ -161,7 +161,7 @@ impl LaneEntry {
         if let Some(state) = self.state.take_if(|_| carried) {
             self.claim = state.api_keys;
             self.objects = Arc::default();
-            self.files.clear();
+            self.files = Arc::default();
             self.unknown.clear();
             self.content = Content::Own;
         }

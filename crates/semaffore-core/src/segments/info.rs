@@ -146,7 +146,7 @@ impl Bindings {
             if self.listed.insert((Arc::as_ptr(&seg.kept).addr(), breaker)) {
                 self.lookups.push(LookupEntries {
                     connection: seg.spec.connection.clone(),
-                    name: name.clone(),
+                    name: name.to_string(),
                     entries: seg.cache.len(),
                     breaker: seg.breaker.as_ref().map(|b| b.tuning()),
                 });
@@ -333,7 +333,7 @@ fn holders(segments: &Segments) -> Vec<&Segments> {
 
 /// The lookup segments of `holder` that are loaded: a definition that every flag set skips, for an earlier one of its
 /// name, is not.
-fn loaded_lookups(holder: &Segments) -> impl Iterator<Item = (&String, &Arc<LookupSegment>)> {
+fn loaded_lookups(holder: &Segments) -> impl Iterator<Item = (&Arc<str>, &Arc<LookupSegment>)> {
     let lookups = holder.lookups.iter();
     lookups.filter(|(_, seg)| !holder.shared || Arc::strong_count(seg) > 1)
 }

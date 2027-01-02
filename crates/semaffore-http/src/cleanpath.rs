@@ -20,8 +20,9 @@ fn is_clean(path: &str) -> bool {
         return true;
     };
     // with no dot and no escape, only a doubled slash makes a path unclean
-    if !rest.contains(['.', '%']) {
-        return !rest.starts_with('/') && !rest.contains("//");
+    let bytes = rest.as_bytes();
+    if memchr::memchr2(b'.', b'%', bytes).is_none() {
+        return !bytes.starts_with(b"/") && !rest.contains("//");
     }
     let mut segments = rest.split('/').peekable();
     while let Some(segment) = segments.next() {

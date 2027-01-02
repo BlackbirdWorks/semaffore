@@ -103,6 +103,9 @@ impl SharedQueries {
             Err(TryLockError::WouldBlock) => return,
         };
         entries.retain(|_, query| query.strong_count() > 0);
+        if entries.capacity() > entries.len().saturating_mul(4).max(64) {
+            entries.shrink_to_fit();
+        }
         self.len.store(entries.len(), Ordering::Relaxed);
     }
 

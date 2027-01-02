@@ -112,6 +112,9 @@ impl Segments {
         };
         if !watches.get(connection).is_some_and(|watch| watch.armed) {
             let plan = self.watch_plan(connection);
+            if plan == Plan::default() {
+                return none;
+            }
             let interval = [plan.snapshots, plan.lookups]
                 .into_iter()
                 .flatten()
@@ -210,8 +213,8 @@ impl Segments {
             if snap.spec.connection != connection {
                 continue;
             }
-            let Some(last) = watch.last_ok.get(name.as_str()).copied() else {
-                watch.last_ok.insert(name.clone(), now);
+            let Some(last) = watch.last_ok.get(name.as_ref()).copied() else {
+                watch.last_ok.insert(name.to_string(), now);
                 continue;
             };
             if now.saturating_sub(last) > every.saturating_mul(OVERDUE_AFTER) {
@@ -269,10 +272,10 @@ impl Segments {
             if let SnapshotVersion::Key(key) = &snap.spec.version
                 && versions
             {
-                wants.versions.push((name.clone(), key.clone()));
+                wants.versions.push((name.to_string(), key.clone()));
             }
             if let Some(key) = &snap.spec.meta_key {
-                wants.meta.push((name.clone(), key.clone()));
+                wants.meta.push((name.to_string(), key.clone()));
             }
         }
     }
@@ -286,10 +289,10 @@ impl Segments {
             if let Some(key) = &seg.spec.version_key
                 && versions
             {
-                wants.versions.push((name.clone(), key.clone()));
+                wants.versions.push((name.to_string(), key.clone()));
             }
             if let Some(key) = &seg.spec.meta_key {
-                wants.meta.push((name.clone(), key.clone()));
+                wants.meta.push((name.to_string(), key.clone()));
             }
         }
     }
@@ -495,7 +498,7 @@ impl Segments {
     pub(super) fn take_known(&self, wants: &mut Keys, share: &PassShare) -> (Known, Vec<String>) {
         wants.retain(|(name, _)| {
             self.snapshots
-                .get(name)
+                .get(name.as_str())
                 .is_none_or(|snap| !share.sets.contains_key(&Arc::as_ptr(&snap.set).addr()))
         });
         let mut known = Known::new();
@@ -503,7 +506,7 @@ impl Segments {
         for (name, key) in wants.iter() {
             let read = self
                 .lookups
-                .get(name)
+                .get(name.as_str())
                 .and_then(|seg| share.versions.get(&Arc::as_ptr(&seg.kept).addr()));
             match read {
                 Some(read) => {

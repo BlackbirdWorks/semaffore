@@ -38,6 +38,8 @@ fn exists(key: &str) -> Command {
 #[case::an_empty_tag_in_the_id(exists("semaphore:segment:vip:a{}b"))]
 #[case::braces_after_an_empty_tag(exists("semaphore:segment:vip:{}{x}"))]
 #[case::a_tag_in_the_id(exists("semaphore:segment:vip:{x}y"))]
+#[case::an_unclosed_brace_in_the_id(exists("semaphore:segment:vip:user{1"))]
+#[case::trailing_empty_braces_in_the_id(exists("semaphore:segment:vip:user{}"))]
 fn probe_of(#[case] lookup: Command) {
     let key = |command: &Command| match command {
         Command::Members { key, .. } | Command::Exists { key } => key.clone(),

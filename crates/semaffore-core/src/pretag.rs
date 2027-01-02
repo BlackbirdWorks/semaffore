@@ -7,6 +7,7 @@ use semaffore_rules::SegmentTerm;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use semaffore_config::{Flag, Rule};
 
@@ -25,11 +26,14 @@ pub(crate) struct WholeLookedUp {
     pub(crate) order: Box<[u32]>,
 }
 
+type FlagDigests = Box<[(Box<str>, [u8; 32])]>;
+
 /// What [`FlagSetState::pre_tag`] computes once for a flag set.
 #[derive(Debug)]
 struct Table {
-    /// Sorted digest of each flag with the static segments it asks, searched by halves.
-    flags: Box<[(Box<str>, [u8; 32])]>,
+    /// Sorted digest of each flag with the static segments it asks, searched by halves; built on first non-empty
+    /// `wanted` list so whole-set bulk requests pay zero key-table allocation.
+    flags: OnceLock<FlagDigests>,
     /// The digest of the whole flag set.
     all: [u8; 32],
     /// The flags whose answer the date decides.
@@ -38,6 +42,8 @@ struct Table {
     looked_up: HashSet<Box<str>, foldhash::fast::RandomState>,
     /// Pre-deduplicated dynamic terms for whole-set bulk evaluations.
     whole_looked_up: Option<WholeLookedUp>,
+    /// High-water observed serialized byte length of a whole-set bulk response.
+    bulk_body_hint: AtomicUsize,
 }
 
 impl PreTags {
@@ -139,16 +145,16 @@ impl FlagSetState {
         if wanted.is_empty() {
             return Some(table.all);
         }
+        let flags = table.flags.get_or_init(|| self.build_flag_digests());
         let mut framed = Framed::new("semaffore listed flags");
         framed.text(&self.name);
         framed.count(wanted.len());
         for key in wanted {
             framed.text(key);
-            let digest = table
-                .flags
+            let digest = flags
                 .binary_search_by(|(held, _)| held.as_ref().cmp(key.as_str()))
                 .ok()
-                .and_then(|at| table.flags.get(at))
+                .and_then(|at| flags.get(at))
                 .map(|(_, digest)| digest);
             framed.option(digest, |out, digest| out.bytes(digest));
         }
@@ -179,30 +185,57 @@ impl FlagSetState {
     /// ```
     #[must_use]
     pub fn tag_inputs_without_lookups(&self, wanted: &BTreeSet<String>) -> Option<TagInputs> {
+        if self.has_looked_up(wanted) {
+            return None;
+        }
         let content = self.pre_tag(wanted)?;
-        (!any_chosen(&self.pre_tag_table().looked_up, wanted)).then(|| TagInputs {
+        Some(TagInputs {
             content,
             dynamic: false,
             answers: String::new(),
         })
     }
 
+    pub(crate) fn has_looked_up(&self, wanted: &BTreeSet<String>) -> bool {
+        any_chosen(&self.pre_tag_table().looked_up, wanted)
+    }
+
+    /// Observed byte length hint for a whole-set bulk JSON body (0 until recorded).
+    #[must_use]
+    pub fn bulk_body_hint(&self) -> usize {
+        self.pre_tags
+            .0
+            .get()
+            .map_or(0, |table| table.bulk_body_hint.load(Ordering::Relaxed))
+    }
+
+    /// Records a larger observed whole-set bulk JSON body length without bouncing when unchanged.
+    pub fn note_bulk_body_len(&self, len: usize) {
+        if let Some(table) = self.pre_tags.0.get()
+            && table.bulk_body_hint.load(Ordering::Relaxed) < len
+        {
+            table.bulk_body_hint.fetch_max(len, Ordering::Relaxed);
+        }
+    }
+
     fn pre_tag_table(&self) -> &Table {
         self.pre_tags.0.get_or_init(|| self.new_table())
     }
 
-    fn new_table(&self) -> Table {
-        let flags: Box<[(Box<str>, [u8; 32])]> = self
-            .flags
+    fn build_flag_digests(&self) -> FlagDigests {
+        self.flags
             .iter()
             .map(|(key, entry)| (key.as_str().into(), self.flag_digest(key, entry)))
-            .collect();
+            .collect()
+    }
+
+    fn new_table(&self) -> Table {
         let mut all = Framed::new("semaffore flag set");
         all.text(&self.name);
-        all.count(flags.len());
-        for (key, digest) in &flags {
+        all.count(self.flags.len());
+        for (key, entry) in self.flags.iter() {
             all.text(key);
-            all.bytes(digest);
+            all.bytes(&self.flag_digest(key, entry));
         }
         let never = self
             .flags
@@ -219,10 +252,11 @@ impl FlagSetState {
         let whole_looked_up = (!looked_up.is_empty()).then(|| self.build_whole_looked_up());
         Table {
             all: all.finish(),
-            flags,
+            flags: OnceLock::new(),
             never,
             looked_up,
             whole_looked_up,
+            bulk_body_hint: AtomicUsize::new(0),
         }
     }
 

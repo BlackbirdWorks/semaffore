@@ -20,7 +20,7 @@ use std::borrow::Cow;
 /// ```
 #[must_use]
 pub fn str_trim(query: &str) -> Cow<'_, str> {
-    if !query.contains('\n') {
+    if memchr::memchr(b'\n', query.as_bytes()).is_none() {
         return Cow::Borrowed(query.trim_start_matches(' '));
     }
     let mut joined = String::with_capacity(query.len());

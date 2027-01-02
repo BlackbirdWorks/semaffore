@@ -27,12 +27,15 @@ fn state() -> AppState {
 }
 
 /// The answer of `service` to one request that carries a marker in its path and headers.
-async fn answer<S>(service: &mut S, marker: &str) -> (Response, String)
+async fn answer<S>(service: &mut S, marker: &str, origin: Option<&str>) -> (Response, String)
 where
     S: Service<Request, Response = Response, Error = Infallible>,
 {
-    let request = Request::post(format!("/inner/{marker}"))
-        .header("x-api-key", marker)
+    let mut builder = Request::post(format!("/inner/{marker}")).header("x-api-key", marker);
+    if let Some(origin) = origin {
+        builder = builder.header(header::ORIGIN, origin);
+    }
+    let request = builder
         .body(Body::from(marker.to_owned()))
         .unwrap_or_else(|_| Request::new(Body::empty()));
     let response = match service.ready().await {
@@ -53,7 +56,7 @@ where
     )
 }
 
-fn check(response: &Response, body: &str, marker: &str) {
+fn check(response: &Response, body: &str, marker: &str, origin: Option<&str>) {
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(body, "{\"message\":\"Internal Server Error\"}\n");
     assert!(!body.contains(marker));
@@ -69,12 +72,19 @@ fn check(response: &Response, body: &str, marker: &str) {
             .and_then(|v| v.to_str().ok())
             .map(str::to_owned)
     };
-    let want: BTreeMap<&str, Option<&str>> = BTreeMap::from([
+    let mut want: BTreeMap<&str, Option<&str>> = BTreeMap::from([
         ("content-type", Some("application/json")),
         ("x-content-type-options", Some("nosniff")),
         ("vary", Some("Authorization, X-API-Key, Origin")),
         ("cache-control", Some("private, no-store")),
     ]);
+    if origin.is_some() {
+        want.insert("access-control-allow-origin", Some("*"));
+        want.insert("access-control-expose-headers", Some("etag,retry-after"));
+    } else {
+        want.insert("access-control-allow-origin", None);
+        want.insert("access-control-expose-headers", None);
+    }
     for (name, value) in want {
         let got = text(header::HeaderName::from_static(name));
         assert_eq!(got.as_deref(), value, "{name}");
@@ -89,10 +99,15 @@ enum PanicsIn {
 }
 
 #[rstest]
-#[case::in_the_future(PanicsIn::Future)]
-#[case::while_the_inner_service_is_called(PanicsIn::Call)]
+#[case::in_the_future(PanicsIn::Future, None)]
+#[case::in_the_future_with_origin(PanicsIn::Future, Some("https://app.example"))]
+#[case::while_the_inner_service_is_called(PanicsIn::Call, None)]
+#[case::while_the_inner_service_is_called_with_origin(PanicsIn::Call, Some("https://app.example"))]
 #[tokio::test]
-async fn a_panic_is_a_500_and_the_service_keeps_serving(#[case] at: PanicsIn) {
+async fn a_panic_is_a_500_and_the_service_keeps_serving(
+    #[case] at: PanicsIn,
+    #[case] origin: Option<&str>,
+) {
     let log = capture_logs();
     let inner = service_fn(move |_request: Request| {
         if matches!(at, PanicsIn::Call) {
@@ -107,8 +122,8 @@ async fn a_panic_is_a_500_and_the_service_keeps_serving(#[case] at: PanicsIn) {
     });
     let mut service = MainService::keyed(inner, &state());
     for marker in ["first", "second"] {
-        let (response, body) = answer(&mut service, marker).await;
-        check(&response, &body, marker);
+        let (response, body) = answer(&mut service, marker, origin).await;
+        check(&response, &body, marker, origin);
     }
     assert_eq!(
         (
@@ -128,7 +143,7 @@ async fn an_answer_that_does_not_panic_passes_unchanged() {
         ))
     });
     let mut service = MainService::keyed(inner, &state());
-    let (response, body) = answer(&mut service, "third").await;
+    let (response, body) = answer(&mut service, "third", None).await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(body, "fine");
 }
@@ -265,7 +280,7 @@ async fn the_server_span_of_a_panic_has_one_exception_event_with_a_fixed_text(
         MainService::keyed(inner, &state()),
         Arc::new(events.clone()),
     );
-    answer(&mut service, "marker").await;
+    answer(&mut service, "marker", None).await;
     assert_eq!(*events.0.lock(), want);
     let told = events.1.lock().clone();
     assert!(

@@ -29,7 +29,22 @@ pub use settings::Settings;
 pub use settings::StoreWait;
 pub use settings::VERSION;
 
-mod cors;
+/// The CORS policy of the main port (any origin, no credentials, the methods the API uses, requested headers mirrored,
+/// `ETag` and `Retry-After` exposed).
+fn cors<S>(inner: S) -> Cors<S> {
+    Cors::new(inner)
+        .allow_origin(Any)
+        .allow_methods([
+            Method::GET,
+            Method::HEAD,
+            Method::PUT,
+            Method::PATCH,
+            Method::POST,
+            Method::DELETE,
+        ])
+        .allow_headers(AllowHeaders::mirror_request())
+        .expose_headers([header::ETAG, header::RETRY_AFTER])
+}
 
 use crate::{Admitted, Message, Panicked, StreamRefusal, cleanpath::clean_path, json_body};
 use axum::http::Uri;
@@ -53,6 +68,7 @@ use futures_util::FutureExt;
 use futures_util::future::{CatchUnwind, Either, Join, Map, join};
 use semaffore_eval::Clock;
 use serde::Serialize;
+use tower_http::cors::{AllowHeaders, Any, Cors, ResponseFuture as CorsResponseFuture};
 use tower_service::Service;
 use tracing::Instrument as _;
 use tracing::instrument::Instrumented;
@@ -87,6 +103,8 @@ pub struct AppState {
 const HEALTH_PATHS: [&str; 4] = ["/health", "/livez", "/readyz", "/startupz"];
 const VARY: HeaderValue = HeaderValue::from_static("Authorization, X-API-Key, Origin");
 const VARY_ORIGIN: HeaderValue = HeaderValue::from_static("Origin");
+const ANY_ORIGIN: HeaderValue = HeaderValue::from_static("*");
+const EXPOSE_HEADERS: HeaderValue = HeaderValue::from_static("etag,retry-after");
 const NO_SNIFF: HeaderValue = HeaderValue::from_static("nosniff");
 const PRIVATE: HeaderValue = HeaderValue::from_static("private, no-store");
 const STREAM_CACHE: HeaderValue = HeaderValue::from_static("private, no-store, no-cache");
@@ -118,6 +136,14 @@ enum Refused {
     Stream(StreamRefusal),
 }
 
+/// Flags read from the request that shape headers on the response.
+#[derive(Clone, Copy)]
+struct AnswerFlags {
+    health: bool,
+    unread_body: bool,
+    has_origin: bool,
+}
+
 /// What the line and the IDs of one request of the main port are made from.
 struct Arrival {
     port: Port,
@@ -125,6 +151,7 @@ struct Arrival {
     begun: Option<Duration>,
     detailed: bool,
     trace_link: Option<SpanLink>,
+    has_origin: bool,
 }
 
 impl Arrival {
@@ -143,7 +170,7 @@ fn told_in(ids: &tracing::Span, line: Option<&Line>, shared: &Shared, response: 
 
 /// What the main port got from the inner service for one request.
 enum Routed<F> {
-    /// An answer made here, the inner service is not called: a preflight or a refused key.
+    /// An answer made here, the inner service is not called: a refused key.
     Answered(Response),
     /// The refusal of a stream, made here too.
     Stream(StreamRefusal),
@@ -199,17 +226,16 @@ impl Shared {
     }
 
     /// The headers of every answer of the main port, put on `response`.
-    fn finish(
-        &self,
-        response: &mut Response,
-        cors: &cors::Request,
-        health: bool,
-        unread_body: bool,
-    ) {
+    fn finish(&self, response: &mut Response, flags: AnswerFlags) {
         let refused = response.status() == StatusCode::UNAUTHORIZED;
         let headers = response.headers_mut();
+        // refused (401/503) and panicked answers bypass the inner `Cors` service
+        if flags.has_origin && !headers.contains_key(header::ACCESS_CONTROL_ALLOW_ORIGIN) {
+            headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, ANY_ORIGIN);
+            headers.insert(header::ACCESS_CONTROL_EXPOSE_HEADERS, EXPOSE_HEADERS);
+        }
         // semaphore `CloseUnreadBody`: a 401 does not read the body, so the connection is closed, not drained
-        if refused && unread_body {
+        if refused && flags.unread_body {
             headers.insert(header::CONNECTION, CLOSE);
         }
         // axum adds `Allow` to a wrong-method answer; semaphore answers 404 there and sends none
@@ -222,18 +248,13 @@ impl Shared {
         }
         // `Vary: Origin` is on every answer of the policy, with or without an `Origin` (a cache must not serve the
         // answer made without a grant to a page that sent one); the probes need no key, so they vary on it alone
-        if health {
+        if flags.health {
             headers.insert(header::VARY, VARY_ORIGIN);
         } else {
             headers.insert(header::VARY, VARY);
             // semaphore's authentication is always on (`AuthenticationEnabled` of its flag set adapter is true),
             // so no answer of a keyed route may be kept by a shared cache, whatever the flag sets are
             headers.insert(header::CACHE_CONTROL, PRIVATE);
-        }
-        match cors {
-            cors::Request::Simple => cors::grant(headers),
-            cors::Request::Preflight(_) => cors::vary_preflight(headers),
-            cors::Request::None => {}
         }
         // a stream says `no-cache` too, next to what the port says (semaphore `setSSEHeaders`)
         if self.streams.is_some() && response.extensions().get::<Streamed>().is_some() {
@@ -255,7 +276,13 @@ impl Shared {
             clock: Arc::clone(&settings.access_clock.0),
             version: settings
                 .version_header
-                .then(|| HeaderValue::from_str(&settings.version).ok())
+                .then(|| {
+                    if settings.version == VERSION {
+                        Some(HeaderValue::from_static(VERSION))
+                    } else {
+                        HeaderValue::from_str(&settings.version).ok()
+                    }
+                })
                 .flatten(),
         }
     }
@@ -267,7 +294,7 @@ impl Shared {
 /// service per request on those paths, and this relay does not.
 #[derive(Clone)]
 pub struct MainService<S> {
-    inner: S,
+    inner: Cors<S>,
     shared: Arc<Shared>,
 }
 
@@ -325,7 +352,7 @@ impl<S> MainService<S> {
     #[must_use]
     pub fn keyed(inner: S, state: &AppState) -> Self {
         Self {
-            inner,
+            inner: cors(inner),
             shared: Arc::new(Shared::of(state)),
         }
     }
@@ -404,12 +431,18 @@ where
         arrival: &Arrival,
         line: &mut Option<Line>,
         traced: &mut Option<tracing::Span>,
-    ) -> Routed<S::Future> {
+    ) -> Routed<InnerFuture<S::Future>> {
         match self.shared.admit(&mut request) {
             Ok(()) => {
                 *line = Some(arrival.line(&request, &self.shared));
                 let id_span = traced.insert(ids_span(arrival.trace_link));
-                Routed::Future(id_span.in_scope(|| self.inner.call(request)))
+                if arrival.has_origin {
+                    Routed::Future(id_span.in_scope(|| Either::Right(self.inner.call(request))))
+                } else {
+                    Routed::Future(
+                        id_span.in_scope(|| Either::Left(self.inner.get_mut().call(request))),
+                    )
+                }
             }
             Err(Refused::Evaluation(refusal)) => {
                 let response = Refusal::response(refusal);
@@ -426,16 +459,17 @@ where
     }
 }
 
+/// The inner future of a routed request: plain when there is no `Origin`, wrapped by `tower-http`'s `Cors` otherwise.
+type InnerFuture<F> = Either<F, CorsResponseFuture<F>>;
+
 /// What the answer of a routed request is finished with.
 pub struct Finish {
     pending: Pending<Arc<Shared>>,
-    cors: cors::Request,
-    health: bool,
-    unread_body: bool,
+    flags: AnswerFlags,
 }
 
 /// The inner future of a routed request under its panic catch, and what is held beside it.
-type Caught<F> = Join<CatchUnwind<AssertUnwindSafe<F>>, Ready<Finish>>;
+type Caught<F> = Join<CatchUnwind<AssertUnwindSafe<InnerFuture<F>>>, Ready<Finish>>;
 
 /// What [`Caught`] gives.
 type Ran = (std::thread::Result<Result<Response, Infallible>>, Finish);
@@ -448,12 +482,7 @@ type Running<F> = Instrumented<Map<Caught<F>, fn(Ran) -> Result<Response, Infall
 fn finished((caught, mut finish): Ran) -> Result<Response, Infallible> {
     let answered = caught.unwrap_or_else(|payload| Ok(panicked(payload)));
     answered.map(|mut response| {
-        finish.pending.held.finish(
-            &mut response,
-            &finish.cors,
-            finish.health,
-            finish.unread_body,
-        );
+        finish.pending.held.finish(&mut response, finish.flags);
         if let Some(line) = finish.pending.line.take() {
             told(&line, finish.pending.held.clock(), &response);
         }
@@ -478,11 +507,15 @@ where
     fn call(&mut self, mut request: Request) -> Self::Future {
         // before anything that decides on the path: the key check, the headers and the router
         rewrite(&mut request);
-        let health = HEALTH_PATHS.contains(&request.uri().path());
-        // CORS (semaphore `browserPolicy`): a request without `Origin` costs one header lookup and nothing else
-        let cors = cors::of(request.headers(), request.method());
-        // read before the request moves into the router
-        let unread_body = has_body(&request);
+        let flags = AnswerFlags {
+            health: HEALTH_PATHS.contains(&request.uri().path()),
+            // read before the request moves into the router
+            unread_body: has_body(&request),
+            has_origin: request
+                .headers()
+                .get(header::ORIGIN)
+                .is_some_and(|v| !v.is_empty()),
+        };
         // with debug off a refused key writes no line, so nothing is read or built for one ahead of the check
         let detailed = Line::detailed();
         let begun = detailed.then(|| self.shared.clock.elapsed());
@@ -501,26 +534,15 @@ where
             begun,
             detailed,
             trace_link,
+            has_origin: flags.has_origin,
         };
         // the panic catch of the main port (semaphore's recovery middleware): a handler that panics, while it is called or
         // while its future runs, becomes a 500 under the headers below and the process keeps serving
-        let routed = match &cors {
-            cors::Request::Preflight(answer) => {
-                let response = answer.respond();
-                // every line of a preflight is a debug line, so none is built with debug off
-                if detailed {
-                    line = Some(arrival.line(&request, &self.shared).of_preflight());
-                }
-                Routed::Answered(response)
-            }
-            cors::Request::None | cors::Request::Simple => {
-                std::panic::catch_unwind(AssertUnwindSafe(|| {
-                    self.route(request, &arrival, &mut line, &mut traced)
-                }))
-                .map_err(semaffore_core::discard_panic)
-                .unwrap_or(Routed::Panicked)
-            }
-        };
+        let routed = std::panic::catch_unwind(AssertUnwindSafe(|| {
+            self.route(request, &arrival, &mut line, &mut traced)
+        }))
+        .map_err(semaffore_core::discard_panic)
+        .unwrap_or(Routed::Panicked);
         let shared = &self.shared;
         // every line logged while the request runs, is answered or is dropped carries the IDs
         let written = line.is_some() || matches!(routed, Routed::Panicked | Routed::Future(_));
@@ -529,23 +551,20 @@ where
             .unwrap_or_else(tracing::Span::none);
         let future = match routed {
             Routed::Answered(mut response) => {
-                self.shared
-                    .finish(&mut response, &cors, health, unread_body);
+                self.shared.finish(&mut response, flags);
                 told_in(&ids, line.as_ref(), shared, &response);
                 return Either::Left(ready(Ok(response)));
             }
             Routed::Stream(refusal) => {
                 let mut response = refusal.respond();
-                self.shared
-                    .finish(&mut response, &cors, health, unread_body);
+                self.shared.finish(&mut response, flags);
                 refusal.after(&mut response);
                 told_in(&ids, line.as_ref(), shared, &response);
                 return Either::Left(ready(Ok(response)));
             }
             Routed::Panicked => {
                 let mut response = ids.in_scope(panic_response);
-                self.shared
-                    .finish(&mut response, &cors, health, unread_body);
+                self.shared.finish(&mut response, flags);
                 told_in(&ids, line.as_ref(), shared, &response);
                 return Either::Left(ready(Ok(response)));
             }
@@ -556,9 +575,7 @@ where
                 line,
                 held: Arc::clone(shared),
             },
-            cors,
-            health,
-            unread_body,
+            flags,
         };
         let then: fn(Ran) -> Result<Response, Infallible> = finished;
         let caught = join(AssertUnwindSafe(future).catch_unwind(), ready(finish));

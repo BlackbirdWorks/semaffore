@@ -109,7 +109,7 @@ pub struct FlagSetState {
     /// The segments of the flag set; none when the relay has no segment setup.
     pub segments: Option<SegmentsHandle>,
     /// In the public flag set of one keyless set, which shares its flags: the segments of that set.
-    pub(super) shared_segments: Option<SegmentsHandle>,
+    pub(crate) shared_segments: Option<SegmentsHandle>,
     /// Where a rule that fails to evaluate is counted and told; the relay has one for all its flag sets.
     pub failures: Arc<RuleFailureLog>,
     /// What it was built from, kept only when the relay has a cache directory.

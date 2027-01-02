@@ -63,7 +63,7 @@ pub(crate) struct AwaitedSegments(OnceLock<Box<[(SegmentsHandle, String)]>>);
 /// What the first request made of a flag set. A clone starts empty (it may be changed before it is published), and it is
 /// no part of what makes two flag sets equal. The loader shares it with the next snapshot when the content is the same.
 #[derive(Debug, Default)]
-pub(crate) struct InProcessForms(Arc<Kept>);
+pub(crate) struct InProcessForms(OnceLock<Arc<Kept>>);
 
 #[derive(Debug, Default)]
 struct Kept {
@@ -868,7 +868,15 @@ where
 impl InProcessForms {
     /// The same forms, for a flag set of the same content.
     pub(crate) fn share(&self) -> Self {
-        Self(Arc::clone(&self.0))
+        let next = OnceLock::new();
+        if let Some(kept) = self.0.get() {
+            let _ = next.set(Arc::clone(kept));
+        }
+        Self(next)
+    }
+
+    fn kept(&self) -> &Arc<Kept> {
+        self.0.get_or_init(Arc::default)
     }
 
     /// The form that `slot` picks, when it is there and of the current members. It makes nothing.
@@ -877,7 +885,7 @@ impl InProcessForms {
         limits: Option<&InlineLimits>,
         slot: impl Fn(&MadeForms) -> &OnceLock<T>,
     ) -> Option<T> {
-        let forms = self.0.forms.load();
+        let forms = self.0.get()?.forms.load();
         let forms = forms
             .as_ref()
             .filter(|forms| forms.seen.is_current(limits))?;
@@ -891,8 +899,9 @@ impl InProcessForms {
         set: &FlagSetState,
         limits: Option<&InlineLimits>,
     ) -> (Arc<Forms>, Option<Held>) {
+        let kept = self.kept();
         loop {
-            let last = self.0.forms.load_full();
+            let last = kept.forms.load_full();
             if let Some(forms) = last.as_ref().filter(|forms| forms.seen.is_current(limits)) {
                 return (Arc::clone(forms), None);
             }
@@ -906,10 +915,7 @@ impl InProcessForms {
                 made,
             });
             // of several requests that come at once one wins, and the others use its forms
-            let before = self
-                .0
-                .forms
-                .compare_and_swap(&last, Some(Arc::clone(&next)));
+            let before = kept.forms.compare_and_swap(&last, Some(Arc::clone(&next)));
             if before.as_ref().map(Arc::as_ptr) == last.as_ref().map(Arc::as_ptr) {
                 return (next, Some(held));
             }

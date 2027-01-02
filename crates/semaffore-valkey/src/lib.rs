@@ -482,9 +482,9 @@ struct Link {
     io_timeout: Duration,
     connect_timeout: Duration,
     /// The roots the client trusts as PEM texts: set when TLS is on.
-    tls: Option<Vec<Vec<u8>>>,
-    /// The parsed roots for the relay's own diagnostic dial on node remake.
-    roots: Option<Roots>,
+    tls: Option<Arc<[Vec<u8>]>>,
+    /// The parsed roots used by `Dial` to classify TLS handshake failures.
+    roots: Option<Arc<Roots>>,
     login: connect::Login,
     db: i64,
     read_only_endpoint: bool,
@@ -628,7 +628,7 @@ impl ValkeyStore {
     }
 
     fn note(&self, up: bool) {
-        if self.up.swap(up, Ordering::Relaxed) != up {
+        if self.up.load(Ordering::Relaxed) != up && self.up.swap(up, Ordering::Relaxed) != up {
             if up {
                 tracing::info!(connection = %self.name, "segment store reachable");
             } else {

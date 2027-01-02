@@ -24,10 +24,12 @@ fn crc16(data: &[u8]) -> u16 {
 #[must_use]
 pub fn slot_of(key: &str) -> u16 {
     let bytes = key.as_bytes();
-    let tagged = bytes
-        .split_once(|b| *b == b'{')
-        .and_then(|(_, rest)| rest.split_once(|b| *b == b'}'))
-        .map(|(tag, _)| tag)
+    let tagged = memchr::memchr(b'{', bytes)
+        .and_then(|open| {
+            let rest = bytes.get(open.checked_add(1)?..)?;
+            let close = memchr::memchr(b'}', rest)?;
+            rest.get(..close)
+        })
         .filter(|tag| !tag.is_empty())
         .unwrap_or(bytes);
     crc16(tagged) % SLOTS

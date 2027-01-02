@@ -1,9 +1,32 @@
 //! What the holder and the watcher share: the bindings served and the state of a connection.
 
 use std::collections::HashSet;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use semaffore_core::{Segments, Snapshot};
+
+/// The [`bindings`] of the snapshot served, gathered once for each snapshot: most ticks find the last one, and then
+/// walk no flag set.
+#[derive(Default)]
+pub(super) struct Gathered {
+    /// Weak: a replaced snapshot is not kept alive until the next tick; its address is not reused while this is held.
+    of: Option<Weak<Snapshot>>,
+    bindings: Vec<Arc<Segments>>,
+}
+
+impl Gathered {
+    pub(super) fn of(&mut self, snapshot: &Arc<Snapshot>) -> &[Arc<Segments>] {
+        if !self
+            .of
+            .as_ref()
+            .is_some_and(|held| std::ptr::eq(held.as_ptr(), Arc::as_ptr(snapshot)))
+        {
+            self.bindings = bindings(snapshot).cloned().collect();
+            self.of = Some(Arc::downgrade(snapshot));
+        }
+        &self.bindings
+    }
+}
 
 /// How many rounds a set that panicked is left alone: one that panics every time costs two log lines in 10 s, not
 /// twenty in each second.

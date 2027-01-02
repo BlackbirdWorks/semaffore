@@ -22,6 +22,7 @@ use url as _;
 #[case::a_wildcard("x-*", Err(SpanHeaderError::Wildcard))]
 #[case::a_space("x tenant", Err(SpanHeaderError::NotToken))]
 #[case::a_colon("x:y", Err(SpanHeaderError::NotToken))]
+#[case::a_quote("x-\"y", Err(SpanHeaderError::NotToken))]
 #[case::not_ascii("é", Err(SpanHeaderError::NotToken))]
 fn check_header_name(#[case] name: &str, #[case] want: Result<(), SpanHeaderError>) {
     assert_eq!(semaffore_config::check_header_name(name), want);

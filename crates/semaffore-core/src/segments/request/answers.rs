@@ -35,6 +35,7 @@ use serde_json::Value;
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::collections::HashSet;
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::OwnedSemaphorePermit;
 
@@ -76,6 +77,12 @@ impl Answers {
                 .iter()
                 .find(|(of, name, _)| of.as_ref() == id && name.as_ref() == segment)
                 .map(|(_, _, answer)| answer),
+            Self::OneId {
+                id: held_id,
+                segments,
+            } => (held_id.as_ref() == id)
+                .then(|| segments.get(segment))
+                .flatten(),
             Self::Many { ids, .. } => ids.get(id)?.get(segment),
         }
     }
@@ -94,12 +101,17 @@ impl Answers {
         }
     }
 
-    pub(in crate::segments) fn insert(&mut self, segment: &str, id: &str, answer: SegmentAnswer) {
+    pub(in crate::segments) fn insert(
+        &mut self,
+        segment: Arc<str>,
+        id: &str,
+        answer: SegmentAnswer,
+    ) {
         match self {
             Self::Empty => {
                 *self = Self::One {
                     id: id.into(),
-                    segment: segment.into(),
+                    segment,
                     answer,
                 };
             }
@@ -108,7 +120,7 @@ impl Answers {
                 segment: held_seg,
                 answer: held_answer,
             } => {
-                if held_id.as_ref() == id && held_seg.as_ref() == segment {
+                if held_id.as_ref() == id && held_seg.as_ref() == segment.as_ref() {
                     *held_answer = answer;
                     return;
                 }
@@ -121,46 +133,85 @@ impl Answers {
                 {
                     *self = Self::Few(vec![
                         (prev_id, prev_seg, prev_answer),
-                        (id.into(), segment.into(), answer),
+                        (id.into(), segment, answer),
                     ]);
                 }
             }
             Self::Few(list) => Self::insert_few(list, segment, id, answer),
-            Self::Many { ids, expected } => Self::insert_many(ids, *expected, segment, id, answer),
+            Self::OneId {
+                id: held_id,
+                segments,
+            } => {
+                if held_id.as_ref() == id {
+                    segments.insert(segment, answer);
+                    return;
+                }
+                self.promote_one_id(segment, id, answer);
+            }
+            Self::Many { ids, expected } => {
+                if ids.is_empty() {
+                    let mut segments = NameMap::with_capacity_and_hasher(
+                        *expected,
+                        foldhash::fast::RandomState::default(),
+                    );
+                    segments.insert(segment, answer);
+                    *self = Self::OneId {
+                        id: id.into(),
+                        segments,
+                    };
+                } else {
+                    Self::insert_many(ids, *expected, segment, id, answer);
+                }
+            }
+        }
+    }
+
+    fn promote_one_id(&mut self, segment: Arc<str>, id: &str, answer: SegmentAnswer) {
+        let prev = std::mem::replace(self, Self::Empty);
+        if let Self::OneId {
+            id: held_id,
+            segments,
+        } = prev
+        {
+            let expected = segments.len();
+            let mut ids = HashMap::with_capacity(2);
+            ids.insert(held_id.into_string(), segments);
+            Self::insert_many(&mut ids, expected, segment, id, answer);
+            *self = Self::Many { ids, expected };
         }
     }
 
     fn insert_few(
-        list: &mut Vec<(Box<str>, Box<str>, SegmentAnswer)>,
-        segment: &str,
+        list: &mut Vec<(Box<str>, Arc<str>, SegmentAnswer)>,
+        segment: Arc<str>,
         id: &str,
         answer: SegmentAnswer,
     ) {
         if let Some(held) = list
             .iter_mut()
-            .find(|(of, name, _)| of.as_ref() == id && name.as_ref() == segment)
+            .find(|(of, name, _)| of.as_ref() == id && name.as_ref() == segment.as_ref())
         {
             held.2 = answer;
         } else {
-            list.push((id.into(), segment.into(), answer));
+            list.push((id.into(), segment, answer));
         }
     }
 
     fn insert_many(
         ids: &mut HashMap<String, NameMap<SegmentAnswer>>,
         expected: usize,
-        segment: &str,
+        segment: Arc<str>,
         id: &str,
         answer: SegmentAnswer,
     ) {
         if let Some(segments) = ids.get_mut(id) {
-            segments.insert(segment.to_owned(), answer);
+            segments.insert(segment, answer);
         } else {
             // a request with one targeting key, the usual one, asks every pair of its first id
             let room = if ids.is_empty() { expected } else { 0 };
             let mut segments =
                 NameMap::with_capacity_and_hasher(room, foldhash::fast::RandomState::default());
-            segments.insert(segment.to_owned(), answer);
+            segments.insert(segment, answer);
             ids.insert(id.to_owned(), segments);
         }
     }
@@ -172,16 +223,21 @@ impl Answers {
                 id,
                 segment,
                 answer,
-            } => self.insert(&segment, &id, answer),
+            } => self.insert(segment, &id, answer),
             Self::Few(list) => {
                 for (id, segment, answer) in list {
-                    self.insert(&segment, &id, answer);
+                    self.insert(segment, &id, answer);
+                }
+            }
+            Self::OneId { id, segments } => {
+                for (segment, answer) in segments {
+                    self.insert(segment, &id, answer);
                 }
             }
             Self::Many { ids, .. } => {
                 for (id, segments) in ids {
                     for (segment, answer) in segments {
-                        self.insert(&segment, &id, answer);
+                        self.insert(segment, &id, answer);
                     }
                 }
             }
@@ -189,14 +245,16 @@ impl Answers {
     }
 
     pub(in crate::segments) fn values(&self) -> impl Iterator<Item = &SegmentAnswer> {
-        let (one, few, many) = match self {
-            Self::Empty => (None, None, None),
-            Self::One { answer, .. } => (Some(answer), None, None),
-            Self::Few(list) => (None, Some(list), None),
-            Self::Many { ids, .. } => (None, None, Some(ids)),
+        let (one, few, one_id, many) = match self {
+            Self::Empty => (None, None, None, None),
+            Self::One { answer, .. } => (Some(answer), None, None, None),
+            Self::Few(list) => (None, Some(list), None, None),
+            Self::OneId { segments, .. } => (None, None, Some(segments), None),
+            Self::Many { ids, .. } => (None, None, None, Some(ids)),
         };
         one.into_iter()
             .chain(few.into_iter().flatten().map(|(_, _, answer)| answer))
+            .chain(one_id.into_iter().flat_map(NameMap::values))
             .chain(
                 many.into_iter()
                     .flat_map(HashMap::values)
@@ -314,7 +372,7 @@ pub(in crate::segments) enum Settled {
 
 /// A miss that goes to the store.
 pub(in crate::segments) struct Miss<'w> {
-    pub(in crate::segments) segment: String,
+    pub(in crate::segments) segment: Arc<str>,
     /// The id as the caller sent it, borrowed: padding that normalisation trims is not copied for each segment.
     pub(in crate::segments) raw: &'w str,
     pub(in crate::segments) id: String,
@@ -550,7 +608,7 @@ pub(super) fn refuse(
         });
     }
     out.answers.insert(
-        &miss.segment,
+        Arc::clone(&miss.segment),
         miss.raw,
         after_call(resolve(seg.spec.on_error, SegmentState::Unknown), true),
     );

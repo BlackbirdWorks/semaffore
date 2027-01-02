@@ -54,12 +54,7 @@ pub fn check_header_name(name: &str) -> Result<(), SpanHeaderError> {
     if name.contains('*') {
         return Err(SpanHeaderError::Wildcard);
     }
-    if !name
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
-    {
-        return Err(SpanHeaderError::NotToken);
-    }
+    http::header::HeaderName::from_bytes(name.as_bytes()).map_err(|_| SpanHeaderError::NotToken)?;
     Ok(())
 }
 

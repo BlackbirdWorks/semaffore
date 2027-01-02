@@ -258,7 +258,7 @@ impl StreamGate {
             return Ok(());
         };
         let key = stream_key(request.headers(), request.uri().query());
-        let snapshot = registry.load();
+        let snapshot = registry.peek();
         let set = key
             .as_deref()
             .map_or_else(

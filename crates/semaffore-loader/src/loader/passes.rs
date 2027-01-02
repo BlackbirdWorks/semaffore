@@ -468,7 +468,7 @@ impl Loader {
                 .flat_map(|record| &record.objects)
                 .map(|o| (o.connection.clone(), o.key.clone())),
         );
-        let taken = self.sets.all().filter_map(|entry| entry.taken.as_ref());
+        let taken = self.sets.all().filter_map(|entry| entry.taken.as_deref());
         touched.extend(taken.flatten().map(|copy| copy.id.clone()));
         let named = NamedFiles::of(defs);
         self.reads
@@ -678,6 +678,7 @@ impl Loader {
     pub(super) async fn pass_once(&mut self) -> PassReport {
         let report = Box::pin(self.pass_body()).await;
         self.reads.pass_ended();
+        self.parses.sweep();
         self.parses.queries().sweep();
         self.status.record_held_query_texts(self.held_queries());
         report

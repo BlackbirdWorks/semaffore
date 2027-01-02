@@ -748,6 +748,14 @@ impl BoundedCheck {
         // grow, so only a new name pays for the walk over it.
         if !self.slots.contains_key(flag_set) {
             self.slots.retain(|_, slot| {
+                // a round whose waiters all timed out before claiming must not pin its slot forever
+                if let Some(round) = slot.next.as_ref()
+                    && !round.claimed.load(Ordering::Acquire)
+                    && round.at <= now
+                    && Arc::strong_count(round) == 1
+                {
+                    slot.next = None;
+                }
                 slot.next.is_some()
                     || slot
                         .last

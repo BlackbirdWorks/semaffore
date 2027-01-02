@@ -56,8 +56,10 @@ impl Framed {
 
     /// Hands what is held to the hash: no buffer of `std` or of a crate does that step without a heap allocation.
     fn flush(&mut self) {
-        self.hash.update(&self.held);
-        self.held.clear();
+        if !self.held.is_empty() {
+            self.hash.update(&self.held);
+            self.held.clear();
+        }
     }
 
     /// The kind of what follows.
@@ -67,8 +69,12 @@ impl Framed {
 
     /// A number of fixed size, big endian.
     pub fn number(&mut self, value: u64) {
-        self.tag(b'u');
-        self.push(&value.to_be_bytes());
+        let mut frame = [b'u', 0, 0, 0, 0, 0, 0, 0, 0];
+        let bytes = value.to_be_bytes();
+        if let Some(tail) = frame.get_mut(1..) {
+            tail.copy_from_slice(&bytes);
+        }
+        self.push(&frame);
     }
 
     /// A count of the parts that follow.
@@ -78,19 +84,27 @@ impl Framed {
 
     /// A signed number of fixed size.
     pub fn signed(&mut self, value: i128) {
-        self.tag(b'i');
-        self.push(&value.to_be_bytes());
+        let mut frame = [b'i', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        let bytes = value.to_be_bytes();
+        if let Some(tail) = frame.get_mut(1..) {
+            tail.copy_from_slice(&bytes);
+        }
+        self.push(&frame);
     }
 
     /// A float by its bits. Every NaN is one value; the infinities and both zeros have their own.
     pub fn float(&mut self, value: f64) {
-        self.tag(b'f');
         let bits = if value.is_nan() {
             f64::NAN.to_bits()
         } else {
             value.to_bits()
         };
-        self.push(&bits.to_be_bytes());
+        let mut frame = [b'f', 0, 0, 0, 0, 0, 0, 0, 0];
+        let bytes = bits.to_be_bytes();
+        if let Some(tail) = frame.get_mut(1..) {
+            tail.copy_from_slice(&bytes);
+        }
+        self.push(&frame);
     }
 
     /// A truth value.
@@ -100,8 +114,13 @@ impl Framed {
 
     /// Bytes, after their length.
     pub fn bytes(&mut self, bytes: &[u8]) {
-        self.tag(b'b');
-        self.count(bytes.len());
+        let count = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+        let mut header = [b'b', b'u', 0, 0, 0, 0, 0, 0, 0, 0];
+        let len_bytes = count.to_be_bytes();
+        if let Some(tail) = header.get_mut(2..) {
+            tail.copy_from_slice(&len_bytes);
+        }
+        self.push(&header);
         self.push(bytes);
     }
 

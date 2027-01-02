@@ -10,7 +10,7 @@
 use crate::evaluation::SegmentTally;
 use crate::store::{Command, Reply, Store, StoreError};
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use semaffore_config::SegmentOnError;
@@ -59,6 +59,8 @@ struct Call {
     /// Times the store call.
     clock: Arc<dyn Ticker>,
     trace: Trace,
+    /// Set once `ask` counts a store error, so a later panic does not count it twice.
+    counted_error: Arc<AtomicBool>,
 }
 
 impl Segments {
@@ -80,16 +82,16 @@ impl Segments {
             .filter(|_| !commands.is_empty())
             .map(Arc::clone);
         let sent = u64::from(store.is_some());
-        let mut waited: Vec<(String, &'w str, SegmentOnError)> = Vec::with_capacity(misses.len());
+        let mut waited: Vec<(Arc<str>, &'w str, SegmentOnError)> = Vec::with_capacity(misses.len());
         let mut asked = Vec::with_capacity(misses.len());
         for miss in misses {
             let Some(seg) = self.lookups.get(&miss.segment) else {
                 continue;
             };
-            waited.push((miss.segment.clone(), miss.raw, seg.spec.on_error));
+            waited.push((Arc::clone(&miss.segment), miss.raw, seg.spec.on_error));
             asked.push(Asked {
                 segment: Arc::clone(seg),
-                name: miss.segment,
+                name: miss.segment.to_string(),
                 id: miss.id,
                 epoch: miss.epoch,
                 lead: miss.lead,
@@ -103,6 +105,7 @@ impl Segments {
         if let Some(segment) = &counted {
             segment.state.count_round_trip(&commands);
         }
+        let counted_error = Arc::new(AtomicBool::new(false));
         let call = Call {
             store,
             commands,
@@ -114,12 +117,14 @@ impl Segments {
             now,
             clock: Arc::clone(&self.clock),
             trace: trace.clone(),
+            counted_error: Arc::clone(&counted_error),
         };
         // a panic is logged and leaves the lookups without an answer, as a stop that ends the call does
         let end = self.states.end.clone();
         let run = async move {
             let ended = guarded("segment lookup", end.run_until_cancelled(call.run())).await;
             if ended.is_none()
+                && !counted_error.swap(true, Ordering::Relaxed)
                 && let Some(segment) = counted
             {
                 segment.state.count_store_error();
@@ -147,7 +152,7 @@ impl Segments {
             let states = states.into_iter().chain(std::iter::repeat(lost));
             for ((name, raw, on_error), (state, failed)) in waited.into_iter().zip(states) {
                 out.answers
-                    .insert(&name, raw, after_call(resolve(on_error, state), failed));
+                    .insert(name, raw, after_call(resolve(on_error, state), failed));
             }
             out
         }
@@ -180,7 +185,9 @@ impl Call {
             .map_or(true, |replies| replies.iter().any(Result::is_err));
         if failed {
             tally.failed = true;
-            seg.state.count_store_error();
+            if !self.counted_error.swap(true, Ordering::Relaxed) {
+                seg.state.count_store_error();
+            }
         }
         // every failure is looked at: a timeout of any command is the timeout of the call, wherever it stands
         // (semaphore `LookupError`: the most severe class)

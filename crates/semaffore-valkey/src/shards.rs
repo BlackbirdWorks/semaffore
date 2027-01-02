@@ -63,9 +63,33 @@ pub enum Sent {
 /// One primary: its connection, and whether it is down.
 pub struct Shard<N> {
     node: Arc<N>,
-    down: Arc<watch::Sender<bool>>,
+    down: Arc<DownFlag>,
     waiter: Arc<dyn Waiter>,
     dialing: Mutex<Dialing>,
+}
+
+/// Fast atomic mirror of the `down` watch channel so `is_down` avoids taking the watch read lock.
+struct DownFlag {
+    flag: AtomicBool,
+    tx: watch::Sender<bool>,
+}
+
+impl DownFlag {
+    fn new() -> Self {
+        Self {
+            flag: AtomicBool::new(false),
+            tx: watch::Sender::new(false),
+        }
+    }
+
+    fn set(&self, down: bool) {
+        self.flag.store(down, Ordering::Release);
+        self.tx.send_replace(down);
+    }
+
+    fn is_down(&self) -> bool {
+        self.flag.load(Ordering::Acquire)
+    }
 }
 
 /// The one task of a shard that dials its node, ended with the shard.
@@ -82,7 +106,7 @@ impl<N: Node> Shard<N> {
     pub fn new(node: N, waiter: Arc<dyn Waiter>) -> Self {
         Self {
             node: Arc::new(node),
-            down: Arc::new(watch::Sender::new(false)),
+            down: Arc::new(DownFlag::new()),
             waiter,
             dialing: Mutex::new(Dialing::default()),
         }
@@ -91,7 +115,7 @@ impl<N: Node> Shard<N> {
     /// Is the node known to be down?
     #[must_use]
     pub fn is_down(&self) -> bool {
-        *self.down.borrow()
+        self.down.is_down()
     }
 
     /// Ends the dialling task and waits for its end; the shard dials no more.
@@ -110,12 +134,19 @@ impl<N: Node> Shard<N> {
     /// Sends the pipeline to the node. A node that is down, or that refuses a connection while the request waits,
     /// fails the call at once. A node that does not answer holds the call until the caller's bound, or the client's.
     pub async fn send(&self, pipeline: &glide::pipeline::Pipeline) -> Sent {
+        self.send_future(self.node.send(pipeline)).await
+    }
+
+    async fn send_future(
+        &self,
+        send: impl Future<Output = Result<Vec<ValkeyValue>, GlideError>>,
+    ) -> Sent {
         let refused = || Sent::Answer(Err(refused_connection()));
         if self.is_down() {
             return refused();
         }
         let mut unanswered = Unanswered(Some(self));
-        let mut down = self.down.subscribe();
+        let mut down = self.down.tx.subscribe();
         let watch = async {
             let dials = async {
                 tokio::time::sleep(DIAL_AFTER).await;
@@ -132,7 +163,7 @@ impl<N: Node> Shard<N> {
         };
         tokio::select! {
             biased;
-            answer = self.node.send(pipeline) => {
+            answer = send => {
                 unanswered.0 = None;
                 if redirected(&answer) {
                     Sent::Redirected(answer)
@@ -169,7 +200,7 @@ impl<N: Node> Shard<N> {
                 return;
             }
             let _marked = Down(Arc::clone(&down));
-            down.send_replace(true);
+            down.set(true);
             loop {
                 waiter.wait(PROBE_EVERY).await;
                 if !takes_no_connection(node.as_ref()).await {
@@ -182,11 +213,11 @@ impl<N: Node> Shard<N> {
 
 /// Takes the down mark back however the dial task ends, a panic included: a mark that stays would refuse the node for
 /// ever.
-struct Down(Arc<watch::Sender<bool>>);
+struct Down(Arc<DownFlag>);
 
 impl Drop for Down {
     fn drop(&mut self) {
-        self.0.send_replace(false);
+        self.0.set(false);
     }
 }
 
@@ -247,6 +278,16 @@ impl Shard<GlideNode> {
     /// The connection to the node, to count its unanswered calls.
     pub(super) const fn glide(&self) -> &Arc<GlideNode> {
         &self.node
+    }
+
+    /// Sends `pipeline` using the exact `client` snapshot the caller attributes stalls to.
+    pub(super) async fn send_client(
+        &self,
+        client: &Client,
+        pipeline: &glide::pipeline::Pipeline,
+    ) -> Sent {
+        self.send_future(ValkeyStore::run_on(client, pipeline, true))
+            .await
     }
 }
 

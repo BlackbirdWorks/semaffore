@@ -31,35 +31,35 @@ const FULL_VARY: &str = "Authorization, X-API-Key, Origin";
                     "access-control-request-headers",
                     "content-type,authorization",
                 ),
-            ], 204, &[
+            ], 200, &[
                 ("access-control-allow-origin", "*"),
                 (
                     "access-control-allow-methods",
-                    "GET, HEAD, PUT, PATCH, POST, DELETE",
+                    "GET,HEAD,PUT,PATCH,POST,DELETE",
                 ),
                 ("access-control-allow-headers", "content-type,authorization"),
-                (
-                    "vary",
-                    "Authorization, X-API-Key, Origin, Access-Control-Request-Method, Access-Control-Request-Headers",
-                ),
+                ("vary", FULL_VARY),
                 ("x-content-type-options", "nosniff"),
             ], &["access-control-max-age", "access-control-allow-credentials"])]
 #[case::preflight_without_request_headers_unknown_path(
     (Method::OPTIONS, "/nope"),
     &[ORIGIN, ("access-control-request-method", "GET")],
-    204,
+    200,
     &[("access-control-allow-origin", "*")],
     &["access-control-allow-headers"]
 )]
-#[case::preflight_method_not_in_the_list((Method::OPTIONS, "/ofrep/v1/evaluate/flags"), &[ORIGIN, ("access-control-request-method", "TRACE")], 403, &[], &[
-                "access-control-allow-origin",
-                "access-control-allow-methods",
-            ])]
+#[case::preflight_method_not_in_the_list((Method::OPTIONS, "/ofrep/v1/evaluate/flags"), &[ORIGIN, ("access-control-request-method", "TRACE")], 200, &[
+                ("access-control-allow-origin", "*"),
+                (
+                    "access-control-allow-methods",
+                    "GET,HEAD,PUT,PATCH,POST,DELETE",
+                ),
+            ], &[])]
 #[case::preflight_header_name_is_not_a_token((Method::OPTIONS, "/ofrep/v1/evaluate/flags"), &[
                 ORIGIN,
                 ("access-control-request-method", "POST"),
                 ("access-control-request-headers", "bad header"),
-            ], 403, &[], &["access-control-allow-origin"])]
+            ], 200, &[("access-control-allow-origin", "*")], &[])]
 #[case::options_without_origin_is_no_preflight(
     (Method::OPTIONS, "/ofrep/v1/evaluate/flags"),
     &[],
@@ -69,7 +69,7 @@ const FULL_VARY: &str = "Authorization, X-API-Key, Origin";
 )]
 #[case::simple_request_with_origin((Method::GET, "/nope"), &[ORIGIN], 404, &[
                 ("access-control-allow-origin", "*"),
-                ("access-control-expose-headers", "ETag, Retry-After"),
+                ("access-control-expose-headers", "etag,retry-after"),
                 ("vary", "Authorization, X-API-Key, Origin"),
             ], &["access-control-allow-credentials"])]
 #[case::health_with_origin(
@@ -90,6 +90,17 @@ const FULL_VARY: &str = "Authorization, X-API-Key, Origin";
     &[("vary", FULL_VARY)],
     &["access-control-allow-origin"]
 )]
+#[case::ofrep_a_401_with_an_origin(
+    (Method::POST, "/ofrep/v1/evaluate/flags"),
+    &[ORIGIN],
+    401,
+    &[
+        ("vary", FULL_VARY),
+        ("access-control-allow-origin", "*"),
+        ("access-control-expose-headers", "etag,retry-after"),
+    ],
+    &[]
+)]
 #[case::a_404_without_an_origin(
     (Method::GET, "/nope"),
     &[],
@@ -101,12 +112,19 @@ const FULL_VARY: &str = "Authorization, X-API-Key, Origin";
                 "access-control-allow-origin",
                 "access-control-expose-headers",
             ])]
-#[case::empty_request_method_is_a_plain_options_with_the_grant(
+#[case::options_with_origin_and_empty_request_method_is_preflight(
     (Method::OPTIONS, "/ofrep/v1/evaluate/flags"),
     &[ORIGIN, ("access-control-request-method", "")],
-    404,
-    &[("access-control-allow-origin", "*"), ("vary", FULL_VARY)],
-    &["access-control-allow-methods"]
+    200,
+    &[
+        ("access-control-allow-origin", "*"),
+        (
+            "access-control-allow-methods",
+            "GET,HEAD,PUT,PATCH,POST,DELETE",
+        ),
+        ("vary", FULL_VARY),
+    ],
+    &[]
 )]
 #[tokio::test]
 async fn browser_policy(
@@ -142,25 +160,22 @@ async fn browser_policy(
 /// `Vary: Origin` is on every answer the policy covers, with no `Origin`, an empty one or two of them (a cache must not
 /// serve an answer made without the grant to a page that sent an origin): per route and per class of answer.
 #[rstest]
-#[case::no_origin(Method::GET, &[], 200, "Origin")]
-#[case::empty_origin(Method::GET, &[("origin", "")], 200, "Origin")]
-#[case::two_origins(Method::GET, &[ORIGIN, ("origin", "https://other.example")], 200, "Origin")]
-#[case::wrong_method(Method::DELETE, &[], 404, "Origin")]
-#[case::refused_preflight(
+#[case::no_origin(Method::GET, &[], (200, "Origin", None))]
+#[case::empty_origin(Method::GET, &[("origin", "")], (200, "Origin", None))]
+#[case::two_origins(Method::GET, &[ORIGIN, ("origin", "https://other.example")], (200, "Origin", Some("*")))]
+#[case::wrong_method(Method::DELETE, &[], (404, "Origin", None))]
+#[case::preflight_options(
     Method::OPTIONS,
     &[ORIGIN, ("access-control-request-method", "TRACE")],
-    403,
-    "Origin, Access-Control-Request-Method, Access-Control-Request-Headers"
+    (200, "Origin", Some("*"))
 )]
 #[tokio::test]
 async fn browser_policy_on_a_probe(
     #[values("/health", "/livez", "/readyz", "/startupz")] path: &str,
     #[case] method: Method,
     #[case] headers: Headers,
-    #[case] status: u16,
-    #[case] vary: &'static str,
+    #[case] (status, vary, allow_origin): (u16, &'static str, Option<&'static str>),
 ) {
-    let absent = ["access-control-allow-origin"];
     let rig = Box::pin(standard()).await;
     let mut request = rig.client.request(method, rig.url(path));
     for (name, value) in headers {
@@ -175,9 +190,13 @@ async fn browser_policy_on_a_probe(
         .map(|v| v.to_str().unwrap())
         .collect();
     assert_eq!(got.join(", "), vary);
-    for name in absent {
-        assert!(response.headers().get(name).is_none(), "{name}");
-    }
+    assert_eq!(
+        response
+            .headers()
+            .get("access-control-allow-origin")
+            .and_then(|v| v.to_str().ok()),
+        allow_origin
+    );
     rig.stop().await;
 }
 
@@ -235,7 +254,7 @@ async fn a_bulk_304_exposes_its_tag_and_has_no_content_type() {
     assert_eq!(second.status().as_u16(), 304);
     assert_eq!(second.headers().get("etag"), Some(&tag));
     let exposed = second.headers().get("access-control-expose-headers");
-    assert_eq!(exposed.unwrap(), "ETag, Retry-After");
+    assert_eq!(exposed.unwrap(), "etag,retry-after");
     assert!(second.headers().get("content-type").is_none());
     rig.stop().await;
 }

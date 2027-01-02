@@ -98,6 +98,92 @@ impl JsonLogic {
     pub const fn weight(&self) -> usize {
         self.weight
     }
+
+    /// Collect static top-level context attribute names read by this document; returns `false` when it can read
+    /// dynamic or whole-context attributes.
+    pub(crate) fn collect_needed<'a>(
+        &'a self,
+        terms: &'a [crate::ast::SegmentTerm],
+        out: &mut Vec<&'a str>,
+    ) -> bool {
+        collect_skel(&self.root, terms, out)
+    }
+}
+
+fn collect_skel<'a>(
+    skel: &'a Skel,
+    terms: &'a [crate::ast::SegmentTerm],
+    out: &mut Vec<&'a str>,
+) -> bool {
+    match skel {
+        Skel::Leaf(expr) => collect_expr(expr, out),
+        Skel::Term(idx) => {
+            if let Some(term) = terms.get(*idx) {
+                crate::ast::note_root(&term.path, out);
+            }
+            true
+        }
+        Skel::And(items) | Skel::Or(items) => {
+            items.iter().all(|item| collect_skel(item, terms, out))
+        }
+        Skel::Not(inner) | Skel::Truthy(inner) => collect_skel(inner, terms, out),
+    }
+}
+
+fn collect_expr<'a>(expr: &'a Expr, out: &mut Vec<&'a str>) -> bool {
+    match expr {
+        Expr::Lit(_) | Expr::Fail => true,
+        Expr::List(items) | Expr::Logic { items, .. } | Expr::If(items) => {
+            items.iter().all(|item| collect_expr(item, out))
+        }
+        Expr::Not { operand, .. } => collect_expr(operand, out),
+        Expr::Cmp { left, right, .. } => collect_expr(left, out) && collect_expr(right, out),
+        Expr::Var(var) => collect_var(var, out),
+        Expr::Array { .. } => false,
+        Expr::Op { op, args } => collect_op(*op, args, out),
+    }
+}
+
+fn collect_var<'a>(var: &'a Var, out: &mut Vec<&'a str>) -> bool {
+    match var {
+        Var::Computed(_) => false,
+        Var::Named {
+            path,
+            default,
+            extra,
+            ..
+        } => {
+            if path.is_empty() || path.first().is_some_and(String::is_empty) {
+                return false;
+            }
+            crate::ast::note_root(path, out);
+            default.as_deref().is_none_or(|d| collect_expr(d, out))
+                && extra.iter().all(|item| collect_expr(item, out))
+        }
+    }
+}
+
+fn collect_op<'a>(op: Op, args: &'a Args, out: &mut Vec<&'a str>) -> bool {
+    match op {
+        Op::Missing | Op::MissingSome | Op::Set => false,
+        Op::Cmp(_)
+        | Op::Not
+        | Op::NotNot
+        | Op::Plus
+        | Op::Minus
+        | Op::Mult
+        | Op::Div
+        | Op::Mod
+        | Op::Min
+        | Op::Max
+        | Op::Abs
+        | Op::Cat
+        | Op::ContainsAll
+        | Op::ContainsAny
+        | Op::ContainsNone
+        | Op::Merge
+        | Op::Substr => args.items.iter().all(|item| collect_expr(item, out)),
+    }
 }
 
 /// The logical skeleton of a document that has `inSegment` terms (a document without is one leaf).

@@ -164,7 +164,7 @@ impl Loader {
                 file: None,
                 unknown: Vec::new(),
                 objects: Arc::default(),
-                files: Vec::new(),
+                files: Arc::default(),
                 unkept: None,
                 provider_files: None,
                 unreadable: false,
@@ -499,7 +499,7 @@ impl Loader {
             let now = self.prepare_from();
             let cache = Arc::clone(&self.parses);
             let parsed = offload::run_blocking(move || {
-                prepare_flags(&body, &refused, (&FlagMap::new(), now), cache.queries())
+                prepare_flags(&body, &refused, (&FlagMap::new(), now), &cache)
             })
             .await
             .ok()?;
@@ -530,7 +530,7 @@ impl Loader {
         let segments = match self.segment_setup.clone().filter(|_| documented) {
             Some(setup) => {
                 let files = identified(&segment_files);
-                let built = setup.build(&definitions).checked_by_object(&setup, &files);
+                let built = setup.build_by_object(&files);
                 built.declare_uses();
                 // a store that does not answer is left to the first pass, as one that fails
                 tokio::select! {

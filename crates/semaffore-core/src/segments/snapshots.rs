@@ -234,12 +234,21 @@ impl Segments {
             return self.pull_snapshot(snap, version).await;
         }
         let turn = Arc::clone(&snap.first.lock());
+        let weak = Arc::downgrade(&turn);
         let loaded = turn
             .get_or_init(|| async {
                 if snap.loaded.load(Ordering::Acquire) {
                     return Ok(PullEnd::Stands);
                 }
-                self.pull_snapshot(snap, version).await
+                let res = self.pull_snapshot(snap, version).await;
+                if res.is_err() {
+                    // clear before OnceCell caches the Err so concurrent callers retry immediately
+                    let mut now = snap.first.lock();
+                    if weak.upgrade().is_some_and(|t| Arc::ptr_eq(&now, &t)) {
+                        *now = Arc::default();
+                    }
+                }
+                res
             })
             .await
             .clone();
@@ -354,15 +363,15 @@ impl Segments {
         }
         *seen = version;
         snap.loaded.store(true, Ordering::Release);
-        drop(seen);
-        if !kept {
-            self.states.tell_installed();
-        }
         // released while it was read: the next release looks at it again
         snap.taken.store(true, Ordering::Release);
         // a load that worked ends the failure, whichever path made it (semaphore `Holder.Refresh` stores a fresh state)
         snap.failing.store(false, Ordering::Release);
         snap.broken.store(false, Ordering::Release);
+        drop(seen);
+        if !kept {
+            self.states.tell_installed();
+        }
         Ok(if kept {
             Published::Kept
         } else {
@@ -399,7 +408,9 @@ impl Segments {
         let set = if set.iter().all(|id| id.len() <= self.max_id) {
             set
         } else {
-            set.iter().filter(|id| id.len() <= self.max_id).collect()
+            let mut filtered = Members::with_capacity(set.len());
+            filtered.extend(set.iter().filter(|id| id.len() <= self.max_id));
+            filtered
         };
         let set = set.fitted();
         Ok((set.len() <= seg.spec.max_entries).then_some(set))
@@ -440,7 +451,7 @@ async fn kept_or_new(
 
 /// Lets go of a replaced set on a blocking thread: freeing a large one takes long. A request that still answers from
 /// it holds it too, and then frees it when it is done.
-async fn free_off_thread(replaced: Arc<Option<Members>>) {
+pub(super) async fn free_off_thread<T: Send + 'static>(replaced: T) {
     // cancelled only when the runtime shuts down
     drop(tokio::task::spawn_blocking(move || drop(replaced)).await);
 }

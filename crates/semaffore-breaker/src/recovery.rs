@@ -623,7 +623,7 @@ impl<P: Clone> Recovery<P> {
                 .saturating_add(1)
         } else {
             // a call that failed for another reason says nothing of the connection
-            if call.replied {
+            if call.replied && self.streak.load(Ordering::Relaxed) != 0 {
                 self.streak.store(0, Ordering::Relaxed);
             }
             0
