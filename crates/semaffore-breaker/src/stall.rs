@@ -60,6 +60,8 @@ impl Tally {
 
     /// One more call counted at `at`, as `add` calls; one long after the last drops what was counted before.
     fn add(self, add: u32, at: u64) -> Self {
+        // past 2^48 ms (about 8,900 years) `since` stays 0, so short calls no longer reach the span
+        let at = at.min(LAST_MASK);
         let since = at.saturating_sub(self.last);
         let stale = self.count == 0 || since > millis(FORGET);
         let (before, spread, last) = if stale {
@@ -205,5 +207,81 @@ impl Stall {
         self.made.store(at, Ordering::Relaxed);
         self.tally.store(0, Ordering::Relaxed);
         Some(Remake(Arc::clone(self)))
+    }
+}
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    /// For every valid field triple, pack and unpack round-trips with no field overflowing into its neighbor; for every word, unpack and pack is the identity.
+    #[kani::proof]
+    fn tally_pack_unpack_roundtrip() {
+        let count: u64 = kani::any();
+        let spread: u64 = kani::any();
+        let last: u64 = kani::any();
+        kani::assume(count <= 15);
+        kani::assume(spread <= SPREAD_MASK);
+        kani::assume(last <= LAST_MASK);
+        let tally = Tally {
+            count,
+            spread,
+            last,
+        };
+        let back = Tally::of(tally.word());
+        assert!(back.count == count && back.spread == spread && back.last == last);
+
+        let word: u64 = kani::any();
+        assert!(Tally::of(word).word() == word);
+    }
+
+    /// For every packed word, every increment in `{1, CALLS}`, and every timestamp fitting in 48 bits, `Tally::add` keeps every field within its bit width and round-trips through `word`.
+    #[kani::proof]
+    fn tally_add_preserves_field_bounds() {
+        let word: u64 = kani::any();
+        let add: u32 = if kani::any() { 1 } else { CALLS };
+        let at: u64 = kani::any();
+        kani::assume(at <= LAST_MASK);
+        let next = Tally::of(word).add(add, at);
+        assert!(next.count <= u64::from(CALLS));
+        assert!(next.spread <= millis(SPAN));
+        assert!(next.last <= LAST_MASK);
+        let back = Tally::of(next.word());
+        assert!(back.count == next.count && back.spread == next.spread && back.last == next.last);
+    }
+
+    /// For every packed word and arbitrary `Duration` (converted the way `Stall::unanswered` does), `Tally::add` keeps `last` within 48 bits and preserves exact timestamp round-trip.
+    #[kani::proof]
+    fn tally_add_arbitrary_now_roundtrip() {
+        let word: u64 = kani::any();
+        let secs: u64 = kani::any();
+        let nanos: u32 = kani::any();
+        kani::assume(nanos < 1_000_000_000);
+        let now = Duration::new(secs, nanos);
+        let at = u64::try_from(now.as_millis())
+            .unwrap_or(u64::MAX)
+            .saturating_add(1);
+        let next = Tally::of(word).add(1, at);
+        let back = Tally::of(next.word());
+        assert!(back.last == next.last);
+    }
+
+    /// For every `waited` and `bound`, `Stall::counts` never panics and is monotone in `waited`.
+    #[kani::proof]
+    fn stall_counts_no_panic_and_monotone() {
+        let w1_s: u64 = kani::any();
+        let w1_n: u32 = kani::any();
+        let w2_s: u64 = kani::any();
+        let w2_n: u32 = kani::any();
+        let b_s: u64 = kani::any();
+        let b_n: u32 = kani::any();
+        kani::assume(w1_n < 1_000_000_000 && w2_n < 1_000_000_000 && b_n < 1_000_000_000);
+        let w1 = Duration::new(w1_s, w1_n);
+        let w2 = Duration::new(w2_s, w2_n);
+        let bound = Duration::new(b_s, b_n);
+        kani::assume(w1 <= w2);
+        if Stall::counts(w1, bound) {
+            assert!(Stall::counts(w2, bound));
+        }
     }
 }

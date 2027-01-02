@@ -45,8 +45,16 @@ struct Script {
     element: Option<String>,
     /// The reply when a lookup command is queued in `MULTI` (the server then aborts the transaction at `EXEC`).
     queued: Option<String>,
+    /// The reply to `DISCARD` itself.
+    discard: Option<String>,
     /// The reply to `EXEC` itself.
     exec: Option<String>,
+    /// The reply to `MULTI` itself (when set, no transaction opens).
+    multi: Option<String>,
+    /// When set, a queued command whose key contains `.0` fails with `.1`.
+    queued_key_error: Option<(&'static str, String)>,
+    /// Counts write commands (`HINCRBY`, `ZADD`, `SET`) received.
+    writes: Arc<AtomicUsize>,
     /// When set, `element` is the reply only of the lookups whose key holds this text.
     only_key: Option<&'static str>,
     /// When set, overrides the reply for any command whose key (arg 1) equals `.0`.
@@ -90,6 +98,8 @@ struct Script {
     cursors: Arc<Mutex<Vec<String>>>,
     /// The reply to the command of this name, as bytes.
     raw: Option<(&'static str, Vec<u8>)>,
+    /// The reply to `EXEC` when at least one command was queued inside `MULTI`.
+    nonempty_exec: Option<String>,
     /// While it holds `false` no command is answered: the handshake of a dial does not end.
     gate: Option<tokio::sync::watch::Receiver<bool>>,
 }
@@ -344,6 +354,14 @@ fn refused_when_queued(script: &Script, name: &str, lookup: bool) -> Option<Stri
     script.queued.clone().filter(|_| lookup)
 }
 
+fn refused_key_when_queued(script: &Script, words: &[String]) -> Option<String> {
+    let (needle, err) = script.queued_key_error.as_ref()?;
+    words
+        .get(1)
+        .is_some_and(|key| key.contains(needle))
+        .then(|| err.clone())
+}
+
 /// What a connection to the scripted server holds between two commands.
 #[derive(Default)]
 struct Session {
@@ -357,6 +375,12 @@ struct Session {
 impl Session {
     /// The reply that the row puts in place of the usual one. Inside a transaction the line is taken when it runs.
     fn scripted_line(&self, script: &Script, name: &str, words: &[String]) -> Option<LostAnswer> {
+        if script.hang_up_on == Some("WRITE_EXEC")
+            && name == "EXEC"
+            && self.queued.as_ref().is_some_and(|items| !items.is_empty())
+        {
+            return Some(LostAnswer::Close);
+        }
         if let Some((key, raw)) = &script.key_raw
             && words.get(1).is_some_and(|k| k == key)
         {
@@ -395,11 +419,27 @@ impl Session {
             }
             "PING" => "+PONG\r\n".to_owned(),
             "MULTI" => {
+                if let Some(err) = script.multi {
+                    return Some(err);
+                }
                 self.queued = Some(Vec::new());
                 self.aborted = false;
                 "+OK\r\n".to_owned()
             }
-            "EXEC" => return self.exec(script),
+            "DISCARD" => {
+                if let Some(err) = script.discard {
+                    return Some(err);
+                }
+                self.queued = None;
+                self.aborted = false;
+                "+OK\r\n".to_owned()
+            }
+            "EXEC" => {
+                if self.queued.is_none() && script.multi.is_some() {
+                    return Some("-ERR EXEC without MULTI\r\n".to_owned());
+                }
+                return self.exec(script);
+            }
             _ => self.command(script, &name, words),
         })
     }
@@ -415,21 +455,28 @@ impl Session {
             return None;
         }
         let items = self.queued.take().unwrap_or_default();
-        Some(if let Some(raw) = script.exec {
-            raw
-        } else if self.aborted {
-            "-EXECABORT Transaction discarded because of previous errors.\r\n".to_owned()
-        } else {
-            let body: String = items.iter().map(|w| in_transaction(&script, w)).collect();
-            format!("*{}\r\n{body}", items.len())
-        })
+        Some(
+            if !items.is_empty()
+                && let Some(raw) = script.nonempty_exec
+            {
+                raw
+            } else if let Some(raw) = script.exec {
+                raw
+            } else if self.aborted {
+                "-EXECABORT Transaction discarded because of previous errors.\r\n".to_owned()
+            } else {
+                let body: String = items.iter().map(|w| in_transaction(&script, w)).collect();
+                format!("*{}\r\n{body}", items.len())
+            },
+        )
     }
 
     /// The reply to any other command: queued in a transaction, else answered at once.
     fn command(&mut self, script: Script, name: &str, words: Vec<String>) -> String {
         match (&mut self.queued, is_lookup(&words)) {
             (Some(items), lookup) => {
-                let refusal = refused_when_queued(&script, name, lookup);
+                let refusal = refused_key_when_queued(&script, &words)
+                    .or_else(|| refused_when_queued(&script, name, lookup));
                 queue(items, words, refusal.as_ref(), &mut self.aborted)
             }
             (None, true) if scripted(&script, &words) => {
@@ -447,6 +494,9 @@ async fn script_for(shared: &Shared, words: &[String], session: &mut Session) ->
         drop(gate.wait_for(|open| *open).await);
     }
     let name = words.first().map(|w| w.to_ascii_uppercase());
+    if matches!(name.as_deref(), Some("HINCRBY" | "ZADD" | "SET")) {
+        script.writes.fetch_add(1, Ordering::SeqCst);
+    }
     if name.as_deref() == Some("SET") && words.get(1).is_some_and(|key| key.ends_with(":retention"))
     {
         script.notes.fetch_add(1, Ordering::SeqCst);
@@ -1249,7 +1299,7 @@ async fn a_lost_transaction_is_settled_by_the_reply_to_the_marker_read(
     let fake = Fake::start().await;
     let gets = Arc::new(AtomicUsize::new(0));
     fake.set(Script {
-        hang_up_on: Some("EXEC"),
+        hang_up_on: Some("WRITE_EXEC"),
         get: Some(reply.to_owned()),
         gets: Arc::clone(&gets),
         ..Script::default()
@@ -1288,7 +1338,7 @@ async fn open_attempts(
 ) {
     let fake = Fake::start().await;
     fake.set(Script {
-        hang_up_on: Some("EXEC"),
+        hang_up_on: Some("WRITE_EXEC"),
         get: Some(WRONG_TYPE.to_owned()),
         ..Script::default()
     });
@@ -2782,10 +2832,9 @@ async fn a_cluster_client_is_made_again_node_by_node_past_a_silent_node() {
         dead: true,
         ..healthy
     });
-    // a key of the silent node, sent by the cluster client; waited for past the five seconds that need no `PING`
-    assert!(slot_of("foo") > 8191);
-    let command = ["SET", "foo", "v"].map(str::to_owned).to_vec();
-    drop(client.transaction_by(&[command], None).await);
+    // a `PING`, which the cluster client sends to the silent node too (a lookup of one key goes to the client of its
+    // node); waited for past the five seconds that need no second `PING`
+    assert!(!client.ping().await, "the silent node answered");
     let made = wait_until(Duration::from_millis(10), async || {
         log.lines_with("made again node by node") == 1
     });
@@ -3385,4 +3434,224 @@ async fn primary_reads_doubt_slot_table_on_inline_clusterdown(#[case] batched: b
         .await;
         assert!(recovered, "version never reloaded slots after CLUSTERDOWN");
     }
+}
+
+/// `#580`: missing `+multi` or `+exec` stops at the empty `MULTI`/`EXEC` probe before writing any counts; once
+/// allowed again, exports resume and log it.
+#[rstest]
+#[case::multi_denied(
+    Some("-NOPERM User u has no permissions to run the 'multi' command\r\n"),
+    None
+)]
+#[case::exec_noperm(
+    None,
+    Some("-NOPERM User u has no permissions to run the 'exec' command\r\n")
+)]
+#[case::exec_abort_noperm(
+    None,
+    Some(
+        "-EXECABORT Transaction discarded because of previous errors: NOPERM User u has no permissions to run the 'exec' command\r\n"
+    )
+)]
+#[tokio::test]
+async fn usage_probe_stops_before_writing_when_multi_or_exec_is_denied(
+    #[case] multi: Option<&str>,
+    #[case] exec: Option<&str>,
+) {
+    let fake = Fake::start().await;
+    let writes = Arc::new(AtomicUsize::new(0));
+    fake.set(Script {
+        multi: multi.map(str::to_owned),
+        exec: exec.map(str::to_owned),
+        writes: Arc::clone(&writes),
+        ..Script::default()
+    });
+    let log = capture_logs();
+    let (sink, _) = usage_sink(fake.port).await;
+    let got = sink.export(&one_use(), 0).await;
+    assert_eq!(got, Err(UsageError::Unavailable));
+    assert_eq!(writes.load(Ordering::SeqCst), 0, "nothing written");
+    fake.set(Script {
+        writes: Arc::clone(&writes),
+        ..Script::default()
+    });
+    assert_eq!(sink.export(&one_use(), 0).await, Ok(()));
+    assert!(writes.load(Ordering::SeqCst) > 0);
+    assert_eq!(log.lines_with("cannot start a transaction"), 1);
+    assert_eq!(log.lines_with("can start a transaction again"), 1);
+}
+
+/// `#580`: a user configured per the docs (with `+multi +exec` and without `+discard`) passes the probe and exports.
+#[rstest]
+#[tokio::test]
+async fn usage_probe_allows_documented_user_without_discard() {
+    let fake = Fake::start().await;
+    fake.set(Script {
+        discard: Some(
+            "-NOPERM User u has no permissions to run the 'discard' command\r\n".to_owned(),
+        ),
+        ..Script::default()
+    });
+    let (sink, _) = usage_sink(fake.port).await;
+    assert_eq!(sink.export(&one_use(), 0).await, Ok(()));
+}
+
+/// `#580`: if `MULTI` is revoked after the probe succeeded, the batch returns `Refused` (neither marker presence nor
+/// absence is trustworthy outside a transaction) and subsequent exports pause on re-probe.
+#[rstest]
+#[case::only_multi_revoked(None)]
+#[case::multi_and_hincrby_revoked(Some(
+    "-NOPERM User u has no permissions to run the 'hincrby' command\r\n"
+))]
+#[tokio::test]
+async fn usage_mid_run_multi_refusal_settles_and_pauses(#[case] hincrby_refusal: Option<&str>) {
+    let fake = Fake::start().await;
+    let writes = Arc::new(AtomicUsize::new(0));
+    fake.set(Script {
+        writes: Arc::clone(&writes),
+        ..Script::default()
+    });
+    let log = capture_logs();
+    let (sink, _) = usage_sink(fake.port).await;
+    assert_eq!(sink.export(&one_use(), 0).await, Ok(()));
+    fake.set(Script {
+        multi: Some("-NOPERM User u has no permissions to run the 'multi' command\r\n".to_owned()),
+        raw: hincrby_refusal.map(|r| ("HINCRBY", r.as_bytes().to_vec())),
+        writes: Arc::clone(&writes),
+        ..Script::default()
+    });
+    assert_eq!(sink.export(&one_use(), 0).await, Err(UsageError::Refused));
+    let before = writes.load(Ordering::SeqCst);
+    assert_eq!(
+        sink.export(&one_use(), 0).await,
+        Err(UsageError::Unavailable)
+    );
+    assert_eq!(writes.load(Ordering::SeqCst), before, "paused on re-probe");
+    assert_eq!(log.lines_with("refused MULTI mid-batch"), 1);
+}
+
+/// `#581`: key-pattern ACL denying `:m:*` without naming `'set' command` falls back to unmarked writes; denying
+/// counter keys still returns `Refused`.
+#[rstest]
+#[case::marker_key_denied(":m:", Ok(()))]
+#[case::counter_key_denied(":h:", Err(UsageError::Refused))]
+#[tokio::test]
+async fn usage_key_pattern_noperm_retries_unmarked_only_for_markers(
+    #[case] needle: &'static str,
+    #[case] want: Result<(), UsageError>,
+) {
+    let fake = Fake::start().await;
+    fake.set(Script {
+        queued_key_error: Some((
+            needle,
+            "-NOPERM this user has no permissions to access one of the keys used as arguments\r\n"
+                .to_owned(),
+        )),
+        ..Script::default()
+    });
+    let log = capture_logs();
+    let (sink, _) = usage_sink(fake.port).await;
+    assert_eq!(sink.export(&one_use(), 0).await, want);
+    let disabled = usize::from(want.is_ok());
+    assert_eq!(log.lines_with("runs without delivery markers"), disabled);
+}
+
+/// `#582`: on a cluster where one shard is silent, usage writes and marker reads for flag sets on the healthy shard
+/// succeed through that shard's per-node client.
+#[rstest]
+#[tokio::test]
+async fn usage_cluster_routes_writes_and_gets_through_healthy_shard() {
+    let end = 8191;
+    let set = (0..1000)
+        .map(|n| format!("set-{n}"))
+        .find(|set| slot_of(set) > end)
+        .unwrap();
+    let (silent, healthy) = (Fake::start_as(true).await, Fake::start_as(true).await);
+    let slots = Some(split_slots(silent.port, healthy.port, end));
+    silent.set(Script {
+        slots: slots.clone(),
+        mute: true,
+        ..Script::default()
+    });
+    healthy.set(Script {
+        slots,
+        ..Script::default()
+    });
+    let store = connected(store_in_cluster_with(healthy.port, SILENT_TIMEOUTS, "").await).await;
+    let sink = ValkeyUsageSink::new(
+        Arc::try_unwrap(store).ok().unwrap(),
+        Layout::new("").unwrap(),
+        Retention::default(),
+        Box::new(|| USAGE_NOW),
+        "row",
+    );
+    let records = [UsageRecord {
+        flag_set: set,
+        ..one_use()[0].clone()
+    }];
+    let got = semaffore_testhelpers::within_test_timeout("flush", sink.export(&records, 0))
+        .await
+        .unwrap();
+    assert_eq!(got, Ok(()));
+    let gets = Arc::new(AtomicUsize::new(0));
+    healthy.set(Script {
+        slots: Some(split_slots(silent.port, healthy.port, end)),
+        hang_up_on: Some("EXEC"),
+        get: Some("$-1\r\n".to_owned()),
+        gets: Arc::clone(&gets),
+        ..Script::default()
+    });
+    let Err(UsageError::Lost(attempt)) =
+        semaffore_testhelpers::within_test_timeout("lost", sink.export(&records, 0))
+            .await
+            .unwrap()
+    else {
+        panic!("expected Lost when healthy shard hangs up on EXEC");
+    };
+    let settled = semaffore_testhelpers::within_test_timeout("settle", async {
+        loop {
+            let outcome = sink.settle(attempt).await;
+            if gets.load(Ordering::SeqCst) > 0 {
+                return outcome;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(settled, Settlement::NotApplied);
+}
+
+/// `#583`: a cluster primary replying `-READONLY` with `timeouts.io: 1s` returns `UsageError::ReadOnly` promptly
+/// instead of hitting GLIDE's 3x cluster retry timeout and returning `UsageError::Lost`.
+#[rstest]
+#[tokio::test]
+async fn usage_cluster_readonly_returns_readonly_without_cluster_retry_timeout() {
+    let fake = Fake::start_as(true).await;
+    let writes = Arc::new(AtomicUsize::new(0));
+    fake.set(Script {
+        slots: Some(slots_of(fake.port)),
+        nonempty_exec: Some(
+            "-READONLY You can't write against a read only replica.\r\n".to_owned(),
+        ),
+        writes: Arc::clone(&writes),
+        ..Script::default()
+    });
+    let timeouts = "lookupTimeout: 1s, timeouts: {connect: 1m, io: 1s}";
+    let store = connected(store_in_cluster_with(fake.port, timeouts, "").await).await;
+    let sink = ValkeyUsageSink::new(
+        Arc::try_unwrap(store).ok().unwrap(),
+        Layout::new("").unwrap(),
+        Retention::default(),
+        Box::new(|| USAGE_NOW),
+        "row",
+    );
+    let got = semaffore_testhelpers::within_test_timeout("export", sink.export(&one_use(), 0))
+        .await
+        .unwrap();
+    assert_eq!(got, Err(UsageError::ReadOnly));
+    assert!(
+        writes.load(Ordering::SeqCst) > 0,
+        "probe passed and usage write reached the shard"
+    );
 }
