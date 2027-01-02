@@ -1,8 +1,8 @@
 //! The task of a [`Flusher`] and its flushes.
 
 use super::{
-    Chunk, EARLY_PAUSE, Fanout, FlushSettings, FlushStats, Flusher, KeepLedger, Parked, Pass,
-    Queue, Sent, cut, flag_set_of, go_first, share,
+    Chunk, EARLY_PAUSE, Failure, Fanout, FlushSettings, FlushStats, Flusher, KeepLedger, Parked,
+    Pass, Queue, Sent, cut, flag_set_of, go_first, share,
 };
 use parking_lot::Mutex;
 use semaffore_core::AttemptId;
@@ -511,6 +511,7 @@ impl Flusher {
             read_only: false,
             stop,
             cut: false,
+            failure: Failure::None,
         };
         // a flush that only settles lost answers asks the store too
         let had_parked = !self.parked.lock().is_empty();
@@ -518,6 +519,7 @@ impl Flusher {
         // a flag set whose lost answer the store could not settle sends nothing now: the flush did not do its work, even
         // when no new count of that set is owed
         let mut unreached = !blocked.is_empty();
+        pass.fail_if(unreached);
         // the ledger is drained on every flush that is not early, whatever is parked
         let owed = self.take_owed(drain);
         let event_count = i64::try_from(owed.len()).unwrap_or(i64::MAX);
@@ -598,6 +600,7 @@ impl Flusher {
             // the time of the flush is over: this chunk and the rest were not sent and stay owed
             if pass.over() {
                 unreached |= pass.failed_over();
+                pass.fail_if(pass.failed_over());
                 pass.cut |= !pass.timed_out();
                 stopped_at = position;
                 cut = true;
