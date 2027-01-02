@@ -90,8 +90,8 @@ struct Script {
     cursors: Arc<Mutex<Vec<String>>>,
     /// The reply to the command of this name, as bytes.
     raw: Option<(&'static str, Vec<u8>)>,
-    /// How many `CLUSTER` commands arrived (counted before checking `dead`).
-    slots_calls: Arc<AtomicUsize>,
+    /// Connection IDs that sent a `CLUSTER` command, noted before `dead` takes effect.
+    slots_conns: Arc<Mutex<Vec<usize>>>,
     /// Connection IDs that served `EXISTS` commands, in order.
     exists_conns: Arc<Mutex<Vec<usize>>>,
     /// While it holds `false` no command is answered: the handshake of a dial does not end.
@@ -450,7 +450,7 @@ async fn script_for(shared: &Shared, words: &[String], session: &mut Session) ->
         .first()
         .is_some_and(|w| w.eq_ignore_ascii_case("CLUSTER"))
     {
-        script.slots_calls.fetch_add(1, Ordering::SeqCst);
+        script.slots_conns.lock().push(session.conn_id);
     }
     if let Some(mut gate) = script.gate.clone() {
         drop(gate.wait_for(|open| *open).await);
@@ -3232,16 +3232,38 @@ async fn slot_refresh_finishes_promptly_from_healthy_shard_past_silent_shard() {
         ..Script::default()
     });
     healthy.set(Script {
-        slots: Some(initial),
+        slots: Some(initial.clone()),
         ..Script::default()
     });
-    let timeouts = "lookupTimeout: 500ms, timeouts: {connect: 5s, io: 5s}";
+    // `io` bounds each slot read and is far above the wait below: a read that asks the silent shard before the
+    // healthy one does not end in time.
+    let timeouts = "lookupTimeout: 500ms, timeouts: {connect: 5s, io: 1m}";
     let store = connected(store_in_cluster_with(healthy.port, timeouts, "").await).await;
+    let key_on_first = (0..2000)
+        .map(|n| format!("first-now-healthy-{n}"))
+        .find(|k| slot_of(k) <= end)
+        .unwrap();
+    // `CLUSTER SLOTS` may come from the topology reads of GLIDE too: only the one on the connection that served a
+    // lookup is the relay's own, from its node client.
+    let lookup_conns = Arc::new(Mutex::new(Vec::new()));
+    silent.set(Script {
+        slots: Some(initial.clone()),
+        exists_conns: Arc::clone(&lookup_conns),
+        ..Script::default()
+    });
+    let first = [Command::Exists {
+        key: key_on_first.clone(),
+    }];
+    assert!(matches!(
+        store.round_trip(&first).await.as_deref(),
+        Ok([Ok(_)])
+    ));
+    let node_conn = *lookup_conns.lock().last().unwrap();
     // Silence the first shard and make the second shard report all slots moved to it.
-    let silent_slots = Arc::new(AtomicUsize::new(0));
+    let silent_slots = Arc::new(Mutex::new(Vec::new()));
     silent.set(Script {
         slots: Some(moved.clone()),
-        slots_calls: Arc::clone(&silent_slots),
+        slots_conns: Arc::clone(&silent_slots),
         dead: true,
         ..Script::default()
     });
@@ -3255,16 +3277,11 @@ async fn slot_refresh_finishes_promptly_from_healthy_shard_past_silent_shard() {
         )),
         ..Script::default()
     });
-    let started = tokio::time::Instant::now();
     let _ = store
         .round_trip(&[Command::Exists { key: moved_key }])
         .await;
-    // The healthy shard should answer well before the 5 s silent-shard timeout.
-    let key_on_first = (0..2000)
-        .map(|n| format!("first-now-healthy-{n}"))
-        .find(|k| slot_of(k) <= end)
-        .unwrap();
-    let moved_over = wait_until(Duration::from_millis(20), async || {
+    let ceiling = Duration::from_secs(20);
+    let moved_over = wait_until_within(ceiling, Duration::from_millis(20), async || {
         matches!(
             store
                 .round_trip(&[Command::Exists {
@@ -3278,20 +3295,23 @@ async fn slot_refresh_finishes_promptly_from_healthy_shard_past_silent_shard() {
     .await;
     assert!(moved_over);
     assert!(
-        silent_slots.load(Ordering::SeqCst) >= 1,
+        silent_slots.lock().contains(&node_conn),
         "expected CLUSTER SLOTS to be dispatched to silent shard concurrently"
-    );
-    assert!(
-        started.elapsed() < Duration::from_secs(4),
-        "elapsed {:?}",
-        started.elapsed()
     );
 }
 
-async fn serve_empty_second_slots(listener: TcpListener, port: u16, calls: Arc<AtomicUsize>) {
+async fn serve_empty_second_slots(
+    listener: TcpListener,
+    port: u16,
+    lookup_conns: Arc<Mutex<HashSet<usize>>>,
+) {
     let mut chunk = [0_u8; 4096];
+    let calls = Arc::new(AtomicUsize::new(0));
+    let mut accepted = 0_usize..;
     while let Ok((mut socket, _)) = listener.accept().await {
         let calls = Arc::clone(&calls);
+        let lookup_conns = Arc::clone(&lookup_conns);
+        let conn_id = accepted.next();
         tokio::spawn(async move {
             let mut pending = Vec::new();
             while let Ok(n @ 1..) = socket.read(&mut chunk).await {
@@ -3301,6 +3321,9 @@ async fn serve_empty_second_slots(listener: TcpListener, port: u16, calls: Arc<A
                     let cmd = words
                         .first()
                         .map_or_else(String::new, |w| w.to_ascii_uppercase());
+                    if cmd == "EXISTS" {
+                        lookup_conns.lock().extend(conn_id);
+                    }
                     let reply = empty_second_reply(&cmd, port, &calls);
                     if socket.write_all(reply.as_bytes()).await.is_err() {
                         return;
@@ -3330,22 +3353,28 @@ fn empty_second_reply(cmd: &str, port: u16, calls: &AtomicUsize) -> String {
 async fn missing_slot_table_triggers_reload_on_subsequent_lookup() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
-    let slots_calls = Arc::new(AtomicUsize::new(0));
+    let lookup_conns = Arc::new(Mutex::new(HashSet::new()));
     let server = tokio::spawn(serve_empty_second_slots(
         listener,
         port,
-        Arc::clone(&slots_calls),
+        Arc::clone(&lookup_conns),
     ));
     let store = connected(store_in_cluster(port, "").await).await;
-    let reloaded = wait_until(Duration::from_millis(50), async || {
-        let _ = store
-            .round_trip(&[Command::Exists {
-                key: "after-reload".to_owned(),
-            }])
-            .await;
-        slots_calls.load(Ordering::SeqCst) >= 3
-    })
+    // GLIDE reads the slots itself too, so the count of reads says nothing. A table makes the relay's node client, and
+    // lookups then move from the connection of the cluster client to that one.
+    let reloaded = wait_until_within(
+        Duration::from_secs(20),
+        Duration::from_millis(50),
+        async || {
+            let _ = store
+                .round_trip(&[Command::Exists {
+                    key: "after-reload".to_owned(),
+                }])
+                .await;
+            lookup_conns.lock().len() >= 2
+        },
+    )
     .await;
     server.abort();
-    assert!(reloaded, "calls={}", slots_calls.load(Ordering::SeqCst));
+    assert!(reloaded, "no lookup reached a node client");
 }
