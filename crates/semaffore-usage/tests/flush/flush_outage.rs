@@ -889,7 +889,10 @@ async fn shutdown_cancels_long_retry_wait_and_runs_final_flush() {
     tried_a.notified().await;
     count(&ledger, "b", 10);
     stop.cancel();
-    run.await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), run)
+        .await
+        .unwrap()
+        .unwrap();
     assert!(sink.wrote_b.load(Ordering::SeqCst));
 }
 

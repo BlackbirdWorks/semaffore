@@ -96,6 +96,8 @@ struct Script {
     cursors: Arc<Mutex<Vec<String>>>,
     /// The reply to the command of this name, as bytes.
     raw: Option<(&'static str, Vec<u8>)>,
+    /// The reply to `EXEC` when at least one command was queued inside `MULTI`.
+    nonempty_exec: Option<String>,
     /// While it holds `false` no command is answered: the handshake of a dial does not end.
     gate: Option<tokio::sync::watch::Receiver<bool>>,
 }
@@ -443,14 +445,20 @@ impl Session {
             return None;
         }
         let items = self.queued.take().unwrap_or_default();
-        Some(if let Some(raw) = script.exec {
-            raw
-        } else if self.aborted {
-            "-EXECABORT Transaction discarded because of previous errors.\r\n".to_owned()
-        } else {
-            let body: String = items.iter().map(|w| in_transaction(&script, w)).collect();
-            format!("*{}\r\n{body}", items.len())
-        })
+        Some(
+            if !items.is_empty()
+                && let Some(raw) = script.nonempty_exec
+            {
+                raw
+            } else if let Some(raw) = script.exec {
+                raw
+            } else if self.aborted {
+                "-EXECABORT Transaction discarded because of previous errors.\r\n".to_owned()
+            } else {
+                let body: String = items.iter().map(|w| in_transaction(&script, w)).collect();
+                format!("*{}\r\n{body}", items.len())
+            },
+        )
     }
 
     /// The reply to any other command: queued in a transaction, else answered at once.
@@ -3166,16 +3174,15 @@ async fn usage_probe_allows_documented_user_without_discard() {
     assert_eq!(sink.export(&one_use(), 0).await, Ok(()));
 }
 
-/// `#580`: if `MULTI` is revoked after the probe succeeded, the marked chunk returns `Lost` so `settle` checks
-/// whether writes landed outside the transaction, and subsequent exports pause on re-probe.
+/// `#580`: if `MULTI` is revoked after the probe succeeded, the batch returns `Refused` (neither marker presence nor
+/// absence is trustworthy outside a transaction) and subsequent exports pause on re-probe.
 #[rstest]
-#[case::only_multi_revoked("$5\r\nrow-2\r\n", Settlement::Applied)]
-#[case::multi_and_hincrby_revoked("$-1\r\n", Settlement::NotApplied)]
+#[case::only_multi_revoked(None)]
+#[case::multi_and_hincrby_revoked(Some(
+    "-NOPERM User u has no permissions to run the 'hincrby' command\r\n"
+))]
 #[tokio::test]
-async fn usage_mid_run_multi_refusal_settles_and_pauses(
-    #[case] marker_reply: &str,
-    #[case] want: Settlement,
-) {
+async fn usage_mid_run_multi_refusal_settles_and_pauses(#[case] hincrby_refusal: Option<&str>) {
     let fake = Fake::start().await;
     let writes = Arc::new(AtomicUsize::new(0));
     fake.set(Script {
@@ -3187,14 +3194,11 @@ async fn usage_mid_run_multi_refusal_settles_and_pauses(
     assert_eq!(sink.export(&one_use(), 0).await, Ok(()));
     fake.set(Script {
         multi: Some("-NOPERM User u has no permissions to run the 'multi' command\r\n".to_owned()),
-        get: Some(marker_reply.to_owned()),
+        raw: hincrby_refusal.map(|r| ("HINCRBY", r.as_bytes().to_vec())),
         writes: Arc::clone(&writes),
         ..Script::default()
     });
-    let Err(UsageError::Lost(attempt)) = sink.export(&one_use(), 0).await else {
-        panic!("expected Lost for marked mid-run MULTI refusal");
-    };
-    assert_eq!(sink.settle(attempt).await, want);
+    assert_eq!(sink.export(&one_use(), 0).await, Err(UsageError::Refused));
     let before = writes.load(Ordering::SeqCst);
     assert_eq!(
         sink.export(&one_use(), 0).await,
@@ -3302,9 +3306,13 @@ async fn usage_cluster_routes_writes_and_gets_through_healthy_shard() {
 #[tokio::test]
 async fn usage_cluster_readonly_returns_readonly_without_cluster_retry_timeout() {
     let fake = Fake::start_as(true).await;
+    let writes = Arc::new(AtomicUsize::new(0));
     fake.set(Script {
         slots: Some(slots_of(fake.port)),
-        exec: Some("-READONLY You can't write against a read only replica.\r\n".to_owned()),
+        nonempty_exec: Some(
+            "-READONLY You can't write against a read only replica.\r\n".to_owned(),
+        ),
+        writes: Arc::clone(&writes),
         ..Script::default()
     });
     let timeouts = "lookupTimeout: 1s, timeouts: {connect: 1m, io: 1s}";
@@ -3320,4 +3328,8 @@ async fn usage_cluster_readonly_returns_readonly_without_cluster_retry_timeout()
         .await
         .unwrap();
     assert_eq!(got, Err(UsageError::ReadOnly));
+    assert!(
+        writes.load(Ordering::SeqCst) > 0,
+        "probe passed and usage write reached the shard"
+    );
 }
