@@ -86,9 +86,10 @@ pub struct GlideOptions {
     /// instead of asking for a primary with `INFO REPLICATION`, and reads (also batches and `MULTI`/`EXEC` of read
     /// commands) go to that node. Writes are refused by the server with `READONLY`.
     pub read_only_endpoint: bool,
-    /// The request timeout when the connection sets none (`timeouts.io`). `None` takes one second, the default of the
-    /// lookups; the usage exporter takes 30 seconds, as semaphore's exporter does (`cloudtimeout.Default`, the bound
-    /// of one flush), because one transaction of 500 flags is about a thousand commands.
+    /// The request timeout when the connection sets none (`timeouts.io`). `None` takes ten times `lookupTimeout`
+    /// clamped to `[1s, 60s]` (`1s` at the default `lookupTimeout: 100ms`); the usage exporter takes 30 seconds, as
+    /// semaphore's exporter does (`cloudtimeout.Default`, the bound of one flush), because one transaction of 500
+    /// flags is about a thousand commands.
     pub default_io_timeout: Option<Duration>,
     /// The wait before the first try of a refused transaction; `None` is one minute (it doubles up to 15 minutes).
     pub transaction_recheck: Option<Duration>,

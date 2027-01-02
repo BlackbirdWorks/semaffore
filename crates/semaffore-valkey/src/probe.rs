@@ -12,6 +12,22 @@ use super::{
 };
 use crate::{connect::Login, connector};
 
+/// `GlideNode::send` always keeps error replies inline, so convert any server error reply back to `Err` for probes
+/// that expect non-inline semantics.
+fn shard_reply_to_err(values: Vec<ValkeyValue>) -> Result<Vec<ValkeyValue>, GlideError> {
+    if let Some(ValkeyValue::ServerError(err)) = values
+        .iter()
+        .find(|v| matches!(v, ValkeyValue::ServerError(_)))
+    {
+        let text = match err.details() {
+            Some(details) if !details.is_empty() => format!("{}: {details}", err.err_code()),
+            _ => err.err_code().to_owned(),
+        };
+        return Err(GlideError::Request(text));
+    }
+    Ok(values)
+}
+
 impl ValkeyStore {
     /// Does the server answer `PING`? Logs the state change (up or down), never anything of the data.
     ///
@@ -58,7 +74,12 @@ impl ValkeyStore {
                 let mut ping = pipe();
                 ping.cmd("PING");
                 async move {
-                    tokio::time::timeout(limit, self.run_mode(&ping, false, Via::Slot(shard))).await
+                    let got = tokio::time::timeout(limit, shard.send(&ping)).await;
+                    got.map(|sent| match sent {
+                        super::Sent::Answer(res) | super::Sent::Redirected(res) => {
+                            res.and_then(shard_reply_to_err)
+                        }
+                    })
                 }
             })
             .collect();
@@ -74,6 +95,19 @@ impl ValkeyStore {
             return last;
         }
         tokio::time::timeout(limit, self.run(&ping)).await
+    }
+
+    async fn run_probe(
+        &self,
+        pipeline: &glide::pipeline::Pipeline,
+        via: Via<'_>,
+    ) -> Result<Vec<ValkeyValue>, GlideError> {
+        let result = self.run_mode(pipeline, false, via).await;
+        if matches!(via, Via::Slot(_)) {
+            result.and_then(shard_reply_to_err)
+        } else {
+            result
+        }
     }
 
     fn keyed_owner(&self, key: &str) -> Option<std::sync::Arc<super::Shard<super::GlideNode>>> {
@@ -127,7 +161,7 @@ impl ValkeyStore {
             let listed = [words];
             let shard = self.keyed_owner(key);
             let via = shard.as_deref().map_or(Via::Cluster, Via::Slot);
-            let send = tokio::time::timeout(self.io_timeout, self.run_mode(&pipeline, false, via));
+            let send = tokio::time::timeout(self.io_timeout, self.run_probe(&pipeline, via));
             if let Ok(Err(err)) = self.reported(&listed, false, 0, send).await
                 && Failure::is_denied(&err)
             {
@@ -343,7 +377,7 @@ impl ValkeyStore {
             let listed = [words.iter().map(String::as_str).collect()];
             let owner = words.get(1).and_then(|key| self.keyed_owner(key));
             let via = owner.as_deref().map_or(Via::Cluster, Via::Slot);
-            let send = tokio::time::timeout(self.io_timeout, self.run_mode(&pipeline, false, via));
+            let send = tokio::time::timeout(self.io_timeout, self.run_probe(&pipeline, via));
             match self.reported(&listed, false, 0, send).await {
                 Ok(Ok(_)) => {}
                 Ok(Err(err)) if Failure::is_denied(&err) => {
@@ -381,7 +415,7 @@ impl ValkeyStore {
                 .and_then(|words| words.get(1))
                 .and_then(|key| self.keyed_owner(key));
             let via = owner.as_deref().map_or(Via::Cluster, Via::Slot);
-            let send = tokio::time::timeout(self.io_timeout, self.run_mode(&pipeline, false, via));
+            let send = tokio::time::timeout(self.io_timeout, self.run_probe(&pipeline, via));
             self.reported(&listed, true, 0, send).await
         });
         let mut denied = false;

@@ -944,10 +944,11 @@ async fn a_connect_that_never_returns_is_given_up_and_tried_again() {
     assert!(ok, "cluster not ok");
     let options = GlideOptions {
         cluster: true,
+        read_from: Some(semaffore_valkey::ReadFrom::PreferReplica),
         ..GlideOptions::default()
     };
     let seed = format!("127.0.0.1:{}", proxy.port);
-    let store = connect(&[seed], ", timeouts: {connect: 1s}", &options).await;
+    let store = connect(&[seed], ", timeouts: {connect: 1s, io: 2s}", &options).await;
     assert!(semaffore_testhelpers::wait_up(test_timeout(), async || store.ping().await).await);
     // a call counts after half its bound: well under the client's own request timeout, which ends it
     let store = Arc::new(

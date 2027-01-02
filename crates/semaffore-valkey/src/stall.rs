@@ -53,8 +53,9 @@ impl Stall {
 }
 
 /// Does the server still answer on this client? A slow server and a silent one look the same to calls that are
-/// dropped at their bound, so before a client is replaced it is asked once: an answer, a refusal of `PING` too, says
-/// it is slow. The client's own request timeout bounds it, and [`PING_BOUND`].
+/// dropped at their bound, so before a client is replaced it is asked once: on a standalone client an answer, a refusal
+/// of `PING` too, says it is slow. On a cluster client only `Ok` proves every primary answered: a `NOPERM` reply does
+/// not. The client's own request timeout bounds it, and [`PING_BOUND`].
 async fn answers(
     client: &Client,
     tracer: Option<&DialTracer>,
@@ -63,13 +64,20 @@ async fn answers(
     let mut ping = pipe();
     ping.cmd("PING");
     let span = client_span(tracer, "valkey.ping", address);
-    let answered =
+    let (answered, failed) =
         match tokio::time::timeout(PING_BOUND, ValkeyStore::run_on(client, &ping, false)).await {
-            Ok(Ok(_)) => true,
-            Ok(Err(err)) => matches!(client, Client::Standalone(_)) && reply_code(&err).is_some(),
-            Err(_) => false,
+            Ok(Ok(_)) => (true, None),
+            Ok(Err(err)) if matches!(client, Client::Standalone(_)) => {
+                if reply_code(&err).is_some() {
+                    (true, None)
+                } else {
+                    (false, Some(classify_check(&err)))
+                }
+            }
+            Ok(Err(err)) => (false, Some(classify_check(&err))),
+            Err(_) => (false, Some(Class::Timeout)),
         };
-    end_span(span, (!answered).then_some(Class::Timeout));
+    end_span(span, failed);
     answered
 }
 

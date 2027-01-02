@@ -3254,3 +3254,55 @@ async fn single_refused_address_skips_node_by_node_fallback() {
     assert!(saw_refused, "{:?}", spans.ended());
     assert_eq!(log.lines_with("node by node"), 0, "{}", log.text());
 }
+
+/// `#569`: cluster probes sent through a shard still surface inline `ServerError` replies (`NOPERM`, `LOADING`).
+#[rstest]
+#[tokio::test]
+async fn cluster_shard_probes_surface_denied_command_and_ping_errors() {
+    let fake = Fake::start_as(true).await;
+    let store = connected(store_in_cluster(fake.port, "").await).await;
+    let plan = semaffore_core::ProbePlan {
+        sets: Vec::new(),
+        keys: Vec::new(),
+        snapshots: vec![semaffore_core::SnapshotProbe::Scan("snap:s".to_owned())],
+        held: None,
+        meta_key: None,
+    };
+    store.declare(&plan);
+    fake.set(Script {
+        slots: Some(slots_of(fake.port)),
+        raw: Some((
+            "SSCAN",
+            b"-NOPERM User u has no permissions to run the 'sscan' command\r\n".to_vec(),
+        )),
+        ..Script::default()
+    });
+    assert_eq!(
+        store.probe().await,
+        Check::Failed(Class::Permission, "SSCAN")
+    );
+    fake.set(Script {
+        slots: Some(slots_of(fake.port)),
+        raw: Some(("PING", b"-LOADING Valkey is loading\r\n".to_vec())),
+        ..Script::default()
+    });
+    assert!(!store.ping().await);
+    fake.set(Script {
+        slots: Some(slots_of(fake.port)),
+        raw: Some((
+            "PING",
+            b"-NOPERM User u has no permissions to run the 'ping' command\r\n".to_vec(),
+        )),
+        ..Script::default()
+    });
+    assert!(!store.ping().await);
+    let lookup_plan = semaffore_core::ProbePlan {
+        sets: vec![("seg:s".to_owned(), false)],
+        keys: Vec::new(),
+        snapshots: Vec::new(),
+        held: None,
+        meta_key: None,
+    };
+    store.declare(&lookup_plan);
+    assert_eq!(store.probe().await, Check::Passed);
+}
