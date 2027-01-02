@@ -424,7 +424,7 @@ async fn usage_is_written_with_the_keys_and_commands_of_semaphore(#[case] text: 
         assert_eq!(sink.export(&records, 0).await, Ok(()), "{}", row.name);
         let mut seen = Vec::new();
         let all = async {
-            while seen.len() < row.commands.len() {
+            while without_probe(&seen).len() < row.commands.len() {
                 seen.extend(server.take());
                 tokio::task::yield_now().await;
             }
@@ -432,10 +432,38 @@ async fn usage_is_written_with_the_keys_and_commands_of_semaphore(#[case] text: 
         semaffore_testhelpers::within_test_timeout(&row.name, all)
             .await
             .unwrap();
+        let mut seen = without_probe(&seen);
         // the note is written beside the flush: its place among the commands is no part of the contract
         seen.sort_by_key(|words| !words.iter().any(|word| word.ends_with(":retention")));
         assert_eq!(seen, row.commands, "{}", row.name);
     }
+}
+
+/// Drops the empty `MULTI`/`EXEC` transaction probe pair before comparing recorded commands.
+fn without_probe(sent: &[Words]) -> Vec<Words> {
+    let mut out = Vec::with_capacity(sent.len());
+    let mut index = 0;
+    while index < sent.len() {
+        let is_probe = sent
+            .get(index)
+            .and_then(|words| words.first())
+            .map(String::as_str)
+            == Some("MULTI")
+            && sent
+                .get(index.saturating_add(1))
+                .and_then(|words| words.first())
+                .map(String::as_str)
+                == Some("EXEC");
+        if is_probe {
+            index = index.saturating_add(2);
+            continue;
+        }
+        if let Some(words) = sent.get(index) {
+            out.push(words.clone());
+        }
+        index = index.saturating_add(1);
+    }
+    out
 }
 
 /// semaphore's own contract vectors (`sdk/v1/segments/testdata/contract/v1/meta.jsonl`, copied from `960b05e8e`): the
