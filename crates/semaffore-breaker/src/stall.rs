@@ -60,6 +60,7 @@ impl Tally {
 
     /// One more call counted at `at`, as `add` calls; one long after the last drops what was counted before.
     fn add(self, add: u32, at: u64) -> Self {
+        // past 2^48 ms (about 8,900 years) `since` stays 0, so short calls no longer reach the span
         let at = at.min(LAST_MASK);
         let since = at.saturating_sub(self.last);
         let stale = self.count == 0 || since > millis(FORGET);

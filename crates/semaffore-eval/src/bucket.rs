@@ -95,48 +95,79 @@ const fn in_range((start, end): (u32, u32), hash: u32) -> bool {
     start <= hash && end > hash
 }
 
+/// The modulus of a plan: the shares, given in walk order, summed and cut once.
+#[inline]
+fn modulus_of(shares: impl Iterator<Item = f64>) -> u32 {
+    let mut sum = 0.0_f64;
+    for pct in shares {
+        sum += pct;
+    }
+    trunc_u32(sum * MULTIPLIER)
+}
+
+/// What the walk over the shares carries from one name to the next.
+#[derive(Default)]
+struct Walk {
+    start: f64,
+    /// The place of the last name with a share above zero.
+    last: Option<usize>,
+}
+
+impl Walk {
+    /// The bucket range of the name at `place`.
+    #[inline]
+    fn take(&mut self, place: usize, pct: f64) -> (u32, u32) {
+        let (end, range) = bucket_step(self.start, pct);
+        if pct > 0.0 {
+            self.last = Some(place);
+        }
+        self.start = end;
+        range
+    }
+}
+
+/// The place of the first range that holds `hash`, else `last`.
+#[inline]
+fn place_of(
+    mut ranges: impl Iterator<Item = (u32, u32)>,
+    hash: u32,
+    last: Option<usize>,
+) -> Option<usize> {
+    ranges.position(|range| in_range(range, hash)).or(last)
+}
+
 impl PercentagePlan {
     pub(crate) fn new<'a>(
         percentages: impl DoubleEndedIterator<Item = (&'a str, f64)> + ExactSizeIterator + Clone,
         variations: Option<&Variations>,
     ) -> Self {
-        let mut sum = 0.0_f64;
-        for (_, pct) in percentages.clone().rev() {
-            sum += pct;
-        }
-        let mut start = 0.0_f64;
-        let mut last = None;
+        let modulus = modulus_of(percentages.clone().rev().map(|(_, pct)| pct));
+        let mut walk = Walk::default();
         let entries = percentages
             .rev()
             .enumerate()
             .map(|(place, (name, pct))| {
-                let (end, range) = bucket_step(start, pct);
-                if pct > 0.0 {
-                    last = Some(place);
-                }
-                start = end;
+                let (start, end) = walk.take(place, pct);
                 let index = variations.and_then(|v| v.position(name));
                 PercentageEntry {
-                    start: range.0,
-                    end: range.1,
+                    start,
+                    end,
                     name: name.into(),
                     index,
                 }
             })
             .collect();
         Self {
-            modulus: trunc_u32(sum * MULTIPLIER),
+            modulus,
             entries,
-            last,
+            last: walk.last,
         }
     }
 
     fn serving_place(&self, flag_key: &str, bucketing_key: &str) -> Option<usize> {
         let hash = hash(flag_key, bucketing_key, self.modulus);
-        self.entries
-            .iter()
-            .position(|entry| in_range((entry.start, entry.end), hash))
-            .or(self.last)
+        let ranges = self.entries.iter().map(|entry| (entry.start, entry.end));
+        place_of(ranges, hash, self.last)
     }
 
     /// The variation name, its pre-resolved position and the place in the plan served for `(flag_key, bucketing_key)`.
@@ -168,7 +199,7 @@ mod proofs {
         }
     }
 
-    /// For every bounded flag/bucketing key (1+1 ASCII bytes) and every `modulus`, `hash` never overflows, gives 0 when `modulus == 0`, and stays below `modulus` otherwise.
+    /// For the flag key `a`, every one-byte ASCII bucketing key and every `modulus`, `hash` never overflows, gives 0 when `modulus == 0`, and stays below `modulus` otherwise.
     #[kani::proof]
     #[kani::unwind(4)]
     fn hash_in_modulus_range() {
@@ -204,33 +235,17 @@ mod proofs {
         kani::assume(sum.is_finite() && sum > 0.0);
         kani::assume(sum * MULTIPLIER <= f64::from(u32::MAX));
 
-        let mut start = 0.0_f64;
-        let mut last = None;
+        let mut walk = Walk::default();
         let mut ranges = [(0_u32, 0_u32); 3];
         let mut i = 0;
         while i < 3 {
-            let pct = shares[i];
-            let (end, range) = bucket_step(start, pct);
-            ranges[i] = range;
-            if pct > 0.0 {
-                last = Some(i);
-            }
-            start = end;
+            ranges[i] = walk.take(i, shares[i]);
             i += 1;
         }
-        let modulus = trunc_u32(sum * MULTIPLIER);
+        let modulus = modulus_of(shares.into_iter());
         let raw: u32 = kani::any();
         let bucket = raw.checked_rem(modulus).unwrap_or(0);
-        let mut found = None;
-        let mut j = 0;
-        while j < 3 {
-            if in_range(ranges[j], bucket) {
-                found = Some(j);
-                break;
-            }
-            j += 1;
-        }
-        let chosen = found.or(last);
+        let chosen = place_of(ranges.into_iter(), bucket, walk.last);
         assert!(chosen.is_some());
         if let Some(idx) = chosen {
             assert!(idx < 3);

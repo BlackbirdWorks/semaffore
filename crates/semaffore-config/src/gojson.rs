@@ -156,6 +156,9 @@ mod proofs {
             assert!(at >= 1 && at <= text.len());
             assert!(text.as_bytes().get(at - 1) == Some(&b'e'));
             assert!(text.as_bytes().get(at) != Some(&b'-'));
+        } else {
+            let first = text.bytes().position(|b| b == b'e');
+            assert!(first.is_none_or(|e| text.as_bytes().get(e + 1) == Some(&b'-')));
         }
     }
 }

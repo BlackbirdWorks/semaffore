@@ -156,6 +156,16 @@ fn zone_offset(cur: &mut Cursor<'_>) -> Option<i128> {
     Some(sign.saturating_mul(seconds))
 }
 
+/// The instant of the fields of a date, in nanoseconds since the epoch.
+#[inline]
+const fn epoch_nanos(date_seconds: i128, since_midnight: i128, offset: i128, nanos: i128) -> i128 {
+    date_seconds
+        .saturating_add(since_midnight)
+        .saturating_sub(offset)
+        .saturating_mul(NANOS_PER_SECOND)
+        .saturating_add(nanos)
+}
+
 fn read(text: &str, form: &Layout) -> Option<i128> {
     let mut cur = Cursor(text.as_bytes());
     let year = cur.fixed(4)?;
@@ -170,21 +180,18 @@ fn read(text: &str, form: &Layout) -> Option<i128> {
     )
     .ok()?;
     let epoch_seconds = civil::date(1970, 1, 1).duration_until(date).as_secs();
-    let (mut seconds, mut nanos, mut offset) = (i128::from(epoch_seconds), 0_i128, 0_i128);
+    let (mut since_midnight, mut nanos, mut offset) = (0_i128, 0_i128, 0_i128);
     if let Some(separator) = form.separator {
-        let since_midnight = time_of_day(&mut cur, separator, form.loose)?;
-        seconds = seconds.saturating_add(since_midnight);
+        since_midnight = time_of_day(&mut cur, separator, form.loose)?;
         nanos = cur.fraction();
         if form.zone && cur.byte(b'Z').is_none() {
             offset = zone_offset(&mut cur)?;
         }
     }
-    cur.0.is_empty().then_some(
-        seconds
-            .saturating_sub(offset)
-            .saturating_mul(NANOS_PER_SECOND)
-            .saturating_add(nanos),
-    )
+    let date_seconds = i128::from(epoch_seconds);
+    cur.0
+        .is_empty()
+        .then_some(epoch_nanos(date_seconds, since_midnight, offset, nanos))
 }
 
 /// A date of a flag document, as a configuration reads it: a text without a zone is UTC. The result is in nanoseconds
@@ -281,7 +288,7 @@ mod proofs {
         }
     }
 
-    /// For every epoch second in years 0000..9999 and valid time, offset and fraction fields, nanosecond assembly never overflows `i128`.
+    /// For every epoch second in years 0000..9999 and valid time, offset and fraction fields, `epoch_nanos` gives the checked result: nothing overflows `i128` or saturates.
     #[kani::proof]
     fn date_epoch_assembly_no_overflow() {
         let epoch_seconds: i128 = kani::any();
@@ -298,6 +305,6 @@ mod proofs {
             .and_then(|s| s.checked_sub(offset))
             .and_then(|s| s.checked_mul(NANOS_PER_SECOND))
             .and_then(|n| n.checked_add(nanos));
-        assert!(total.is_some());
+        assert!(total == Some(epoch_nanos(epoch_seconds, since_midnight, offset, nanos)));
     }
 }

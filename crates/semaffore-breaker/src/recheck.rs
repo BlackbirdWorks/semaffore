@@ -248,7 +248,7 @@ impl Recheck {
 mod proofs {
     use super::*;
 
-    /// Once armed with `first` and `cap` in `1ms..=34 years`, initial arm and doubling never exceed `cap`, never reach zero, and `due_at` never equals `NOT_ARMED`.
+    /// Once armed with `first` and `cap` in `1ms..=34 years`, the initial wait and one doubling of it never exceed `cap`, never reach zero, and `due_at` never equals `NOT_ARMED`.
     #[kani::proof]
     fn retry_wait_never_exceeds_cap_or_zero() {
         let first_s: u64 = kani::any();
