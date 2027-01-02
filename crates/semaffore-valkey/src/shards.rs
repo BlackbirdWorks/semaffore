@@ -12,7 +12,7 @@
 use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use arc_swap::{ArcSwap, ArcSwapOption};
@@ -285,6 +285,7 @@ impl Shards {
             table: ArcSwapOption::empty(),
             stale: AtomicBool::new(false),
             loading: LoadGate::default(),
+            waits: AtomicU64::new(0),
             loaded: Mutex::new(None),
         }
     }

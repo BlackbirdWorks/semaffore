@@ -279,6 +279,8 @@ struct Shards {
     table: ArcSwapOption<Table>,
     stale: AtomicBool,
     loading: LoadGate,
+    /// The scans that found a read running and waited for it to end.
+    waits: AtomicU64,
     loaded: Mutex<Option<Instant>>,
     /// Told of every new table: it forgets what it counted for the nodes that are gone.
     revival: Arc<Recovery<semaffore_core::Command>>,
@@ -518,6 +520,58 @@ impl ValkeyStore {
     #[must_use]
     pub fn recovery_noted(&self) -> bool {
         self.revival.noted()
+    }
+
+    /// Is a read of the slots of a cluster running? False on any other connection.
+    ///
+    /// ```
+    /// use semaffore_config::{Bootstrap, Connection};
+    /// use semaffore_valkey::{GlideOptions, ValkeyStore};
+    ///
+    /// # #[tokio::main]
+    /// # async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// let bootstrap = Bootstrap::from_yaml_with(
+    ///     "version: 2\nconnections:\n  one: {type: file, path: .}\n  two: {type: valkey, addresses: [localhost:1]}\nflags: {sources: [{connection: one, key: a.yaml}]}\n",
+    ///     &Default::default(),
+    /// )?;
+    /// let Some(Connection::Valkey(connection)) = bootstrap.connections.get("two") else {
+    ///     return Err("no valkey connection".into());
+    /// };
+    /// let options = GlideOptions::default();
+    /// let store = ValkeyStore::connect_with("two", connection, &options, &|_| None).await?;
+    /// assert!(!store.slot_read_running());
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn slot_read_running(&self) -> bool {
+        self.endpoint.shards.loading.held()
+    }
+
+    /// How many scans of a snapshot, sent on by a redirect, waited for a running read of the slots to end.
+    ///
+    /// ```
+    /// use semaffore_config::{Bootstrap, Connection};
+    /// use semaffore_valkey::{GlideOptions, ValkeyStore};
+    ///
+    /// # #[tokio::main]
+    /// # async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// let bootstrap = Bootstrap::from_yaml_with(
+    ///     "version: 2\nconnections:\n  one: {type: file, path: .}\n  two: {type: valkey, addresses: [localhost:1]}\nflags: {sources: [{connection: one, key: a.yaml}]}\n",
+    ///     &Default::default(),
+    /// )?;
+    /// let Some(Connection::Valkey(connection)) = bootstrap.connections.get("two") else {
+    ///     return Err("no valkey connection".into());
+    /// };
+    /// let options = GlideOptions::default();
+    /// let store = ValkeyStore::connect_with("two", connection, &options, &|_| None).await?;
+    /// assert_eq!(store.slot_read_waits(), 0);
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn slot_read_waits(&self) -> u64 {
+        self.endpoint.shards.waits.load(Ordering::Relaxed)
     }
 
     /// Is the connection a read-only endpoint (no primary at the address, served in the static way)?

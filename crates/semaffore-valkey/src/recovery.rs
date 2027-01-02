@@ -269,7 +269,9 @@ impl Lifeline<Command> for Reconnect {
 /// let gate = semaffore_valkey::LoadGate::default();
 /// assert!(gate.claim_now());
 /// assert!(!gate.claim_now());
+/// assert!(gate.held());
 /// gate.finish();
+/// assert!(!gate.held());
 /// assert!(gate.claim_now());
 /// ```
 #[derive(Debug, Default)]
@@ -283,6 +285,12 @@ impl LoadGate {
     #[must_use]
     pub fn claim_now(&self) -> bool {
         !self.running.swap(true, Ordering::AcqRel)
+    }
+
+    /// Does a holder have the claim?
+    #[must_use]
+    pub fn held(&self) -> bool {
+        self.running.load(Ordering::Acquire)
     }
 
     /// The claim, waiting for the holder to finish.
