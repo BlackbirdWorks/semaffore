@@ -649,7 +649,6 @@ async fn clusterdown_while_another_node_is_waiting_still_probes_the_shard() {
     let waiter = Arc::new(ManualWaiter::new());
     let hand = RetryWaiter(Arc::new(Paced(Arc::clone(&waiter))));
     let store = cluster_store_waiting(live, "1m", Some(hand)).await;
-    // First fail a lookup on the lower shard (`asks_away` -> `ASK` to `dead`) so `Recovery` is non-idle.
     let lower_key = key_where(|slot| slot <= LAST_LIVE_SLOT);
     let upper_key = key_where(|slot| slot > LAST_LIVE_SLOT);
     let upper_tx = [
@@ -661,11 +660,15 @@ async fn clusterdown_while_another_node_is_waiting_still_probes_the_shard() {
             ids: vec!["alice".to_owned()],
         },
     ];
+    // First fail a lookup on the lower shard, each node sending it on to `dead`, so `Recovery` is non-idle.
     one.asks_away.store(true, Ordering::SeqCst);
+    two.asks_away.store(true, Ordering::SeqCst);
     let _ = store
         .round_trip(&[Command::Exists { key: lower_key }])
         .await;
+    assert!(store.recovery_noted(), "nothing is waiting for a reconnect");
     one.asks_away.store(false, Ordering::SeqCst);
+    two.asks_away.store(false, Ordering::SeqCst);
     // Now send `MULTI`/`EXEC` to the upper shard, which returns `CLUSTERDOWN` while `Recovery` is non-idle.
     let _ = store.round_trip(&upper_tx).await;
     let before_probe = two.received.lock().len();

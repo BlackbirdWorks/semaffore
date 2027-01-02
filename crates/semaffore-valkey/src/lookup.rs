@@ -536,6 +536,7 @@ impl ValkeyStore {
                 .await;
             return;
         }
+        shards.waits.fetch_add(1, Ordering::Relaxed);
         let started = Instant::now();
         if tokio::time::timeout(self.io_timeout, shards.claim_after_running())
             .await

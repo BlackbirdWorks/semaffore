@@ -302,7 +302,9 @@ impl ValkeyStore {
         Ok(values)
     }
 
-    /// Splits a batched primary read (`watch`, `metadata`) by shard owner so one failed shard fails only its own keys.
+    /// Splits a batched primary read (`watch`, `metadata`) by shard owner so that, for keys whose owner is known, a
+    /// failed shard fails only its own keys. Keys with no known owner go by slot, at most [`MAX_CLUSTER_CONCURRENCY`]
+    /// groups at once under the one deadline, so the slots of a silent node can use it up for the others.
     ///
     /// Emits one client span over all `words`, matching `plain_groups` and Go.
     pub(super) async fn cluster_primary_reads(

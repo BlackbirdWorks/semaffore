@@ -90,8 +90,6 @@ struct Script {
     cursors: Arc<Mutex<Vec<String>>>,
     /// The reply to the command of this name, as bytes.
     raw: Option<(&'static str, Vec<u8>)>,
-    /// How many `CLUSTER` commands arrived (counted before awaiting `gate`).
-    slots_calls: Arc<AtomicUsize>,
     /// While it holds `false` no command is answered: the handshake of a dial does not end.
     gate: Option<tokio::sync::watch::Receiver<bool>>,
 }
@@ -445,12 +443,6 @@ impl Session {
 /// The row's script as it stands when a command arrives, after its gate is open and its note is counted.
 async fn script_for(shared: &Shared, words: &[String], session: &mut Session) -> Script {
     let script = shared.lock().clone();
-    if words
-        .first()
-        .is_some_and(|w| w.eq_ignore_ascii_case("CLUSTER"))
-    {
-        script.slots_calls.fetch_add(1, Ordering::SeqCst);
-    }
     if let Some(mut gate) = script.gate.clone() {
         drop(gate.wait_for(|open| *open).await);
     }
@@ -3231,13 +3223,19 @@ async fn down_shard_stops_read_retries_immediately() {
     let commands = [Command::Exists { key: dead_key }];
     // Wait until at least one lookup fails (marking the shard down), then verify no further retries spin.
     let failed = wait_until(Duration::from_millis(20), async || {
-        matches!(store.round_trip(&commands).await.as_deref(), Ok([Err(_)]))
+        matches!(
+            store.round_trip(&commands).await.as_deref(),
+            Ok([Err(StoreError::Timeout)])
+        )
     })
     .await;
     assert!(failed);
     let before = store.lookup_retries();
     let got = store.round_trip(&commands).await;
-    assert!(matches!(got.as_deref(), Ok([Err(_)])), "{got:?}");
+    assert!(
+        matches!(got.as_deref(), Ok([Err(StoreError::Timeout)])),
+        "{got:?}"
+    );
     assert_eq!(store.lookup_retries(), before);
 }
 
@@ -3268,11 +3266,11 @@ async fn scan_retry_waits_for_slot_reload_and_succeeds() {
         raw: Some(("SSCAN", b"*2\r\n$1\r\n0\r\n*1\r\n$1\r\na\r\n".to_vec())),
         ..Script::default()
     });
-    let timeouts = "lookupTimeout: 2s, timeouts: {connect: 1m, io: 2s}";
+    // `io` bounds both the held read and the scan's wait for it: far above what a loaded machine needs
+    let timeouts = "lookupTimeout: 2s, timeouts: {connect: 1m, io: 1m}";
     let store = connected(store_in_cluster_with(first.port, timeouts, "").await).await;
     // Hold a background reload open at `second`'s gate before starting the scan.
     let scans = Arc::new(AtomicUsize::new(0));
-    let second_slots_calls = Arc::new(AtomicUsize::new(0));
     let trigger_key = (0..1000)
         .map(|n| format!("trigger-k-{n}"))
         .find(|k| slot_of(k) <= end)
@@ -3290,37 +3288,30 @@ async fn scan_retry_waits_for_slot_reload_and_succeeds() {
     });
     second.set(Script {
         slots: Some(moved_all),
-        slots_calls: Arc::clone(&second_slots_calls),
         gate: Some(open_rx),
         raw: Some(("SSCAN", b"*2\r\n$1\r\n0\r\n*1\r\n$1\r\na\r\n".to_vec())),
         ..Script::default()
     });
-    // Step A: fail with CLUSTERDOWN so `shards.doubt()` marks the table stale.
-    let _ = store
-        .round_trip(&[Command::Exists {
-            key: trigger_key.clone(),
-        }])
-        .await;
-    // Step B: trigger `start_reload()` so `LoadGate` is held at `second`'s closed gate.
-    let _ = store
-        .round_trip(&[Command::Exists { key: trigger_key }])
-        .await;
-    // Step C: wait until `second` has actually received `CLUSTER SLOTS`.
-    let reload_held = wait_until(Duration::from_millis(10), async || {
-        second_slots_calls.load(Ordering::SeqCst) >= 1
-    })
-    .await;
-    assert!(reload_held, "background reload never reached second");
-    // Step D: only now start the scan so it hits `claim_after_running()`.
+    // the relay reads the slots at most once a second: move its clock past that pause
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_millis(1100)).await;
+    tokio::time::resume();
+    // the first lookup loses its connection, which puts the slot table in doubt; the second starts the reload
+    for _ in 0..2 {
+        let _ = store
+            .round_trip(&[Command::Exists {
+                key: trigger_key.clone(),
+            }])
+            .await;
+    }
+    assert!(store.slot_read_running(), "the relay started no slot read");
     let scan_store = Arc::clone(&store);
-    let scan_key = key.clone();
-    let scan = tokio::spawn(async move { scan_store.members(&scan_key).await });
-    // Step E: wait until the scan hits `MOVED`, then verify it waits rather than burning attempts.
-    let hit_moved = wait_until(Duration::from_millis(10), async || {
-        scans.load(Ordering::SeqCst) >= 1
+    let scan = tokio::spawn(async move { scan_store.members(&key).await });
+    let settled = wait_until(Duration::from_millis(10), async || {
+        store.slot_read_waits() > 0 || scan.is_finished()
     })
     .await;
-    assert!(hit_moved);
+    assert!(settled);
     assert!(
         !scan.is_finished(),
         "scan must wait for the in-flight reload"
@@ -3329,6 +3320,7 @@ async fn scan_retry_waits_for_slot_reload_and_succeeds() {
     open_tx.send_replace(true);
     let members = scan.await.unwrap().unwrap().unwrap();
     assert!(members.contains("a"));
+    assert_eq!(scans.load(Ordering::SeqCst), 1);
 }
 
 /// `#564` / `#570`: an inline `-CLUSTERDOWN` reply on a single or batched primary read marks the slot table stale so a
@@ -3372,7 +3364,10 @@ async fn primary_reads_doubt_slot_table_on_inline_clusterdown(#[case] batched: b
         .unwrap();
     if batched {
         let first_read = store.watch(std::slice::from_ref(&key), &[]).await.unwrap();
-        assert!(matches!(first_read.versions.as_slice(), [Err(_)]));
+        assert!(matches!(
+            first_read.versions.as_slice(),
+            [Err(StoreError::Unavailable)]
+        ));
         let recovered = wait_until(Duration::from_millis(20), async || {
             store
                 .watch(std::slice::from_ref(&key), &[])
@@ -3382,7 +3377,7 @@ async fn primary_reads_doubt_slot_table_on_inline_clusterdown(#[case] batched: b
         .await;
         assert!(recovered, "watch never reloaded slots after CLUSTERDOWN");
     } else {
-        assert!(store.version(&key).await.is_err());
+        assert_eq!(store.version(&key).await, Err(StoreError::Protocol));
         let recovered = wait_until(
             Duration::from_millis(20),
             async || matches!(store.version(&key).await, Ok(ref v) if *v == want),
