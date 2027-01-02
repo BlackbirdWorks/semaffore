@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use rstest::rstest;
 use semaffore_config::Connection;
-use semaffore_core::{BoxFuture, Command, Store, Waiter};
+use semaffore_core::{BoxFuture, Check, Class, Command, ProbePlan, Store, Waiter, run_bounded};
 use semaffore_testhelpers::{
     ManualWaiter, capture_logs, free_port, install_logs, test_timeout, wait_until,
     within_test_timeout,
@@ -31,7 +31,7 @@ const EVERY: Duration = Duration::from_millis(20);
 struct Node {
     live: u16,
     dead: u16,
-    /// What a lookup of the other half is answered with before the failover.
+    /// What a lookup of the other half is answered with before the failover; with `EXEC` only its transactions fail.
     refusal: &'static str,
     failed_over: AtomicBool,
     /// The slots stay as before the failover, as a node that answers again keeps them.
@@ -77,8 +77,16 @@ impl Node {
             (Some("HELLO"), _) => include_str!("fixtures/revival_02.txt").replace('\n', "\r\n"),
             (Some("CLUSTER"), Some("SLOTS")) => self.slots(),
             (Some("PING"), _) => "+PONG\r\n".to_owned(),
+            // `EXEC` as the refusal: a transaction fails as a whole, and a command on its own is answered
+            (Some("EXEC"), _)
+                if self.refusal == "EXEC" && !self.failed_over.load(Ordering::SeqCst) =>
+            {
+                "-CLUSTERDOWN The cluster is down\r\n".to_owned()
+            }
             (Some("SMISMEMBER" | "EXISTS"), Some(key))
-                if slot_of(key) > LAST_LIVE_SLOT && !self.failed_over.load(Ordering::SeqCst) =>
+                if slot_of(key) > LAST_LIVE_SLOT
+                    && self.refusal != "EXEC"
+                    && !self.failed_over.load(Ordering::SeqCst) =>
             {
                 self.refused.fetch_add(1, Ordering::SeqCst);
                 if self.refusal == "MOVED" {
@@ -777,4 +785,190 @@ async fn clusterdown_while_another_node_is_waiting_still_probes_the_shard() {
         fake.stop().await;
     }
     assert!(recovered);
+}
+
+/// Two nodes with half the slots each, both serving theirs, and a store over them whose pauses end by hand.
+struct Pair {
+    one: Arc<Node>,
+    two: Arc<Node>,
+    fakes: [Served; 2],
+    waiter: Arc<ManualWaiter>,
+    store: Arc<ValkeyStore>,
+}
+
+/// `refusal` is that of [`Node::refusal`], for a node whose `failed_over` a row takes back.
+async fn pair(refusal: &'static str) -> Pair {
+    let first = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let second = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (live, dead) = (
+        first.local_addr().unwrap().port(),
+        second.local_addr().unwrap().port(),
+    );
+    let make = || {
+        Arc::new(Node {
+            live,
+            dead,
+            refusal,
+            failed_over: AtomicBool::new(true),
+            keeps_table: AtomicBool::new(true),
+            asks_away: AtomicBool::new(false),
+            self_moved: AtomicBool::new(false),
+            refused: AtomicUsize::new(0),
+            received: Mutex::default(),
+        })
+    };
+    let (one, two) = (make(), make());
+    let fakes = [
+        Served::start(first, Arc::clone(&one)),
+        Served::start(second, Arc::clone(&two)),
+    ];
+    let waiter = Arc::new(ManualWaiter::new());
+    let hand = RetryWaiter(Arc::new(Paced(Arc::clone(&waiter))));
+    let store = cluster_store_waiting(live, "1m", Some(hand)).await;
+    Pair {
+        one,
+        two,
+        fakes,
+        waiter,
+        store,
+    }
+}
+
+/// Redirects one lookup of the lower half, which makes the store read the slots again.
+async fn redirected_once(store: &ValkeyStore, node: &Node) {
+    let lower = [Command::Exists {
+        key: key_where(|slot| slot <= LAST_LIVE_SLOT),
+    }];
+    node.self_moved.store(true, Ordering::SeqCst);
+    let _ = store.round_trip(&lower).await;
+    node.self_moved.store(false, Ordering::SeqCst);
+}
+
+/// A primary that takes no connection is classed `refused`, so the ungated start check tries again and reports the
+/// recovery once the primary is back.
+#[rstest]
+#[tokio::test]
+async fn the_check_of_a_refused_primary_is_retried_until_it_is_back() {
+    let Pair {
+        two,
+        fakes: [first, second],
+        waiter,
+        store,
+        ..
+    } = pair("CLUSTERDOWN").await;
+    let key = key_where(|slot| slot > LAST_LIVE_SLOT);
+    store.declare(&ProbePlan {
+        keys: vec![key],
+        ..ProbePlan::default()
+    });
+    assert_eq!(store.probe().await, Check::Passed);
+    second.stop().await;
+    let refused = wait_until(EVERY, async || {
+        store.probe().await == Check::Failed(Class::Refused, "")
+    })
+    .await;
+    assert!(refused, "a refused primary is not classed refused");
+    let paused = waiter.waits();
+    let ended = AtomicBool::new(false);
+    let paced = Paced(Arc::clone(&waiter));
+    let check = async {
+        let verdict = run_bounded(store.as_ref(), Duration::from_hours(1), false, &paced).await;
+        ended.store(true, Ordering::SeqCst);
+        verdict
+    };
+    let back = async {
+        assert!(wait_until(EVERY, async || waiter.waits() > paused).await);
+        let listener = TcpListener::bind(("127.0.0.1", two.dead)).await.unwrap();
+        let second = Served::start(listener, Arc::clone(&two));
+        let done = wait_until(EVERY, async || {
+            waiter.tick();
+            ended.load(Ordering::SeqCst)
+        })
+        .await;
+        (second, done)
+    };
+    let (verdict, (second, done)) = tokio::join!(check, back);
+    first.stop().await;
+    second.stop().await;
+    assert!(done);
+    assert_eq!(verdict.check, Check::Passed);
+    assert!(verdict.attempts > 1, "{verdict:?}");
+}
+
+/// An address that the slots no longer name gives its id up, and gets a new one when it is named again.
+#[rstest]
+#[tokio::test]
+async fn a_node_id_is_dropped_with_its_address_and_never_given_again() {
+    let Pair {
+        one,
+        two,
+        fakes,
+        store,
+        ..
+    } = pair("CLUSTERDOWN").await;
+    let mut seen = vec![store.node_ids()];
+    for (keeps, want) in [(false, (1, 2)), (true, (2, 3))] {
+        one.keeps_table.store(keeps, Ordering::SeqCst);
+        two.keeps_table.store(keeps, Ordering::SeqCst);
+        let read = wait_until(EVERY, async || {
+            redirected_once(&store, &one).await;
+            store.node_ids() == want
+        })
+        .await;
+        assert!(read, "{:?}", store.node_ids());
+        seen.push(store.node_ids());
+    }
+    for fake in fakes {
+        fake.stop().await;
+    }
+    assert_eq!(seen, [(2, 2), (1, 2), (2, 3)]);
+}
+
+/// A node noted because its transaction found no primary is named as the slot table names it, so the read of the slots
+/// that a reconnect makes keeps its count: noted again, it is held back and asked a second time before it is counted.
+#[rstest]
+#[tokio::test]
+async fn a_node_noted_by_a_transaction_keeps_its_count_over_a_slot_read() {
+    let Pair {
+        two,
+        fakes,
+        waiter,
+        store,
+        ..
+    } = pair("EXEC").await;
+    let upper_key = key_where(|slot| slot > LAST_LIVE_SLOT);
+    let upper_tx = [
+        Command::Exists {
+            key: upper_key.clone(),
+        },
+        Command::Members {
+            key: upper_key.clone(),
+            ids: vec!["alice".to_owned()],
+        },
+    ];
+    two.failed_over.store(false, Ordering::SeqCst);
+    // the probe is a command on its own, on a key beside the looked up one
+    let probes = || {
+        two.received
+            .lock()
+            .iter()
+            .filter(|command| command.contains(&format!("{upper_key}{{")))
+            .count()
+    };
+    let mut asked = Vec::new();
+    for counted in 1..=2 {
+        let before = probes();
+        let _ = store.round_trip(&upper_tx).await;
+        let done = wait_until(EVERY, async || {
+            waiter.tick();
+            store.reconnects() >= counted
+        })
+        .await;
+        assert!(done, "reconnect {counted} was not counted");
+        asked.push(probes().saturating_sub(before));
+    }
+    for fake in fakes {
+        fake.stop().await;
+    }
+    assert_eq!(asked, [1, 2], "the slot read forgot the count of the node");
 }

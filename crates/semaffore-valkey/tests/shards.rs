@@ -8,9 +8,11 @@ use std::time::Duration;
 use futures_util::future::BoxFuture;
 use glide::ValkeyValue;
 use rstest::rstest;
-use semaffore_core::{Class, Waiter};
+use semaffore_core::{Class, StoreError, Waiter};
 use semaffore_testhelpers::{Bomb, ManualWaiter, wait_until};
-use semaffore_valkey::{GlideError, Node, Sent, Shard};
+use semaffore_valkey::{
+    GlideError, Node, Sent, Shard, WriteError, classify, classify_check, classify_write,
+};
 
 /// The bound the caller puts on one request.
 const BOUND: Duration = Duration::from_secs(2);
@@ -346,6 +348,14 @@ async fn refused_shard_returns_connection_error_not_timeout() {
         second,
         Sent::Answer(Err(GlideError::Connection(_)))
     ));
+    for got in [first, second] {
+        let Sent::Answer(Err(err)) = got else {
+            panic!("not refused: {got:?}");
+        };
+        assert_eq!(classify_check(&err), Class::Refused);
+        assert_eq!(classify(&err), StoreError::Unavailable);
+        assert_eq!(classify_write(&err), WriteError::Lost);
+    }
 }
 
 /// A retry waiter that counts what it is asked and throws a [`Bomb`].

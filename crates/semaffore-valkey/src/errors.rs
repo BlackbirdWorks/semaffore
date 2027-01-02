@@ -146,6 +146,14 @@ impl ServerReply {
 
 const NOPERM: &str = "NOPERM";
 
+/// How the text of a refused connection starts (the `io::Error` text): what [`classify_check`] reads as refused.
+const REFUSED: &str = "Connection refused";
+
+/// The error of a node that takes no connection: [`classify_check`] classes it [`Class::Refused`].
+pub(super) fn refused_connection() -> GlideError {
+    GlideError::Connection(REFUSED.to_owned())
+}
+
 /// What GLIDE 0.10.0 says when no address of a standalone connection is a primary.
 ///
 /// The client exposes no error kind for it (the error is a [`GlideError::Connection`] with this text), so the text is
@@ -433,7 +441,7 @@ pub fn classify_check(err: &GlideError) -> Class {
         || message.starts_with("AuthenticationFailed")
     {
         Class::Auth
-    } else if message.starts_with("Connection refused") {
+    } else if message.starts_with(REFUSED) {
         Class::Refused
     } else if message.starts_with("failed to lookup address") {
         Class::Dns

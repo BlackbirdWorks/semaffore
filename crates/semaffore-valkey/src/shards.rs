@@ -27,7 +27,8 @@ use tokio::time::Instant;
 
 use crate::{
     Address, Client, GlideError, GlideNode, Link, LoadGate, Owned, ReadFrom, Shards, Table,
-    ValkeyStore, ValkeyValue, dial, discard, pipe, reply::slot_ranges, reply_code,
+    ValkeyStore, ValkeyValue, dial, discard, errors::refused_connection, pipe, reply::slot_ranges,
+    reply_code,
 };
 
 /// The least time between two reads of the slots.
@@ -109,7 +110,7 @@ impl<N: Node> Shard<N> {
     /// Sends the pipeline to the node. A node that is down, or that refuses a connection while the request waits,
     /// fails the call at once. A node that does not answer holds the call until the caller's bound, or the client's.
     pub async fn send(&self, pipeline: &glide::pipeline::Pipeline) -> Sent {
-        let refused = || Sent::Answer(Err(GlideError::Connection("connection refused".to_owned())));
+        let refused = || Sent::Answer(Err(refused_connection()));
         if self.is_down() {
             return refused();
         }
@@ -313,8 +314,19 @@ impl Shards {
     /// Returns a stable id for `address` starting at `SLOTS` so it never collides with unowned slot numbers.
     fn id_for(&self, address: &Address) -> usize {
         let mut ids = self.ids.lock();
-        let next = usize::from(crate::SLOTS).saturating_add(ids.len());
-        *ids.entry(address.clone()).or_insert(next)
+        if let Some(id) = ids.named.get(address) {
+            return *id;
+        }
+        let id = usize::from(crate::SLOTS).saturating_add(ids.issued);
+        ids.issued = ids.issued.saturating_add(1);
+        ids.named.insert(address.clone(), id);
+        id
+    }
+
+    /// The addresses that hold an id, and the ids given out since the store was made.
+    pub(super) fn id_counts(&self) -> (usize, usize) {
+        let ids = self.ids.lock();
+        (ids.named.len(), ids.issued)
     }
 
     /// The shard of the primary at this address; `None` for one that owns no slot, or has no client.
@@ -469,6 +481,11 @@ impl Shards {
     /// Puts `table` in place and ends what the shards that are not kept in it run: no later [`Self::close`] sees
     /// them.
     async fn replace(&self, table: Table) {
+        // an address that the slots no longer name gives its id up
+        self.ids.lock().named.retain(|address, _| {
+            table.shards.contains_key(address)
+                || table.ranges.iter().any(|(_, _, named)| named == address)
+        });
         let table = Arc::new(table);
         let previous = self.table.swap(Some(Arc::clone(&table)));
         // here for every read of the slots, not only the one the recovery makes

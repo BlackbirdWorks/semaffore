@@ -285,10 +285,17 @@ struct Shards {
     waits: AtomicU64,
     loaded: Mutex<Option<Instant>>,
     /// Stable numeric ids assigned to primary addresses across shard rebuilds.
-    ids: Mutex<HashMap<Address, usize>>,
+    ids: Mutex<Ids>,
     /// Told of every new table: it forgets what it counted for the nodes that are gone.
     revival: Arc<Recovery<semaffore_core::Command>>,
     waiter: Arc<dyn Waiter>,
+}
+
+/// The ids of the primary addresses that the slots name. No id is given out twice.
+#[derive(Default)]
+struct Ids {
+    named: HashMap<Address, usize>,
+    issued: usize,
 }
 
 impl Shards {
@@ -524,6 +531,34 @@ impl ValkeyStore {
     #[must_use]
     pub fn recovery_noted(&self) -> bool {
         self.revival.noted()
+    }
+
+    /// The primaries of a cluster that hold a node id, and the ids given out since the store was made. A primary that
+    /// the slots no longer name gives its id up, and gets a new one when it is named again. Both are zero on any other
+    /// connection.
+    ///
+    /// ```
+    /// use semaffore_config::{Bootstrap, Connection};
+    /// use semaffore_valkey::{GlideOptions, ValkeyStore};
+    ///
+    /// # #[tokio::main]
+    /// # async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// let bootstrap = Bootstrap::from_yaml_with(
+    ///     "version: 2\nconnections:\n  one: {type: file, path: .}\n  two: {type: valkey, addresses: [localhost:1]}\nflags: {sources: [{connection: one, key: a.yaml}]}\n",
+    ///     &Default::default(),
+    /// )?;
+    /// let Some(Connection::Valkey(connection)) = bootstrap.connections.get("two") else {
+    ///     return Err("no valkey connection".into());
+    /// };
+    /// let options = GlideOptions::default();
+    /// let store = ValkeyStore::connect_with("two", connection, &options, &|_| None).await?;
+    /// assert_eq!(store.node_ids(), (0, 0));
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn node_ids(&self) -> (usize, usize) {
+        self.endpoint.shards.id_counts()
     }
 
     /// Is a read of the slots of a cluster running? False on any other connection.
