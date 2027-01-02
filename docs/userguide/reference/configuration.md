@@ -151,7 +151,7 @@ Segment members and usage counts. No flag files are read through Valkey.
 | `connections.<name>.tls.caBundleFile` | path | none | PEM file of CA certificates, trusted as well as the system roots; needs `enable: true`. |
 | `connections.<name>.startup` | `wait`, `skip` | `skip` | `wait` fails the start when the server is not reachable within `startTimeout`. |
 | `connections.<name>.timeouts.connect` | duration | `5s` | Bound of a connect and of a reconnect. |
-| `connections.<name>.timeouts.io` | 1s to 1m | `1s`; `30s` for the usage exporter | Bound of a reply on the connection. A written value is at least `lookupTimeout`. |
+| `connections.<name>.timeouts.io` | 1s to 1m | `10 * lookupTimeout` (clamped to `1s`..`1m`, so `1s` at default `lookupTimeout: 100ms`); `30s` for the usage exporter | Bound of a reply on the connection. A written value is at least `lookupTimeout`. |
 | `connections.<name>.lookupTimeout` | duration | `100ms` | Bound of one lookup; `segments.resolver.callTimeout` wins when it is shorter. |
 | `connections.<name>.atomic` | boolean | `true` | One lookup call is one `MULTI`/`EXEC`. Unset, a user that may not run them is served without; written `true`, that is an error. |
 | `connections.<name>.retry.attempts` | 0 to 10 | none | Without a `retry` block a failed lookup is not sent again. A block turns the network retry on, unless `attempts: 0`; it works only with `atomic: false`. The number is not used. |

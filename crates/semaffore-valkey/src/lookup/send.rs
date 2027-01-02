@@ -23,6 +23,7 @@ use super::{
 };
 use crate::connect::Login;
 use crate::connector;
+use futures_util::stream::FuturesUnordered;
 use futures_util::{FutureExt, StreamExt, TryStreamExt};
 use glide::GlideError;
 use glide::PipelineExt;
@@ -45,6 +46,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tokio::time::Instant;
+use tokio::time::error::Elapsed;
 
 type PrimaryEntry = (usize, Result<ValkeyValue, StoreError>);
 type PrimaryOutcome = (bool, bool, Vec<PrimaryEntry>);
@@ -86,13 +88,66 @@ impl ValkeyStore {
         let Err(err) = result else {
             return;
         };
-        if matches!(**client, Client::Cluster(_))
-            && matches!(self.cluster_link.login, Login::File { .. })
-            && !matches!(err, GlideError::Timeout(_))
-            && reply_code(err).is_none()
-        {
+        if may_be_rotation(client, &self.cluster_link.login, err) {
             self.remake.refused(client, waited);
         }
+    }
+
+    /// `PING` to all of `shards` at once, ended by the first that answers. The ones still under way then are dropped
+    /// and leave no trace: no command counted as failed, no unanswered call, no dial. The whole is one command.
+    pub(crate) async fn ping_shards(
+        &self,
+        shards: &[Arc<Shard<GlideNode>>],
+        limit: Duration,
+    ) -> Result<Result<Vec<ValkeyValue>, GlideError>, Elapsed> {
+        let mut timed = self.pass_trace.calls().timer().map(|timer| Timed {
+            timer,
+            started: timer.now(),
+            failed: true,
+        });
+        let mut tries: FuturesUnordered<_> = shards
+            .iter()
+            .map(|shard| self.ping_shard(shard, limit))
+            .collect();
+        let mut got = tries.next().await;
+        while !got.as_ref().is_none_or(server_answered) {
+            match tries.next().await {
+                Some(next) => got = Some(next),
+                None => break,
+            }
+        }
+        // no shard to ask is no answer
+        let got = got.unwrap_or_else(|| Ok(Err(GlideError::Timeout("no shard".to_owned()))));
+        if let Some(timed) = &mut timed {
+            timed.failed = !matches!(got, Ok(Ok(_)));
+        }
+        got
+    }
+
+    /// `PING` on the client of one node. Only a call that ended counts towards a new client, a dial and a slot read.
+    async fn ping_shard(
+        &self,
+        shard: &Shard<GlideNode>,
+        limit: Duration,
+    ) -> Result<Result<Vec<ValkeyValue>, GlideError>, Elapsed> {
+        let client = shard.glide().client.load_full();
+        let mut ping = pipe();
+        ping.cmd("PING");
+        let sent = Instant::now();
+        let got = tokio::time::timeout(limit, Self::run_on(&client, &ping, false)).await;
+        if matches!(got, Err(_) | Ok(Err(GlideError::Timeout(_)))) {
+            let (waited, bound) = (sent.elapsed(), self.lookup_timeout);
+            self.remake
+                .node_unanswered(shard.glide(), &client, waited, bound);
+        }
+        if server_answered(&got) {
+            shard.glide().stall.answered();
+        } else {
+            shard.start_dial();
+            self.endpoint.shards.doubt();
+            self.start_reload();
+        }
+        got
     }
 
     /// Runs a pipeline. A standalone client that was made while the store was down fails every request with
@@ -459,7 +514,7 @@ impl ValkeyStore {
     }
 
     fn primary_group_err(
-        sent: Result<Result<Vec<ValkeyValue>, GlideError>, tokio::time::error::Elapsed>,
+        sent: Result<Result<Vec<ValkeyValue>, GlideError>, Elapsed>,
     ) -> StoreError {
         match sent {
             Ok(Ok(_)) => StoreError::Protocol,
@@ -974,4 +1029,21 @@ impl ValkeyStore {
         }
         answers
     }
+}
+
+/// Did the server answer, were it with a refusal of the command?
+fn server_answered(got: &Result<Result<Vec<ValkeyValue>, GlideError>, Elapsed>) -> bool {
+    match got {
+        Ok(Ok(_)) => true,
+        Ok(Err(err)) => Failure::is_denied(err),
+        Err(_) => false,
+    }
+}
+
+/// A failure of a cluster client that logs in from a file and is no reply of the server: the password may have changed.
+pub(crate) fn may_be_rotation(client: &Client, login: &Login, err: &GlideError) -> bool {
+    matches!(client, Client::Cluster(_))
+        && matches!(login, Login::File { .. })
+        && !matches!(err, GlideError::Timeout(_))
+        && reply_code(err).is_none()
 }

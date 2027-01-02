@@ -98,6 +98,8 @@ struct Script {
     cursors: Arc<Mutex<Vec<String>>>,
     /// The reply to the command of this name, as bytes.
     raw: Option<(&'static str, Vec<u8>)>,
+    /// Delays lookup commands before answering (simulates a slow server without closing the socket).
+    delay_lookup: Option<Duration>,
     /// The reply to `EXEC` when at least one command was queued inside `MULTI`.
     nonempty_exec: Option<String>,
     /// While it holds `false` no command is answered: the handshake of a dial does not end.
@@ -501,6 +503,11 @@ async fn script_for(shared: &Shared, words: &[String], session: &mut Session) ->
     {
         script.notes.fetch_add(1, Ordering::SeqCst);
         session.silent |= script.mute_note;
+    }
+    if let Some(delay) = script.delay_lookup
+        && is_lookup(words)
+    {
+        tokio::time::sleep(delay).await;
     }
     session.silent |= script.dead;
     script
@@ -2828,13 +2835,23 @@ async fn a_cluster_client_is_made_again_node_by_node_past_a_silent_node() {
         .await,
     )
     .await;
+    // `PING` passes through the healthy shard and a key goes to the client of its node, so the silent node is reached
+    // by a redirect: the cluster client sends the call once more and follows it; waited for past the five seconds
+    // that need no `PING`
+    let moved = (0..2000)
+        .map(|n| format!("moved-{n}"))
+        .find(|k| slot_of(k) <= 8191)
+        .unwrap();
+    let reply = format!("-MOVED {} 127.0.0.1:{}\r\n", slot_of(&moved), second.port);
+    first.set(Script {
+        key_raw: Some((moved.clone(), reply.into_bytes())),
+        ..healthy.clone()
+    });
     second.set(Script {
         dead: true,
         ..healthy
     });
-    // a `PING`, which the cluster client sends to the silent node too (a lookup of one key goes to the client of its
-    // node); waited for past the five seconds that need no second `PING`
-    assert!(!client.ping().await, "the silent node answered");
+    assert_eq!(client.version(&moved).await, Err(StoreError::Unavailable));
     let made = wait_until(Duration::from_millis(10), async || {
         log.lines_with("made again node by node") == 1
     });
@@ -3122,6 +3139,429 @@ fn a_caller_dropped_before_the_bound_starts_no_second_read_of_the_password() {
         );
         assert_eq!(log.lines_with(&word), 0, "{}", log.text());
     });
+}
+
+/// `#569`: on a cluster where one primary is silent, `ping()` and `probe()` for a segment owned by a healthy primary
+/// route through the healthy shard and pass.
+#[rstest]
+#[tokio::test]
+async fn cluster_ping_and_probe_pass_through_healthy_shard_when_another_is_silent() {
+    let end = 8191;
+    let key = (0..2000)
+        .map(|n| format!("probe-ok-{n}"))
+        .find(|k| slot_of(k) <= end)
+        .unwrap();
+    let (healthy, silent) = (Fake::start_as(true).await, Fake::start_as(true).await);
+    let slots = Some(split_slots(healthy.port, silent.port, end));
+    healthy.set(Script {
+        slots: slots.clone(),
+        ..Script::default()
+    });
+    silent.set(Script {
+        slots,
+        ..Script::default()
+    });
+    let timeouts = "lookupTimeout: 1s, timeouts: {connect: 1s, io: 1s}";
+    let store = connected(store_in_cluster_with(healthy.port, timeouts, "").await).await;
+    // Silence the second shard after initial connect.
+    silent.set(Script {
+        slots: Some(split_slots(healthy.port, silent.port, end)),
+        dead: true,
+        ..Script::default()
+    });
+    let plan = semaffore_core::ProbePlan {
+        sets: vec![(key.clone(), true)],
+        keys: Vec::new(),
+        snapshots: Vec::new(),
+        held: None,
+        meta_key: Some(key),
+    };
+    store.declare(&plan);
+    assert!(store.ping().await);
+    assert_eq!(store.probe().await, Check::Passed);
+}
+
+/// `#566`: on a cluster client, a `NOPERM` reply to the stall `PING` does not prove all primaries are alive.
+#[rstest]
+#[tokio::test]
+async fn cluster_stall_ping_noperm_does_not_suppress_remake() {
+    let fake = Fake::start_as(true).await;
+    let slots = include_str!("fixtures/replies_06.txt")
+        .replace('\n', "\r\n")
+        .replacen("@_@", &(fake.port).to_string(), 1)
+        .replacen("@_@", &("0".repeat(40)), 1);
+    fake.set(Script {
+        slots: Some(slots.clone()),
+        ..Script::default()
+    });
+    let spans = Arc::new(ClientSpans::default());
+    let options = GlideOptions {
+        cluster: true,
+        dial_tracer: Some(semaffore_valkey::DialTracer(Arc::<ClientSpans>::clone(
+            &spans,
+        ))),
+        ..GlideOptions::default()
+    };
+    let client = connected(
+        store_at_with(
+            &[fake.port],
+            "lookupTimeout: 100ms, timeouts: {connect: 1s, io: 2s}",
+            "",
+            &options,
+        )
+        .await,
+    )
+    .await;
+    // Deny `PING` and delay lookups (without muting) on the cluster client (unnamed slot -> no shard client).
+    let dialled = spans.ended().len();
+    fake.set(Script {
+        slots: Some(slots),
+        raw: Some((
+            "PING",
+            b"-NOPERM User u has no permissions to run the 'ping' command\r\n".to_vec(),
+        )),
+        delay_lookup: Some(Duration::from_millis(180)),
+        ..Script::default()
+    });
+    let mut next_call = tokio::time::Instant::now();
+    let triggered = wait_until(Duration::from_millis(20), async || {
+        // Space lookups wider than `delay_lookup` so the fake socket drains before `PING` arrives.
+        if tokio::time::Instant::now() >= next_call {
+            let _ = client
+                .round_trip(&[Command::Exists {
+                    key: "stall-k".to_owned(),
+                }])
+                .await;
+            next_call = tokio::time::Instant::now()
+                .checked_add(Duration::from_millis(350))
+                .unwrap_or_else(tokio::time::Instant::now);
+        }
+        let ended = spans.ended();
+        let after = ended.get(dialled..).unwrap_or_default();
+        let denied_ping = after.iter().any(|(name, attrs)| {
+            *name == "valkey.ping"
+                && attrs.get("error.type").map(String::as_str) == Some("permission")
+        });
+        let retried_dial = after.iter().any(|(name, _)| *name == "valkey.dial");
+        denied_ping && retried_dial
+    })
+    .await;
+    assert!(triggered, "{:?}", spans.ended());
+}
+
+/// Primary-read shard `PING` timeouts still count toward `Remaker::node_unanswered`.
+#[rstest]
+#[tokio::test]
+async fn primary_read_shard_ping_timeout_triggers_node_remake() {
+    let log = capture_logs();
+    let fake = Fake::start_as(true).await;
+    let slots = slots_of(fake.port);
+    fake.set(Script {
+        slots: Some(slots.clone()),
+        ..Script::default()
+    });
+    let store = connected(
+        store_in_cluster_with(
+            fake.port,
+            "lookupTimeout: 100ms, timeouts: {connect: 1s, io: 1s}",
+            "",
+        )
+        .await,
+    )
+    .await;
+    // `connector.rs` runs `shards.load` before `Phase::Up`, so cluster + shard connections are already open.
+    assert!(
+        fake.accepted.load(Ordering::SeqCst) >= 2,
+        "expected cluster and shard connections"
+    );
+    fake.set(Script {
+        slots: Some(slots),
+        dead: true,
+        ..Script::default()
+    });
+    let remade = wait_until(Duration::from_millis(20), async || {
+        let _ = store.ping().await;
+        // made again or not: a server that stops answering may still take a new connection
+        log.lines_with("the valkey client of a node") > 0
+    })
+    .await;
+    assert!(remade, "{}", log.text());
+}
+
+/// `#574`: when neither `timeouts.io` nor `default_io_timeout` is set, `io_timeout` scales with `lookupTimeout`
+/// (`lookup_timeout * 10`, clamped to `[1s, 60s]`) so a reply slower than 1 s succeeds under `lookupTimeout: 2s`.
+#[rstest]
+#[tokio::test]
+async fn io_timeout_scales_with_lookup_timeout_when_unset() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = tokio::spawn(async move {
+        let mut chunk = [0_u8; 4096];
+        while let Ok((mut socket, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut pending = Vec::new();
+                while let Ok(n @ 1..) = socket.read(&mut chunk).await {
+                    pending.extend_from_slice(&chunk[..n]);
+                    while let Some((words, used)) = parse(&pending) {
+                        pending.drain(..used);
+                        let cmd = words
+                            .first()
+                            .map_or_else(String::new, |w| w.to_ascii_uppercase());
+                        let reply = match cmd.as_str() {
+                            "HELLO" => hello(false),
+                            "INFO" => "$28\r\n# Replication\r\nrole:master\r\n\r\n".to_owned(),
+                            "PING" => "+PONG\r\n".to_owned(),
+                            "GET" => {
+                                // Delayed past the old 1 s default, well inside 2 s lookupTimeout / 20 s io_timeout.
+                                tokio::time::sleep(Duration::from_millis(1200)).await;
+                                "$2\r\nok\r\n".to_owned()
+                            }
+                            _ => "+OK\r\n".to_owned(),
+                        };
+                        if socket.write_all(reply.as_bytes()).await.is_err() {
+                            return;
+                        }
+                    }
+                }
+            });
+        }
+    });
+    let store = connected(
+        store_at_with(
+            &[port],
+            "lookupTimeout: 2s",
+            ", forceSingleClient: true",
+            &GlideOptions::default(),
+        )
+        .await,
+    )
+    .await;
+    let got = store.version("slow-ver").await;
+    server.abort();
+    assert_eq!(got, Ok(Some("v:ok".to_owned())));
+}
+
+/// A server that accepts and never answers, so a TLS handshake with it does not end. It notes the port of each peer.
+struct Stalled {
+    port: u16,
+    peers: Arc<Mutex<Vec<u16>>>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for Stalled {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl Stalled {
+    async fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let peers = Arc::new(Mutex::new(Vec::new()));
+        let noted = Arc::clone(&peers);
+        let task = tokio::spawn(async move {
+            while let Ok((mut socket, peer)) = listener.accept().await {
+                noted.lock().push(peer.port());
+                // read and never answered, until the client closes
+                tokio::spawn(async move {
+                    drop(tokio::io::copy(&mut socket, &mut tokio::io::sink()).await);
+                });
+            }
+        });
+        Self { port, peers, task }
+    }
+}
+
+const STALL_TIMEOUTS: &str = "lookupTimeout: 200ms, timeouts: {connect: 300ms, io: 1s}";
+
+/// `#575`: the sole configured address that stalls is dialled once in a try: no client and no fallback follows the
+/// relay's own look at it.
+#[rstest]
+#[tokio::test]
+async fn single_stalled_address_is_dialled_once_in_a_try() {
+    let server = Stalled::start().await;
+    let spans = Arc::new(ClientSpans::default());
+    let options = GlideOptions {
+        cluster: true,
+        dial_tracer: Some(semaffore_valkey::DialTracer(Arc::<ClientSpans>::clone(
+            &spans,
+        ))),
+        retry_waiter: Some(semaffore_valkey::RetryWaiter(Arc::new(
+            ManualWaiter::default(),
+        ))),
+        ..GlideOptions::default()
+    };
+    let store = store_at_with(
+        &[server.port],
+        STALL_TIMEOUTS,
+        ", tls: {enable: true}",
+        &options,
+    )
+    .await;
+    assert!(!store.ping().await);
+    let timed_out = wait_until(Duration::from_millis(20), async || {
+        spans.ended().iter().any(|(name, attrs)| {
+            *name == "valkey.dial" && attrs.get("error.type") == Some(&"timeout".to_owned())
+        })
+    })
+    .await;
+    assert!(timed_out, "{:?}", spans.ended());
+    // connections are accepted in the order made: once this one is, all earlier ones are
+    let last = TcpStream::connect(("127.0.0.1", server.port))
+        .await
+        .unwrap();
+    let mine = last.local_addr().unwrap().port();
+    let seen = wait_until(Duration::from_millis(20), async || {
+        server.peers.lock().contains(&mine)
+    })
+    .await;
+    assert!(seen);
+    assert_eq!(server.peers.lock().len(), 2, "the look and this test");
+}
+
+/// A shard `PING` that is dropped because another shard answered is no command and no failure.
+#[rstest]
+#[tokio::test]
+async fn cluster_ping_counts_one_command_when_another_shard_is_silent() {
+    let (healthy, silent) = (Fake::start_as(true).await, Fake::start_as(true).await);
+    let slots = Some(split_slots(healthy.port, silent.port, 8191));
+    healthy.set(Script {
+        slots: slots.clone(),
+        ..Script::default()
+    });
+    silent.set(Script {
+        slots: slots.clone(),
+        ..Script::default()
+    });
+    let told = Arc::new(Told::default());
+    let options = GlideOptions {
+        cluster: true,
+        ..GlideOptions::default()
+    };
+    options.pass_trace.calls().set(Arc::<Told>::clone(&told));
+    let store =
+        connected(store_in_cluster_of(healthy.port, SILENT_TIMEOUTS, "", &options).await).await;
+    silent.set(Script {
+        slots,
+        dead: true,
+        ..Script::default()
+    });
+    told.0.lock().clear();
+    assert!(store.ping().await);
+    assert_eq!(*told.0.lock(), [false]);
+}
+
+/// `#566`: replica reads that are not answered replace the cluster client although every primary answers `PING`.
+#[rstest]
+#[tokio::test]
+async fn stalled_replica_reads_remake_the_client_while_the_primary_answers_ping() {
+    let (primary, replica) = (Fake::start_as(true).await, Fake::start_as(true).await);
+    let node = |port: u16, id: &str| {
+        format!(
+            "*4\r\n$9\r\n127.0.0.1\r\n:{port}\r\n$40\r\n{}\r\n*0\r\n",
+            id.repeat(40)
+        )
+    };
+    let slots = Some(format!(
+        "*1\r\n*4\r\n:0\r\n:16383\r\n{}{}",
+        node(primary.port, "0"),
+        node(replica.port, "1")
+    ));
+    primary.set(Script {
+        slots: slots.clone(),
+        ..Script::default()
+    });
+    replica.set(Script {
+        slots: slots.clone(),
+        ..Script::default()
+    });
+    let spans = Arc::new(ClientSpans::default());
+    let options = GlideOptions {
+        cluster: true,
+        read_from: Some(semaffore_valkey::ReadFrom::PreferReplica),
+        dial_tracer: Some(semaffore_valkey::DialTracer(Arc::<ClientSpans>::clone(
+            &spans,
+        ))),
+        ..GlideOptions::default()
+    };
+    let timeouts = "lookupTimeout: 100ms, timeouts: {connect: 1s, io: 2s}";
+    let client = connected(store_at_with(&[primary.port], timeouts, "", &options).await).await;
+    let dialled = spans.ended().len();
+    let reads = Arc::new(Mutex::new(Vec::new()));
+    replica.set(Script {
+        slots,
+        mute: true,
+        looked_up: Arc::clone(&reads),
+        ..Script::default()
+    });
+    let remade = wait_until(Duration::from_millis(20), async || {
+        let _ = client
+            .round_trip(&[Command::Exists {
+                key: "stall-k".to_owned(),
+            }])
+            .await;
+        spans
+            .ended()
+            .iter()
+            .skip(dialled)
+            .any(|(name, _)| *name == "valkey.dial")
+    })
+    .await;
+    assert!(remade, "{:?}", spans.ended());
+    assert!(!reads.lock().is_empty(), "the replica was read");
+}
+
+/// `#569`: cluster probes sent through a shard still surface inline `ServerError` replies (`NOPERM`, `LOADING`).
+#[rstest]
+#[tokio::test]
+async fn cluster_shard_probes_surface_denied_command_and_ping_errors() {
+    let fake = Fake::start_as(true).await;
+    let store = connected(store_in_cluster(fake.port, "").await).await;
+    let plan = semaffore_core::ProbePlan {
+        sets: Vec::new(),
+        keys: Vec::new(),
+        snapshots: vec![semaffore_core::SnapshotProbe::Scan("snap:s".to_owned())],
+        held: None,
+        meta_key: None,
+    };
+    store.declare(&plan);
+    fake.set(Script {
+        slots: Some(slots_of(fake.port)),
+        raw: Some((
+            "SSCAN",
+            b"-NOPERM User u has no permissions to run the 'sscan' command\r\n".to_vec(),
+        )),
+        ..Script::default()
+    });
+    assert_eq!(
+        store.probe().await,
+        Check::Failed(Class::Permission, "SSCAN")
+    );
+    fake.set(Script {
+        slots: Some(slots_of(fake.port)),
+        raw: Some(("PING", b"-LOADING Valkey is loading\r\n".to_vec())),
+        ..Script::default()
+    });
+    assert!(!store.ping().await);
+    fake.set(Script {
+        slots: Some(slots_of(fake.port)),
+        raw: Some((
+            "PING",
+            b"-NOPERM User u has no permissions to run the 'ping' command\r\n".to_vec(),
+        )),
+        ..Script::default()
+    });
+    assert!(!store.ping().await);
+    let lookup_plan = semaffore_core::ProbePlan {
+        sets: vec![("seg:s".to_owned(), false)],
+        keys: Vec::new(),
+        snapshots: Vec::new(),
+        held: None,
+        meta_key: None,
+    };
+    store.declare(&lookup_plan);
+    assert_eq!(store.probe().await, Check::Passed);
 }
 
 /// `#570`: on a cluster where one shard is silent, `watch` and `metadata` return per-key failures for the silent

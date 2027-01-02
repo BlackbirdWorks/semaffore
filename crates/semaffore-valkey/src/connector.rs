@@ -304,11 +304,17 @@ impl Dial {
         told: &mut bool,
     ) -> Result<Result<Client, GlideError>, tokio::time::error::Elapsed> {
         if let Some(probe) = &self.probe
-            && let Some(class @ (Class::Refused | Class::Dns)) = probe.class().await
+            && let Some(class @ (Class::Refused | Class::Dns | Class::Timeout)) =
+                probe.class().await
         {
             self.phases.classed(Some(class));
             *told = true;
-            return Ok(Err(GlideError::Timeout("connection refused".to_owned())));
+            let message = if class == Class::Timeout {
+                "connection timed out"
+            } else {
+                "connection refused"
+            };
+            return Ok(Err(GlideError::Timeout(message.to_owned())));
         }
         // the question for the slots and, on a cluster, the seeds and then the nodes of the topology: each within the
         // connect timeout
@@ -380,7 +386,7 @@ impl Dial {
             Err(_) => GlideError::Timeout("the dial did not end in time".to_owned()),
         };
         // the cluster client connects every node or none: a node that hangs must not keep the others out
-        if self.node_by_node().await {
+        if !told && self.node_by_node().await {
             self.up(span);
             return true;
         }

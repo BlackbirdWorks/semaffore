@@ -86,9 +86,10 @@ pub struct GlideOptions {
     /// instead of asking for a primary with `INFO REPLICATION`, and reads (also batches and `MULTI`/`EXEC` of read
     /// commands) go to that node. Writes are refused by the server with `READONLY`.
     pub read_only_endpoint: bool,
-    /// The request timeout when the connection sets none (`timeouts.io`). `None` takes one second, the default of the
-    /// lookups; the usage exporter takes 30 seconds, as semaphore's exporter does (`cloudtimeout.Default`, the bound
-    /// of one flush), because one transaction of 500 flags is about a thousand commands.
+    /// The request timeout when the connection sets none (`timeouts.io`). `None` takes ten times `lookupTimeout`
+    /// clamped to `[1s, 60s]` (`1s` at the default `lookupTimeout: 100ms`); the usage exporter takes 30 seconds, as
+    /// semaphore's exporter does (`cloudtimeout.Default`, the bound of one flush), because one transaction of 500
+    /// flags is about a thousand commands.
     pub default_io_timeout: Option<Duration>,
     /// The wait before the first try of a refused transaction; `None` is one minute (it doubles up to 15 minutes).
     pub transaction_recheck: Option<Duration>,
@@ -213,10 +214,21 @@ fn retries_of(conn: &ValkeyConnection) -> bool {
     conn.retry.is_some_and(|r| r.attempts != Some(0))
 }
 
-/// The request timeout of the client: the connection's `timeouts.io`, else the default of the deployment.
-fn io_timeout_of(set: Option<semaffore_config::Duration>, options: &GlideOptions) -> Duration {
+/// The request timeout of the client: the connection's `timeouts.io`, else the deployment default, else ten lookup
+/// timeouts clamped to `[1s, 60s]` (semaphore `DefaultConnWriteTimeout`).
+fn io_timeout_of(
+    set: Option<semaffore_config::Duration>,
+    options: &GlideOptions,
+    lookup_timeout: Duration,
+) -> Duration {
     set.map_or_else(
-        || options.default_io_timeout.unwrap_or(DEFAULT_IO_TIMEOUT),
+        || {
+            options.default_io_timeout.unwrap_or_else(|| {
+                lookup_timeout
+                    .saturating_mul(10)
+                    .clamp(DEFAULT_IO_TIMEOUT, Duration::from_secs(60))
+            })
+        },
         semaffore_config::Duration::get,
     )
 }
@@ -513,6 +525,7 @@ impl ValkeyStore {
         conn: &ValkeyConnection,
         options: &GlideOptions,
         var: &Lookup,
+        lookup_timeout: Duration,
     ) -> Result<(Link, Option<dial::Dial>), ValkeyBuildError> {
         let addresses = conn
             .addresses
@@ -531,9 +544,10 @@ impl ValkeyStore {
         let link = Link {
             addresses,
             read_from: options.read_from.clone().unwrap_or_default(),
-            io_timeout: io_timeout_of(timeouts.and_then(|t| t.io), options),
+            io_timeout: io_timeout_of(timeouts.and_then(|t| t.io), options, lookup_timeout),
             connect_timeout,
             tls: roots.as_ref().map(dial::Roots::pems),
+            roots,
             login,
             db: conn.db.unwrap_or(0),
             read_only_endpoint: options.read_only_endpoint,
@@ -631,7 +645,7 @@ impl ValkeyStore {
         let lookup_timeout = conn
             .lookup_timeout
             .map_or(DEFAULT_LOOKUP_TIMEOUT, semaffore_config::Duration::get);
-        let (link, dial) = Self::link(name, conn, options, var).await?;
+        let (link, dial) = Self::link(name, conn, options, var, lookup_timeout).await?;
         let (io_timeout, connect_timeout) = (link.io_timeout, link.connect_timeout);
         let broken = || ValkeyBuildError::Client(name.to_owned());
         let reconnect = link.reconnect(options.cluster).map_err(|_| broken())?;
