@@ -226,10 +226,17 @@ jobs:
           cargo test --locked --no-fail-fast -Zbuild-std --target x86_64-unknown-linux-gnu --features emulator "${targets[@]}"
 
   # The tests as built without instrumentation: a pull request runs them only under `cargo llvm-cov` (ci.yaml).
+  # On arm64 too: its release binary is built for every release and no other job runs the tests on that architecture.
   plain:
-    name: plain
-    runs-on: ubuntu-24.04
+    name: plain (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
     permissions:
       contents: read
     steps:
