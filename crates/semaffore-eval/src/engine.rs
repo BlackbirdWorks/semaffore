@@ -19,7 +19,7 @@ use serde_json::{Map, Value};
 
 use semaffore_rules::num::int_to_float;
 
-use crate::bucket::{MULTIPLIER, PercentagePlan, hash, trunc_u32};
+use crate::bucket::{KeyState, MULTIPLIER, PercentagePlan, hash, trunc_u32};
 use crate::metadata::AnswerMetadata;
 use crate::prepared::PreparedFlag;
 use crate::queries::Queries;
@@ -826,7 +826,7 @@ fn rule_matches<'c>(
 
 fn rule_variation<'a>(
     (rule, plan, fixed_index): (&'a Rule, Option<&'a PercentagePlan>, Option<usize>),
-    flag_key: &str,
+    (flag_key, state): (&str, Option<&KeyState>),
     key: &str,
     now: Option<i128>,
 ) -> Option<(&'a str, Option<usize>, usize)> {
@@ -834,7 +834,7 @@ fn rule_variation<'a>(
         return progressive(rule, flag_key, key, now?).map(|name| (name, None, 0));
     }
     if let Some(plan) = plan {
-        return plan.serving(flag_key, key);
+        return plan.serving((flag_key, state), key);
     }
     rule.variation.as_deref().map(|name| (name, fixed_index, 0))
 }
@@ -1055,7 +1055,7 @@ struct Unservable;
 /// The choice of the first targeting rule that matches; `None` when none does.
 fn targeted<'a, 'c>(
     stage: &'a Stage,
-    (flag_key, key, static_flag): (&str, &str, bool),
+    (flag, key, static_flag): ((&str, Option<&KeyState>), &str, bool),
     (ctx, now, folds): (&'c Context, Option<i128>, &mut Folds<'c>),
     inputs: EvalInputs<'_>,
     tally: &mut Tally,
@@ -1081,7 +1081,7 @@ fn targeted<'a, 'c>(
         }
         let Some((variation, variation_index, place)) = rule_variation(
             (rule, prepared.plan.as_ref(), prepared.variation_index),
-            flag_key,
+            flag,
             key,
             now,
         ) else {
@@ -1107,7 +1107,7 @@ fn targeted<'a, 'c>(
 /// The choice of the default rule.
 fn by_default<'a>(
     stage: &'a Stage,
-    (flag_key, key, static_flag): (&str, &str, bool),
+    (flag, key, static_flag): ((&str, Option<&KeyState>), &str, bool),
     now: Option<i128>,
 ) -> Result<Chosen<'a>, Unservable> {
     let (Some(default), Some(prepared)) = (
@@ -1121,7 +1121,7 @@ fn by_default<'a>(
     }
     let Some((variation, variation_index, place)) = rule_variation(
         (default, prepared.plan.as_ref(), prepared.variation_index),
-        flag_key,
+        flag,
         key,
         now,
     ) else {
@@ -1191,7 +1191,7 @@ fn on_stage<'a, 'c>(
         };
     }
     let mut tally = Tally::default();
-    let keys = (flag_key, key, static_flag);
+    let keys = ((flag_key, original.key_state()), key, static_flag);
     let chosen = match targeted(stage, keys, (ctx, now, folds), inputs, &mut tally) {
         Ok(Some(chosen)) => Ok(chosen),
         Ok(None) => by_default(stage, keys, now),

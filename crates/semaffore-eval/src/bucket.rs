@@ -22,15 +22,60 @@ pub const MULTIPLIER: f64 = 1000.0;
 /// ```
 #[must_use]
 pub fn hash(flag_key: &str, bucketing_key: &str, modulus: u32) -> u32 {
-    if modulus == 0 {
-        return 0;
+    fold(fold(FNV_OFFSET, flag_key), bucketing_key)
+        .checked_rem(modulus)
+        .unwrap_or(0)
+}
+
+/// The FNV-1a (32 bit) state after `text`, from `state`.
+fn fold(mut state: u32, text: &str) -> u32 {
+    for byte in text.bytes() {
+        state ^= u32::from(byte);
+        state = state.wrapping_mul(FNV_PRIME);
     }
-    let mut value = FNV_OFFSET;
-    for byte in flag_key.bytes().chain(bucketing_key.bytes()) {
-        value ^= u32::from(byte);
-        value = value.wrapping_mul(FNV_PRIME);
+    state
+}
+
+/// The hash state of a flag key, made once when the flag is loaded.
+///
+/// With it an evaluation hashes the bucketing key alone. It holds its key: asked about another one it hashes that one,
+/// so a bucket is always that of [`hash`].
+///
+/// # Examples
+///
+/// ```
+/// use semaffore_eval::bucket::{KeyState, hash};
+///
+/// let state = KeyState::new("flag-a");
+/// assert_eq!(state.hash("flag-a", "user-1", 100), hash("flag-a", "user-1", 100));
+/// assert_eq!(state.hash("flag-b", "user-1", 100), hash("flag-b", "user-1", 100));
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyState {
+    key: Box<str>,
+    state: u32,
+}
+
+impl KeyState {
+    /// The state after `flag_key`.
+    #[must_use]
+    pub fn new(flag_key: &str) -> Self {
+        Self {
+            key: flag_key.into(),
+            state: fold(FNV_OFFSET, flag_key),
+        }
     }
-    value.checked_rem(modulus).unwrap_or(0)
+
+    /// [`hash`] of `(flag_key, bucketing_key)`.
+    #[must_use]
+    pub fn hash(&self, flag_key: &str, bucketing_key: &str, modulus: u32) -> u32 {
+        let start = if *self.key == *flag_key {
+            self.state
+        } else {
+            fold(FNV_OFFSET, flag_key)
+        };
+        fold(start, bucketing_key).checked_rem(modulus).unwrap_or(0)
+    }
 }
 
 /// A float cut to `u32` the way Go does for in-range values; NaN and negative values give 0, large values and
@@ -61,7 +106,7 @@ pub fn percentage_variation<'a>(
 ) -> Option<&'a str> {
     let shares = percentages.iter().map(|(name, pct)| (name.as_str(), *pct));
     let plan = PercentagePlan::new(shares, None);
-    let place = plan.serving_place(flag_key, bucketing_key)?;
+    let place = plan.serving_place((flag_key, None), bucketing_key)?;
     percentages.keys().rev().nth(place).map(String::as_str)
 }
 
@@ -123,8 +168,15 @@ impl PercentagePlan {
         }
     }
 
-    fn serving_place(&self, flag_key: &str, bucketing_key: &str) -> Option<usize> {
-        let hash = hash(flag_key, bucketing_key, self.modulus);
+    fn serving_place(
+        &self,
+        (flag_key, state): (&str, Option<&KeyState>),
+        bucketing_key: &str,
+    ) -> Option<usize> {
+        let hash = state.map_or_else(
+            || hash(flag_key, bucketing_key, self.modulus),
+            |state| state.hash(flag_key, bucketing_key, self.modulus),
+        );
         self.entries
             .iter()
             .position(|entry| entry.start <= hash && entry.end > hash)
@@ -132,12 +184,13 @@ impl PercentagePlan {
     }
 
     /// The variation name, its pre-resolved position and the place in the plan served for `(flag_key, bucketing_key)`.
+    /// `state` is the held state of the flag key, if any.
     pub(crate) fn serving(
         &self,
-        flag_key: &str,
+        flag: (&str, Option<&KeyState>),
         bucketing_key: &str,
     ) -> Option<(&str, Option<usize>, usize)> {
-        let place = self.serving_place(flag_key, bucketing_key)?;
+        let place = self.serving_place(flag, bucketing_key)?;
         self.entries
             .get(place)
             .map(|entry| (entry.name.as_ref(), entry.index, place))

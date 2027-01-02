@@ -92,6 +92,17 @@ proptest! {
     }
 
     #[test]
+    fn a_held_key_state_gives_the_bucket_of_one_hash(
+        held in "\\PC{0,200}",
+        flag in "\\PC{0,200}",
+        key in "\\PC{0,64}",
+        modulus in any::<u32>(),
+    ) {
+        prop_assert_eq!(bucket::KeyState::new(&flag).hash(&flag, &key, modulus), bucket::hash(&flag, &key, modulus));
+        prop_assert_eq!(bucket::KeyState::new(&held).hash(&flag, &key, modulus), bucket::hash(&flag, &key, modulus));
+    }
+
+    #[test]
     fn an_accepted_rollout_serves_a_variation_with_a_share(
         flag in "\\PC{0,24}",
         key in "\\PC{0,24}",

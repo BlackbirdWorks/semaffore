@@ -5,6 +5,7 @@ use semaffore_testhelpers::evaluate_many_in;
 use semaffore_testhelpers::evaluate_one_in;
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
+use std::fmt::Write as _;
 use std::sync::Arc;
 
 use criterion::Criterion;
@@ -175,11 +176,43 @@ fn json_substring_rules(c: &mut Criterion) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// A percentage rollout under a short flag key and under long ones: the bucket hash of the key.
+fn percentage_rules(
+    c: &mut Criterion,
+    runtime: &Runtime,
+    ctx: &Context,
+    clock: &FixedClock,
+) -> Result<(), Box<dyn Error>> {
+    let rows = [
+        ("single_percentage", "percent".to_owned()),
+        ("single_percentage_key64", "p".repeat(64)),
+        ("single_percentage_key200", "p".repeat(200)),
+    ];
+    let mut flags = String::new();
+    for (_, name) in &rows {
+        write!(
+            flags,
+            "{name}:\n  variations: {{on: true, off: false}}\n  defaultRule: {{percentage: {{on: 30, off: 70}}}}\n"
+        )?;
+    }
+    let set = flag_set(&flags)?;
+    for (label, name) in &rows {
+        c.bench_function(label, |b| {
+            b.to_async(runtime).iter(|| async {
+                let mut span = Child::default();
+                evaluate_one_in(&set, name, ctx, clock, &mut span).await
+            });
+        });
+    }
+    Ok(())
+}
+
 fn benches(c: &mut Criterion) -> Result<(), Box<dyn Error>> {
     let runtime = Runtime::new()?;
     let clock = FixedClock::epoch();
     let ctx = context()?;
     let set = flag_set(FLAGS)?;
+    percentage_rules(c, &runtime, &ctx, &clock)?;
     for (label, name) in [
         ("single_plain", "plain"),
         ("single_targeting", "targeted"),

@@ -59,7 +59,7 @@ pub(super) fn shared_flags(
                 .get(&key)
                 .filter(|held| held.flag().same_definition(&flag));
             let shared = held.map_or_else(
-                || Arc::new(PreparedFlag::new_at(flag, queries, now)),
+                || Arc::new(PreparedFlag::new_at(flag, queries, now).keyed(&key)),
                 |held| Arc::clone(&held.prepared),
             );
             (key, shared.into())

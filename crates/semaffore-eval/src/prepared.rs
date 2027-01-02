@@ -7,6 +7,7 @@ use std::sync::Arc;
 use semaffore_config::{Flag, ScheduledStep};
 use semaffore_rules::SegmentTerm;
 
+use crate::bucket::KeyState;
 use crate::engine::{Stage, rule_requires_bucketing};
 use crate::metadata::AnswerMetadata;
 use crate::queries::Queries;
@@ -52,6 +53,8 @@ pub struct PreparedFlag {
     segment_terms: Option<Arc<[SegmentTerm]>>,
     /// Whether an evaluation compares a date: scheduled steps, experimentation or a progressive rollout.
     reads_date: bool,
+    /// The bucketing hash state of the key the flag is served under ([`PreparedFlag::keyed`]).
+    key_state: Option<KeyState>,
 }
 
 impl PreparedFlag {
@@ -85,9 +88,33 @@ impl PreparedFlag {
             requires_bucketing,
             segment_terms,
             reads_date,
+            key_state: None,
         };
         prepared.extend(now);
         prepared
+    }
+
+    /// The same flag with the bucketing hash state of `flag_key`, the key it is served under, made here and not for
+    /// each evaluation. The answers are the same with it or without, whatever key an evaluation names.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_eval::{PreparedFlag, Queries};
+    ///
+    /// let flags = semaffore_testhelpers::flags("f: {variations: {a: 1}, defaultRule: {variation: a}}")?.0;
+    /// let flag = PreparedFlag::new_at(flags["f"].clone(), &Queries::default(), i128::MIN).keyed("f");
+    /// assert_eq!(flag.answer_slots(), 1);
+    /// # Ok::<(), semaffore_config::ConfigError>(())
+    /// ```
+    #[must_use]
+    pub fn keyed(mut self, flag_key: &str) -> Self {
+        self.key_state = Some(KeyState::new(flag_key));
+        self
+    }
+
+    pub(crate) const fn key_state(&self) -> Option<&KeyState> {
+        self.key_state.as_ref()
     }
 
     /// The flag as it was loaded.

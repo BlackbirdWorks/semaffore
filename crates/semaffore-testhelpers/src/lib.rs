@@ -941,7 +941,10 @@ pub fn flag_set(
     let failures = Arc::new(RuleFailureLog::new(counter));
     let flags: FlagMap = flags
         .into_iter()
-        .map(|(key, flag)| (key, Arc::new(prepare_flag(flag, &queries)).into()))
+        .map(|(key, flag)| {
+            let prepared = prepare_flag(flag, &queries).keyed(&key);
+            (key, Arc::new(prepared).into())
+        })
         .collect();
     FlagSetState::shared(
         name,
