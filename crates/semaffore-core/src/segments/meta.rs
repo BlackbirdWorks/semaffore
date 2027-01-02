@@ -610,7 +610,8 @@ struct MetaPass {
     bad: HashMap<String, MetaFault>,
     /// With the number of the format, when it is one.
     unsupported: HashMap<String, (Option<u64>, bool)>,
-    denied: bool,
+    /// The segments whose read was refused.
+    denied: HashSet<String>,
     /// At least one key was answered (a set hash, no hash, or a key of another kind), so the store did read it.
     answered: bool,
 }

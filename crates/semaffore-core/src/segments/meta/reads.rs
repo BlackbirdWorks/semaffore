@@ -16,6 +16,7 @@ use crate::store::StoreError;
 use crate::store::WatchRead;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -522,14 +523,16 @@ impl Segments {
                     pass.answered = true;
                     pass.unsupported.insert(name, (format, pending));
                 }
-                MetaRead::Denied => pass.denied = true,
+                MetaRead::Denied => {
+                    pass.denied.insert(name);
+                }
                 MetaRead::Failed => {
                     pass.failed.insert(name);
                 }
             }
         }
         let any_failed = !pass.failed.is_empty();
-        let verdict = state.observe(connection, pass.denied, pass.answered, now);
+        let verdict = state.observe(connection, !pass.denied.is_empty(), pass.answered, now);
         let newly_bad = self.apply_meta(connection, wanted, (pass, failure), verdict);
         let unread = if settle {
             self.settle(wanted, state)
@@ -554,13 +557,22 @@ impl Segments {
             failed,
             mut bad,
             unsupported,
+            denied,
             ..
         } = pass;
         let mut table = self.meta.lock();
         match verdict {
             Verdict::StillOff => return false,
             Verdict::Denied => {
-                self.forget_denied(&mut table, connection, segs);
+                // the mark of a segment whose read was refused or failed stays (semaphore `disableMeta`)
+                let unread: HashSet<String> = failed.union(&denied).cloned().collect();
+                self.forget_denied(&mut table, connection);
+                let read = Answered {
+                    connection,
+                    segs,
+                    failed: &unread,
+                };
+                self.note_formats(&mut table, &read, &unsupported);
                 return false;
             }
             Verdict::Read => {}
@@ -591,17 +603,13 @@ impl Segments {
     }
 
     /// Drop what was read of the metadata of a connection that refuses to give it: of every followed segment, not
-    /// only of those the refused call asked about (semaphore `disableMeta` starts its table over). The format of a
-    /// segment that was not asked about stays, as `disableMeta` keeps the unsupported ones.
-    pub(super) fn forget_denied(&self, table: &mut MetaTable, connection: &str, segs: &Keys) {
+    /// only of those the refused call asked about (semaphore `disableMeta` starts its table over). The formats are
+    /// [`Self::note_formats`]'s.
+    pub(super) fn forget_denied(&self, table: &mut MetaTable, connection: &str) {
         for name in self.followed(connection) {
             table.seen.remove(name);
             table.failed.remove(name);
             table.bad.remove(name);
-        }
-        for (name, _) in segs {
-            table.unsupported.remove(name);
-            self.set_unsupported(name, false);
         }
     }
 

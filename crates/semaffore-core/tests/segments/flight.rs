@@ -12,8 +12,8 @@ use std::time::Duration;
 use rstest::rstest;
 use semaffore_config::Layout;
 use semaffore_core::{
-    Bindings, CallBound, Class, ConnStates, LookupOutcome, LookupTimer, Prefetched, SegmentSetup,
-    Segments, Store, TimerWaiter, Trace, default_key,
+    Bindings, CallBound, Class, ConnStates, FileId, LookupOutcome, LookupTimer, Prefetched,
+    SegmentSetup, Segments, Store, TimerWaiter, Trace, default_key,
 };
 use semaffore_rules::SegmentLookup;
 use semaffore_rules::SegmentState::{self, Member, NotMember};
@@ -30,13 +30,17 @@ const DOCUMENT: &str = "segments:\n  - {name: s, connection: c, mode: lookup, on
 /// State, own store calls, coalesced lookups, timeout and failure class of an evaluation.
 type Told = (SegmentState, u64, u64, bool, Option<Class>);
 
-fn segments_on(store: Arc<dyn Store>, states: &ConnStates) -> Segments {
-    let setup = SegmentSetup {
+fn setup_on(store: Arc<dyn Store>, states: &ConnStates) -> SegmentSetup {
+    SegmentSetup {
         stores: BTreeMap::from([("c".to_owned(), store)]),
         states: states.clone(),
         call: CallBound::new(None, Arc::new(TimerWaiter)),
         ..semaffore_testhelpers::segment_setup()
-    };
+    }
+}
+
+fn segments_on(store: Arc<dyn Store>, states: &ConnStates) -> Segments {
+    let setup = setup_on(store, states);
     let definitions =
         semaffore_testhelpers::segments_document(&semaffore_testhelpers::segments_file(DOCUMENT))
             .map_or_else(|_| Vec::new(), |document| document.segments);
@@ -247,6 +251,43 @@ async fn a_held_lookup_of_one_id_does_not_hold_another() {
     );
     hold.release(1);
     assert_eq!(told(&held.await, "alice"), (Member, 1, 0, false, None));
+}
+
+/// Two flag sets with the segments of one file share their calls: a running call is counted once, not once for each.
+#[rstest]
+#[tokio::test(start_paused = true)]
+async fn a_call_that_two_flag_sets_share_is_counted_once() {
+    let store = Arc::new(SwitchStore::gated());
+    let dynamic: Arc<dyn Store> = Arc::<SwitchStore>::clone(&store);
+    let setup = setup_on(dynamic, &ConnStates::default());
+    let file = semaffore_testhelpers::segments_file(DOCUMENT);
+    let document =
+        Arc::new(semaffore_testhelpers::segments_document(&file).expect("the document is read"));
+    let files = [(
+        FileId::new("fs", "segments.yaml", DOCUMENT.as_bytes()),
+        Arc::clone(&document),
+    )];
+    let flag_sets = [(); 2].map(|()| {
+        setup
+            .build(&document.segments)
+            .checked_by_object(&setup, &files)
+    });
+    let ids = [("s", "bob")];
+    let mut askers = flag_sets
+        .each_ref()
+        .map(|segments| Box::pin(segments.prefetch_traced(&ids, OFF)));
+    for asker in &mut askers {
+        start(asker.as_mut()).await;
+    }
+    store.began(1).await;
+    assert_eq!(flag_sets.each_ref().map(running), [Some(1), Some(1)]);
+    let together = Bindings::lookups_in_flight(&flag_sets);
+    assert_eq!(together.get("c"), Some(&1));
+    store.gate.add_permits(1);
+    for asker in askers {
+        asker.await;
+    }
+    assert_eq!(store.calls(), 1);
 }
 
 #[rstest]

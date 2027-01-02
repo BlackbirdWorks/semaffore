@@ -504,6 +504,8 @@ struct Pass {
     read_only: bool,
     /// Cancelled at shutdown so retry waits in a periodic flush end promptly.
     stop: Option<tokio_util::sync::CancellationToken>,
+    /// The stop ended a retry wait or left a chunk unsent, with time of the flush still left.
+    cut: bool,
 }
 
 impl Pass {
@@ -734,16 +736,26 @@ impl Flusher {
     /// Keep what `/info` says of a flush, and tell the operator when the exporter starts to fail and when it works
     /// again (Go `logFailure`, `failures.end`): one line for each change, not one for each failure.
     fn note(&self, failed: bool, unreached: bool, pass: &Pass, dropped: bool) {
+        if failed {
+            self.stats.failed.fetch_add(1, Ordering::Relaxed);
+        }
+        // a stop at shutdown that cut the flush says nothing of the store: no failure is told or ended by it, and
+        // what `/info` says of the last flush stands. Counts given up for good are told all the same.
+        if pass.cut && !dropped {
+            return;
+        }
         let timed_out = pass.timed_out() || pass.cut_short;
         self.timed_out.store(timed_out, Ordering::Relaxed);
         self.last_failed.store(failed, Ordering::Relaxed);
         self.refused_read_only
             .store(pass.read_only, Ordering::Relaxed);
         if failed {
-            self.stats.failed.fetch_add(1, Ordering::Relaxed);
             self.failed_now();
         }
         if !unreached {
+            if pass.cut {
+                return;
+            }
             // refused counts alone fail a flush but the store answers: they have their own lines
             let ended = self.outage.lock().take();
             if let Some(ended) = ended.filter(|ended| ended.told) {
@@ -911,10 +923,13 @@ impl Flusher {
             .checked_add(backoff)
             .is_none_or(|at| at >= pass.deadline);
         if spent || no_time || pass.stopped() {
+            // neither the retries nor the time are over: the stop alone ends them
+            pass.cut |= !spent && !no_time;
             tracing::debug!(exporter = %self.name, attempts = attempt, "the usage store is unavailable: retries are over");
             return Some(Exhausted::of(spent, pass.over()));
         }
         if !pass.wait(waiter, backoff).await {
+            pass.cut = true;
             return Some(Exhausted::Deadline);
         }
         pass.slept = pass.slept.saturating_add(backoff);

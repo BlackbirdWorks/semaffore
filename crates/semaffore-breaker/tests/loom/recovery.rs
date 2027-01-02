@@ -44,6 +44,35 @@ impl Lifeline<usize> for Up {
     fn report(&self, _: Note) {}
 }
 
+/// A cluster that answers no probe. A lookup of node 1 is served in each gap.
+struct Unprobed {
+    recovery: Arc<Recovery<usize>>,
+    clock: Arc<Clock>,
+}
+
+impl Lifeline<usize> for Unprobed {
+    fn cluster(&self) -> bool {
+        true
+    }
+    fn probe(&self, _: usize) -> Pending<'_, Probed> {
+        Box::pin(async { Probed::Silent })
+    }
+    fn probe_over(&self) -> Pending<'_, ()> {
+        Box::pin(std::future::pending())
+    }
+    fn wait(&self, _: Duration) -> Pending<'_, ()> {
+        serve(&self.recovery, 1, &self.clock);
+        Box::pin(async {})
+    }
+    fn round_over(&self) -> Pending<'_, ()> {
+        Box::pin(std::future::pending())
+    }
+    fn answered(&self) -> Pending<'_, ()> {
+        Box::pin(async {})
+    }
+    fn report(&self, _: Note) {}
+}
+
 /// A clock that only counts: each reading is [`BOUND`] seconds after the one before.
 #[derive(Default)]
 struct Clock(AtomicU64);
@@ -203,6 +232,68 @@ fn a_dropped_reconnect_leaves_nothing_stuck() {
         assert!(server.join().is_ok());
         serve(&recovery, 1, &clock);
         assert!(!recovery.noted());
+        assert!(recovery.claim(LOST, true, true).is_some());
+    });
+}
+
+/// (d) A reconnect whose probes all go unanswered ends by the served lookups of its node, beside one more of them
+/// from another thread.
+#[test]
+fn a_served_lookup_ends_a_reconnect_whose_probe_cannot_pass() {
+    loom::model(|| {
+        let (recovery, clock) = (recovery(), Arc::new(Clock::default()));
+        fail(&recovery, 1);
+        let claim = recovery.claim(LOST, true, true);
+        assert!(claim.is_some());
+        let (server, time) = (Arc::clone(&recovery), Arc::clone(&clock));
+        let server = thread::spawn(move || serve(&server, 1, &time));
+        let link = Unprobed {
+            recovery: Arc::clone(&recovery),
+            clock: Arc::clone(&clock),
+        };
+        if let Some(claim) = claim {
+            assert!(claim.run(&link).now_or_never().is_some());
+        }
+        assert!(server.join().is_ok());
+        assert_eq!(recovery.succeeded(), 1);
+        assert!(recovery.idle());
+    });
+}
+
+/// (d) The same beside a call that both served and lost a lookup of the node, which does not stand for a probe.
+#[test]
+fn a_call_that_also_failed_leaves_the_end_to_a_later_served_lookup() {
+    // two preemptions: every order of the locks of both sides is far too many to run
+    let mut model = loom::model::Builder::new();
+    model.preemption_bound = Some(2);
+    model.check(|| {
+        let (recovery, clock) = (recovery(), Arc::new(Clock::default()));
+        fail(&recovery, 1);
+        let claim = recovery.claim(LOST, true, true);
+        assert!(claim.is_some());
+        let (other, time) = (Arc::clone(&recovery), Arc::clone(&clock));
+        let caller = thread::spawn(move || {
+            let wire = Wire {
+                replied: true,
+                cluster: true,
+                up: true,
+                node: |n: usize| n,
+                ask: Some,
+                now: || time.now(),
+            };
+            let told = [(1, Looked::Unanswered), (1, Looked::Served)];
+            // a claim it may get, when the reconnect is over already, is given back
+            drop(other.looked_up(&wire, told.into_iter()));
+        });
+        let link = Unprobed {
+            recovery: Arc::clone(&recovery),
+            clock: Arc::clone(&clock),
+        };
+        if let Some(claim) = claim {
+            assert!(claim.run(&link).now_or_never().is_some());
+        }
+        assert!(caller.join().is_ok());
+        assert!(recovery.succeeded() >= 1);
         assert!(recovery.claim(LOST, true, true).is_some());
     });
 }

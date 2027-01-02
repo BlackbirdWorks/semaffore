@@ -93,6 +93,15 @@ impl ValkeyStore {
         }
     }
 
+    /// The measure of one command, which counts as failed unless told otherwise.
+    fn timed_command(&self) -> Option<Timed<'_>> {
+        self.pass_trace.calls().timer().map(|timer| Timed {
+            timer,
+            started: timer.now(),
+            failed: true,
+        })
+    }
+
     /// `PING` to all of `shards` at once, ended by the first that answers. The ones still under way then are dropped
     /// and leave no trace: no command counted as failed, no unanswered call, no dial. The whole is one command.
     pub(crate) async fn ping_shards(
@@ -100,11 +109,7 @@ impl ValkeyStore {
         shards: &[Arc<Shard<GlideNode>>],
         limit: Duration,
     ) -> Result<Result<Vec<ValkeyValue>, GlideError>, Elapsed> {
-        let mut timed = self.pass_trace.calls().timer().map(|timer| Timed {
-            timer,
-            started: timer.now(),
-            failed: true,
-        });
+        let mut timed = self.timed_command();
         let mut tries: FuturesUnordered<_> = shards
             .iter()
             .map(|shard| self.ping_shard(shard, limit))
@@ -112,7 +117,13 @@ impl ValkeyStore {
         let mut got = tries.next().await;
         while !got.as_ref().is_none_or(server_answered) {
             match tries.next().await {
-                Some(next) => got = Some(next),
+                // an error reply of a node stays: a silent node that ends later says less
+                Some(next)
+                    if server_answered(&next) || !got.as_ref().is_some_and(server_replied) =>
+                {
+                    got = Some(next);
+                }
+                Some(_) => {}
                 None => break,
             }
         }
@@ -169,6 +180,19 @@ impl ValkeyStore {
         self.run_probed(pipeline, inline, via, 0).await
     }
 
+    /// One batch of a lookup call, measured here unless the caller measures the whole.
+    async fn run_batch(
+        &self,
+        pipeline: &glide::pipeline::Pipeline,
+        via: Via<'_>,
+        measured: bool,
+    ) -> Result<Vec<ValkeyValue>, GlideError> {
+        if measured {
+            return self.run_mode(pipeline, true, via).await;
+        }
+        self.send(pipeline, true, via).await
+    }
+
     /// [`Self::run_mode`] of a pipeline whose first `probes` commands only name the server: a refusal of one is no
     /// failure of the call.
     pub(super) async fn run_probed(
@@ -179,11 +203,7 @@ impl ValkeyStore {
         probes: usize,
     ) -> Result<Vec<ValkeyValue>, GlideError> {
         self.phases.ready(self.io_timeout).await?;
-        let mut timed = self.pass_trace.calls().timer().map(|timer| Timed {
-            timer,
-            started: timer.now(),
-            failed: true,
-        });
+        let mut timed = self.timed_command();
         // of a node batch the caller sends a redirected command again: the node answered, so the call did not fail
         let resent = matches!(via, Via::Node(_));
         let result = self.send(pipeline, inline, via).await;
@@ -358,8 +378,11 @@ impl ValkeyStore {
     }
 
     /// Splits a batched primary read (`watch`, `metadata`) by shard owner so that, for keys whose owner is known, a
-    /// failed shard fails only its own keys. Keys with no known owner go by slot, at most [`MAX_CLUSTER_CONCURRENCY`]
-    /// groups at once under the one deadline, so the slots of a silent node can use it up for the others.
+    /// failed shard fails only its own keys. Keys with no known owner go by slot, each slot its own request, at most
+    /// [`MAX_CLUSTER_CONCURRENCY`] at once under the one deadline: that many slots of a silent node use it up for the
+    /// slots after them, on every poll while no owner is known. Not all at once, as [`Self::plain_groups`] sends the few
+    /// slots of a lookup: a poll has the slots of every held segment, and GLIDE refuses a request past its limit in
+    /// flight on the client (1000 by default), which the lookups share.
     ///
     /// Emits one client span over all `words`, matching `plain_groups` and Go.
     pub(super) async fn cluster_primary_reads(
@@ -376,6 +399,8 @@ impl ValkeyStore {
         let deadline = Instant::now()
             .checked_add(self.io_timeout)
             .unwrap_or_else(Instant::now);
+        // one command, as semaphore's one `DoMulti`, whatever the shards and the resends
+        let mut timed = self.timed_command();
         let groups = self.primary_groups(words);
         let calls = groups
             .into_iter()
@@ -386,6 +411,12 @@ impl ValkeyStore {
             .await;
         let (any_answered, timed_out, out) = Self::collect_primary_outcomes(words.len(), outcomes);
         Self::settle_primary_span(&mut call, any_answered, timed_out, &out);
+        if let Some(timed) = &mut timed {
+            timed.failed = out
+                .iter()
+                .any(|reply| matches!(reply, Err(_) | Ok(ValkeyValue::ServerError(_))));
+        }
+        drop(timed);
         if !any_answered {
             let err = out
                 .into_iter()
@@ -492,7 +523,7 @@ impl ValkeyStore {
             .collect();
         let pipeline = of_words(&group_words);
         let via = owner.as_deref().map_or(Via::Cluster, Via::Node);
-        let outcome = tokio::time::timeout_at(deadline, self.run_mode(&pipeline, true, via)).await;
+        let outcome = tokio::time::timeout_at(deadline, self.send(&pipeline, true, via)).await;
         match outcome {
             Ok(Ok(values)) if values.len() == indexes.len() => {
                 let (expired, entries) = self
@@ -568,8 +599,7 @@ impl ValkeyStore {
                 .collect();
             let pipeline = of_words(&group_words);
             let outcome =
-                tokio::time::timeout_at(deadline, self.run_mode(&pipeline, true, Via::Cluster))
-                    .await;
+                tokio::time::timeout_at(deadline, self.send(&pipeline, true, Via::Cluster)).await;
             match outcome {
                 Ok(Ok(values)) if values.len() == indexes.len() => (
                     false,
@@ -701,14 +731,18 @@ impl ValkeyStore {
         via: Via<'_>,
     ) -> Result<Vec<ValkeyValue>, Failure> {
         let Call {
-            trace, deadline, ..
+            trace,
+            deadline,
+            measured,
+            ..
         } = call;
         self.start_retry();
         let transaction = !plain && self.tx.recheck.on();
         let pipeline = Self::batch(commands, transaction);
         let mut call = ClientCall::new(client_span(trace, Some(span_names(transaction)), commands));
         self.sends.fetch_add(1, Ordering::Relaxed);
-        let first = tokio::time::timeout_at(deadline, self.run_mode(&pipeline, true, via)).await;
+        let send = self.run_batch(&pipeline, via, measured);
+        let first = tokio::time::timeout_at(deadline, send).await;
         match first {
             Ok(Ok(values)) => {
                 call.ended = true;
@@ -727,7 +761,8 @@ impl ValkeyStore {
                 let mut plain =
                     ClientCall::new(client_span(trace, Some(span_names(false)), commands));
                 self.sends.fetch_add(1, Ordering::Relaxed);
-                match tokio::time::timeout_at(deadline, self.run_mode(&pipeline, true, via)).await {
+                let send = self.run_batch(&pipeline, via, measured);
+                match tokio::time::timeout_at(deadline, send).await {
                     Ok(Ok(values)) => {
                         plain.ended = true;
                         Self::settle(&mut plain.span, &values, 0);
@@ -838,6 +873,7 @@ impl ValkeyStore {
             deadline,
             node_down: &node_down,
             refused: &self.refused_while_dialing,
+            measured: true,
         };
         if self.phases.refuses_at_once(now) {
             self.refused_while_dialing.fetch_add(1, Ordering::Relaxed);
@@ -983,8 +1019,11 @@ impl ValkeyStore {
         let off = Trace::off();
         let unspanned = Call {
             trace: &off,
+            measured: false,
             ..call
         };
+        // one command, as semaphore's one `DoMulti`, whatever the nodes, the resends and the retries
+        let mut timed = self.timed_command();
         let mut nodes: Vec<NodeBatch> = Vec::new();
         for indexes in slots {
             let first = indexes.first().and_then(|i| commands.get(*i));
@@ -1007,28 +1046,37 @@ impl ValkeyStore {
         .into_iter()
         .flatten()
         .collect();
-        if answers.iter().any(|(_, answer)| answer.is_err()) {
-            // a passed deadline is told apart wherever it stands among the nodes
-            let timed_out = answers.iter().any(|(_, answer)| {
-                matches!(answer, Err(Failure::Batch(err)) if err.class() == Class::Timeout)
-            });
-            set_class(&mut span, if timed_out { "timeout" } else { "store" });
-            span.fail("the call failed");
-        } else {
-            let failed = answers
-                .iter()
-                .filter_map(|(_, answer)| answer.as_ref().ok())
-                .flatten()
-                .any(|value| matches!(value, ValkeyValue::ServerError(_)));
-            if failed {
-                set_class(&mut span, "store");
-                span.fail("a command answered with an error");
-            } else {
-                span.ok();
-            }
+        let failed = settle_plain(&mut span, &answers);
+        if let Some(timed) = &mut timed {
+            timed.failed = failed;
         }
         answers
     }
+}
+
+/// Ends the status of the one span of the plain lookups; true when the call failed.
+fn settle_plain(span: &mut Child, answers: &[Group]) -> bool {
+    if answers.iter().any(|(_, answer)| answer.is_err()) {
+        // a passed deadline is told apart wherever it stands among the nodes
+        let timed_out = answers.iter().any(|(_, answer)| {
+            matches!(answer, Err(Failure::Batch(err)) if err.class() == Class::Timeout)
+        });
+        set_class(span, if timed_out { "timeout" } else { "store" });
+        span.fail("the call failed");
+        return true;
+    }
+    let failed = answers
+        .iter()
+        .filter_map(|(_, answer)| answer.as_ref().ok())
+        .flatten()
+        .any(|value| matches!(value, ValkeyValue::ServerError(_)));
+    if failed {
+        set_class(span, "store");
+        span.fail("a command answered with an error");
+    } else {
+        span.ok();
+    }
+    failed
 }
 
 /// Did the server answer, were it with a refusal of the command?
@@ -1038,6 +1086,11 @@ fn server_answered(got: &Result<Result<Vec<ValkeyValue>, GlideError>, Elapsed>) 
         Ok(Err(err)) => Failure::is_denied(err),
         Err(_) => false,
     }
+}
+
+/// Did the server send a reply, if only an error?
+fn server_replied(got: &Result<Result<Vec<ValkeyValue>, GlideError>, Elapsed>) -> bool {
+    matches!(got, Ok(Err(err)) if reply_code(err).is_some())
 }
 
 /// A failure of a cluster client that logs in from a file and is no reply of the server: the password may have changed.

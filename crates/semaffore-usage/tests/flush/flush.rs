@@ -3,7 +3,7 @@
 use parking_lot::Mutex;
 use rstest::rstest;
 use semaffore_testhelpers::count;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
@@ -1194,4 +1194,182 @@ async fn partly_refused_clears_read_only_state() {
     assert_eq!(flusher.stats().written(), 2);
     assert_eq!(flusher.state().usage_dropped, 1);
     assert_eq!(log.lines_with("accepts writes again"), 1);
+}
+
+/// The first write fails and stops the flusher; in the second row the first write loses its answer, and the question
+/// about it, asked by the periodic flush, stops the flusher before a chunk is sent.
+struct StopsMidFlush {
+    stop: CancellationToken,
+    loses_first: bool,
+    writes: AtomicUsize,
+}
+
+impl UsageSink for StopsMidFlush {
+    fn kind(&self) -> &'static str {
+        "valkey"
+    }
+
+    fn export<'a>(
+        &'a self,
+        _records: &'a [UsageRecord],
+        _index: usize,
+    ) -> BoxFuture<'a, Result<(), UsageError>> {
+        let first = self.writes.fetch_add(1, Ordering::SeqCst) == 0;
+        Box::pin(async move {
+            match (first, self.loses_first) {
+                (true, true) => Err(UsageError::Lost(AttemptId(1))),
+                (true, false) => {
+                    self.stop.cancel();
+                    Err(UsageError::Unavailable)
+                }
+                (false, _) => std::future::pending().await,
+            }
+        })
+    }
+
+    fn settle(&self, _attempt: AttemptId) -> BoxFuture<'_, Settlement> {
+        Box::pin(async {
+            self.stop.cancel();
+            Settlement::NotApplied
+        })
+    }
+}
+
+/// A stop at shutdown that cuts a periodic flush is no failure to warn of, and ends none.
+#[rstest]
+#[case::during_a_retry_wait(false, 8, 0, "none")]
+#[case::before_any_chunk(true, 1, 1, "other")]
+#[tokio::test(start_paused = true)]
+async fn a_flush_cut_by_the_stop_says_nothing_of_the_store(
+    #[case] outage_before: bool,
+    #[case] max_attempts: u32,
+    #[case] warnings: usize,
+    #[case] last_error: &str,
+) {
+    let log = capture_logs();
+    let ledger = Arc::new(UsageLedger::new());
+    let stop = CancellationToken::new();
+    let sink = Arc::new(StopsMidFlush {
+        stop: stop.clone(),
+        loses_first: outage_before,
+        writes: AtomicUsize::new(0),
+    });
+    let settings = FlushSettings {
+        retry: RetrySettings {
+            max_attempts,
+            ..RetrySettings::default()
+        },
+        drain_timeout: Duration::from_millis(50),
+        ..FlushSettings::default()
+    };
+    let flusher = Flusher::new("usage", Arc::clone(&ledger), sink, settings);
+    let waiter = ManualWaiter::new();
+    count(&ledger, "one", "a", 5);
+    if outage_before {
+        flusher.flush(&waiter).await;
+    }
+    waiter.tick();
+    flusher.run(&waiter, stop).await;
+    assert_eq!(
+        (
+            log.lines_with("the export failed through every attempt"),
+            log.lines_with("the exporter exports again"),
+            flusher.state().last_error,
+        ),
+        (warnings, 0, last_error)
+    );
+}
+
+/// A batch that `onExhausted: drop` gives up on the last attempt is told, also when the stop arrives during that
+/// attempt: its counts are gone for good.
+#[tokio::test(start_paused = true)]
+async fn a_batch_dropped_as_the_stop_arrives_is_told() {
+    let log = capture_logs();
+    let ledger = Arc::new(UsageLedger::new());
+    let stop = CancellationToken::new();
+    let sink = Arc::new(StopsMidFlush {
+        stop: stop.clone(),
+        loses_first: false,
+        writes: AtomicUsize::new(0),
+    });
+    let settings = FlushSettings {
+        retry: RetrySettings {
+            max_attempts: 1,
+            on_exhausted: OnExhausted::Drop,
+            ..RetrySettings::default()
+        },
+        drain_timeout: Duration::from_millis(50),
+        ..FlushSettings::default()
+    };
+    let flusher = Flusher::new("usage", Arc::clone(&ledger), sink, settings);
+    let waiter = ManualWaiter::new();
+    count(&ledger, "one", "a", 5);
+    waiter.tick();
+    flusher.run(&waiter, stop).await;
+    assert_eq!(
+        (
+            log.lines_with("a batch is dropped"),
+            flusher.state().usage_dropped
+        ),
+        (1, 1)
+    );
+}
+
+/// The first write fails; the second one stops the flusher and is accepted.
+struct StopsAfterRecovery {
+    stop: CancellationToken,
+    writes: AtomicUsize,
+}
+
+impl UsageSink for StopsAfterRecovery {
+    fn kind(&self) -> &'static str {
+        "valkey"
+    }
+
+    fn export<'a>(
+        &'a self,
+        _records: &'a [UsageRecord],
+        _index: usize,
+    ) -> BoxFuture<'a, Result<(), UsageError>> {
+        let first = self.writes.fetch_add(1, Ordering::SeqCst) == 0;
+        Box::pin(async move {
+            if first {
+                return Err(UsageError::Unavailable);
+            }
+            self.stop.cancel();
+            Ok(())
+        })
+    }
+}
+
+/// A flush that sent everything ends the failure, also when the stop arrives before it is over.
+#[tokio::test(start_paused = true)]
+async fn a_flush_that_sent_everything_as_the_stop_arrives_ends_the_failure() {
+    let log = capture_logs();
+    let ledger = Arc::new(UsageLedger::new());
+    let stop = CancellationToken::new();
+    let sink = Arc::new(StopsAfterRecovery {
+        stop: stop.clone(),
+        writes: AtomicUsize::new(0),
+    });
+    let settings = FlushSettings {
+        retry: RetrySettings {
+            max_attempts: 1,
+            ..RetrySettings::default()
+        },
+        ..FlushSettings::default()
+    };
+    let flusher = Flusher::new("usage", Arc::clone(&ledger), sink, settings);
+    let waiter = ManualWaiter::new();
+    count(&ledger, "one", "a", 5);
+    flusher.flush(&waiter).await;
+    waiter.tick();
+    flusher.run(&waiter, stop).await;
+    assert_eq!(
+        (
+            log.lines_with("the exporter exports again"),
+            flusher.state().last_error
+        ),
+        (1, "none")
+    );
 }

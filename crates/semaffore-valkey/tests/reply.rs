@@ -108,6 +108,9 @@ struct Script {
     delay_lookup: Option<Duration>,
     /// The reply to `EXEC` when at least one command was queued inside `MULTI`.
     nonempty_exec: Option<String>,
+    /// The password of the server. A login with another one is refused, and a connection that logged in with another
+    /// one is closed at its next command, as after a rotation.
+    word: Option<String>,
     /// While it holds `false` no command is answered: the handshake of a dial does not end.
     gate: Option<tokio::sync::watch::Receiver<bool>>,
 }
@@ -378,6 +381,8 @@ fn refused_key_when_queued(script: &Script, words: &[String]) -> Option<String> 
 /// What a connection to the scripted server holds between two commands.
 #[derive(Default)]
 struct Session {
+    /// The words of the last login.
+    login: Vec<String>,
     /// Connection ID assigned by `Fake::start_as`.
     conn_id: usize,
     /// The commands of the open transaction.
@@ -547,6 +552,18 @@ async fn answer(
         .map_or_else(String::new, |w| w.to_ascii_uppercase());
     if name == "EXISTS" {
         script.exists_conns.lock().push(session.conn_id);
+    }
+    if let Some(word) = &script.word {
+        if matches!(name.as_str(), "HELLO" | "AUTH") {
+            session.login.clone_from(&words);
+        }
+        if !session.login.contains(word) {
+            let refusal = b"-WRONGPASS invalid username-password pair\r\n";
+            let login = matches!(name.as_str(), "HELLO" | "AUTH");
+            return login && socket.write_all(refusal).await.is_ok();
+        }
+    } else if name == "HELLO" {
+        session.login.clone_from(&words);
     }
     match session.scripted_line(&script, &name, &words) {
         Some(LostAnswer::Close) => return false,
@@ -2832,6 +2849,25 @@ async fn a_quick_transport_error_does_not_replace_a_cluster_client() {
     assert_eq!((name, told), ("valkey.ping", want));
 }
 
+/// With one configured address that is silent at the start, the reconnect loop connects once the address answers.
+#[rstest]
+#[tokio::test]
+async fn a_silent_only_address_is_connected_once_it_answers() {
+    let fake = Fake::start_as(true).await;
+    let (open, gate) = tokio::sync::watch::channel(false);
+    fake.set(Script {
+        gate: Some(gate),
+        ..Script::default()
+    });
+    let timeouts = "lookupTimeout: 100ms, timeouts: {connect: 100ms, io: 1s}";
+    let store = store_in_cluster_with(fake.port, timeouts, "").await;
+    let failed = wait_until(Duration::from_millis(10), async || !store.ping().await).await;
+    assert!(failed, "the silent address answered");
+    open.send_replace(true);
+    let up = wait_until(Duration::from_millis(50), async || store.ping().await).await;
+    assert!(up, "the connection was not made");
+}
+
 /// A node that is silent keeps the cluster client from being made again; the other nodes are then dialled one by one,
 /// as at the first connect.
 #[rstest]
@@ -3166,6 +3202,107 @@ fn a_caller_dropped_before_the_bound_starts_no_second_read_of_the_password() {
     });
 }
 
+/// After a password rotation the clients of the nodes are made again by their lookups. The cluster client sends no
+/// lookup of a node that has a client, so it is the probe of the reconnect that has it made again (`#565`).
+#[rstest]
+#[tokio::test]
+async fn a_cluster_client_logs_in_again_through_the_probe_after_a_password_rotation() {
+    let log = capture_logs();
+    let fake = Fake::start_as(true).await;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("password");
+    let old = semaffore_testhelpers::word_of("first pass word");
+    let new = semaffore_testhelpers::word_of("second pass word");
+    let with = |word: &str| Script {
+        word: Some(word.to_owned()),
+        ..Script::default()
+    };
+    std::fs::write(&file, &old).unwrap();
+    fake.set(with(&old));
+    let extra = format!(", {WORD_FIELD}: {{fromFile: \"{}\"}}", file.display());
+    let options = GlideOptions {
+        cluster: true,
+        ..GlideOptions::default()
+    };
+    let timeouts = "lookupTimeout: 1s, timeouts: {connect: 5s, io: 5s}";
+    let store = connected(store_at_with(&[fake.port], timeouts, &extra, &options).await).await;
+    assert!(store.round_trip(&[exists("bar")]).await.is_ok());
+    std::fs::write(&file, &new).unwrap();
+    fake.set(with(&new));
+    let remade = wait_until(Duration::from_millis(50), async || {
+        let _ = store.round_trip(&[exists("bar")]).await;
+        log.lines_with("the valkey client was made again: calls had no answer") > 0
+    })
+    .await;
+    assert!(remade, "{}", log.text());
+    let served = wait_until(Duration::from_millis(50), async || {
+        store.round_trip(&[exists("bar")]).await == Ok(vec![Ok(Reply::Exists(true))])
+            && !store.recovery_noted()
+    })
+    .await;
+    assert!(served, "the reconnect never ended: {}", log.text());
+    assert_eq!((log.lines_with(&old), log.lines_with(&new)), (0, 0));
+}
+
+/// The same when the node client is the first to log in again: the reconnect has asked once and waits while a lookup
+/// makes that client and is served. The reconnect then goes on asking, until the cluster client is made again too.
+#[rstest]
+#[tokio::test]
+async fn a_served_lookup_does_not_keep_the_cluster_client_on_the_old_password() {
+    let log = capture_logs();
+    let fake = Fake::start_as(true).await;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("password");
+    let old = semaffore_testhelpers::word_of("first pass word");
+    let new = semaffore_testhelpers::word_of("second pass word");
+    let with = |word: &str| Script {
+        word: Some(word.to_owned()),
+        ..Script::default()
+    };
+    std::fs::write(&file, &old).unwrap();
+    fake.set(with(&old));
+    let extra = format!(", {WORD_FIELD}: {{fromFile: \"{}\"}}", file.display());
+    let waiter = Arc::new(ManualWaiter::new());
+    let options = GlideOptions {
+        cluster: true,
+        retry_waiter: Some(semaffore_valkey::RetryWaiter(Arc::<ManualWaiter>::clone(
+            &waiter,
+        ))),
+        ..GlideOptions::default()
+    };
+    let timeouts = "lookupTimeout: 1s, timeouts: {connect: 5s, io: 5s}";
+    let store = connected(store_at_with(&[fake.port], timeouts, &extra, &options).await).await;
+    let served =
+        async || store.round_trip(&[exists("bar")]).await == Ok(vec![Ok(Reply::Exists(true))]);
+    assert!(
+        wait_until(Duration::from_millis(50), async || served().await
+            && store.node_ids().0 == 1)
+        .await
+    );
+    std::fs::write(&file, &new).unwrap();
+    fake.set(with(&new));
+    // no tick: the reconnect asks once and waits
+    let node_first = wait_until(Duration::from_millis(50), async || {
+        served().await
+            && log.lines_with("the valkey client of a node was made again: calls had no answer") > 0
+    })
+    .await;
+    assert!(node_first, "{}", log.text());
+    let cluster_made = "the valkey client was made again: calls had no answer";
+    assert_eq!(log.lines_with(cluster_made), 0, "{}", log.text());
+    let both = wait_until(Duration::from_millis(50), async || {
+        waiter.tick();
+        served().await && log.lines_with(cluster_made) > 0
+    })
+    .await;
+    assert!(
+        both,
+        "the cluster client kept the old password: {}",
+        log.text()
+    );
+    assert_eq!((log.lines_with(&old), log.lines_with(&new)), (0, 0));
+}
+
 /// `#563`: when a cluster client is remade node-by-node past a silent node, the existing healthy shard connection
 /// is kept in place (no new connection accepted on the healthy primary).
 #[rstest]
@@ -3484,6 +3621,133 @@ async fn missing_slot_table_triggers_reload_on_subsequent_lookup() {
     .await;
     server.abort();
     assert!(reloaded, "no lookup reached a node client");
+}
+
+/// A doubt that arrives while the slots are read is not lost: they are read once more. The doubt is that of a scan of
+/// a slot with no owner, which starts no other read.
+#[rstest]
+#[tokio::test]
+async fn a_doubt_during_a_slot_read_reads_the_slots_once_more() {
+    let (first, second) = (Fake::start_as(true).await, Fake::start_as(true).await);
+    let initial = Script {
+        slots: Some(gapped_slots(first.port, second.port)),
+        ..Script::default()
+    };
+    first.set(initial.clone());
+    second.set(initial.clone());
+    let unowned = unowned_slot_key();
+    let timeouts = "lookupTimeout: 2s, timeouts: {connect: 1m, io: 1m}";
+    let store = connected(store_in_cluster_with(first.port, timeouts, "").await).await;
+    // only `second` says the slots, and holds them until the gate opens
+    let (open_tx, open_rx) = tokio::sync::watch::channel(false);
+    first.set(Script {
+        slots: Some("*0\r\n".to_owned()),
+        ..Script::default()
+    });
+    second.set(Script {
+        gate: Some(open_rx),
+        ..initial
+    });
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_millis(1100)).await;
+    tokio::time::resume();
+    // the first scan reads the slots, the second doubts them while that read runs
+    let scans = Arc::clone(&store);
+    let key = unowned.clone();
+    let reading = tokio::spawn(async move { drop(scans.members(&key).await) });
+    assert!(
+        wait_until(Duration::from_millis(10), async || store
+            .slot_read_running())
+        .await
+    );
+    // one poll: the doubt comes before the scan waits for anything
+    let second_scan = store.members(&unowned).now_or_never();
+    assert!(second_scan.is_none(), "the scan cannot be over");
+    assert!(store.slot_read_running(), "the read is over too early");
+    open_tx.send_replace(true);
+    assert!(
+        wait_until(Duration::from_millis(10), async || !store
+            .slot_read_running())
+        .await
+    );
+    semaffore_testhelpers::within_test_timeout("the first scan", reading)
+        .await
+        .unwrap()
+        .unwrap();
+    // `second` has taken all the slots over, which only another read tells
+    let moved = Script {
+        slots: Some(split_slots(second.port, second.port, 8191)),
+        ..Script::default()
+    };
+    first.set(moved.clone());
+    second.set(moved);
+    assert!(slot_of("foo") > 8199);
+    let dropped = wait_until(Duration::from_millis(50), async || {
+        let _ = store.round_trip(&[exists("foo")]).await;
+        store.node_ids().0 == 1
+    })
+    .await;
+    assert!(dropped, "the slots were not read again");
+}
+
+/// A primary that a read of the slots gets no client for (its password file cannot be read) is asked for again.
+#[rstest]
+#[tokio::test]
+async fn a_new_primary_with_no_client_is_asked_for_again() {
+    let (first, second) = (Fake::start_as(true).await, Fake::start_as(true).await);
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("password");
+    let word = semaffore_testhelpers::word_of("pass word");
+    std::fs::write(&file, &word).unwrap();
+    let extra = format!(", {WORD_FIELD}: {{fromFile: \"{}\"}}", file.display());
+    let timeouts = "lookupTimeout: 2s, timeouts: {connect: 1m, io: 1m}";
+    let options = GlideOptions {
+        cluster: true,
+        ..GlideOptions::default()
+    };
+    first.set(Script {
+        slots: Some(gapped_slots(first.port, first.port)),
+        ..Script::default()
+    });
+    let store = connected(store_at_with(&[first.port], timeouts, &extra, &options).await).await;
+    // slots 8192 to 8199 have no owner, so a scan of one reads the slots and starts no other read
+    let split = Script {
+        slots: Some(gapped_slots(first.port, second.port)),
+        ..Script::default()
+    };
+    second.set(split.clone());
+    first.set(split);
+    std::fs::remove_file(&file).unwrap();
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_millis(1100)).await;
+    tokio::time::resume();
+    drop(store.members(&unowned_slot_key()).await);
+    assert_eq!(store.node_ids(), (1, 1), "no client for the new primary");
+    std::fs::write(&file, &word).unwrap();
+    let reached = wait_until(Duration::from_millis(50), async || {
+        let _ = store.round_trip(&[exists("bar")]).await;
+        store.node_ids() == (2, 2)
+    })
+    .await;
+    assert!(reached, "the new primary never got a client");
+}
+
+/// Two primaries with no owner for the slots 8192 to 8199.
+fn gapped_slots(first: u16, second: u16) -> String {
+    split_slots(first, second, 8191).replace(":8192\r\n", ":8200\r\n")
+}
+
+fn unowned_slot_key() -> String {
+    (0..1_000_000)
+        .map(|n| format!("unowned-{n}"))
+        .find(|k| (8192..8200).contains(&slot_of(k)))
+        .unwrap()
+}
+
+fn exists(key: &str) -> Command {
+    Command::Exists {
+        key: key.to_owned(),
+    }
 }
 
 /// `#569`: on a cluster where one primary is silent, `ping()` and `probe()` for a segment owned by a healthy primary

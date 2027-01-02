@@ -9,6 +9,12 @@
 //! to [`MAX_HOLD`] of them. So a breaker that probed too early is let through again soon, and a store that answers
 //! probes while its lookups keep failing is soon tried no oftener than by the breakers' own cool-down.
 //!
+//! While a reconnect runs, a node stays to be asked about though a lookup of it is served: the answer of the reconnect
+//! is what lets the open breakers probe. A node whose last unanswered probe was silent and that then serves a lookup,
+//! in a call with no failed lookup of it, has answered: it is counted with no other probe, so a probe that cannot pass
+//! does not keep the reconnect running. Not so after a probe told of no primary (the served lookup may be of another
+//! slot), nor where the probes themselves do something ([`Lifeline::ends_by_served`]).
+//!
 //! A count ages out: a node that is never looked up again (its slots moved away, or a replica is no longer chosen)
 //! would otherwise have every served lookup take the lock until the process ends.
 
@@ -198,6 +204,11 @@ pub trait Lifeline<P>: Send + Sync {
     fn serves(&self, _node: usize) -> bool {
         true
     }
+    /// May a served lookup stand for the probe of its node, see the module? False for a store where the probes do more
+    /// than ask: then every node is probed until a probe of it is answered.
+    fn ends_by_served(&self) -> bool {
+        true
+    }
     /// Tells the operator.
     fn report(&self, note: Note);
 }
@@ -207,12 +218,14 @@ pub trait Lifeline<P>: Send + Sync {
 struct Asked<P> {
     node: usize,
     probe: P,
-    /// A probe of it was not answered.
-    down: bool,
+    /// The last probe of it that was not answered; `None`: each one was.
+    down: Option<Probed>,
     /// The rounds left before it is asked again, to be counted then.
     hold: u32,
     /// It has been held: its next answer is counted.
     held: bool,
+    /// A lookup of it was served after a silent probe, and none failed since.
+    served: bool,
 }
 
 #[derive(Debug)]
@@ -241,29 +254,41 @@ impl<P> Default for Nodes<P> {
 
 impl<P> Nodes<P> {
     /// Takes the answer of one try. True when it is to be counted now, see the module.
-    fn settle(&mut self, node: usize, answers: bool) -> bool {
+    fn settle(&mut self, node: usize, probed: Probed) -> bool {
         let Some(at) = self.asked.iter().position(|asked| asked.node == node) else {
             return false;
         };
         let Some(asked) = self.asked.get_mut(at) else {
             return false;
         };
-        if !answers {
-            asked.down = true;
+        if !probed.answers() {
+            asked.down = Some(probed);
+            asked.served &= probed == Probed::Silent;
             return false;
         }
         let counts = self.counted.get(&node).map_or(0, |count| count.times);
-        if counts > 0 && !asked.down && !asked.held {
+        if counts > 0 && asked.down.is_none() && !asked.held {
             asked.hold = 1_u32.checked_shl(counts).unwrap_or(MAX_HOLD).min(MAX_HOLD);
             asked.held = true;
             return false;
         }
         // a node that was down and is back starts its waits again
-        let counts = if asked.down { 0 } else { counts };
+        let counts = if asked.down.is_some() { 0 } else { counts };
         let times = counts.saturating_add(1);
         self.counted.insert(node, Count { times, since: None });
         self.asked.remove(at);
         true
+    }
+
+    /// Takes a served lookup of `node`. While a reconnect runs it stays to be asked about, see the module. `failed`:
+    /// a lookup of the node failed in the same call.
+    fn take_served(&mut self, node: usize, running: bool, failed: bool) {
+        self.counted.remove(&node);
+        if !running {
+            self.asked.retain(|asked| asked.node != node);
+        } else if let Some(asked) = self.asked.iter_mut().find(|asked| asked.node == node) {
+            asked.served = asked.down == Some(Probed::Silent) && !failed;
+        }
     }
 
     /// Drops the counts of nodes that are gone: no lookup is served by one again, and a count that stayed would
@@ -381,16 +406,20 @@ impl<P: Clone> Recovery<P> {
             no_primary: of(Looked::NoPrimary),
             replied: wire.replied,
         };
-        if told.lost || told.no_primary {
-            let failed = lookups.clone().filter_map(|(lookup, told)| {
-                matches!(told, Looked::NoPrimary | Looked::Unanswered).then_some(lookup)
-            });
-            self.heard(failed, &wire.node, &wire.ask);
+        let failing = told.lost || told.no_primary;
+        let failed = lookups.clone().filter_map(|(lookup, told)| {
+            matches!(told, Looked::NoPrimary | Looked::Unanswered).then_some(lookup)
+        });
+        if failing {
+            self.heard(failed.clone(), &wire.node, &wire.ask);
         }
         let served = lookups
             .clone()
             .filter_map(|(lookup, told)| (told == Looked::Served).then_some(lookup));
-        self.served(served, &wire.node, &wire.now);
+        // a call with no failure has no node to look for
+        self.note_served(served, &wire.node, &wire.now, |node| {
+            failing && failed.clone().any(|lookup| (wire.node)(lookup) == node)
+        });
         let claim = self.claim(told, wire.cluster, wire.up)?;
         // asked for by a reply outside the lookups (`Recovery::slot_lost`): these lookups say what to ask
         if self.idle() {
@@ -423,16 +452,18 @@ impl<P: Clone> Recovery<P> {
             if let Some(count) = nodes.counted.get_mut(&node) {
                 count.since = None;
             }
-            if nodes.asked.len() < MAX_ASKED
-                && !nodes.asked.iter().any(|asked| asked.node == node)
+            if let Some(asked) = nodes.asked.iter_mut().find(|asked| asked.node == node) {
+                asked.served = false;
+            } else if nodes.asked.len() < MAX_ASKED
                 && let Some(probe) = ask(lookup)
             {
                 nodes.asked.push(Asked {
                     node,
                     probe,
-                    down: false,
+                    down: None,
                     hold: 0,
                     held: false,
+                    served: false,
                 });
             }
         }
@@ -455,6 +486,17 @@ impl<P: Clone> Recovery<P> {
         node: impl Fn(C) -> usize,
         now: impl FnOnce() -> Duration,
     ) {
+        self.note_served(served, node, now, |_| false);
+    }
+
+    /// [`Recovery::served`], with `failed` saying whether a lookup of a node failed in the same call.
+    fn note_served<C>(
+        &self,
+        served: impl IntoIterator<Item = C>,
+        node: impl Fn(C) -> usize,
+        now: impl FnOnce() -> Duration,
+        failed: impl Fn(usize) -> bool,
+    ) {
         if !self.noted() {
             return;
         }
@@ -463,10 +505,7 @@ impl<P: Clone> Recovery<P> {
         let running = self.turn.load(Ordering::Acquire) & RUNNING != 0;
         for lookup in served {
             let node = node(lookup);
-            nodes.counted.remove(&node);
-            if !running {
-                nodes.asked.retain(|asked| asked.node != node);
-            }
+            nodes.take_served(node, running, failed(node));
         }
         nodes.age(now, self.keeps);
         self.noted.store(nodes.noted(), Ordering::Release);
@@ -514,15 +553,19 @@ impl<P: Clone> Recovery<P> {
         self.nodes.lock().asked.is_empty()
     }
 
-    /// The probes of one round: those of the nodes that are not held back.
-    fn to_ask(&self) -> Vec<(usize, P)> {
+    /// The probes of one round: those of the nodes that are not held back. With `by_served`, a node that has served a
+    /// lookup needs none.
+    fn to_ask(&self, by_served: bool) -> Vec<(usize, Option<P>)> {
         let mut nodes = self.nodes.lock();
         let due = nodes.asked.iter_mut().filter_map(|asked| {
             if asked.hold > 0 {
                 asked.hold = asked.hold.saturating_sub(1);
                 return None;
             }
-            Some((asked.node, asked.probe.clone()))
+            Some((
+                asked.node,
+                (!(by_served && asked.served)).then(|| asked.probe.clone()),
+            ))
         });
         let due = due.collect();
         drop(nodes);
@@ -536,7 +579,7 @@ impl<P: Clone> Recovery<P> {
             .lock()
             .asked
             .iter()
-            .all(|asked| asked.held && !asked.down)
+            .all(|asked| asked.held && asked.down.is_none())
     }
 
     /// Takes the answers of one try of each node. True when one of them is to be counted now.
@@ -544,7 +587,7 @@ impl<P: Clone> Recovery<P> {
         let mut nodes = self.nodes.lock();
         let mut counts = false;
         for (node, probed) in answers {
-            counts |= nodes.settle(*node, probed.answers());
+            counts |= nodes.settle(*node, *probed);
         }
         drop(nodes);
         counts
@@ -729,7 +772,7 @@ impl<P: Clone> Claim<P> {
 
     /// Ask every node that is to be asked once and settle the answers; false when the time of the round is over first.
     async fn ask_once<'l>(&self, link: &'l dyn Lifeline<P>, over: &mut Pending<'l, ()>) -> bool {
-        let asked = self.recovery.to_ask();
+        let asked = self.recovery.to_ask(link.ends_by_served());
         // the answers that are there together are settled together; none waits for a slower one
         let mut tries = asked
             .into_iter()
@@ -762,7 +805,11 @@ async fn before<T>(
     }
 }
 
-async fn try_one<P>(link: &dyn Lifeline<P>, node: usize, probe: P) -> (usize, Probed) {
+/// One try of `node`; with no probe, the lookup it served is the answer.
+async fn try_one<P>(link: &dyn Lifeline<P>, node: usize, probe: Option<P>) -> (usize, Probed) {
+    let Some(probe) = probe else {
+        return (node, Probed::Answered);
+    };
     let probed = match select(link.probe(probe), link.probe_over()).await {
         Either::Left((probed, _)) => probed,
         Either::Right(_) => Probed::Silent,

@@ -411,13 +411,8 @@ impl Shards {
         };
         let previous = self.table.load_full();
         if let Some(ranges) = Self::read(previous.as_deref(), cluster, bound).await {
-            let mut expected: Vec<Address> = ranges.iter().map(|(_, _, a)| a.clone()).collect();
-            expected.sort_unstable();
-            expected.dedup();
             let shards = self.shards(link, previous.as_deref(), &ranges, bound).await;
-            if shards.len() < expected.len() {
-                self.stale.store(true, Ordering::Release);
-            }
+            self.doubt_missing(&ranges, &shards);
             self.replace(Table { ranges, shards }).await;
         } else {
             self.stale.store(true, Ordering::Release);
@@ -468,6 +463,7 @@ impl Shards {
                 let _loading = Loading(&self.loading);
                 let previous = self.table.load_full();
                 let shards = self.shards(link, previous.as_deref(), &ranges, bound).await;
+                self.doubt_missing(&ranges, &shards);
                 let mut reached: Vec<Address> = ranges.iter().map(|(_, _, a)| a.clone()).collect();
                 reached.push(seed.clone());
                 self.replace(Table { ranges, shards }).await;
@@ -476,6 +472,17 @@ impl Shards {
         }
         self.stale.store(true, Ordering::Release);
         None
+    }
+
+    /// A primary that got no client leaves the slots in doubt, so that they are read again.
+    fn doubt_missing(
+        &self,
+        ranges: &[(u16, u16, Address)],
+        shards: &HashMap<Address, Arc<Shard<GlideNode>>>,
+    ) {
+        if ranges.iter().any(|(_, _, a)| !shards.contains_key(a)) {
+            self.stale.store(true, Ordering::Release);
+        }
     }
 
     /// Puts `table` in place and ends what the shards that are not kept in it run: no later [`Self::close`] sees

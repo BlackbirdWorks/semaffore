@@ -887,7 +887,11 @@ async fn the_check_of_a_refused_primary_is_retried_until_it_is_back() {
         .await;
         (second, done)
     };
-    let (verdict, (second, done)) = tokio::join!(check, back);
+    let (verdict, (second, done)) = within_test_timeout("the check to be retried", async {
+        tokio::join!(check, back)
+    })
+    .await
+    .unwrap();
     first.stop().await;
     second.stop().await;
     assert!(done);

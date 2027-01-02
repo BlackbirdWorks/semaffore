@@ -96,6 +96,53 @@ async fn a_denied_read_on_one_connection_leaves_the_other_followed() {
     assert_eq!(segments.meta_of("sb").unwrap().meta.version, Some(2));
 }
 
+/// A refused read lifts the mark of an unsupported format only where the same call read a supported one (semaphore
+/// `disableMeta`). `sa` is refused; `sb` is answered as the row says.
+#[rstest]
+#[case::refused_too(unsupported(), MetaRead::Denied, true, 0)]
+#[case::failed(unsupported(), MetaRead::Failed, true, 0)]
+#[case::read_as_supported(unsupported(), announced(2), false, 1)]
+#[case::no_hash(unsupported(), MetaRead::Absent, false, 1)]
+#[case::newly_unsupported(announced(1), unsupported(), true, 0)]
+#[tokio::test]
+async fn a_denied_read_keeps_the_unsupported_formats(
+    #[case] first: MetaRead,
+    #[case] second: MetaRead,
+    #[case] kept: bool,
+    #[case] supported_again: usize,
+) {
+    let log = capture_logs();
+    let a = store_with("sa", unsupported());
+    fill(&a, "sb", first);
+    let yaml = "segments:
+  - {name: sa, connection: a, mode: snapshot}
+  - {name: sb, connection: a, mode: snapshot}
+";
+    let (segments, _) = rig(yaml, &[("a", shared(&a))]);
+    segments.follow_meta().await;
+    a.put_meta(&key_of("sa"), MetaRead::Denied);
+    a.put_meta(&key_of("sb"), second);
+    segments.follow_meta().await;
+    let marked: Vec<(String, bool)> = segments
+        .info()
+        .snapshots
+        .into_iter()
+        .map(|state| (state.name, state.unsupported.is_some()))
+        .collect();
+    assert_eq!(marked, [("sa".to_owned(), true), ("sb".to_owned(), kept)]);
+    assert_eq!(
+        (
+            log.lines_with("a segment uses an unsupported metadata format"),
+            log.lines_with("a segment metadata format is supported again"),
+        ),
+        (2, supported_again)
+    );
+}
+
+fn unsupported() -> MetaRead {
+    MetaRead::Unsupported(Some(2), false)
+}
+
 #[rstest]
 #[tokio::test]
 async fn a_failed_read_never_ends_a_denial_and_the_wait_keeps_doubling() {
