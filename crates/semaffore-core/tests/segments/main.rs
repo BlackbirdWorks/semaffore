@@ -13,6 +13,7 @@ mod conn_states;
 mod definitions;
 mod detached_lookup;
 mod file_id;
+mod flight;
 mod follow;
 mod golden_segments;
 mod inflight;
