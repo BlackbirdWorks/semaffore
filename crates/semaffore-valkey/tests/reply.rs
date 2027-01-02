@@ -57,6 +57,8 @@ struct Script {
     writes: Arc<AtomicUsize>,
     /// When set, `element` is the reply only of the lookups whose key holds this text.
     only_key: Option<&'static str>,
+    /// When set, overrides the reply for any command whose key (arg 1) equals `.0`.
+    key_raw: Option<(String, Vec<u8>)>,
     /// The reply to `CLUSTER SLOTS` of a fake that is one node of several.
     slots: Option<String>,
     /// Set to a count of `EXEC`s: the first is answered by `exec`, no later one gets an answer.
@@ -378,6 +380,14 @@ impl Session {
             && self.queued.as_ref().is_some_and(|items| !items.is_empty())
         {
             return Some(LostAnswer::Close);
+        }
+        if let Some((key, raw)) = &script.key_raw
+            && words.get(1).is_some_and(|k| k == key)
+        {
+            if name == "SSCAN" {
+                script.scans.fetch_add(1, Ordering::SeqCst);
+            }
+            return Some(LostAnswer::Reply(raw.clone()));
         }
         self.queued
             .is_none()
@@ -2822,9 +2832,9 @@ async fn a_cluster_client_is_made_again_node_by_node_past_a_silent_node() {
         dead: true,
         ..healthy
     });
-    // a key of the silent node, sent by the cluster client; waited for past the five seconds that need no `PING`
-    assert!(slot_of("foo") > 8191);
-    drop(client.version("foo").await);
+    // a `PING`, which the cluster client sends to the silent node too (a lookup of one key goes to the client of its
+    // node); waited for past the five seconds that need no second `PING`
+    assert!(!client.ping().await, "the silent node answered");
     let made = wait_until(Duration::from_millis(10), async || {
         log.lines_with("made again node by node") == 1
     });
@@ -3112,6 +3122,318 @@ fn a_caller_dropped_before_the_bound_starts_no_second_read_of_the_password() {
         );
         assert_eq!(log.lines_with(&word), 0, "{}", log.text());
     });
+}
+
+/// `#570`: on a cluster where one shard is silent, `watch` and `metadata` return per-key failures for the silent
+/// shard while keeping the healthy shard's replies; `version` and `size` on the healthy shard succeed; when both
+/// shards are silent, `watch` and `metadata` return `Err(StoreError::Unavailable)`.
+#[rstest]
+#[tokio::test]
+async fn primary_reads_isolate_a_silent_shard_and_keep_healthy_replies() {
+    let end = 8191;
+    let key_in = |want: bool, prefix: &str| {
+        (0..2000)
+            .map(|n| format!("{prefix}-{n}"))
+            .find(|k| (slot_of(k) <= end) == want)
+            .unwrap()
+    };
+    let (v_dead, m_dead) = (key_in(true, "vd"), key_in(true, "md"));
+    let (v_live, m_live, s_live) = (
+        key_in(false, "vl"),
+        key_in(false, "ml"),
+        key_in(false, "sl"),
+    );
+    let (silent, healthy) = (Fake::start_as(true).await, Fake::start_as(true).await);
+    let slots = Some(split_slots(silent.port, healthy.port, end));
+    silent.set(Script {
+        slots: slots.clone(),
+        ..Script::default()
+    });
+    healthy.set(Script {
+        slots: slots.clone(),
+        raw: Some(("GET", b"$2\r\nv1\r\n".to_vec())),
+        key_raw: Some((s_live.clone(), b":7\r\n".to_vec())),
+        ..Script::default()
+    });
+    let timeouts = "lookupTimeout: 1s, timeouts: {connect: 1m, io: 1s}";
+    let store = connected(store_in_cluster_with(healthy.port, timeouts, "").await).await;
+    // Silence the first shard after the initial connect and slot load.
+    silent.set(Script {
+        slots: slots.clone(),
+        dead: true,
+        ..Script::default()
+    });
+    // Healthy single-key reads succeed immediately.
+    assert_eq!(store.version(&v_live).await, Ok(Some("v:v1".to_owned())));
+    assert_eq!(store.size(&s_live).await, Ok(Some(7)));
+    let absent_hash = format!("*10\r\n{}", "$-1\r\n".repeat(10)).into_bytes();
+    // Batched `watch` keeps healthy shard answers and fails only the silent shard's keys.
+    healthy.set(Script {
+        slots: slots.clone(),
+        raw: Some(("GET", b"$2\r\nv1\r\n".to_vec())),
+        key_raw: Some((m_live.clone(), absent_hash)),
+        ..Script::default()
+    });
+    let watched = store
+        .watch(
+            &[v_dead.clone(), v_live.clone()],
+            &[m_dead.clone(), m_live.clone()],
+        )
+        .await
+        .unwrap();
+    assert_eq!(watched.versions[0], Err(StoreError::Unavailable));
+    assert_eq!(watched.versions[1], Ok(Some("v:v1".to_owned())));
+    assert_eq!(watched.meta[0], MetaRead::Failed);
+    assert_eq!(watched.meta[1], MetaRead::Absent);
+    // Batched `metadata` isolates the silent shard too.
+    let metas = store.metadata(&[m_dead.clone(), m_live]).await.unwrap();
+    assert_eq!(metas, [MetaRead::Failed, MetaRead::Absent]);
+    // When every queried shard is silent, `watch` and `metadata` return `Unavailable`.
+    assert_eq!(
+        store.watch(&[v_dead], std::slice::from_ref(&m_dead)).await,
+        Err(StoreError::Unavailable)
+    );
+    assert_eq!(
+        store.metadata(&[m_dead]).await,
+        Err(StoreError::Unavailable)
+    );
+}
+
+/// `#570`: a `MOVED` reply for one key inside a shard batch of `watch` is resent via the cluster client while
+/// sibling replies from the shard are kept.
+#[rstest]
+#[tokio::test]
+async fn watch_resends_only_a_redirected_key_and_keeps_siblings() {
+    let end = 8191;
+    let first_key = |prefix: &str| {
+        (0..2000)
+            .map(|n| format!("{prefix}-{n}"))
+            .find(|k| slot_of(k) <= end)
+            .unwrap()
+    };
+    let kept = first_key("kept");
+    let moved = first_key("moved");
+    let (first, second) = (Fake::start_as(true).await, Fake::start_as(true).await);
+    let slots = Some(split_slots(first.port, second.port, end));
+    let moved_reply = format!("-MOVED {} 127.0.0.1:{}\r\n", slot_of(&moved), second.port);
+    first.set(Script {
+        slots: slots.clone(),
+        raw: Some(("GET", b"$4\r\nkept\r\n".to_vec())),
+        key_raw: Some((moved.clone(), moved_reply.into_bytes())),
+        ..Script::default()
+    });
+    second.set(Script {
+        slots,
+        raw: Some(("GET", b"$5\r\nmoved\r\n".to_vec())),
+        ..Script::default()
+    });
+    let store = connected(store_in_cluster(first.port, "").await).await;
+    let watched = store.watch(&[kept, moved], &[]).await.unwrap();
+    assert_eq!(
+        watched.versions,
+        [
+            Ok(Some("v:kept".to_owned())),
+            Ok(Some("v:moved".to_owned()))
+        ]
+    );
+}
+
+/// `#568` (retry stop): with `read_retry` enabled on a plain lookup, a shard that refuses connections (marked down)
+/// stops retrying immediately instead of spinning backoff attempts until `lookupTimeout`.
+#[rstest]
+#[tokio::test]
+async fn down_shard_stops_read_retries_immediately() {
+    let end = 8191;
+    let dead_key = (0..2000)
+        .map(|n| format!("down-{n}"))
+        .find(|k| slot_of(k) <= end)
+        .unwrap();
+    let (gone, healthy) = (Fake::start_as(true).await, Fake::start_as(true).await);
+    let gone_port = gone.port;
+    let slots = Some(split_slots(gone_port, healthy.port, end));
+    gone.set(Script {
+        slots: slots.clone(),
+        ..Script::default()
+    });
+    healthy.set(Script {
+        slots,
+        ..Script::default()
+    });
+    let timeouts = "lookupTimeout: 2s, timeouts: {connect: 1m, io: 2s}";
+    let extra = ", atomic: false, retry: {attempts: 3}";
+    let store = connected(store_in_cluster_with(healthy.port, timeouts, extra).await).await;
+    // Silence existing connections on `gone` and drop its listener so the shard's dial refuses and marks it down.
+    gone.set(Script {
+        slots: Some(split_slots(gone_port, healthy.port, end)),
+        dead: true,
+        ..Script::default()
+    });
+    drop(gone);
+    let commands = [Command::Exists { key: dead_key }];
+    // Wait until at least one lookup fails (marking the shard down), then verify no further retries spin.
+    let failed = wait_until(Duration::from_millis(20), async || {
+        matches!(
+            store.round_trip(&commands).await.as_deref(),
+            Ok([Err(StoreError::Timeout)])
+        )
+    })
+    .await;
+    assert!(failed);
+    let before = store.lookup_retries();
+    let got = store.round_trip(&commands).await;
+    assert!(
+        matches!(got.as_deref(), Ok([Err(StoreError::Timeout)])),
+        "{got:?}"
+    );
+    assert_eq!(store.lookup_retries(), before);
+}
+
+/// `#571`: a scan retry after a `MOVED` redirect waits for an in-flight slot reload instead of failing immediately
+/// when `claim_now()` is busy.
+#[rstest]
+#[tokio::test]
+async fn scan_retry_waits_for_slot_reload_and_succeeds() {
+    let end = 8191;
+    let key = (0..2000)
+        .map(|n| format!("scan-move-{n}"))
+        .find(|k| slot_of(k) <= end)
+        .unwrap();
+    let (first, second) = (Fake::start_as(true).await, Fake::start_as(true).await);
+    let initial = split_slots(first.port, second.port, end);
+    let moved_all = split_slots(second.port, second.port, end);
+    let (open_tx, open_rx) = tokio::sync::watch::channel(false);
+    first.set(Script {
+        slots: Some(initial.clone()),
+        key_raw: Some((
+            key.clone(),
+            format!("-MOVED {} 127.0.0.1:{}\r\n", slot_of(&key), second.port).into_bytes(),
+        )),
+        ..Script::default()
+    });
+    second.set(Script {
+        slots: Some(initial),
+        raw: Some(("SSCAN", b"*2\r\n$1\r\n0\r\n*1\r\n$1\r\na\r\n".to_vec())),
+        ..Script::default()
+    });
+    // `io` bounds both the held read and the scan's wait for it: far above what a loaded machine needs
+    let timeouts = "lookupTimeout: 2s, timeouts: {connect: 1m, io: 1m}";
+    let store = connected(store_in_cluster_with(first.port, timeouts, "").await).await;
+    // Hold a background reload open at `second`'s gate before starting the scan.
+    let scans = Arc::new(AtomicUsize::new(0));
+    let trigger_key = (0..1000)
+        .map(|n| format!("trigger-k-{n}"))
+        .find(|k| slot_of(k) <= end)
+        .unwrap();
+    first.set(Script {
+        slots: Some("*0\r\n".to_owned()),
+        scans: Arc::clone(&scans),
+        // Hanging up on EXISTS makes `once()` return `Unavailable` so `shards.doubt()` marks the table stale.
+        hang_up_on: Some("EXISTS"),
+        key_raw: Some((
+            key.clone(),
+            format!("-MOVED {} 127.0.0.1:{}\r\n", slot_of(&key), second.port).into_bytes(),
+        )),
+        ..Script::default()
+    });
+    second.set(Script {
+        slots: Some(moved_all),
+        gate: Some(open_rx),
+        raw: Some(("SSCAN", b"*2\r\n$1\r\n0\r\n*1\r\n$1\r\na\r\n".to_vec())),
+        ..Script::default()
+    });
+    // the relay reads the slots at most once a second: move its clock past that pause
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_millis(1100)).await;
+    tokio::time::resume();
+    // the first lookup loses its connection, which puts the slot table in doubt; the second starts the reload
+    for _ in 0..2 {
+        let _ = store
+            .round_trip(&[Command::Exists {
+                key: trigger_key.clone(),
+            }])
+            .await;
+    }
+    assert!(store.slot_read_running(), "the relay started no slot read");
+    let scan_store = Arc::clone(&store);
+    let scan = tokio::spawn(async move { scan_store.members(&key).await });
+    let settled = wait_until(Duration::from_millis(10), async || {
+        store.slot_read_waits() > 0 || scan.is_finished()
+    })
+    .await;
+    assert!(settled);
+    assert!(
+        !scan.is_finished(),
+        "scan must wait for the in-flight reload"
+    );
+    assert_eq!(scans.load(Ordering::SeqCst), 1);
+    open_tx.send_replace(true);
+    let members = scan.await.unwrap().unwrap().unwrap();
+    assert!(members.contains("a"));
+    assert_eq!(scans.load(Ordering::SeqCst), 1);
+}
+
+/// `#564` / `#570`: an inline `-CLUSTERDOWN` reply on a single or batched primary read marks the slot table stale so a
+/// subsequent read reloads slots and reaches the promoted primary.
+#[rstest]
+#[case::single_version(false)]
+#[case::batched_watch(true)]
+#[tokio::test]
+async fn primary_reads_doubt_slot_table_on_inline_clusterdown(#[case] batched: bool) {
+    let end = 8191;
+    let key = (0..1000)
+        .map(|n| format!("cd-ver-{n}"))
+        .find(|k| slot_of(k) <= end)
+        .unwrap();
+    let (first, second) = (Fake::start_as(true).await, Fake::start_as(true).await);
+    let initial = split_slots(first.port, second.port, end);
+    let moved_all = split_slots(second.port, second.port, end);
+    first.set(Script {
+        slots: Some(initial.clone()),
+        ..Script::default()
+    });
+    second.set(Script {
+        slots: Some(initial),
+        get: Some("$2\r\nv2\r\n".to_owned()),
+        ..Script::default()
+    });
+    let timeouts = "lookupTimeout: 2s, timeouts: {connect: 1m, io: 2s}";
+    let store = connected(store_in_cluster_with(first.port, timeouts, "").await).await;
+    // After connect, `first` answers `-CLUSTERDOWN` to `GET` and reports no slots.
+    first.set(Script {
+        slots: Some("*0\r\n".to_owned()),
+        raw: Some(("GET", b"-CLUSTERDOWN The cluster is down\r\n".to_vec())),
+        ..Script::default()
+    });
+    second.set(Script {
+        slots: Some(moved_all),
+        get: Some("$2\r\nv2\r\n".to_owned()),
+        ..Script::default()
+    });
+    let want = semaffore_valkey::decode_version(&ValkeyValue::BulkString(b"v2".as_slice().into()))
+        .unwrap();
+    if batched {
+        let first_read = store.watch(std::slice::from_ref(&key), &[]).await.unwrap();
+        assert!(matches!(
+            first_read.versions.as_slice(),
+            [Err(StoreError::Unavailable)]
+        ));
+        let recovered = wait_until(Duration::from_millis(20), async || {
+            store
+                .watch(std::slice::from_ref(&key), &[])
+                .await
+                .is_ok_and(|read| matches!(read.versions.as_slice(), [Ok(v)] if *v == want))
+        })
+        .await;
+        assert!(recovered, "watch never reloaded slots after CLUSTERDOWN");
+    } else {
+        assert_eq!(store.version(&key).await, Err(StoreError::Protocol));
+        let recovered = wait_until(
+            Duration::from_millis(20),
+            async || matches!(store.version(&key).await, Ok(ref v) if *v == want),
+        )
+        .await;
+        assert!(recovered, "version never reloaded slots after CLUSTERDOWN");
+    }
 }
 
 /// `#580`: missing `+multi` or `+exec` stops at the empty `MULTI`/`EXEC` probe before writing any counts; once

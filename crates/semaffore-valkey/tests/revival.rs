@@ -617,3 +617,77 @@ fn exists_of_the_dead_half() -> Command {
         key: key_where(|slot| slot > LAST_LIVE_SLOT),
     }
 }
+
+/// `#564`: a `MULTI`/`EXEC` returning `CLUSTERDOWN` while another shard is already queued in `Recovery` still records
+/// the `CLUSTERDOWN` shard for probing and recovers once it answers again.
+#[rstest]
+#[tokio::test]
+async fn clusterdown_while_another_node_is_waiting_still_probes_the_shard() {
+    let first = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let second = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (live, dead) = (
+        first.local_addr().unwrap().port(),
+        second.local_addr().unwrap().port(),
+    );
+    let make = || {
+        Arc::new(Node {
+            live,
+            dead,
+            refusal: "CLUSTERDOWN",
+            failed_over: AtomicBool::new(false),
+            keeps_table: AtomicBool::new(true),
+            asks_away: AtomicBool::new(false),
+            refused: AtomicUsize::new(0),
+            received: Mutex::default(),
+        })
+    };
+    let (one, two) = (make(), make());
+    let fakes = [
+        Served::start(first, Arc::clone(&one)),
+        Served::start(second, Arc::clone(&two)),
+    ];
+    let waiter = Arc::new(ManualWaiter::new());
+    let hand = RetryWaiter(Arc::new(Paced(Arc::clone(&waiter))));
+    let store = cluster_store_waiting(live, "1m", Some(hand)).await;
+    let lower_key = key_where(|slot| slot <= LAST_LIVE_SLOT);
+    let upper_key = key_where(|slot| slot > LAST_LIVE_SLOT);
+    let upper_tx = [
+        Command::Exists {
+            key: upper_key.clone(),
+        },
+        Command::Members {
+            key: upper_key.clone(),
+            ids: vec!["alice".to_owned()],
+        },
+    ];
+    // First fail a lookup on the lower shard, each node sending it on to `dead`, so `Recovery` is non-idle.
+    one.asks_away.store(true, Ordering::SeqCst);
+    two.asks_away.store(true, Ordering::SeqCst);
+    let _ = store
+        .round_trip(&[Command::Exists { key: lower_key }])
+        .await;
+    assert!(store.recovery_noted(), "nothing is waiting for a reconnect");
+    one.asks_away.store(false, Ordering::SeqCst);
+    two.asks_away.store(false, Ordering::SeqCst);
+    // Now send `MULTI`/`EXEC` to the upper shard, which returns `CLUSTERDOWN` while `Recovery` is non-idle.
+    let _ = store.round_trip(&upper_tx).await;
+    let before_probe = two.received.lock().len();
+    // Flip `two` to healthy and verify the upper slot itself is probed and increments `reconnects`.
+    two.failed_over.store(true, Ordering::SeqCst);
+    let recovered = wait_until(EVERY, async || {
+        waiter.tick();
+        store.reconnects() > 0
+            && two.received.lock().len() > before_probe
+            && two
+                .received
+                .lock()
+                .iter()
+                .skip(before_probe)
+                .any(|cmd| cmd.contains(&upper_key))
+    })
+    .await;
+    for fake in fakes {
+        fake.stop().await;
+    }
+    assert!(recovered);
+}
