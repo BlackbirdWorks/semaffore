@@ -38,6 +38,10 @@ fn reads_as(#[case] text: &str, #[case] want: serde_json::Value) {
     assert_eq!(yaml::from_str::<serde_json::Value>(text).ok(), Some(want));
 }
 
+/// The levels of the bomb above the first. Under Miri one, which reads: Miri takes tens of milliseconds for an event,
+/// so no run of it ends that reaches the bound of 2,000,000 replayed events.
+const LEVELS: u32 = if cfg!(miri) { 1 } else { 9 };
+
 /// A list of lists of aliases, each level ten times the one before it.
 fn alias_bomb() -> String {
     let level = |(below, level): (u32, u32)| {
@@ -45,28 +49,29 @@ fn alias_bomb() -> String {
         format!("a{level}: &a{level} [{items}]\n")
     };
     let first = "a0: &a0 [x, x, x, x, x, x, x, x, x, x]\n".to_owned();
-    (0..9)
-        .zip(1..10)
+    (0..LEVELS)
+        .zip(1..=LEVELS)
         .map(level)
         .fold(first, |text, line| text + &line)
 }
 
 #[rstest]
-#[case::alias_bomb(alias_bomb(), "too many aliases")]
+#[case::alias_bomb(alias_bomb(), (!cfg!(miri)).then_some("too many aliases"))]
 #[case::large_aliased_text(
     format!("a: &a {}\nb: [{}]\n", "x".repeat(1 << 20), ["*a"; 1000].join(", ")),
-    "the document is too large"
+    Some("the document is too large")
 )]
-#[case::deep_flow("[".repeat(100_000), "nested too deeply")]
-#[case::deep_block("- ".repeat(100_000), "nested too deeply")]
-#[case::second_document("a: 1\n---\nb: 2\n".to_owned(), "more than one document")]
-#[case::written_twice("a: 1\na: 2\n".to_owned(), "a key is written twice")]
-fn refuses(#[case] text: String, #[case] want: &str) {
+#[case::deep_flow("[".repeat(100_000), Some("nested too deeply"))]
+#[case::deep_block("- ".repeat(100_000), Some("nested too deeply"))]
+#[case::second_document("a: 1\n---\nb: 2\n".to_owned(), Some("more than one document"))]
+#[case::written_twice("a: 1\na: 2\n".to_owned(), Some("a key is written twice"))]
+fn refuses(#[case] text: String, #[case] want: Option<&str>) {
     let told = refusal(&text).map(|(fault, message)| {
         let words = message.split(" at line ").next().map(str::to_owned);
         (fault, words)
     });
-    assert_eq!(told, Some((YamlFault::Syntax, Some(want.to_owned()))));
+    let want = want.map(|words| (YamlFault::Syntax, Some(words.to_owned())));
+    assert_eq!(told, want);
 }
 
 fn told_of(text: &str) -> String {
@@ -98,14 +103,18 @@ struct Flag {
     variations: BTreeMap<String, bool>,
 }
 
+/// The flags of the large files. Under Miri a handful: it reads about a kilobyte a minute, and the size is what normal
+/// builds test.
+const LARGE: usize = if cfg!(miri) { 20 } else { 100_000 };
+
 #[test]
-fn a_file_of_100_000_flags_reads() {
+fn a_large_file_of_flags_reads() {
     let flag = |n: u32| {
         format!(
             "flag-{n}:\n  variations: {{on: true, off: false}}\n  targeting:\n    - {{query: 'a eq \"b\"', percentage: {{on: 10, off: 90}}}}\n  defaultRule: {{variation: off}}\n  metadata: {{owner: team, issue: {n}}}\n"
         )
     };
-    let text: String = (0..100_000).map(flag).collect();
+    let text: String = (0..u32::try_from(LARGE).expect("fits")).map(flag).collect();
     let read = yaml::from_str::<BTreeMap<String, Flag>>(&text);
     let sizes = read.map(|flags| {
         (
@@ -113,5 +122,5 @@ fn a_file_of_100_000_flags_reads() {
             flags.values().all(|flag| flag.variations.len() == 2),
         )
     });
-    assert_eq!(sizes.ok(), Some((100_000, true)));
+    assert_eq!(sizes.ok(), Some((LARGE, true)));
 }
