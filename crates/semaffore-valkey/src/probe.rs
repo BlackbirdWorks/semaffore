@@ -287,7 +287,7 @@ impl ValkeyStore {
         if let Some(failed) = self.probe_each_command(plan).await {
             return failed;
         }
-        if !plan.has_lookup_commands() || !self.tx.on.load(Ordering::Relaxed) {
+        if !plan.has_lookup_commands() || !self.tx.recheck.on() {
             return Check::Passed;
         }
         self.probe_transaction(plan).await

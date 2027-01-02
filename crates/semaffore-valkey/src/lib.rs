@@ -29,7 +29,7 @@ use arc_swap::{ArcSwap, ArcSwapOption};
 pub use glide::ValkeyValue;
 pub use glide::{BackoffStrategy, GlideError, ReadFrom};
 use glide::{GlideClient, GlideClusterClient, pipe};
-use semaffore_breaker::Recovery;
+use semaffore_breaker::{Recheck, Recovery};
 use semaffore_core::{Class, Monotonic, PassTrace, StoreError, Waiter};
 use tokio::time::Instant;
 
@@ -100,15 +100,11 @@ const TRANSACTION_REFUSED: &str = "the transaction commands MULTI and EXEC are n
 
 /// Whether the lookups run in `MULTI`/`EXEC`, and the schedule on which a refused transaction is tried again.
 struct Transaction {
-    on: AtomicBool,
+    /// Whether they do, and the schedule of the tries of a refused one.
+    recheck: Arc<Recheck>,
     /// `atomic` was set in the connection: a refusal is an error, never a fallback.
     explicit: bool,
-    first_wait: Duration,
     epoch: Instant,
-    due_ms: AtomicU64,
-    wait_ms: AtomicU64,
-    probing: AtomicBool,
-    tries: AtomicU64,
 }
 
 enum Client {

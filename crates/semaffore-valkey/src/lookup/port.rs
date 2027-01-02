@@ -126,12 +126,12 @@ impl Store for ValkeyStore {
 
     fn transaction_enabled(&self) -> Option<bool> {
         // `atomic: false` is off from the start and stays off: nothing was asked for. `atomic: true` is never turned off
-        let on = self.tx.on.load(Ordering::Relaxed);
+        let on = self.tx.recheck.on();
         (on || !self.tx.explicit).then_some(on)
     }
 
     fn transaction_tries(&self) -> u64 {
-        self.tx.tries.load(Ordering::Relaxed)
+        self.tx.recheck.tries()
     }
 
     fn node_remakes_running(&self) -> usize {
