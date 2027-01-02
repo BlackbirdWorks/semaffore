@@ -14,7 +14,8 @@ A passing model is not a proof for every execution the memory model allows. The
 - it treats `SeqCst` loads, stores and updates as `AcqRel`, which can report a fault that cannot happen
   (`fence(SeqCst)` is supported).
 
-The modelled code uses `Relaxed` (the reconnects a breaker has seen, the failure streak of a recovery), `Acquire`,
+The modelled code uses `Relaxed` (the reconnects a breaker has seen, the failure streak of a recovery, the counts of
+unanswered calls and of tries), `Acquire`,
 `Release` and `AcqRel`, and no `SeqCst`; only the models' own counters use `SeqCst`.
 
 ## How to run it
@@ -30,12 +31,24 @@ Clippy on that build, with warnings denied. The job is not part of `ci-ok` until
 `LOOM_MAX_PREEMPTIONS` bounds a run; no bound is set, and the whole run takes seconds. `LOOM_LOG=trace` and
 `LOOM_CHECKPOINT_FILE` help to follow a failing interleaving (see the loom documentation).
 
+Loom 0.7.3 also reports an execution that C11 does not allow when a `swap` finds the value it writes already there and
+another thread stores at the same time: a later read-modify-write still finds the swapped value. The modelled code
+claims with `compare_exchange`, where a loser writes nothing.
+
 ## The switch
 
 `crates/semaffore-breaker/src/sync.rs` is where the sync types of the crate come from. The shipped build re-exports the
 `std`, `parking_lot` and `arc-swap` types. Under `cfg(loom)` the atomics are loom's, and `Mutex` and `ArcSwap` are
 stand-ins built on a loom mutex, because the two crates do not run under loom. loom is a dependency under `cfg(loom)`
 alone.
+
+## What can be built for a model
+
+The flag reaches every dependency, and tokio under `cfg(loom)` has no `net` and no `fs`. So a crate builds for a model
+only when nothing below it needs those: today `semaffore-breaker` alone. `semaffore-core` uses `tokio::fs`, so neither
+it nor a crate on top of it builds (`usage`, `loader`, `segments`, `stream`, `file`, `valkey`); `semaffore-s3` (AWS SDK)
+and `semaffore-otel` (hyper) do not build either. A decision of such a crate is modelled by giving it to
+`semaffore-breaker` as a plain type with no I/O, as was done for the two of the Valkey store.
 
 ## What is checked
 
@@ -60,6 +73,21 @@ Breaker (`breaker.rs`):
 - one of the callers that meet the end of a cool-down gets the probe, and never two probes are out;
 - after any mix of probes and a reconnect, a later probe that succeeds closes it;
 - a reconnect buys one early probe, also when a caller tells an older count late.
+
+The retries of a refused transaction (`recheck.rs`):
+
+- of two claimants of a due try one wins, and the try is counted once;
+- a try that ends with no answer does not block the next one;
+- after a failed try none is claimed before the next is due;
+- a transaction that is being turned off is not tried before the first wait;
+- a refusal beside the try that restored the transaction still arms the next try.
+
+The new client for unanswered calls (`stall.rs`):
+
+- of two calls that ask for a new client one gets the claim, and one that ends does not block the next;
+- a call long after the counted ones does not count with them.
+
+The two-thread models of `recheck.rs` and `stall.rs` have no preemption bound either.
 
 ## What is not checked
 
@@ -89,8 +117,11 @@ Checked here:
 | --- | --- | --- |
 | `breaker/src/breaker.rs` | breaker state and generation, reconnects seen | yes, `ArcSwap` stood in |
 | `breaker/src/recovery.rs` | reconnect claim, noted nodes, failure streak | yes, `Mutex` stood in |
+| `breaker/src/recheck.rs` | claim of the one try of a refused transaction, its try count (was `valkey/src/transaction.rs`) | yes, atomics alone |
+| `breaker/src/stall.rs` | unanswered calls, claim of the one new client (was in `valkey/src/stall.rs`) | yes, atomics alone |
 
-Left for the next part:
+Left. "yes" here speaks of the primitives; none of these crates builds for a model (see above), so each needs its
+decision moved first:
 
 | Module | What it protects | loom |
 | --- | --- | --- |
@@ -119,7 +150,7 @@ Left for the next part:
 | `loader/src/lanes.rs`, `lanes/answers.rs` | answers of the source lanes | partly (`Notify`) |
 | `loader/src/loader.rs`, `loader/content.rs`, `check.rs`, `passes.rs` | shared parses, told-once sets, abandon mark | yes |
 | `loader/src/loader/setup.rs`, `supervisor.rs`, `supervisor/run.rs` | wake-ups, stop, definitions | no (tokio) |
-| `segments/src/watch.rs`, `holder.rs` | watcher progress and stop | partly (tokio token) |
+| `segments/src/watch.rs`, `holder.rs` | watcher progress and stop: one counter, no claim to model | partly (tokio token) |
 | `stream/src/hub.rs`, `limiter.rs` | stream groups, shares and drain | no (`DashMap`, `watch`, `Notify`) |
 | `eval/src/engine.rs`, `written.rs` | values made once | partly (`OnceLock`) |
 | `http/src/collect.rs`, `collect/budget.rs` | body byte budgets | no (tokio `Semaphore`) |
@@ -127,9 +158,9 @@ Left for the next part:
 | `http/src/server/settings.rs`, `traced.rs` | warn-once marks, byte counts | yes |
 | `http/src/ws.rs`, `sse.rs` | socket groups and publications | no (`DashMap`, tokio channels) |
 | `http/src/tls.rs` | certificates swapped whole | no (`ArcSwap`) |
-| `s3/src/connection.rs`, `lib.rs` | held requests, partial reads, counters | yes |
-| `otel/src/export_state.rs` | exporter health | yes |
-| `valkey/src/lib.rs`, `stall.rs`, `usage.rs`, `lookup.rs`, `lookup/send.rs` | probe timing, stall tally, write attempts, refusal marks | yes |
-| `valkey/src/transaction.rs` | claim of the one try of a refused transaction, its try count | partly (tokio task) |
-| `valkey/src/connect.rs`, `connector.rs`, `shards.rs`, `recovery.rs` | one dial or reconnect at a time | no (`ArcSwap`, `watch`, `Notify`) |
+| `s3/src/connection.rs`, `lib.rs` | held requests, partial reads, counters: each one lock or one counter, no claim | yes |
+| `otel/src/export_state.rs` | exporter health: one lock around the whole note | yes |
+| `valkey/src/usage.rs`, `lookup.rs`, `lookup/send.rs`, `probe.rs` | write attempts and marker state (one lock each), tell-once marks, counters | yes |
+| `valkey/src/shards.rs`, `recovery.rs` | slot table swapped whole, one read of the slots at a time, down mark of a node | no (`ArcSwap` of live clients, `watch`, `Notify`) |
+| `valkey/src/lib.rs`, `stall.rs`, `connect.rs`, `connector.rs` | task handles, client swap, node gone mark, one dial at a time | no (tokio tasks, `ArcSwap`, `watch`) |
 | `semaffore/src/app.rs`, `app/*.rs`, `reload.rs`, `signals.rs`, `logs.rs` | shutdown and reload wiring | no (tokio) |

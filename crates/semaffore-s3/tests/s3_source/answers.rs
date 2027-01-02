@@ -420,17 +420,32 @@ impl Unanswered {
     }
 }
 
+/// Bounds that cannot end a request before the machine has answered it: a name that does not resolve, a closed port and
+/// a server that speaks no TLS are told by the resolver, the system and the server, in their own time.
+const UNHURRIED: &str = "{connect: 60s, request: 60s}";
+
 /// Go `s3store.classOf`: a request that got no answer is told by what stopped it, by the start-up check as a class and
-/// by a read as the kind of the failure.
+/// by a read as the kind of the failure. Only the silent server is ended by a bound, so only it has a short one: with a
+/// short one for every row, a resolver that took longer made an unknown host a timeout.
 #[rstest]
-#[case::the_host_name_does_not_resolve(Unanswered::UnknownHost, Class::Dns, "connect")]
-#[case::the_connection_is_refused(Unanswered::ClosedPort, Class::Refused, "connect")]
-#[case::no_answer_in_time(Unanswered::Silent, Class::Timeout, "timeout")]
-#[case::the_tls_handshake_fails(Unanswered::NotTls, Class::Tls(TlsFault::Other), "connect")]
+#[case::the_host_name_does_not_resolve(Unanswered::UnknownHost, UNHURRIED, Class::Dns, "connect")]
+#[case::the_connection_is_refused(Unanswered::ClosedPort, UNHURRIED, Class::Refused, "connect")]
+// the read timeout and the attempt timeout end together: either one may end the request
+#[case::no_answer_in_time(Unanswered::Silent, "{request: 500ms}", Class::Timeout, "timeout")]
+#[case::the_tls_handshake_fails(
+    Unanswered::NotTls,
+    UNHURRIED,
+    Class::Tls(TlsFault::Other),
+    "connect"
+)]
 #[tokio::test]
-async fn check(#[case] server: Unanswered, #[case] class: Class, #[case] read: &'static str) {
-    // the read timeout and the attempt timeout end together: either one may end the request
-    checked(server, "{request: 500ms}", class, read).await;
+async fn check(
+    #[case] server: Unanswered,
+    #[case] timeouts: &str,
+    #[case] class: Class,
+    #[case] read: &'static str,
+) {
+    checked(server, timeouts, class, read).await;
 }
 
 /// The connect timeout ends the request as a failed dispatch, never as the timeout of the attempt.

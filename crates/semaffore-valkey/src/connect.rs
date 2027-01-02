@@ -6,7 +6,7 @@ use glide::{
     GlideClusterClientConfiguration, GlideError, ReadFrom, ServerCredentials, TlsConfig,
 };
 use parking_lot::Mutex;
-use semaffore_breaker::Recovery;
+use semaffore_breaker::{Recheck, Recovery};
 use semaffore_config::{Secret, ValkeyConnection};
 use semaffore_core::{Lookup, Monotonic, PassTrace, SharedTracer, TimerWaiter, Waiter};
 use std::sync::Arc;
@@ -19,8 +19,8 @@ use tokio::time::Instant;
 use super::Failure;
 use super::{
     CONNECT_RETRY, Client, DEFAULT_CONNECT_TIMEOUT, DEFAULT_IO_TIMEOUT, DEFAULT_LOOKUP_TIMEOUT,
-    Endpoint, Link, Owned, RECONNECT_STRATEGY, Remaker, Shards, TX_RECHECK_FIRST, Transaction,
-    ValkeyStore,
+    Endpoint, Link, Owned, RECONNECT_STRATEGY, Remaker, Shards, TX_RECHECK_FIRST, TX_RECHECK_MAX,
+    Transaction, ValkeyStore,
 };
 use crate::{connector, dial, topology};
 
@@ -689,14 +689,13 @@ impl ValkeyStore {
             phases,
             pass_trace: options.pass_trace.clone(),
             tx: Arc::new(Transaction {
-                on: AtomicBool::new(conn.atomic.unwrap_or(true)),
+                recheck: Recheck::new(
+                    conn.atomic.unwrap_or(true),
+                    options.transaction_recheck.unwrap_or(TX_RECHECK_FIRST),
+                    TX_RECHECK_MAX,
+                ),
                 explicit: conn.atomic.is_some(),
-                first_wait: options.transaction_recheck.unwrap_or(TX_RECHECK_FIRST),
                 epoch: Instant::now(),
-                due_ms: AtomicU64::new(0),
-                wait_ms: AtomicU64::new(0),
-                probing: AtomicBool::new(false),
-                tries: AtomicU64::new(0),
             }),
             dial,
             plan: ArcSwapOption::empty(),

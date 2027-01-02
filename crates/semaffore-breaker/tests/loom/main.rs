@@ -14,4 +14,8 @@ use tokio as _;
 #[cfg(loom)]
 mod breaker;
 #[cfg(loom)]
+mod recheck;
+#[cfg(loom)]
 mod recovery;
+#[cfg(loom)]
+mod stall;

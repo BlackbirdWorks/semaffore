@@ -38,7 +38,7 @@ flowchart TB
   File --> Core
   S3 --> Core
   Valkey --> Core
-  Valkey --> Breaker["semaffore-breaker (breaker & recovery)"]
+  Valkey --> Breaker["semaffore-breaker (breaker, recovery, transaction retry, stalled client)"]
   Core --> Breaker
   OTel --> Core
   Core --> Eval
