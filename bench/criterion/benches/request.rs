@@ -270,11 +270,52 @@ fn many_segments() -> Result<MainService<Router>, Box<dyn Error>> {
     app_of(&flags, &segments_file(&segments), &names)
 }
 
+/// 71 flags that name 24 lookup segments in 75 terms: 20 flags name three of twelve segments each, 15 flags name one of
+/// twelve others, 36 ask none. Flags share terms, as the flag sets of a deployment do.
+fn shared_segments() -> Result<MainService<Router>, Box<dyn Error>> {
+    let mut flags = String::new();
+    for n in 0..71_usize {
+        write!(
+            flags,
+            "flag-{n:03}:\n  variations: {{on: true, off: false}}\n"
+        )?;
+        let query = match n {
+            0..20 => [n, n.saturating_add(4), n.saturating_add(8)]
+                .map(|at| format!("targetingKey in segment(\"group-{:02}\")", at % 12))
+                .join(" or "),
+            20..35 => format!(
+                "targetingKey in segment(\"group-{:02}\")",
+                (n % 12).saturating_add(12)
+            ),
+            _ => String::new(),
+        };
+        if !query.is_empty() {
+            write!(
+                flags,
+                "  targeting:\n    - query: '{query}'\n      variation: on\n"
+            )?;
+        }
+        flags.push_str("  defaultRule: {variation: off}\n");
+    }
+    let mut segments = String::from("segments:\n");
+    let names: Vec<String> = (0..24).map(|n| format!("group-{n:02}")).collect();
+    for name in &names {
+        writeln!(
+            segments,
+            "  - {{name: {name}, connection: v, mode: lookup}}"
+        )?;
+    }
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    app_of(&flags, &segments_file(&segments), &names)
+}
+
 /// The bulk 304 with twelve cached segment answers, and the refusal of an unknown key.
 fn lookups(c: &mut Criterion) -> Result<(), Box<dyn Error>> {
     let runtime = Runtime::new()?;
     let app = many_segments()?;
     bulk_304(c, &runtime, &app, "request_bulk_segments_12_304")?;
+    let shared = shared_segments()?;
+    bulk_304(c, &runtime, &shared, "request_bulk_shared_segments_304")?;
     let refused = || {
         let request = Request::post("/ofrep/v1/evaluate/flags/flag-000")
             .header(header::CONTENT_TYPE, "application/json")
