@@ -3262,8 +3262,9 @@ async fn scan_retry_waits_for_slot_reload_and_succeeds() {
     });
     let timeouts = "lookupTimeout: 2s, timeouts: {connect: 1m, io: 2s}";
     let store = connected(store_in_cluster_with(first.port, timeouts, "").await).await;
-    // Return empty `CLUSTER SLOTS` from `first` so reloads wait on `second`'s gated `CLUSTER SLOTS`.
+    // Hold a background reload open at `second`'s gate before starting the scan.
     let scans = Arc::new(AtomicUsize::new(0));
+    let entered = Arc::new(AtomicUsize::new(0));
     first.set(Script {
         slots: Some("*0\r\n".to_owned()),
         scans: Arc::clone(&scans),
@@ -3281,10 +3282,17 @@ async fn scan_retry_waits_for_slot_reload_and_succeeds() {
     });
     let reload_store = Arc::clone(&store);
     let trigger_key = key.clone();
+    let entered_bg = Arc::clone(&entered);
     let trigger = tokio::spawn(async move {
-        let _ = reload_store
-            .round_trip(&[Command::Exists { key: trigger_key }])
-            .await;
+        // Trigger `start_reload()` so `LoadGate` is held at `second`'s closed gate.
+        while entered_bg.load(Ordering::SeqCst) == 0 {
+            let _ = reload_store
+                .round_trip(&[Command::Exists {
+                    key: trigger_key.clone(),
+                }])
+                .await;
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
     });
     let scan_store = Arc::clone(&store);
     let scan_key = key.clone();
@@ -3295,6 +3303,11 @@ async fn scan_retry_waits_for_slot_reload_and_succeeds() {
     })
     .await;
     assert!(hit_moved);
+    assert!(
+        !scan.is_finished(),
+        "scan must wait for the in-flight reload"
+    );
+    entered.store(1, Ordering::SeqCst);
     open_tx.send_replace(true);
     let _ = trigger.await;
     let members = scan.await.unwrap().unwrap().unwrap();

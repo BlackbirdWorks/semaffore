@@ -649,25 +649,38 @@ async fn clusterdown_while_another_node_is_waiting_still_probes_the_shard() {
     let waiter = Arc::new(ManualWaiter::new());
     let hand = RetryWaiter(Arc::new(Paced(Arc::clone(&waiter))));
     let store = cluster_store_waiting(live, "1m", Some(hand)).await;
-    // Use a multi-command same-slot batch so `cluster_groups` sends `MULTI`/`EXEC`.
+    // First fail a lookup on the lower shard (`asks_away` -> `ASK` to `dead`) so `Recovery` is non-idle.
+    let lower_key = key_where(|slot| slot <= LAST_LIVE_SLOT);
     let upper_key = key_where(|slot| slot > LAST_LIVE_SLOT);
     let upper_tx = [
         Command::Exists {
             key: upper_key.clone(),
         },
         Command::Members {
-            key: upper_key,
+            key: upper_key.clone(),
             ids: vec!["alice".to_owned()],
         },
     ];
-    // Queue the upper shard in `Recovery` via `CLUSTERDOWN` so `Recovery` is non-idle.
+    one.asks_away.store(true, Ordering::SeqCst);
+    let _ = store
+        .round_trip(&[Command::Exists { key: lower_key }])
+        .await;
+    one.asks_away.store(false, Ordering::SeqCst);
+    // Now send `MULTI`/`EXEC` to the upper shard, which returns `CLUSTERDOWN` while `Recovery` is non-idle.
     let _ = store.round_trip(&upper_tx).await;
     let before_probe = two.received.lock().len();
-    // Flip `two` to healthy and verify the probe reaches it and increments `reconnects`.
+    // Flip `two` to healthy and verify the upper slot itself is probed and increments `reconnects`.
     two.failed_over.store(true, Ordering::SeqCst);
     let recovered = wait_until(EVERY, async || {
         waiter.tick();
-        store.reconnects() > 0 && two.received.lock().len() > before_probe
+        store.reconnects() > 0
+            && two.received.lock().len() > before_probe
+            && two
+                .received
+                .lock()
+                .iter()
+                .skip(before_probe)
+                .any(|cmd| cmd.contains(&upper_key))
     })
     .await;
     for fake in fakes {

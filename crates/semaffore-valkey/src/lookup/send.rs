@@ -245,13 +245,12 @@ impl ValkeyStore {
 
     /// Whether primary reads should be routed per shard on a cluster connection.
     ///
-    /// Returns `false` when the connection is not ready yet so the existing `primary_read` + `reported` path records
-    /// the failed client span and classifies the error.
-    pub(super) async fn use_shard_reads(&self) -> bool {
-        if !self.reads_primary() || self.phases.ready(self.io_timeout).await.is_err() {
-            return false;
-        }
-        matches!(**self.endpoint.client.load(), Client::Cluster(_))
+    /// Returns `false` synchronously when the connection is not up yet so the existing `primary_read` + `reported`
+    /// path waits once under a single `io_timeout`.
+    pub(super) fn use_shard_reads(&self) -> bool {
+        self.reads_primary()
+            && self.phases.now() == connector::Phase::Up
+            && matches!(**self.endpoint.client.load(), Client::Cluster(_))
     }
 
     /// Sends one single-key primary read through the owning shard on a cluster.
@@ -279,7 +278,15 @@ impl ValkeyStore {
         let via = owner.as_deref().map_or(Via::Cluster, Via::Slot);
         let pipeline = of_words(words);
         let send = tokio::time::timeout(self.io_timeout, self.run_mode(&pipeline, false, via));
-        let values = self.answered(self.reported(words, false, 0, send).await)?;
+        let values = match self.answered(self.reported(words, false, 0, send).await) {
+            Ok(values) => values,
+            Err(err) => {
+                if matches!(err, StoreError::Unavailable | StoreError::Timeout) {
+                    self.endpoint.shards.doubt();
+                }
+                return Err(err);
+            }
+        };
         // `GlideNode::send` always keeps error replies inline, so convert a single-key error reply back to its error.
         if let Some(ValkeyValue::ServerError(err)) = values.first() {
             return Err(
@@ -320,8 +327,14 @@ impl ValkeyStore {
         let (any_answered, timed_out, out) = Self::collect_primary_outcomes(words.len(), outcomes);
         Self::settle_primary_span(&mut call, any_answered, timed_out, &out);
         if !any_answered {
-            self.note(false);
-            return Err(StoreError::Unavailable);
+            let err = out
+                .into_iter()
+                .find_map(Result::err)
+                .unwrap_or(StoreError::Unavailable);
+            if err == StoreError::Unavailable {
+                self.note(false);
+            }
+            return Err(err);
         }
         self.note(true);
         Ok(out)
@@ -365,7 +378,9 @@ impl ValkeyStore {
             .iter()
             .any(|item| matches!(item, Err(_) | Ok(ValkeyValue::ServerError(_))));
         if has_error {
-            call.failed(FAILED, "a command answered with an error");
+            set_class(&mut call.span, "store");
+            call.span.fail("a command answered with an error");
+            call.ended = true;
         } else {
             call.ended = true;
             call.span.ok();
