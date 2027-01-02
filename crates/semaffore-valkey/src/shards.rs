@@ -12,7 +12,7 @@
 use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use arc_swap::{ArcSwap, ArcSwapOption};
@@ -145,7 +145,7 @@ impl<N: Node> Shard<N> {
 
     /// Dials the node in the shard's task, unless a dial is running or one started less than [`PROBE_EVERY`] ago. A
     /// refused dial marks the node down, and the task stays to dial it until a dial passes.
-    fn start_dial(&self) {
+    pub(crate) fn start_dial(&self) {
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return;
         };
@@ -304,6 +304,7 @@ impl Shards {
             table: ArcSwapOption::empty(),
             stale: AtomicBool::new(false),
             loading: LoadGate::default(),
+            waits: AtomicU64::new(0),
             loaded: Mutex::new(None),
             ids: Mutex::default(),
         }

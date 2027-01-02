@@ -199,6 +199,36 @@ async fn class_with_dead_and_live_addresses() {
     assert_eq!(none, Some(Class::Dns));
 }
 
+/// A stalled address takes no time from the other addresses of the name.
+#[rstest]
+#[case::before_a_healthy_one(true, BOUND, None)]
+#[case::before_a_refused_one(false, Duration::from_millis(500), Some(Class::Timeout))]
+#[tokio::test]
+async fn class_with_a_stalled_first_address(
+    #[case] healthy: bool,
+    #[case] bound: Duration,
+    #[case] want: Option<Class>,
+) {
+    let ca = authority("a ca");
+    let roots = Roots::new(system_of(&ca), None);
+    let stalled = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (live, server) = tls_server(ca).await;
+    let second = if healthy {
+        live
+    } else {
+        let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        closed.local_addr().unwrap()
+    };
+    let first = stalled.local_addr().unwrap();
+    let dial = Dial::of(&[("localhost".to_owned(), 1)], Some(roots), bound).unwrap();
+    // the listener is never accepted from: the socket connects and the handshake gets no answer
+    let got = dial
+        .class_with(async move { Ok(vec![first, second]) })
+        .await;
+    assert_eq!(got, want);
+    server.abort();
+}
+
 /// A server whose own self-signed certificate is the CA bundle (`openssl req -x509`, which sets the CA mark unless told
 /// otherwise). Semaphore takes both; the TLS library here refuses the marked one, and the check says why.
 #[rstest]

@@ -23,6 +23,7 @@ use super::{
 };
 use crate::connect::Login;
 use crate::connector;
+use futures_util::stream::FuturesUnordered;
 use futures_util::{FutureExt, StreamExt, TryStreamExt};
 use glide::GlideError;
 use glide::PipelineExt;
@@ -45,6 +46,10 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tokio::time::Instant;
+use tokio::time::error::Elapsed;
+
+type PrimaryEntry = (usize, Result<ValkeyValue, StoreError>);
+type PrimaryOutcome = (bool, bool, Vec<PrimaryEntry>);
 
 impl ValkeyStore {
     /// Runs the pipeline on a client. `inline` keeps the error replies of single commands in the answer (GLIDE
@@ -83,13 +88,66 @@ impl ValkeyStore {
         let Err(err) = result else {
             return;
         };
-        if matches!(**client, Client::Cluster(_))
-            && matches!(self.cluster_link.login, Login::File { .. })
-            && !matches!(err, GlideError::Timeout(_))
-            && reply_code(err).is_none()
-        {
+        if may_be_rotation(client, &self.cluster_link.login, err) {
             self.remake.refused(client, waited);
         }
+    }
+
+    /// `PING` to all of `shards` at once, ended by the first that answers. The ones still under way then are dropped
+    /// and leave no trace: no command counted as failed, no unanswered call, no dial. The whole is one command.
+    pub(crate) async fn ping_shards(
+        &self,
+        shards: &[Arc<Shard<GlideNode>>],
+        limit: Duration,
+    ) -> Result<Result<Vec<ValkeyValue>, GlideError>, Elapsed> {
+        let mut timed = self.pass_trace.calls().timer().map(|timer| Timed {
+            timer,
+            started: timer.now(),
+            failed: true,
+        });
+        let mut tries: FuturesUnordered<_> = shards
+            .iter()
+            .map(|shard| self.ping_shard(shard, limit))
+            .collect();
+        let mut got = tries.next().await;
+        while !got.as_ref().is_none_or(server_answered) {
+            match tries.next().await {
+                Some(next) => got = Some(next),
+                None => break,
+            }
+        }
+        // no shard to ask is no answer
+        let got = got.unwrap_or_else(|| Ok(Err(GlideError::Timeout("no shard".to_owned()))));
+        if let Some(timed) = &mut timed {
+            timed.failed = !matches!(got, Ok(Ok(_)));
+        }
+        got
+    }
+
+    /// `PING` on the client of one node. Only a call that ended counts towards a new client, a dial and a slot read.
+    async fn ping_shard(
+        &self,
+        shard: &Shard<GlideNode>,
+        limit: Duration,
+    ) -> Result<Result<Vec<ValkeyValue>, GlideError>, Elapsed> {
+        let client = shard.glide().client.load_full();
+        let mut ping = pipe();
+        ping.cmd("PING");
+        let sent = Instant::now();
+        let got = tokio::time::timeout(limit, Self::run_on(&client, &ping, false)).await;
+        if matches!(got, Err(_) | Ok(Err(GlideError::Timeout(_)))) {
+            let (waited, bound) = (sent.elapsed(), self.lookup_timeout);
+            self.remake
+                .node_unanswered(shard.glide(), &client, waited, bound);
+        }
+        if server_answered(&got) {
+            shard.glide().stall.answered();
+        } else {
+            shard.start_dial();
+            self.endpoint.shards.doubt();
+            self.start_reload();
+        }
+        got
     }
 
     /// Runs a pipeline. A standalone client that was made while the store was down fails every request with
@@ -240,6 +298,323 @@ impl ValkeyStore {
         matches!(self.cluster_link.read_from, ReadFrom::Primary)
     }
 
+    /// Whether primary reads should be routed per shard on a cluster connection.
+    ///
+    /// Returns `false` synchronously when the connection is not up yet so the existing `primary_read` + `reported`
+    /// path waits once under a single `io_timeout`.
+    pub(super) fn use_shard_reads(&self) -> bool {
+        self.reads_primary()
+            && self.phases.now() == connector::Phase::Up
+            && matches!(**self.endpoint.client.load(), Client::Cluster(_))
+    }
+
+    /// Sends one single-key primary read through the owning shard on a cluster.
+    pub(super) async fn single_primary_read(
+        &self,
+        words: &[Vec<&str>],
+    ) -> Result<Vec<ValkeyValue>, StoreError> {
+        self.start_reload();
+        let owner = words
+            .first()
+            .and_then(|cmd| cmd.get(1))
+            .and_then(|key| self.endpoint.shards.owner(slot_of(key)));
+        if owner.as_deref().is_some_and(Shard::is_down) {
+            self.endpoint.shards.doubt();
+            self.note(false);
+            let trace = self.pass_trace.current_segments();
+            let mut call = ClientCall::new(semaffore_core::sent_span(
+                &trace,
+                Some(span_names(false)),
+                words,
+            ));
+            call.failed(FAILED, "the shard is down");
+            return Err(StoreError::Unavailable);
+        }
+        let via = owner.as_deref().map_or(Via::Cluster, Via::Slot);
+        let pipeline = of_words(words);
+        let send = tokio::time::timeout(self.io_timeout, self.run_mode(&pipeline, false, via));
+        let values = match self.answered(self.reported(words, false, 0, send).await) {
+            Ok(values) => values,
+            Err(err) => {
+                if matches!(err, StoreError::Unavailable | StoreError::Timeout) {
+                    self.endpoint.shards.doubt();
+                }
+                return Err(err);
+            }
+        };
+        // `GlideNode::send` always keeps error replies inline, so convert a single-key error reply back to its error.
+        if let Some(ValkeyValue::ServerError(err)) = values.first() {
+            if no_primary(err.err_code()) {
+                self.endpoint.shards.doubt();
+            }
+            return Err(
+                match crate::ServerReply::of(err.err_code(), err.details()) {
+                    crate::ServerReply::WrongType => StoreError::WrongType,
+                    crate::ServerReply::Denied | crate::ServerReply::Other => StoreError::Protocol,
+                },
+            );
+        }
+        Ok(values)
+    }
+
+    /// Splits a batched primary read (`watch`, `metadata`) by shard owner so that, for keys whose owner is known, a
+    /// failed shard fails only its own keys. Keys with no known owner go by slot, at most [`MAX_CLUSTER_CONCURRENCY`]
+    /// groups at once under the one deadline, so the slots of a silent node can use it up for the others.
+    ///
+    /// Emits one client span over all `words`, matching `plain_groups` and Go.
+    pub(super) async fn cluster_primary_reads(
+        &self,
+        words: &[Vec<&str>],
+    ) -> Result<Vec<Result<ValkeyValue, StoreError>>, StoreError> {
+        self.start_reload();
+        let trace = self.pass_trace.current_segments();
+        let mut call = ClientCall::new(semaffore_core::sent_span(
+            &trace,
+            Some(span_names(false)),
+            words,
+        ));
+        let deadline = Instant::now()
+            .checked_add(self.io_timeout)
+            .unwrap_or_else(Instant::now);
+        let groups = self.primary_groups(words);
+        let calls = groups
+            .into_iter()
+            .map(|batch| self.send_primary_group(words, batch, deadline));
+        let outcomes: Vec<_> = futures_util::stream::iter(calls)
+            .buffer_unordered(MAX_CLUSTER_CONCURRENCY)
+            .collect()
+            .await;
+        let (any_answered, timed_out, out) = Self::collect_primary_outcomes(words.len(), outcomes);
+        Self::settle_primary_span(&mut call, any_answered, timed_out, &out);
+        if !any_answered {
+            let err = out
+                .into_iter()
+                .find_map(Result::err)
+                .unwrap_or(StoreError::Unavailable);
+            if err == StoreError::Unavailable {
+                self.note(false);
+            }
+            return Err(err);
+        }
+        self.note(true);
+        Ok(out)
+    }
+
+    fn collect_primary_outcomes(
+        len: usize,
+        outcomes: Vec<PrimaryOutcome>,
+    ) -> (bool, bool, Vec<Result<ValkeyValue, StoreError>>) {
+        let mut any_answered = false;
+        let mut timed_out = false;
+        let mut out = vec![Err(StoreError::Protocol); len];
+        for (answered, expired, entries) in outcomes {
+            any_answered |= answered;
+            timed_out |= expired;
+            for (index, reply) in entries {
+                if let Some(slot) = out.get_mut(index) {
+                    *slot = reply;
+                }
+            }
+        }
+        (any_answered, timed_out, out)
+    }
+
+    fn settle_primary_span(
+        call: &mut ClientCall,
+        any_answered: bool,
+        timed_out: bool,
+        out: &[Result<ValkeyValue, StoreError>],
+    ) {
+        if !any_answered || out.iter().any(Result::is_err) {
+            let (kind, text) = if timed_out {
+                (TIMED_OUT, "the call timed out")
+            } else {
+                (FAILED, "the call failed")
+            };
+            call.failed(kind, text);
+            return;
+        }
+        let has_error = out
+            .iter()
+            .any(|item| matches!(item, Ok(ValkeyValue::ServerError(_))));
+        if has_error {
+            set_class(&mut call.span, "store");
+            call.span.fail("a command answered with an error");
+            call.ended = true;
+        } else {
+            call.ended = true;
+            call.span.ok();
+        }
+    }
+
+    fn primary_groups(&self, words: &[Vec<&str>]) -> Vec<NodeBatch> {
+        let mut by_shard: Vec<(Arc<Shard<GlideNode>>, Vec<usize>)> = Vec::new();
+        let mut unknown: BTreeMap<u16, Vec<usize>> = BTreeMap::new();
+        for (index, cmd) in words.iter().enumerate() {
+            let slot = cmd.get(1).map_or(0, |key| slot_of(key));
+            let Some(owner) = self.endpoint.shards.owner(slot) else {
+                unknown.entry(slot).or_default().push(index);
+                continue;
+            };
+            match by_shard
+                .iter_mut()
+                .find(|(known, _)| Arc::ptr_eq(known, &owner))
+            {
+                Some((_, list)) => list.push(index),
+                None => by_shard.push((owner, vec![index])),
+            }
+        }
+        by_shard
+            .into_iter()
+            .map(|(owner, list)| (Some(owner), list))
+            .chain(unknown.into_values().map(|list| (None, list)))
+            .collect()
+    }
+
+    async fn send_primary_group(
+        &self,
+        words: &[Vec<&str>],
+        (owner, indexes): NodeBatch,
+        deadline: Instant,
+    ) -> PrimaryOutcome {
+        if owner.as_deref().is_some_and(Shard::is_down) {
+            self.endpoint.shards.doubt();
+            let err = StoreError::Unavailable;
+            return (
+                false,
+                false,
+                indexes.into_iter().map(|i| (i, Err(err.clone()))).collect(),
+            );
+        }
+        let group_words: Vec<Vec<&str>> = indexes
+            .iter()
+            .filter_map(|i| words.get(*i).cloned())
+            .collect();
+        let pipeline = of_words(&group_words);
+        let via = owner.as_deref().map_or(Via::Cluster, Via::Node);
+        let outcome = tokio::time::timeout_at(deadline, self.run_mode(&pipeline, true, via)).await;
+        match outcome {
+            Ok(Ok(values)) if values.len() == indexes.len() => {
+                let (expired, entries) = self
+                    .settle_primary_group(words, indexes, values, deadline)
+                    .await;
+                (true, expired, entries)
+            }
+            other => {
+                self.endpoint.shards.doubt();
+                let expired = other.is_err();
+                let err = Self::primary_group_err(other);
+                (
+                    false,
+                    expired,
+                    indexes.into_iter().map(|i| (i, Err(err.clone()))).collect(),
+                )
+            }
+        }
+    }
+
+    fn primary_group_err(
+        sent: Result<Result<Vec<ValkeyValue>, GlideError>, Elapsed>,
+    ) -> StoreError {
+        match sent {
+            Ok(Ok(_)) => StoreError::Protocol,
+            Ok(Err(err)) => crate::errors::classify(&err),
+            Err(_) => StoreError::Unavailable,
+        }
+    }
+
+    async fn settle_primary_group(
+        &self,
+        words: &[Vec<&str>],
+        indexes: Vec<usize>,
+        values: Vec<ValkeyValue>,
+        deadline: Instant,
+    ) -> (bool, Vec<(usize, Result<ValkeyValue, StoreError>)>) {
+        let mut out = Vec::with_capacity(indexes.len());
+        let mut moved: BTreeMap<u16, Vec<usize>> = BTreeMap::new();
+        for (index, value) in indexes.into_iter().zip(values) {
+            if Shards::is_redirect(&value) {
+                let slot = words
+                    .get(index)
+                    .and_then(|w| w.get(1))
+                    .map_or(0, |k| slot_of(k));
+                moved.entry(slot).or_default().push(index);
+            } else {
+                if matches!(&value, ValkeyValue::ServerError(err) if no_primary(err.err_code())) {
+                    self.endpoint.shards.doubt();
+                }
+                out.push((index, Ok(value)));
+            }
+        }
+        let mut expired = false;
+        if !moved.is_empty() {
+            let (moved_expired, resent) = self.resend_moved_primary(words, moved, deadline).await;
+            expired = moved_expired;
+            out.extend(resent);
+        }
+        (expired, out)
+    }
+
+    async fn resend_moved_primary(
+        &self,
+        words: &[Vec<&str>],
+        moved: BTreeMap<u16, Vec<usize>>,
+        deadline: Instant,
+    ) -> (bool, Vec<(usize, Result<ValkeyValue, StoreError>)>) {
+        let calls = moved.into_values().map(|indexes| async move {
+            let group_words: Vec<Vec<&str>> = indexes
+                .iter()
+                .filter_map(|i| words.get(*i).cloned())
+                .collect();
+            let pipeline = of_words(&group_words);
+            let outcome =
+                tokio::time::timeout_at(deadline, self.run_mode(&pipeline, true, Via::Cluster))
+                    .await;
+            match outcome {
+                Ok(Ok(values)) if values.len() == indexes.len() => (
+                    false,
+                    indexes
+                        .into_iter()
+                        .zip(values.into_iter().map(Ok))
+                        .collect::<Vec<_>>(),
+                ),
+                other => {
+                    let expired = other.is_err();
+                    let err = Self::primary_group_err(other);
+                    (
+                        expired,
+                        indexes
+                            .into_iter()
+                            .map(|i| (i, Err(err.clone())))
+                            .collect::<Vec<_>>(),
+                    )
+                }
+            }
+        });
+        let results: Vec<_> = futures_util::stream::iter(calls)
+            .buffer_unordered(MAX_CLUSTER_CONCURRENCY)
+            .collect()
+            .await;
+        let expired = results.iter().any(|(timed_out, _)| *timed_out);
+        let entries = results.into_iter().flat_map(|(_, items)| items).collect();
+        (expired, entries)
+    }
+
+    fn note_no_primary(&self, commands: &[&Command]) {
+        let cluster = matches!(**self.endpoint.client.load(), Client::Cluster(_));
+        let node = |command: &Command| {
+            if cluster {
+                let slot = slot_of(key_of(command));
+                let owner = self.endpoint.shards.owner(slot);
+                owner.map_or_else(|| usize::from(slot), |shard| shard.id())
+            } else {
+                usize::MAX
+            }
+        };
+        self.revival
+            .heard(commands.iter().copied(), node, crate::recovery::probe_of);
+    }
+
     /// The commands of a snapshot read, as words with the key second. They go to the primary also with replica reads,
     /// as semaphore's do (`isSnapshotCommand`): a cursor belongs to one node, and a version or metadata read from
     /// replicas in turn can go back in time. On a cluster each then goes by itself to the primary of its key.
@@ -372,6 +747,8 @@ impl ValkeyStore {
                 call.failed(FAILED, "the call failed");
                 if reply_code(&err).is_some_and(|code| no_primary(&code)) {
                     self.revival.slot_lost();
+                    self.endpoint.shards.doubt();
+                    self.note_no_primary(commands);
                 }
                 Err(Failure::of(&err))
             }
@@ -428,9 +805,11 @@ impl ValkeyStore {
             }
             // a connection that is not made is refused at once, whatever the retry block says: the read retries are for
             // a connection that was made
+            let down = matches!(via, Via::Slot(shard) | Via::Node(shard) if shard.is_down());
             if !self.read_retry
                 || (!plain && self.tx.recheck.on())
                 || self.phases.now() != connector::Phase::Up
+                || down
             {
                 break;
             }
@@ -650,4 +1029,21 @@ impl ValkeyStore {
         }
         answers
     }
+}
+
+/// Did the server answer, were it with a refusal of the command?
+fn server_answered(got: &Result<Result<Vec<ValkeyValue>, GlideError>, Elapsed>) -> bool {
+    match got {
+        Ok(Ok(_)) => true,
+        Ok(Err(err)) => Failure::is_denied(err),
+        Err(_) => false,
+    }
+}
+
+/// A failure of a cluster client that logs in from a file and is no reply of the server: the password may have changed.
+pub(crate) fn may_be_rotation(client: &Client, login: &Login, err: &GlideError) -> bool {
+    matches!(client, Client::Cluster(_))
+        && matches!(login, Login::File { .. })
+        && !matches!(err, GlideError::Timeout(_))
+        && reply_code(err).is_none()
 }

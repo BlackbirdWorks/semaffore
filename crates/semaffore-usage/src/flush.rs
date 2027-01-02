@@ -191,6 +191,7 @@ impl FlushSettings {
                 },
             };
         }
+        settings.timeout = FLUSH_TIMEOUT.max(settings.retry.max_elapsed);
         Ok(settings)
     }
 }
@@ -462,10 +463,33 @@ enum Sent {
     Done,
     /// The answer was lost and the chunk is parked: its flag set waits, the others go on.
     Parked,
+    /// The chunk could not be written now and stayed owed: its flag set waits, the others go on.
+    Skipped,
     /// The store cannot take more now: the flush stops.
     Stop,
     /// The retries are over and the counts were dropped (`onExhausted: drop`); the flush goes on.
     GivenUp,
+}
+
+/// Why a chunk stopped retrying in this flush.
+#[derive(Clone, Copy)]
+enum Exhausted {
+    /// The retries ran out before the flush deadline.
+    Retries,
+    /// The retries ran out at or after the flush deadline.
+    RetriesAtDeadline,
+    /// The flush deadline (or shutdown) stopped the retries before they ran out.
+    Deadline,
+}
+
+impl Exhausted {
+    const fn of(spent: bool, pass_over: bool) -> Self {
+        match (spent, pass_over) {
+            (true, false) => Self::Retries,
+            (true, true) => Self::RetriesAtDeadline,
+            (false, _) => Self::Deadline,
+        }
+    }
 }
 
 /// The time one flush has: all its chunks share it.
@@ -478,11 +502,40 @@ struct Pass {
     cut_short: bool,
     /// The store refused a write of this flush as read-only.
     read_only: bool,
+    /// Cancelled at shutdown so retry waits in a periodic flush end promptly.
+    stop: Option<tokio_util::sync::CancellationToken>,
 }
 
 impl Pass {
-    fn over(&self) -> bool {
+    fn stopped(&self) -> bool {
+        self.stop
+            .as_ref()
+            .is_some_and(tokio_util::sync::CancellationToken::is_cancelled)
+    }
+
+    fn timed_out(&self) -> bool {
         Instant::now() >= self.deadline
+    }
+
+    fn over(&self) -> bool {
+        self.timed_out() || self.stopped()
+    }
+
+    fn failed_over(&self) -> bool {
+        !self.stopped() || self.timed_out()
+    }
+
+    /// Waits for `delay` unless shutdown cancels this flush first. Returns `true` when the wait finished normally.
+    async fn wait(&self, waiter: &dyn Waiter, delay: Duration) -> bool {
+        let Some(stop) = &self.stop else {
+            waiter.wait(delay).await;
+            return true;
+        };
+        tokio::select! {
+            biased;
+            () = stop.cancelled() => false,
+            () = waiter.wait(delay) => true,
+        }
     }
 
     /// Half of the time that is left: the most that the questions about lost answers may take, so that one that gets no
@@ -681,7 +734,7 @@ impl Flusher {
     /// Keep what `/info` says of a flush, and tell the operator when the exporter starts to fail and when it works
     /// again (Go `logFailure`, `failures.end`): one line for each change, not one for each failure.
     fn note(&self, failed: bool, unreached: bool, pass: &Pass, dropped: bool) {
-        let timed_out = pass.over() || pass.cut_short;
+        let timed_out = pass.timed_out() || pass.cut_short;
         self.timed_out.store(timed_out, Ordering::Relaxed);
         self.last_failed.store(failed, Ordering::Relaxed);
         self.refused_read_only
@@ -739,20 +792,19 @@ impl Flusher {
     }
 
     /// No further attempt in this flush: keep the chunk owed (one whose answer was lost is parked, never resent before
-    /// the store is asked) or drop it. `onExhausted` speaks only when the retries are `over`: a flush that ran out of
+    /// the store is asked) or drop it. `onExhausted` speaks only when the retries ran out: a flush that ran out of
     /// time keeps the chunk (Go `exportBatch`: a wait that the end of the flush stops returns the failure). A parked
-    /// chunk lets the flush go on with the other flag sets; any other keep stops it.
+    /// or skipped chunk lets the flush go on with the other flag sets; a deadline stop ends it.
     fn give_up(
         &self,
         chunk: &[UsageRecord],
         total: i64,
         lost: Option<AttemptId>,
-        over: bool,
+        exhausted: Exhausted,
     ) -> Sent {
-        let on_exhausted = if over {
-            self.settings.retry.on_exhausted
-        } else {
-            OnExhausted::Keep
+        let on_exhausted = match exhausted {
+            Exhausted::Retries | Exhausted::RetriesAtDeadline => self.settings.retry.on_exhausted,
+            Exhausted::Deadline => OnExhausted::Keep,
         };
         match on_exhausted {
             OnExhausted::Keep => {
@@ -769,7 +821,10 @@ impl Flusher {
                     return Sent::Parked;
                 }
                 self.hand_back([chunk]);
-                Sent::Stop
+                match exhausted {
+                    Exhausted::Retries => Sent::Skipped,
+                    Exhausted::RetriesAtDeadline | Exhausted::Deadline => Sent::Stop,
+                }
             }
             OnExhausted::Drop => {
                 if let Some(attempt) = lost {
@@ -839,7 +894,63 @@ impl Flusher {
         Sent::Stop
     }
 
-    /// Send one chunk with the retry. Says whether the flush goes on (`Done`), goes on without this flag set (`Parked`) or stops (`Stop`: the chunk and the rest stay owed).
+    /// Waits before the next retry unless the retry budget, deadline, or shutdown ended retries.
+    async fn wait_retry(
+        &self,
+        waiter: &dyn Waiter,
+        pass: &mut Pass,
+        attempt: u32,
+        backoff: Duration,
+    ) -> Option<Exhausted> {
+        let retry = self.settings.retry;
+        // the time the flush has run, or its waits when the waiter takes none
+        let elapsed = pass.started.elapsed().max(pass.slept);
+        let spent =
+            attempt >= retry.max_attempts || elapsed.saturating_add(backoff) > retry.max_elapsed;
+        let no_time = Instant::now()
+            .checked_add(backoff)
+            .is_none_or(|at| at >= pass.deadline);
+        if spent || no_time || pass.stopped() {
+            tracing::debug!(exporter = %self.name, attempts = attempt, "the usage store is unavailable: retries are over");
+            return Some(Exhausted::of(spent, pass.over()));
+        }
+        if !pass.wait(waiter, backoff).await {
+            return Some(Exhausted::Deadline);
+        }
+        pass.slept = pass.slept.saturating_add(backoff);
+        None
+    }
+
+    /// Handles a terminal or retryable chunk failure inside `send`.
+    fn send_once_outcome(
+        &self,
+        chunk: &[UsageRecord],
+        total: i64,
+        failed: UsageError,
+        pass: &mut Pass,
+    ) -> Sent {
+        match failed {
+            UsageError::ReadOnly => self.stop_read_only(chunk, pass),
+            UsageError::PartlyRefused(lost) => {
+                // applied: never sent again; only the refused uses are lost
+                let lost = lost.clamp(0, total);
+                self.stats.dropped.fetch_add(lost, Ordering::Relaxed);
+                self.stats.lost.fetch_add(lost, Ordering::Relaxed);
+                self.note_written(total.saturating_sub(lost));
+                tracing::warn!(exporter = %self.name, lost, "the usage store refused some counts of an applied batch for good: those are dropped");
+                Sent::Done
+            }
+            UsageError::Refused => {
+                self.stats.dropped.fetch_add(total, Ordering::Relaxed);
+                self.stats.lost.fetch_add(total, Ordering::Relaxed);
+                tracing::warn!(exporter = %self.name, "the usage store refused a batch for good: its counts are dropped");
+                Sent::Done
+            }
+            UsageError::Unavailable | UsageError::Lost(_) => Sent::Stop,
+        }
+    }
+
+    /// Send one chunk with the retry. Says whether the flush goes on (`Done`), goes on without this flag set (`Parked`/`Skipped`) or stops (`Stop`: the chunk and the rest stay owed).
     ///
     /// A chunk whose answer was lost is never sent again before the store is asked whether it was applied
     /// ([`UsageSink::settle`], Go `resolve`).
@@ -858,54 +969,23 @@ impl Flusher {
         // all questions about this chunk share one part of the time
         let mut ask_until = None;
         loop {
-            let tried = self
+            let Err(failed) = self
                 .try_once(chunk, index, (&mut lost, &mut ask_until), pass)
-                .await;
-            let Err(failed) = tried else {
+                .await
+            else {
                 return Sent::Done;
             };
-            match failed {
-                UsageError::ReadOnly => return self.stop_read_only(chunk, pass),
-                UsageError::PartlyRefused(lost) => {
-                    // applied: never sent again; only the refused uses are lost
-                    let lost = lost.clamp(0, total);
-                    self.stats.dropped.fetch_add(lost, Ordering::Relaxed);
-                    self.stats.lost.fetch_add(lost, Ordering::Relaxed);
-                    self.stats.chunks.fetch_add(1, Ordering::Relaxed);
-                    self.stats
-                        .written
-                        .fetch_add(total.saturating_sub(lost), Ordering::Relaxed);
-                    tracing::warn!(exporter = %self.name, lost, "the usage store refused some counts of an applied batch for good: those are dropped");
-                    return Sent::Done;
-                }
-                UsageError::Refused => {
-                    self.stats.dropped.fetch_add(total, Ordering::Relaxed);
-                    self.stats.lost.fetch_add(total, Ordering::Relaxed);
-                    tracing::warn!(exporter = %self.name, "the usage store refused a batch for good: its counts are dropped");
-                    return Sent::Done;
-                }
-                UsageError::Unavailable | UsageError::Lost(_) => {
-                    if let UsageError::Lost(id) = failed {
-                        lost = Some(id);
-                    }
-                    // the time the flush has run, or its waits when the waiter takes none
-                    let elapsed = pass.started.elapsed().max(pass.slept);
-                    let spent = attempt >= retry.max_attempts
-                        || elapsed.saturating_add(backoff) > retry.max_elapsed;
-                    let no_time = Instant::now()
-                        .checked_add(backoff)
-                        .is_none_or(|at| at >= pass.deadline);
-                    if !spent && !no_time {
-                        waiter.wait(backoff).await;
-                        pass.slept = pass.slept.saturating_add(backoff);
-                        backoff = backoff.saturating_mul(2).min(retry.max_backoff);
-                        attempt = attempt.saturating_add(1);
-                        continue;
-                    }
-                    tracing::debug!(exporter = %self.name, attempts = attempt, "the usage store is unavailable: retries are over");
-                    return self.give_up(chunk, total, lost, spent);
-                }
+            if !matches!(failed, UsageError::Unavailable | UsageError::Lost(_)) {
+                return self.send_once_outcome(chunk, total, failed, pass);
             }
+            if let UsageError::Lost(id) = failed {
+                lost = Some(id);
+            }
+            if let Some(exhausted) = self.wait_retry(waiter, pass, attempt, backoff).await {
+                return self.give_up(chunk, total, lost, exhausted);
+            }
+            backoff = backoff.saturating_mul(2).min(retry.max_backoff);
+            attempt = attempt.saturating_add(1);
         }
     }
 }
@@ -931,16 +1011,20 @@ impl ExporterStatus for Flusher {
 }
 
 impl Flusher {
-    fn accepted(&self, records: &[UsageRecord]) {
-        let total: i64 = records.iter().map(|r| r.count).fold(0, i64::saturating_add);
+    fn note_written(&self, written: i64) {
         self.stats.chunks.fetch_add(1, Ordering::Relaxed);
-        self.stats.written.fetch_add(total, Ordering::Relaxed);
+        self.stats.written.fetch_add(written, Ordering::Relaxed);
         if !self.delivered.swap(true, Ordering::Relaxed) {
-            tracing::info!(exporter = %self.name, events = total, "the exporter delivered its first batch");
+            tracing::info!(exporter = %self.name, events = written, "the exporter delivered its first batch");
         }
         if self.read_only.swap(false, Ordering::Relaxed) {
             tracing::info!(exporter = %self.name, "the usage exporter's store accepts writes again");
         }
+    }
+
+    fn accepted(&self, records: &[UsageRecord]) {
+        let total: i64 = records.iter().map(|r| r.count).fold(0, i64::saturating_add);
+        self.note_written(total);
     }
 
     /// The marker of a lost answer is gone and old: not sent again, counted as dropped (Go `settleEarlier`).

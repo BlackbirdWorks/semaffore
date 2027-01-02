@@ -71,6 +71,11 @@ const KNOWN_DIFFERENCES: &[(&[&str], &[&str], &str)] = &[
         &["status", "body"],
         "a context nested deeper than about 125 levels: Go's JSON reader takes 10000 and answers 200; semaffore keeps the limit of its JSON library, which protects the stack, and answers 400 INVALID_CONTEXT",
     ),
+    (
+        &["rollout/progressive-rounding"],
+        &["body"],
+        "a ramp from 0 to 1.013 percent over 100,000,000 s, 1 ns before its end, key in bucket 1012: Go's float sum gives 1013.0 buckets, past the end percentage, and serves the end variation; semaffore holds the ramp between its two percentages and serves the initial one",
+    ),
 ];
 
 /// The word of the emulator as `fromEnvB64` reads it.
@@ -577,6 +582,11 @@ fn rule_and_context_cases() -> Vec<Case> {
     let ev = |name: &str, flag: &str, ctx: &str| flag_case(&k, name, flag, ctx);
     vec![
         ev("disabled/flag", "disabled-flag", r#"{"targetingKey":"u1"}"#),
+        ev(
+            "rollout/progressive-rounding",
+            "ramp-edge",
+            r#"{"targetingKey":"user-169430","semaphore":{"currentDateTime":"2033-03-03T09:46:39.999999999Z"}}"#,
+        ),
         ev(
             "nested/match",
             "nested-flag",

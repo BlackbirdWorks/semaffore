@@ -363,6 +363,20 @@ fn refused_for_good(code: &str) -> bool {
     matches!(code, NOPERM | "WRONGTYPE" | "ERR")
 }
 
+/// The [`WriteError`] of a single server error reply returned inside a non-throwing pipeline.
+pub(super) fn classify_server_error(code: &str, details: Option<&str>) -> WriteError {
+    if code == "READONLY" {
+        WriteError::ReadOnly
+    } else if refused_for_good(code) {
+        WriteError::Refused {
+            code: code.to_owned(),
+            command: details.and_then(named_command),
+        }
+    } else {
+        WriteError::Owed
+    }
+}
+
 /// The [`WriteError`] of a client error: the one table of the reply codes (Go `judge`, `refusedForGood`,
 /// `readOnlyVerdict`).
 #[must_use]

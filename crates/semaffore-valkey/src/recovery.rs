@@ -13,7 +13,7 @@ use tokio::time::Instant;
 
 use crate::connector;
 use crate::errors::{classify, reply_code};
-use crate::lookup::error_code;
+use crate::lookup::{error_code, may_be_rotation};
 use crate::stall::Remaker;
 use crate::{Client, Endpoint, Link, ValkeyStore, slot_of, unanswered};
 
@@ -203,6 +203,11 @@ impl Lifeline<Command> for Reconnect {
             if !matches!(result, Err(GlideError::Timeout(_))) {
                 call.remake = None;
             }
+            if let Err(err) = &result
+                && may_be_rotation(&client, &self.link.login, err)
+            {
+                self.remake.refused(&client, call.sent.elapsed());
+            }
             match result {
                 Err(err) if unanswered(&classify(&err)) => Probed::Silent,
                 Err(err) => probed(reply_code(&err).as_deref()),
@@ -264,7 +269,9 @@ impl Lifeline<Command> for Reconnect {
 /// let gate = semaffore_valkey::LoadGate::default();
 /// assert!(gate.claim_now());
 /// assert!(!gate.claim_now());
+/// assert!(gate.held());
 /// gate.finish();
+/// assert!(!gate.held());
 /// assert!(gate.claim_now());
 /// ```
 #[derive(Debug, Default)]
@@ -278,6 +285,12 @@ impl LoadGate {
     #[must_use]
     pub fn claim_now(&self) -> bool {
         !self.running.swap(true, Ordering::AcqRel)
+    }
+
+    /// Does a holder have the claim?
+    #[must_use]
+    pub fn held(&self) -> bool {
+        self.running.load(Ordering::Acquire)
     }
 
     /// The claim, waiting for the holder to finish.

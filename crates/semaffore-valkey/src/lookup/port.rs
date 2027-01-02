@@ -160,8 +160,12 @@ impl Store for ValkeyStore {
     fn size<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<usize>, StoreError>> {
         Box::pin(async move {
             let words = [vec!["SCARD", key]];
-            let send = tokio::time::timeout(self.io_timeout, self.primary_read(&words, false));
-            let values = self.answered(self.reported(&words, false, 0, send).await)?;
+            let values = if self.use_shard_reads() {
+                self.single_primary_read(&words).await?
+            } else {
+                let send = tokio::time::timeout(self.io_timeout, self.primary_read(&words, false));
+                self.answered(self.reported(&words, false, 0, send).await)?
+            };
             self.note(true);
             match values.into_iter().next() {
                 Some(ValkeyValue::Int(n)) => usize::try_from(n)
@@ -182,6 +186,13 @@ impl Store for ValkeyStore {
             }
             // one pipelined call (no transaction): one `HMGET` for each key, the error replies kept one by one
             let words: Vec<Vec<&str>> = keys.iter().map(|key| meta_words(key)).collect();
+            if self.use_shard_reads() {
+                let values = self.cluster_primary_reads(&words).await?;
+                return Ok(values
+                    .iter()
+                    .map(|item| item.as_ref().map_or(MetaRead::Failed, decode_meta))
+                    .collect());
+            }
             let send = tokio::time::timeout(self.io_timeout, self.primary_read(&words, true));
             let values = self.answered(self.reported(&words, false, 0, send).await)?;
             if values.len() != keys.len() {
@@ -210,6 +221,23 @@ impl Store for ValkeyStore {
             let gets = versions.iter().map(|key| vec!["GET", key.as_str()]);
             let words: Vec<Vec<&str>> =
                 gets.chain(meta.iter().map(|key| meta_words(key))).collect();
+            if self.use_shard_reads() {
+                let values = self.cluster_primary_reads(&words).await?;
+                let (gets, hashes) = values.split_at(versions.len());
+                return Ok(WatchRead {
+                    versions: gets
+                        .iter()
+                        .map(|item| match item {
+                            Ok(value) => decode_version(value),
+                            Err(err) => Err(err.clone()),
+                        })
+                        .collect(),
+                    meta: hashes
+                        .iter()
+                        .map(|item| item.as_ref().map_or(MetaRead::Failed, decode_meta))
+                        .collect(),
+                });
+            }
             let send = tokio::time::timeout(self.io_timeout, self.primary_read(&words, true));
             let values = self.answered(self.reported(&words, false, 0, send).await)?;
             if values.len() != total {
@@ -227,6 +255,11 @@ impl Store for ValkeyStore {
     fn version<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<String>, StoreError>> {
         Box::pin(async move {
             let words = [vec!["GET", key]];
+            if self.use_shard_reads() {
+                let values = self.single_primary_read(&words).await?;
+                self.note(true);
+                return values.first().map_or(Ok(None), decode_version);
+            }
             let send = tokio::time::timeout(self.io_timeout, self.primary_read(&words, false));
             match self.reported(&words, false, 0, send).await {
                 Ok(Ok(values)) => {

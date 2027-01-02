@@ -247,6 +247,10 @@ pub struct ValkeyUsageSink {
     markers: Mutex<MarkerState>,
     /// True until the retentions note is tried (Go `Engine.announce`).
     announce: AtomicBool,
+    /// True after a `MULTI`/`EXEC` probe passed on the connection.
+    tx_probed: AtomicBool,
+    /// True while a refused `MULTI` warning has been logged and not yet cleared.
+    tx_refused_logged: AtomicBool,
     /// The write of the retentions note, beside the flush; ended with the sink.
     note: Owned,
 }
@@ -347,6 +351,8 @@ impl ValkeyUsageSink {
             attempts: Mutex::new(HashMap::new()),
             markers: Mutex::new(MarkerState::default()),
             announce: AtomicBool::new(true),
+            tx_probed: AtomicBool::new(false),
+            tx_refused_logged: AtomicBool::new(false),
             note: Owned::default(),
         }
     }
@@ -647,6 +653,118 @@ impl UsageSink for ValkeyUsageSink {
 }
 
 impl ValkeyUsageSink {
+    /// Checks `MULTI`/`EXEC` before sending any counts; returns `Unavailable` if refused (owed under `onExhausted: keep`, dropped once retries exhaust under `onExhausted: drop`).
+    async fn ensure_transactions(
+        &self,
+        flag_set: &str,
+        deadline: Option<tokio::time::Instant>,
+    ) -> Result<(), UsageError> {
+        if self.tx_probed.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        let slot = crate::slot_of(&self.layout.last_key(flag_set));
+        match self.store.probe_transactions(slot, deadline).await {
+            Ok(()) => {
+                self.tx_probed.store(true, Ordering::Relaxed);
+                if self.tx_refused_logged.swap(false, Ordering::Relaxed) {
+                    tracing::info!("the usage exporter can start a transaction again");
+                }
+                Ok(())
+            }
+            Err(WriteError::ReadOnly) => Err(UsageError::ReadOnly),
+            Err(WriteError::Refused { code, .. }) => {
+                if !self.tx_refused_logged.swap(true, Ordering::Relaxed) {
+                    tracing::warn!(
+                        code = %code,
+                        "the usage exporter cannot start a transaction: nothing is sent"
+                    );
+                }
+                Err(UsageError::Unavailable)
+            }
+            Err(WriteError::Owed | WriteError::Lost) => Err(UsageError::Unavailable),
+        }
+    }
+
+    fn note_multi_refused(&self, code: &str) {
+        self.tx_probed.store(false, Ordering::Relaxed);
+        self.tx_refused_logged.store(true, Ordering::Relaxed);
+        tracing::warn!(
+            code = %code,
+            "the usage store refused MULTI mid-batch: commands may have run outside a transaction; pausing writes until MULTI is allowed again"
+        );
+    }
+
+    /// Sends one chunk and retries without a marker on marker-only or key-pattern `NOPERM` refusals.
+    async fn send_chunk(
+        &self,
+        records: &[UsageRecord],
+        index: usize,
+        now: i64,
+        deadline: Option<tokio::time::Instant>,
+    ) -> (
+        Built,
+        Option<Marker>,
+        Result<Vec<Option<String>>, WriteError>,
+    ) {
+        let flag_set = records.first().map_or("", |r| r.flag_set.as_str());
+        let mut marker = self
+            .marker_due(now)
+            .then(|| self.new_marker(flag_set, index));
+        let mut built = self.commands(flag_set, records, now, marker.as_ref());
+        let mut result = self.store.transaction_by(&built.ops, deadline).await;
+        if marker.is_some()
+            && let Err(WriteError::Refused { code, command }) = &result
+            && code == "NOPERM"
+            && matches!(command.as_deref(), Some("set") | None)
+        {
+            let named_set = command.as_deref() == Some("set");
+            if named_set {
+                self.note_marker(false, true, now);
+            }
+            marker = None;
+            built = self.commands(flag_set, records, now, None);
+            result = self.store.transaction_by(&built.ops, deadline).await;
+            if !named_set
+                && !matches!(&result, Err(WriteError::Refused { code, .. }) if code == "NOPERM")
+            {
+                self.note_marker(false, true, now);
+            }
+        }
+        (built, marker, result)
+    }
+
+    fn finish_committed(
+        &self,
+        built: &Built,
+        marked: bool,
+        mut refused: Vec<Option<String>>,
+        now: i64,
+    ) -> Result<(), UsageError> {
+        // a marker refused at run time (Go `markerDenied`): the counts are in, the marker is not
+        if marked {
+            let denied = refused
+                .last()
+                .is_some_and(|r| r.as_deref() == Some("NOPERM"));
+            self.note_marker(false, denied, now);
+            if denied {
+                refused.pop();
+            }
+        }
+        let lost = lost_uses(built, &refused);
+        if refused.iter().any(Option::is_some) {
+            tracing::warn!(
+                refused = refused.iter().flatten().count(),
+                lost,
+                "the usage store applied a transaction but refused some of its commands"
+            );
+        }
+        if lost > 0 {
+            Err(UsageError::PartlyRefused(lost))
+        } else {
+            Ok(())
+        }
+    }
+
     /// One chunk as one transaction, waited for no longer than `deadline`.
     async fn write(
         &self,
@@ -657,52 +775,21 @@ impl ValkeyUsageSink {
         let Some(first) = records.first() else {
             return Ok(());
         };
+        self.ensure_transactions(&first.flag_set, deadline).await?;
         let now = (self.now)();
-        let mut marker = self
-            .marker_due(now)
-            .then(|| self.new_marker(&first.flag_set, index));
-        let mut built = self.commands(&first.flag_set, records, now, marker.as_ref());
-        let mut result = self.store.transaction_by(&built.ops, deadline).await;
-        if marker.is_some()
-            && matches!(&result, Err(WriteError::Refused { code, command })
-                if code == "NOPERM" && command.as_deref() == Some("set"))
-        {
-            self.note_marker(false, true, now);
-            marker = None;
-            built = self.commands(&first.flag_set, records, now, None);
-            result = self.store.transaction_by(&built.ops, deadline).await;
-        }
+        let (built, marker, result) = self.send_chunk(records, index, now, deadline).await;
         if !matches!(result, Err(WriteError::Owed | WriteError::Lost)) {
             self.announce(now);
         }
         match result {
-            Ok(replies) => {
-                let mut refused = replies;
-                // a marker refused at run time (Go `markerDenied`): the counts are in, the marker is not
-                if marker.is_some() {
-                    let denied = refused
-                        .last()
-                        .is_some_and(|r| r.as_deref() == Some("NOPERM"));
-                    self.note_marker(false, denied, now);
-                    if denied {
-                        refused.pop();
-                    }
-                }
-                let lost = lost_uses(&built, &refused);
-                if refused.iter().any(Option::is_some) {
-                    tracing::warn!(
-                        refused = refused.iter().flatten().count(),
-                        lost,
-                        "the usage store applied a transaction but refused some of its commands"
-                    );
-                }
-                if lost > 0 {
-                    Err(UsageError::PartlyRefused(lost))
-                } else {
-                    Ok(())
-                }
-            }
+            Ok(replies) => self.finish_committed(&built, marker.is_some(), replies, now),
             Err(WriteError::ReadOnly) => Err(UsageError::ReadOnly),
+            Err(WriteError::Refused { code, command }) if command.as_deref() == Some("multi") => {
+                // Commands ran outside a transaction, so marker presence or absence cannot prove what landed:
+                // report unconfirmed without resending and pause further writes until the probe passes again.
+                self.note_multi_refused(&code);
+                Err(UsageError::Refused)
+            }
             Err(WriteError::Refused { .. }) => Err(UsageError::Refused),
             Err(WriteError::Owed) => Err(UsageError::Unavailable),
             Err(WriteError::Lost) => Err(marker.map_or(UsageError::Unavailable, |marker| {

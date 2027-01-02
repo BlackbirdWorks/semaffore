@@ -43,6 +43,7 @@ flowchart TB
 
 ## Differences from Semaphore
 
+- Holds a progressive rollout between its two percentages. Semaphore bounds it to `0..=100` only, so float rounding can take it past the end percentage just before the end date.
 - Records `RuleCost` / `RuleFailure` (`COSTLY_STEPS`, `COSTLY_NODES`) for `/info` and OpenTelemetry metrics.
 - Stores prepared variation values in a flat slice rather than a second map of variation names.
 - Rejects flag-level `spanAttributes.requestHeaders` entries that appear in the built-in 16-header credential blocklist during flag validation.

@@ -799,3 +799,156 @@ async fn a_flag_set_that_got_the_rest_of_a_flush_is_not_slow() {
     flusher.flush(&TimerWaiter).await;
     assert_eq!(*sink.order.lock(), ["a", "b", "b", "a"]);
 }
+
+/// `#585`: a configured `retry.maxElapsed` above 30 s raises the flush timeout so retries are not cut at 30 s.
+#[rstest]
+#[tokio::test(start_paused = true)]
+async fn max_elapsed_above_thirty_seconds_is_honored_from_exporter() {
+    let text = "version: 2\nconnections: {v: {type: valkey, addresses: ['localhost:6379']}, fs: {type: file, path: .}}\n\
+         exporters: {u: {kind: valkey, eventType: usage, connection: v, retry: {maxAttempts: 10, maxElapsed: 90s}}}\n\
+         flags: {sources: [{connection: fs, key: a.json}]}\n";
+    let bootstrap =
+        semaffore_config::Bootstrap::from_yaml_with(text, &semaffore_config::Overrides::default())
+            .unwrap();
+    let settings = FlushSettings::from_exporter(&bootstrap.exporters["u"]).unwrap();
+    assert_eq!(settings.timeout, Duration::from_secs(90));
+    let ledger = Arc::new(UsageLedger::new());
+    let sink = Arc::new(Slow::default());
+    let flusher = Flusher::new(
+        "usage",
+        Arc::clone(&ledger),
+        Arc::<Slow>::clone(&sink),
+        settings,
+    );
+    count(&ledger, "s", 100);
+    flusher.flush(&TimerWaiter).await;
+    // 8s * 9 attempts + backoffs (0.2 + 0.4 + 0.8 + 1.6 + 3.2 + 5 + 5 + 5 = 21.2s) fits in 90s, far past the old 30s cap (3 attempts).
+    assert_eq!(sink.0.load(Ordering::SeqCst), 9);
+}
+
+/// Cancelling `stop` while a periodic flush waits to retry ends the wait promptly so the final shutdown flush runs.
+#[rstest]
+#[tokio::test(start_paused = true)]
+async fn shutdown_cancels_long_retry_wait_and_runs_final_flush() {
+    struct FailAThenWriteB {
+        tried_a: Arc<tokio::sync::Notify>,
+        wrote_b: AtomicBool,
+    }
+    impl UsageSink for FailAThenWriteB {
+        fn kind(&self) -> &'static str {
+            "valkey"
+        }
+        fn export<'a>(
+            &'a self,
+            records: &'a [UsageRecord],
+            _index: usize,
+        ) -> BoxFuture<'a, Result<(), UsageError>> {
+            let set = records.first().map(|r| r.flag_set.clone()).unwrap();
+            Box::pin(async move {
+                if set == "a" {
+                    self.tried_a.notify_one();
+                    return Err(UsageError::Unavailable);
+                }
+                self.wrote_b.store(true, Ordering::SeqCst);
+                Ok(())
+            })
+        }
+    }
+    let ledger = Arc::new(UsageLedger::new());
+    let tried_a = Arc::new(tokio::sync::Notify::new());
+    let sink = Arc::new(FailAThenWriteB {
+        tried_a: Arc::clone(&tried_a),
+        wrote_b: AtomicBool::new(false),
+    });
+    let settings = FlushSettings {
+        interval: Duration::from_secs(1),
+        timeout: Duration::from_secs(90),
+        drain_timeout: Duration::from_secs(5),
+        retry: RetrySettings {
+            max_attempts: 10,
+            initial_backoff: Duration::from_secs(30),
+            max_backoff: Duration::from_secs(30),
+            max_elapsed: Duration::from_secs(90),
+            on_exhausted: OnExhausted::Keep,
+        },
+        ..FlushSettings::default()
+    };
+    let flusher = Arc::new(Flusher::new(
+        "usage",
+        Arc::clone(&ledger),
+        Arc::<FailAThenWriteB>::clone(&sink),
+        settings,
+    ));
+    count(&ledger, "a", 10);
+    let stop = CancellationToken::new();
+    let run = {
+        let flusher = Arc::clone(&flusher);
+        let stop = stop.clone();
+        tokio::spawn(async move { flusher.run(&TimerWaiter, stop).await })
+    };
+    tried_a.notified().await;
+    count(&ledger, "b", 10);
+    stop.cancel();
+    tokio::time::timeout(Duration::from_secs(5), run)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(sink.wrote_b.load(Ordering::SeqCst));
+}
+
+/// Cancelling `stop` between two chunks of a healthy periodic flush does not count or log a failure.
+#[rstest]
+#[tokio::test(start_paused = true)]
+async fn shutdown_mid_healthy_flush_does_not_report_failure() {
+    struct CancelAfterFirst {
+        stop: CancellationToken,
+        calls: std::sync::atomic::AtomicUsize,
+    }
+    impl UsageSink for CancelAfterFirst {
+        fn kind(&self) -> &'static str {
+            "valkey"
+        }
+        fn export<'a>(
+            &'a self,
+            records: &'a [UsageRecord],
+            _index: usize,
+        ) -> BoxFuture<'a, Result<(), UsageError>> {
+            let first = records.first().map(|r| r.flag_set.clone()).unwrap();
+            Box::pin(async move {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                if first == "a" {
+                    self.stop.cancel();
+                }
+                Ok(())
+            })
+        }
+    }
+    let log = capture_logs();
+    let ledger = Arc::new(UsageLedger::new());
+    let stop = CancellationToken::new();
+    let sink = Arc::new(CancelAfterFirst {
+        stop: stop.clone(),
+        calls: std::sync::atomic::AtomicUsize::new(0),
+    });
+    let settings = FlushSettings {
+        interval: Duration::from_secs(1),
+        timeout: Duration::from_secs(30),
+        drain_timeout: Duration::from_secs(5),
+        ..FlushSettings::default()
+    };
+    let flusher = Arc::new(Flusher::new(
+        "usage",
+        Arc::clone(&ledger),
+        Arc::<CancelAfterFirst>::clone(&sink),
+        settings,
+    ));
+    count(&ledger, "a", 10);
+    count(&ledger, "b", 10);
+    let flusher_task = Arc::clone(&flusher);
+    let run = tokio::spawn(async move { flusher_task.run(&TimerWaiter, stop).await });
+    run.await.unwrap();
+    assert_eq!(sink.calls.load(Ordering::SeqCst), 2);
+    assert_eq!(flusher.state().flush_failures, 0);
+    assert_eq!(log.lines_with("the export failed"), 0);
+    assert_eq!(log.lines_with("the exporter exports again"), 0);
+}

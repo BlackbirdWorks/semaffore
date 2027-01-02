@@ -681,7 +681,7 @@ async fn the_first_dial_names_an_unread_password_and_the_check_login_has_a_span(
         ..GlideOptions::default()
     };
     let extra = format!(
-        ", username: relay, {WORD_FIELD}: {{fromFile: \"{}\"}}",
+        ", username: relay, {WORD_FIELD}: {{fromFile: \"{}\"}}, timeouts: {{io: 2s}}",
         row.file.path().display()
     );
     let store = connect(&[row.server.address()], &extra, &options).await;

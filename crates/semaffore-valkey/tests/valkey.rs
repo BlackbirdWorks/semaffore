@@ -853,7 +853,7 @@ impl Rotation {
 
     async fn store(&self) -> Arc<ValkeyStore> {
         let extra = format!(
-            ", username: relay, {WORD_FIELD}: {{fromFile: \"{}\"}}",
+            ", username: relay, {WORD_FIELD}: {{fromFile: \"{}\"}}, timeouts: {{io: 2s}}",
             self.file.path().display()
         );
         let store = self.server.store_with(&extra).await;

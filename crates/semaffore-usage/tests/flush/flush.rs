@@ -1146,3 +1146,52 @@ async fn no_last_use_is_later_than_the_clock_of_the_flusher() {
         .collect();
     assert_eq!(dates, [0]);
 }
+
+/// `#584`: when one flag set exhausts retries with `Unavailable` before the flush deadline, its remaining chunks are
+/// skipped for this flush while healthy flag sets still write.
+#[rstest]
+#[tokio::test]
+async fn one_unavailable_flag_set_skips_only_that_set_and_flushes_healthy_sets() {
+    let ledger = Arc::new(UsageLedger::new());
+    let sink = Arc::new(MemoryUsageSink::new());
+    let waiter = Arc::new(ManualWaiter::new());
+    let flusher = flusher(&ledger, &sink, quick_retry());
+    for n in 0..=FLAGS_PER_CHUNK {
+        count(&ledger, "a", &format!("f{n:04}"), 10);
+    }
+    count(&ledger, "b", "ok", 10);
+    count(&ledger, "c", "ok", 10);
+    sink.script([Err(UsageError::Unavailable); 3]);
+    waiter.tick();
+    waiter.tick();
+    flusher.flush(&*waiter).await;
+    assert_eq!(total(&sink, "b", "ok"), 1);
+    assert_eq!(total(&sink, "c", "ok"), 1);
+    assert_eq!(
+        flusher.owed_count(),
+        i64::try_from(FLAGS_PER_CHUNK + 1).unwrap()
+    );
+    assert_eq!(flusher.state().usage_dropped, 0);
+}
+
+/// `#586`: a committed batch with refused bucket counts clears `read_only` and logs that writes are accepted again.
+#[rstest]
+#[tokio::test]
+async fn partly_refused_clears_read_only_state() {
+    let log = capture_logs();
+    let ledger = Arc::new(UsageLedger::new());
+    let sink = Arc::new(MemoryUsageSink::new());
+    let waiter = ManualWaiter::new();
+    let flusher = flusher(&ledger, &sink, quick_retry());
+    for at in 1..=3 {
+        count(&ledger, "s", "a", at);
+    }
+    sink.script([Err(UsageError::ReadOnly), Err(UsageError::PartlyRefused(1))]);
+    flusher.flush(&waiter).await;
+    assert!(flusher.state().read_only);
+    flusher.flush(&waiter).await;
+    assert!(!flusher.state().read_only);
+    assert_eq!(flusher.stats().written(), 2);
+    assert_eq!(flusher.state().usage_dropped, 1);
+    assert_eq!(log.lines_with("accepts writes again"), 1);
+}

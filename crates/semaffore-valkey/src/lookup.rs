@@ -5,6 +5,7 @@ use port::ScanEnd;
 use port::span_names;
 
 mod send;
+pub(crate) use send::may_be_rotation;
 
 use glide::{GlideError, ValkeyValue, pipe};
 use semaffore_core::{
@@ -518,17 +519,38 @@ impl ValkeyStore {
             shards.doubt();
         }
         // a scan that met a redirect does not wait out the pause between two reads: the scans of a pass are few
-        let due = if again {
-            shards.claim_now()
-        } else {
-            shards.claim()
-        };
-        if due {
+        if again {
+            self.reload_for_scan(cluster).await;
+        } else if shards.claim() {
             shards
                 .load(&self.cluster_link, cluster, self.io_timeout)
                 .await;
         }
         shards.owner(slot)
+    }
+
+    async fn reload_for_scan(&self, cluster: &Client) {
+        let shards = &self.endpoint.shards;
+        if shards.claim_now() {
+            shards
+                .load(&self.cluster_link, cluster, self.io_timeout)
+                .await;
+            return;
+        }
+        shards.waits.fetch_add(1, Ordering::Relaxed);
+        let started = Instant::now();
+        if tokio::time::timeout(self.io_timeout, shards.claim_after_running())
+            .await
+            .is_err()
+        {
+            return;
+        }
+        let left = self.io_timeout.saturating_sub(started.elapsed());
+        if left.is_zero() {
+            shards.loading.finish();
+            return;
+        }
+        shards.load(&self.cluster_link, cluster, left).await;
     }
 }
 

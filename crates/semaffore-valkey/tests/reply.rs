@@ -47,10 +47,20 @@ struct Script {
     element: Option<String>,
     /// The reply when a lookup command is queued in `MULTI` (the server then aborts the transaction at `EXEC`).
     queued: Option<String>,
+    /// The reply to `DISCARD` itself.
+    discard: Option<String>,
     /// The reply to `EXEC` itself.
     exec: Option<String>,
+    /// The reply to `MULTI` itself (when set, no transaction opens).
+    multi: Option<String>,
+    /// When set, a queued command whose key contains `.0` fails with `.1`.
+    queued_key_error: Option<(&'static str, String)>,
+    /// Counts write commands (`HINCRBY`, `ZADD`, `SET`) received.
+    writes: Arc<AtomicUsize>,
     /// When set, `element` is the reply only of the lookups whose key holds this text.
     only_key: Option<&'static str>,
+    /// When set, overrides the reply for any command whose key (arg 1) equals `.0`.
+    key_raw: Option<(String, Vec<u8>)>,
     /// The reply to `CLUSTER SLOTS` of a fake that is one node of several.
     slots: Option<String>,
     /// Set to a count of `EXEC`s: the first is answered by `exec`, no later one gets an answer.
@@ -94,6 +104,10 @@ struct Script {
     slots_conns: Arc<Mutex<Vec<usize>>>,
     /// Connection IDs that served `EXISTS` commands, in order.
     exists_conns: Arc<Mutex<Vec<usize>>>,
+    /// Delays lookup commands before answering (simulates a slow server without closing the socket).
+    delay_lookup: Option<Duration>,
+    /// The reply to `EXEC` when at least one command was queued inside `MULTI`.
+    nonempty_exec: Option<String>,
     /// While it holds `false` no command is answered: the handshake of a dial does not end.
     gate: Option<tokio::sync::watch::Receiver<bool>>,
 }
@@ -353,6 +367,14 @@ fn refused_when_queued(script: &Script, name: &str, lookup: bool) -> Option<Stri
     script.queued.clone().filter(|_| lookup)
 }
 
+fn refused_key_when_queued(script: &Script, words: &[String]) -> Option<String> {
+    let (needle, err) = script.queued_key_error.as_ref()?;
+    words
+        .get(1)
+        .is_some_and(|key| key.contains(needle))
+        .then(|| err.clone())
+}
+
 /// What a connection to the scripted server holds between two commands.
 #[derive(Default)]
 struct Session {
@@ -368,6 +390,20 @@ struct Session {
 impl Session {
     /// The reply that the row puts in place of the usual one. Inside a transaction the line is taken when it runs.
     fn scripted_line(&self, script: &Script, name: &str, words: &[String]) -> Option<LostAnswer> {
+        if script.hang_up_on == Some("WRITE_EXEC")
+            && name == "EXEC"
+            && self.queued.as_ref().is_some_and(|items| !items.is_empty())
+        {
+            return Some(LostAnswer::Close);
+        }
+        if let Some((key, raw)) = &script.key_raw
+            && words.get(1).is_some_and(|k| k == key)
+        {
+            if name == "SSCAN" {
+                script.scans.fetch_add(1, Ordering::SeqCst);
+            }
+            return Some(LostAnswer::Reply(raw.clone()));
+        }
         self.queued
             .is_none()
             .then(|| queued_reply(script, name, words))
@@ -398,11 +434,27 @@ impl Session {
             }
             "PING" => "+PONG\r\n".to_owned(),
             "MULTI" => {
+                if let Some(err) = script.multi {
+                    return Some(err);
+                }
                 self.queued = Some(Vec::new());
                 self.aborted = false;
                 "+OK\r\n".to_owned()
             }
-            "EXEC" => return self.exec(script),
+            "DISCARD" => {
+                if let Some(err) = script.discard {
+                    return Some(err);
+                }
+                self.queued = None;
+                self.aborted = false;
+                "+OK\r\n".to_owned()
+            }
+            "EXEC" => {
+                if self.queued.is_none() && script.multi.is_some() {
+                    return Some("-ERR EXEC without MULTI\r\n".to_owned());
+                }
+                return self.exec(script);
+            }
             _ => self.command(script, &name, words),
         })
     }
@@ -418,21 +470,28 @@ impl Session {
             return None;
         }
         let items = self.queued.take().unwrap_or_default();
-        Some(if let Some(raw) = script.exec {
-            raw
-        } else if self.aborted {
-            "-EXECABORT Transaction discarded because of previous errors.\r\n".to_owned()
-        } else {
-            let body: String = items.iter().map(|w| in_transaction(&script, w)).collect();
-            format!("*{}\r\n{body}", items.len())
-        })
+        Some(
+            if !items.is_empty()
+                && let Some(raw) = script.nonempty_exec
+            {
+                raw
+            } else if let Some(raw) = script.exec {
+                raw
+            } else if self.aborted {
+                "-EXECABORT Transaction discarded because of previous errors.\r\n".to_owned()
+            } else {
+                let body: String = items.iter().map(|w| in_transaction(&script, w)).collect();
+                format!("*{}\r\n{body}", items.len())
+            },
+        )
     }
 
     /// The reply to any other command: queued in a transaction, else answered at once.
     fn command(&mut self, script: Script, name: &str, words: Vec<String>) -> String {
         match (&mut self.queued, is_lookup(&words)) {
             (Some(items), lookup) => {
-                let refusal = refused_when_queued(&script, name, lookup);
+                let refusal = refused_key_when_queued(&script, &words)
+                    .or_else(|| refused_when_queued(&script, name, lookup));
                 queue(items, words, refusal.as_ref(), &mut self.aborted)
             }
             (None, true) if scripted(&script, &words) => {
@@ -456,10 +515,18 @@ async fn script_for(shared: &Shared, words: &[String], session: &mut Session) ->
         drop(gate.wait_for(|open| *open).await);
     }
     let name = words.first().map(|w| w.to_ascii_uppercase());
+    if matches!(name.as_deref(), Some("HINCRBY" | "ZADD" | "SET")) {
+        script.writes.fetch_add(1, Ordering::SeqCst);
+    }
     if name.as_deref() == Some("SET") && words.get(1).is_some_and(|key| key.ends_with(":retention"))
     {
         script.notes.fetch_add(1, Ordering::SeqCst);
         session.silent |= script.mute_note;
+    }
+    if let Some(delay) = script.delay_lookup
+        && is_lookup(words)
+    {
+        tokio::time::sleep(delay).await;
     }
     session.silent |= script.dead;
     script
@@ -1264,7 +1331,7 @@ async fn a_lost_transaction_is_settled_by_the_reply_to_the_marker_read(
     let fake = Fake::start().await;
     let gets = Arc::new(AtomicUsize::new(0));
     fake.set(Script {
-        hang_up_on: Some("EXEC"),
+        hang_up_on: Some("WRITE_EXEC"),
         get: Some(reply.to_owned()),
         gets: Arc::clone(&gets),
         ..Script::default()
@@ -1303,7 +1370,7 @@ async fn open_attempts(
 ) {
     let fake = Fake::start().await;
     fake.set(Script {
-        hang_up_on: Some("EXEC"),
+        hang_up_on: Some("WRITE_EXEC"),
         get: Some(WRONG_TYPE.to_owned()),
         ..Script::default()
     });
@@ -2793,14 +2860,23 @@ async fn a_cluster_client_is_made_again_node_by_node_past_a_silent_node() {
         .await,
     )
     .await;
+    // `PING` passes through the healthy shard and a key goes to the client of its node, so the silent node is reached
+    // by a redirect: the cluster client sends the call once more and follows it; waited for past the five seconds
+    // that need no `PING`
+    let moved = (0..2000)
+        .map(|n| format!("moved-{n}"))
+        .find(|k| slot_of(k) <= 8191)
+        .unwrap();
+    let reply = format!("-MOVED {} 127.0.0.1:{}\r\n", slot_of(&moved), second.port);
+    first.set(Script {
+        key_raw: Some((moved.clone(), reply.into_bytes())),
+        ..healthy.clone()
+    });
     second.set(Script {
         dead: true,
         ..healthy
     });
-    // a key of the silent node, sent by the cluster client; waited for past the five seconds that need no `PING`
-    assert!(slot_of("foo") > 8191);
-    let command = ["SET", "foo", "v"].map(str::to_owned).to_vec();
-    drop(client.transaction_by(&[command], None).await);
+    assert_eq!(client.version(&moved).await, Err(StoreError::Unavailable));
     let made = wait_until(Duration::from_millis(10), async || {
         log.lines_with("made again node by node") == 1
     });
@@ -3134,13 +3210,23 @@ async fn node_by_node_remake_preserves_healthy_shard_connections() {
         1
     );
     let before_conn = *first_conns.lock().last().unwrap();
+    // a write goes to the client of its node, so the silent node is reached by a redirect, as in
+    // `a_cluster_client_is_made_again_node_by_node_past_a_silent_node`
+    let moved = (0..2000)
+        .map(|n| format!("moved-{n}"))
+        .find(|k| slot_of(k) <= 8191)
+        .unwrap();
+    let reply = format!("-MOVED {} 127.0.0.1:{}\r\n", slot_of(&moved), second.port);
+    first.set(Script {
+        key_raw: Some((moved.clone(), reply.into_bytes())),
+        exists_conns: Arc::clone(&first_conns),
+        ..healthy.clone()
+    });
     second.set(Script {
         dead: true,
         ..healthy
     });
-    assert!(slot_of("foo") > 8191);
-    let command = ["SET", "foo", "v"].map(str::to_owned).to_vec();
-    drop(client.transaction_by(&[command], None).await);
+    assert_eq!(client.version(&moved).await, Err(StoreError::Unavailable));
     let made = wait_until(Duration::from_millis(10), async || {
         log.lines_with("made again node by node") == 1
     });
@@ -3185,15 +3271,23 @@ async fn a_remake_past_the_only_configured_seed_keeps_a_working_cluster_client(
     other.set(healthy.clone());
     let timeouts = "lookupTimeout: 1s, timeouts: {connect: 1s, io: 6s}";
     let client = connected(store_in_cluster_with(seed.port, timeouts, "").await).await;
+    // a write goes to the client of its node, so the silent seed is reached by a redirect from the other node
+    let moved = (0..2000)
+        .map(|n| format!("moved-{n}"))
+        .find(|k| slot_of(k) > 8191)
+        .unwrap();
+    let reply = format!("-MOVED {} 127.0.0.1:{}\r\n", slot_of(&moved), seed.port);
+    other.set(Script {
+        key_raw: Some((moved.clone(), reply.into_bytes())),
+        ..healthy.clone()
+    });
     seed.set(Script {
         dead: true,
-        ..healthy
+        ..healthy.clone()
     });
     // dropping the fake closes its listener; the connections it has stay, and answer nothing
     let _silent = (!refuses).then_some(seed);
-    assert!(slot_of("bar") <= 8191);
-    let lost = ["SET", "bar", "v"].map(str::to_owned).to_vec();
-    drop(client.transaction_by(&[lost], None).await);
+    assert_eq!(client.version(&moved).await, Err(StoreError::Unavailable));
     let made = wait_until(Duration::from_millis(10), async || {
         log.lines_with("made again node by node") >= 1
     });
@@ -3212,6 +3306,19 @@ async fn a_remake_past_the_only_configured_seed_keeps_a_working_cluster_client(
     )
     .await;
     assert!(wrote, "{}", log.text());
+    // the write went to the node's own client: only the cluster client follows a redirect to a node outside the slot
+    // table, and it does so only if it connected
+    let target = Fake::start_as(true).await;
+    target.set(Script {
+        get: Some("$1\r\nx\r\n".to_owned()),
+        ..healthy.clone()
+    });
+    let reply = format!("-MOVED {} 127.0.0.1:{}\r\n", slot_of("foo"), target.port);
+    other.set(Script {
+        key_raw: Some(("foo".to_owned(), reply.into_bytes())),
+        ..healthy
+    });
+    assert_eq!(client.version("foo").await, Ok(Some("v:x".to_owned())));
 }
 
 /// `#567`: `Shards::read` queries known non-down shards concurrently so a silent shard does not delay slot refresh
@@ -3377,4 +3484,959 @@ async fn missing_slot_table_triggers_reload_on_subsequent_lookup() {
     .await;
     server.abort();
     assert!(reloaded, "no lookup reached a node client");
+}
+
+/// `#569`: on a cluster where one primary is silent, `ping()` and `probe()` for a segment owned by a healthy primary
+/// route through the healthy shard and pass.
+#[rstest]
+#[tokio::test]
+async fn cluster_ping_and_probe_pass_through_healthy_shard_when_another_is_silent() {
+    let end = 8191;
+    let key = (0..2000)
+        .map(|n| format!("probe-ok-{n}"))
+        .find(|k| slot_of(k) <= end)
+        .unwrap();
+    let (healthy, silent) = (Fake::start_as(true).await, Fake::start_as(true).await);
+    let slots = Some(split_slots(healthy.port, silent.port, end));
+    healthy.set(Script {
+        slots: slots.clone(),
+        ..Script::default()
+    });
+    silent.set(Script {
+        slots,
+        ..Script::default()
+    });
+    let timeouts = "lookupTimeout: 1s, timeouts: {connect: 1s, io: 1s}";
+    let store = connected(store_in_cluster_with(healthy.port, timeouts, "").await).await;
+    // Silence the second shard after initial connect.
+    silent.set(Script {
+        slots: Some(split_slots(healthy.port, silent.port, end)),
+        dead: true,
+        ..Script::default()
+    });
+    let plan = semaffore_core::ProbePlan {
+        sets: vec![(key.clone(), true)],
+        keys: Vec::new(),
+        snapshots: Vec::new(),
+        held: None,
+        meta_key: Some(key),
+    };
+    store.declare(&plan);
+    assert!(store.ping().await);
+    assert_eq!(store.probe().await, Check::Passed);
+}
+
+/// `#566`: on a cluster client, a `NOPERM` reply to the stall `PING` does not prove all primaries are alive.
+#[rstest]
+#[tokio::test]
+async fn cluster_stall_ping_noperm_does_not_suppress_remake() {
+    let fake = Fake::start_as(true).await;
+    let slots = include_str!("fixtures/replies_06.txt")
+        .replace('\n', "\r\n")
+        .replacen("@_@", &(fake.port).to_string(), 1)
+        .replacen("@_@", &("0".repeat(40)), 1);
+    fake.set(Script {
+        slots: Some(slots.clone()),
+        ..Script::default()
+    });
+    let spans = Arc::new(ClientSpans::default());
+    let options = GlideOptions {
+        cluster: true,
+        dial_tracer: Some(semaffore_valkey::DialTracer(Arc::<ClientSpans>::clone(
+            &spans,
+        ))),
+        ..GlideOptions::default()
+    };
+    let client = connected(
+        store_at_with(
+            &[fake.port],
+            "lookupTimeout: 100ms, timeouts: {connect: 1s, io: 2s}",
+            "",
+            &options,
+        )
+        .await,
+    )
+    .await;
+    // Deny `PING` and delay lookups (without muting) on the cluster client (unnamed slot -> no shard client).
+    let dialled = spans.ended().len();
+    fake.set(Script {
+        slots: Some(slots),
+        raw: Some((
+            "PING",
+            b"-NOPERM User u has no permissions to run the 'ping' command\r\n".to_vec(),
+        )),
+        delay_lookup: Some(Duration::from_millis(180)),
+        ..Script::default()
+    });
+    let mut next_call = tokio::time::Instant::now();
+    let triggered = wait_until(Duration::from_millis(20), async || {
+        // Space lookups wider than `delay_lookup` so the fake socket drains before `PING` arrives.
+        if tokio::time::Instant::now() >= next_call {
+            let _ = client
+                .round_trip(&[Command::Exists {
+                    key: "stall-k".to_owned(),
+                }])
+                .await;
+            next_call = tokio::time::Instant::now()
+                .checked_add(Duration::from_millis(350))
+                .unwrap_or_else(tokio::time::Instant::now);
+        }
+        let ended = spans.ended();
+        let after = ended.get(dialled..).unwrap_or_default();
+        let denied_ping = after.iter().any(|(name, attrs)| {
+            *name == "valkey.ping"
+                && attrs.get("error.type").map(String::as_str) == Some("permission")
+        });
+        let retried_dial = after.iter().any(|(name, _)| *name == "valkey.dial");
+        denied_ping && retried_dial
+    })
+    .await;
+    assert!(triggered, "{:?}", spans.ended());
+}
+
+/// Primary-read shard `PING` timeouts still count toward `Remaker::node_unanswered`.
+#[rstest]
+#[tokio::test]
+async fn primary_read_shard_ping_timeout_triggers_node_remake() {
+    let log = capture_logs();
+    let fake = Fake::start_as(true).await;
+    let slots = slots_of(fake.port);
+    fake.set(Script {
+        slots: Some(slots.clone()),
+        ..Script::default()
+    });
+    let store = connected(
+        store_in_cluster_with(
+            fake.port,
+            "lookupTimeout: 100ms, timeouts: {connect: 1s, io: 1s}",
+            "",
+        )
+        .await,
+    )
+    .await;
+    // `connector.rs` runs `shards.load` before `Phase::Up`, so cluster + shard connections are already open.
+    assert!(
+        fake.accepted.load(Ordering::SeqCst) >= 2,
+        "expected cluster and shard connections"
+    );
+    fake.set(Script {
+        slots: Some(slots),
+        dead: true,
+        ..Script::default()
+    });
+    let remade = wait_until(Duration::from_millis(20), async || {
+        let _ = store.ping().await;
+        // made again or not: a server that stops answering may still take a new connection
+        log.lines_with("the valkey client of a node") > 0
+    })
+    .await;
+    assert!(remade, "{}", log.text());
+}
+
+/// `#574`: when neither `timeouts.io` nor `default_io_timeout` is set, `io_timeout` scales with `lookupTimeout`
+/// (`lookup_timeout * 10`, clamped to `[1s, 60s]`) so a reply slower than 1 s succeeds under `lookupTimeout: 2s`.
+#[rstest]
+#[tokio::test]
+async fn io_timeout_scales_with_lookup_timeout_when_unset() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = tokio::spawn(async move {
+        let mut chunk = [0_u8; 4096];
+        while let Ok((mut socket, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut pending = Vec::new();
+                while let Ok(n @ 1..) = socket.read(&mut chunk).await {
+                    pending.extend_from_slice(&chunk[..n]);
+                    while let Some((words, used)) = parse(&pending) {
+                        pending.drain(..used);
+                        let cmd = words
+                            .first()
+                            .map_or_else(String::new, |w| w.to_ascii_uppercase());
+                        let reply = match cmd.as_str() {
+                            "HELLO" => hello(false),
+                            "INFO" => "$28\r\n# Replication\r\nrole:master\r\n\r\n".to_owned(),
+                            "PING" => "+PONG\r\n".to_owned(),
+                            "GET" => {
+                                // Delayed past the old 1 s default, well inside 2 s lookupTimeout / 20 s io_timeout.
+                                tokio::time::sleep(Duration::from_millis(1200)).await;
+                                "$2\r\nok\r\n".to_owned()
+                            }
+                            _ => "+OK\r\n".to_owned(),
+                        };
+                        if socket.write_all(reply.as_bytes()).await.is_err() {
+                            return;
+                        }
+                    }
+                }
+            });
+        }
+    });
+    let store = connected(
+        store_at_with(
+            &[port],
+            "lookupTimeout: 2s",
+            ", forceSingleClient: true",
+            &GlideOptions::default(),
+        )
+        .await,
+    )
+    .await;
+    let got = store.version("slow-ver").await;
+    server.abort();
+    assert_eq!(got, Ok(Some("v:ok".to_owned())));
+}
+
+/// A server that accepts and never answers, so a TLS handshake with it does not end. It notes the port of each peer.
+struct Stalled {
+    port: u16,
+    peers: Arc<Mutex<Vec<u16>>>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for Stalled {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl Stalled {
+    async fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let peers = Arc::new(Mutex::new(Vec::new()));
+        let noted = Arc::clone(&peers);
+        let task = tokio::spawn(async move {
+            while let Ok((mut socket, peer)) = listener.accept().await {
+                noted.lock().push(peer.port());
+                // read and never answered, until the client closes
+                tokio::spawn(async move {
+                    drop(tokio::io::copy(&mut socket, &mut tokio::io::sink()).await);
+                });
+            }
+        });
+        Self { port, peers, task }
+    }
+}
+
+const STALL_TIMEOUTS: &str = "lookupTimeout: 200ms, timeouts: {connect: 300ms, io: 1s}";
+
+/// `#575`: the sole configured address that stalls is dialled once in a try: no client and no fallback follows the
+/// relay's own look at it.
+#[rstest]
+#[tokio::test]
+async fn single_stalled_address_is_dialled_once_in_a_try() {
+    let server = Stalled::start().await;
+    let spans = Arc::new(ClientSpans::default());
+    let options = GlideOptions {
+        cluster: true,
+        dial_tracer: Some(semaffore_valkey::DialTracer(Arc::<ClientSpans>::clone(
+            &spans,
+        ))),
+        retry_waiter: Some(semaffore_valkey::RetryWaiter(Arc::new(
+            ManualWaiter::default(),
+        ))),
+        ..GlideOptions::default()
+    };
+    let store = store_at_with(
+        &[server.port],
+        STALL_TIMEOUTS,
+        ", tls: {enable: true}",
+        &options,
+    )
+    .await;
+    assert!(!store.ping().await);
+    let timed_out = wait_until(Duration::from_millis(20), async || {
+        spans.ended().iter().any(|(name, attrs)| {
+            *name == "valkey.dial" && attrs.get("error.type") == Some(&"timeout".to_owned())
+        })
+    })
+    .await;
+    assert!(timed_out, "{:?}", spans.ended());
+    // connections are accepted in the order made: once this one is, all earlier ones are
+    let last = TcpStream::connect(("127.0.0.1", server.port))
+        .await
+        .unwrap();
+    let mine = last.local_addr().unwrap().port();
+    let seen = wait_until(Duration::from_millis(20), async || {
+        server.peers.lock().contains(&mine)
+    })
+    .await;
+    assert!(seen);
+    assert_eq!(server.peers.lock().len(), 2, "the look and this test");
+}
+
+/// A shard `PING` that is dropped because another shard answered is no command and no failure.
+#[rstest]
+#[tokio::test]
+async fn cluster_ping_counts_one_command_when_another_shard_is_silent() {
+    let (healthy, silent) = (Fake::start_as(true).await, Fake::start_as(true).await);
+    let slots = Some(split_slots(healthy.port, silent.port, 8191));
+    healthy.set(Script {
+        slots: slots.clone(),
+        ..Script::default()
+    });
+    silent.set(Script {
+        slots: slots.clone(),
+        ..Script::default()
+    });
+    let told = Arc::new(Told::default());
+    let options = GlideOptions {
+        cluster: true,
+        ..GlideOptions::default()
+    };
+    options.pass_trace.calls().set(Arc::<Told>::clone(&told));
+    let store =
+        connected(store_in_cluster_of(healthy.port, SILENT_TIMEOUTS, "", &options).await).await;
+    silent.set(Script {
+        slots,
+        dead: true,
+        ..Script::default()
+    });
+    told.0.lock().clear();
+    assert!(store.ping().await);
+    assert_eq!(*told.0.lock(), [false]);
+}
+
+/// `#566`: replica reads that are not answered replace the cluster client although every primary answers `PING`.
+#[rstest]
+#[tokio::test]
+async fn stalled_replica_reads_remake_the_client_while_the_primary_answers_ping() {
+    let (primary, replica) = (Fake::start_as(true).await, Fake::start_as(true).await);
+    let node = |port: u16, id: &str| {
+        format!(
+            "*4\r\n$9\r\n127.0.0.1\r\n:{port}\r\n$40\r\n{}\r\n*0\r\n",
+            id.repeat(40)
+        )
+    };
+    let slots = Some(format!(
+        "*1\r\n*4\r\n:0\r\n:16383\r\n{}{}",
+        node(primary.port, "0"),
+        node(replica.port, "1")
+    ));
+    primary.set(Script {
+        slots: slots.clone(),
+        ..Script::default()
+    });
+    replica.set(Script {
+        slots: slots.clone(),
+        ..Script::default()
+    });
+    let spans = Arc::new(ClientSpans::default());
+    let options = GlideOptions {
+        cluster: true,
+        read_from: Some(semaffore_valkey::ReadFrom::PreferReplica),
+        dial_tracer: Some(semaffore_valkey::DialTracer(Arc::<ClientSpans>::clone(
+            &spans,
+        ))),
+        ..GlideOptions::default()
+    };
+    let timeouts = "lookupTimeout: 100ms, timeouts: {connect: 1s, io: 2s}";
+    let client = connected(store_at_with(&[primary.port], timeouts, "", &options).await).await;
+    let dialled = spans.ended().len();
+    let reads = Arc::new(Mutex::new(Vec::new()));
+    replica.set(Script {
+        slots,
+        mute: true,
+        looked_up: Arc::clone(&reads),
+        ..Script::default()
+    });
+    let remade = wait_until(Duration::from_millis(20), async || {
+        let _ = client
+            .round_trip(&[Command::Exists {
+                key: "stall-k".to_owned(),
+            }])
+            .await;
+        spans
+            .ended()
+            .iter()
+            .skip(dialled)
+            .any(|(name, _)| *name == "valkey.dial")
+    })
+    .await;
+    assert!(remade, "{:?}", spans.ended());
+    assert!(!reads.lock().is_empty(), "the replica was read");
+}
+
+/// `#569`: cluster probes sent through a shard still surface inline `ServerError` replies (`NOPERM`, `LOADING`).
+#[rstest]
+#[tokio::test]
+async fn cluster_shard_probes_surface_denied_command_and_ping_errors() {
+    let fake = Fake::start_as(true).await;
+    let store = connected(store_in_cluster(fake.port, "").await).await;
+    let plan = semaffore_core::ProbePlan {
+        sets: Vec::new(),
+        keys: Vec::new(),
+        snapshots: vec![semaffore_core::SnapshotProbe::Scan("snap:s".to_owned())],
+        held: None,
+        meta_key: None,
+    };
+    store.declare(&plan);
+    fake.set(Script {
+        slots: Some(slots_of(fake.port)),
+        raw: Some((
+            "SSCAN",
+            b"-NOPERM User u has no permissions to run the 'sscan' command\r\n".to_vec(),
+        )),
+        ..Script::default()
+    });
+    assert_eq!(
+        store.probe().await,
+        Check::Failed(Class::Permission, "SSCAN")
+    );
+    fake.set(Script {
+        slots: Some(slots_of(fake.port)),
+        raw: Some(("PING", b"-LOADING Valkey is loading\r\n".to_vec())),
+        ..Script::default()
+    });
+    assert!(!store.ping().await);
+    fake.set(Script {
+        slots: Some(slots_of(fake.port)),
+        raw: Some((
+            "PING",
+            b"-NOPERM User u has no permissions to run the 'ping' command\r\n".to_vec(),
+        )),
+        ..Script::default()
+    });
+    assert!(!store.ping().await);
+    let lookup_plan = semaffore_core::ProbePlan {
+        sets: vec![("seg:s".to_owned(), false)],
+        keys: Vec::new(),
+        snapshots: Vec::new(),
+        held: None,
+        meta_key: None,
+    };
+    store.declare(&lookup_plan);
+    assert_eq!(store.probe().await, Check::Passed);
+}
+
+/// `#570`: on a cluster where one shard is silent, `watch` and `metadata` return per-key failures for the silent
+/// shard while keeping the healthy shard's replies; `version` and `size` on the healthy shard succeed; when both
+/// shards are silent, `watch` and `metadata` return `Err(StoreError::Unavailable)`.
+#[rstest]
+#[tokio::test]
+async fn primary_reads_isolate_a_silent_shard_and_keep_healthy_replies() {
+    let end = 8191;
+    let key_in = |want: bool, prefix: &str| {
+        (0..2000)
+            .map(|n| format!("{prefix}-{n}"))
+            .find(|k| (slot_of(k) <= end) == want)
+            .unwrap()
+    };
+    let (v_dead, m_dead) = (key_in(true, "vd"), key_in(true, "md"));
+    let (v_live, m_live, s_live) = (
+        key_in(false, "vl"),
+        key_in(false, "ml"),
+        key_in(false, "sl"),
+    );
+    let (silent, healthy) = (Fake::start_as(true).await, Fake::start_as(true).await);
+    let slots = Some(split_slots(silent.port, healthy.port, end));
+    silent.set(Script {
+        slots: slots.clone(),
+        ..Script::default()
+    });
+    healthy.set(Script {
+        slots: slots.clone(),
+        raw: Some(("GET", b"$2\r\nv1\r\n".to_vec())),
+        key_raw: Some((s_live.clone(), b":7\r\n".to_vec())),
+        ..Script::default()
+    });
+    let timeouts = "lookupTimeout: 1s, timeouts: {connect: 1m, io: 1s}";
+    let store = connected(store_in_cluster_with(healthy.port, timeouts, "").await).await;
+    // Silence the first shard after the initial connect and slot load.
+    silent.set(Script {
+        slots: slots.clone(),
+        dead: true,
+        ..Script::default()
+    });
+    // Healthy single-key reads succeed immediately.
+    assert_eq!(store.version(&v_live).await, Ok(Some("v:v1".to_owned())));
+    assert_eq!(store.size(&s_live).await, Ok(Some(7)));
+    let absent_hash = format!("*10\r\n{}", "$-1\r\n".repeat(10)).into_bytes();
+    // Batched `watch` keeps healthy shard answers and fails only the silent shard's keys.
+    healthy.set(Script {
+        slots: slots.clone(),
+        raw: Some(("GET", b"$2\r\nv1\r\n".to_vec())),
+        key_raw: Some((m_live.clone(), absent_hash)),
+        ..Script::default()
+    });
+    let watched = store
+        .watch(
+            &[v_dead.clone(), v_live.clone()],
+            &[m_dead.clone(), m_live.clone()],
+        )
+        .await
+        .unwrap();
+    assert_eq!(watched.versions[0], Err(StoreError::Unavailable));
+    assert_eq!(watched.versions[1], Ok(Some("v:v1".to_owned())));
+    assert_eq!(watched.meta[0], MetaRead::Failed);
+    assert_eq!(watched.meta[1], MetaRead::Absent);
+    // Batched `metadata` isolates the silent shard too.
+    let metas = store.metadata(&[m_dead.clone(), m_live]).await.unwrap();
+    assert_eq!(metas, [MetaRead::Failed, MetaRead::Absent]);
+    // When every queried shard is silent, `watch` and `metadata` return `Unavailable`.
+    assert_eq!(
+        store.watch(&[v_dead], std::slice::from_ref(&m_dead)).await,
+        Err(StoreError::Unavailable)
+    );
+    assert_eq!(
+        store.metadata(&[m_dead]).await,
+        Err(StoreError::Unavailable)
+    );
+}
+
+/// `#570`: a `MOVED` reply for one key inside a shard batch of `watch` is resent via the cluster client while
+/// sibling replies from the shard are kept.
+#[rstest]
+#[tokio::test]
+async fn watch_resends_only_a_redirected_key_and_keeps_siblings() {
+    let end = 8191;
+    let first_key = |prefix: &str| {
+        (0..2000)
+            .map(|n| format!("{prefix}-{n}"))
+            .find(|k| slot_of(k) <= end)
+            .unwrap()
+    };
+    let kept = first_key("kept");
+    let moved = first_key("moved");
+    let (first, second) = (Fake::start_as(true).await, Fake::start_as(true).await);
+    let slots = Some(split_slots(first.port, second.port, end));
+    let moved_reply = format!("-MOVED {} 127.0.0.1:{}\r\n", slot_of(&moved), second.port);
+    first.set(Script {
+        slots: slots.clone(),
+        raw: Some(("GET", b"$4\r\nkept\r\n".to_vec())),
+        key_raw: Some((moved.clone(), moved_reply.into_bytes())),
+        ..Script::default()
+    });
+    second.set(Script {
+        slots,
+        raw: Some(("GET", b"$5\r\nmoved\r\n".to_vec())),
+        ..Script::default()
+    });
+    let store = connected(store_in_cluster(first.port, "").await).await;
+    let watched = store.watch(&[kept, moved], &[]).await.unwrap();
+    assert_eq!(
+        watched.versions,
+        [
+            Ok(Some("v:kept".to_owned())),
+            Ok(Some("v:moved".to_owned()))
+        ]
+    );
+}
+
+/// `#568` (retry stop): with `read_retry` enabled on a plain lookup, a shard that refuses connections (marked down)
+/// stops retrying immediately instead of spinning backoff attempts until `lookupTimeout`.
+#[rstest]
+#[tokio::test]
+async fn down_shard_stops_read_retries_immediately() {
+    let end = 8191;
+    let dead_key = (0..2000)
+        .map(|n| format!("down-{n}"))
+        .find(|k| slot_of(k) <= end)
+        .unwrap();
+    let (gone, healthy) = (Fake::start_as(true).await, Fake::start_as(true).await);
+    let gone_port = gone.port;
+    let slots = Some(split_slots(gone_port, healthy.port, end));
+    gone.set(Script {
+        slots: slots.clone(),
+        ..Script::default()
+    });
+    healthy.set(Script {
+        slots,
+        ..Script::default()
+    });
+    let timeouts = "lookupTimeout: 2s, timeouts: {connect: 1m, io: 2s}";
+    let extra = ", atomic: false, retry: {attempts: 3}";
+    let store = connected(store_in_cluster_with(healthy.port, timeouts, extra).await).await;
+    // Silence existing connections on `gone` and drop its listener so the shard's dial refuses and marks it down.
+    gone.set(Script {
+        slots: Some(split_slots(gone_port, healthy.port, end)),
+        dead: true,
+        ..Script::default()
+    });
+    drop(gone);
+    let commands = [Command::Exists { key: dead_key }];
+    // Wait until at least one lookup fails (marking the shard down), then verify no further retries spin.
+    let failed = wait_until(Duration::from_millis(20), async || {
+        matches!(
+            store.round_trip(&commands).await.as_deref(),
+            Ok([Err(StoreError::Unavailable)])
+        )
+    })
+    .await;
+    assert!(failed);
+    let before = store.lookup_retries();
+    let got = store.round_trip(&commands).await;
+    assert!(
+        matches!(got.as_deref(), Ok([Err(StoreError::Unavailable)])),
+        "{got:?}"
+    );
+    assert_eq!(store.lookup_retries(), before);
+}
+
+/// `#571`: a scan retry after a `MOVED` redirect waits for an in-flight slot reload instead of failing immediately
+/// when `claim_now()` is busy.
+#[rstest]
+#[tokio::test]
+async fn scan_retry_waits_for_slot_reload_and_succeeds() {
+    let end = 8191;
+    let key = (0..2000)
+        .map(|n| format!("scan-move-{n}"))
+        .find(|k| slot_of(k) <= end)
+        .unwrap();
+    let (first, second) = (Fake::start_as(true).await, Fake::start_as(true).await);
+    let initial = split_slots(first.port, second.port, end);
+    let moved_all = split_slots(second.port, second.port, end);
+    let (open_tx, open_rx) = tokio::sync::watch::channel(false);
+    first.set(Script {
+        slots: Some(initial.clone()),
+        key_raw: Some((
+            key.clone(),
+            format!("-MOVED {} 127.0.0.1:{}\r\n", slot_of(&key), second.port).into_bytes(),
+        )),
+        ..Script::default()
+    });
+    second.set(Script {
+        slots: Some(initial),
+        raw: Some(("SSCAN", b"*2\r\n$1\r\n0\r\n*1\r\n$1\r\na\r\n".to_vec())),
+        ..Script::default()
+    });
+    // `io` bounds both the held read and the scan's wait for it: far above what a loaded machine needs
+    let timeouts = "lookupTimeout: 2s, timeouts: {connect: 1m, io: 1m}";
+    let store = connected(store_in_cluster_with(first.port, timeouts, "").await).await;
+    // Hold a background reload open at `second`'s gate before starting the scan.
+    let scans = Arc::new(AtomicUsize::new(0));
+    let trigger_key = (0..1000)
+        .map(|n| format!("trigger-k-{n}"))
+        .find(|k| slot_of(k) <= end)
+        .unwrap();
+    first.set(Script {
+        slots: Some("*0\r\n".to_owned()),
+        scans: Arc::clone(&scans),
+        // Hanging up on EXISTS makes `once()` return `Unavailable` so `shards.doubt()` marks the table stale.
+        hang_up_on: Some("EXISTS"),
+        key_raw: Some((
+            key.clone(),
+            format!("-MOVED {} 127.0.0.1:{}\r\n", slot_of(&key), second.port).into_bytes(),
+        )),
+        ..Script::default()
+    });
+    second.set(Script {
+        slots: Some(moved_all),
+        gate: Some(open_rx),
+        raw: Some(("SSCAN", b"*2\r\n$1\r\n0\r\n*1\r\n$1\r\na\r\n".to_vec())),
+        ..Script::default()
+    });
+    // the relay reads the slots at most once a second: move its clock past that pause
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_millis(1100)).await;
+    tokio::time::resume();
+    // the first lookup loses its connection, which puts the slot table in doubt; the second starts the reload
+    for _ in 0..2 {
+        let _ = store
+            .round_trip(&[Command::Exists {
+                key: trigger_key.clone(),
+            }])
+            .await;
+    }
+    assert!(store.slot_read_running(), "the relay started no slot read");
+    let scan_store = Arc::clone(&store);
+    let scan = tokio::spawn(async move { scan_store.members(&key).await });
+    let settled = wait_until(Duration::from_millis(10), async || {
+        store.slot_read_waits() > 0 || scan.is_finished()
+    })
+    .await;
+    assert!(settled);
+    assert!(
+        !scan.is_finished(),
+        "scan must wait for the in-flight reload"
+    );
+    assert_eq!(scans.load(Ordering::SeqCst), 1);
+    open_tx.send_replace(true);
+    let members = scan.await.unwrap().unwrap().unwrap();
+    assert!(members.contains("a"));
+    assert_eq!(scans.load(Ordering::SeqCst), 1);
+}
+
+/// `#564` / `#570`: an inline `-CLUSTERDOWN` reply on a single or batched primary read marks the slot table stale so a
+/// subsequent read reloads slots and reaches the promoted primary.
+#[rstest]
+#[case::single_version(false)]
+#[case::batched_watch(true)]
+#[tokio::test]
+async fn primary_reads_doubt_slot_table_on_inline_clusterdown(#[case] batched: bool) {
+    let end = 8191;
+    let key = (0..1000)
+        .map(|n| format!("cd-ver-{n}"))
+        .find(|k| slot_of(k) <= end)
+        .unwrap();
+    let (first, second) = (Fake::start_as(true).await, Fake::start_as(true).await);
+    let initial = split_slots(first.port, second.port, end);
+    let moved_all = split_slots(second.port, second.port, end);
+    first.set(Script {
+        slots: Some(initial.clone()),
+        ..Script::default()
+    });
+    second.set(Script {
+        slots: Some(initial),
+        get: Some("$2\r\nv2\r\n".to_owned()),
+        ..Script::default()
+    });
+    let timeouts = "lookupTimeout: 2s, timeouts: {connect: 1m, io: 2s}";
+    let store = connected(store_in_cluster_with(first.port, timeouts, "").await).await;
+    // After connect, `first` answers `-CLUSTERDOWN` to `GET` and reports no slots.
+    first.set(Script {
+        slots: Some("*0\r\n".to_owned()),
+        raw: Some(("GET", b"-CLUSTERDOWN The cluster is down\r\n".to_vec())),
+        ..Script::default()
+    });
+    second.set(Script {
+        slots: Some(moved_all),
+        get: Some("$2\r\nv2\r\n".to_owned()),
+        ..Script::default()
+    });
+    let want = semaffore_valkey::decode_version(&ValkeyValue::BulkString(b"v2".as_slice().into()))
+        .unwrap();
+    if batched {
+        let first_read = store.watch(std::slice::from_ref(&key), &[]).await.unwrap();
+        assert!(matches!(
+            first_read.versions.as_slice(),
+            [Err(StoreError::Unavailable)]
+        ));
+        let recovered = wait_until(Duration::from_millis(20), async || {
+            store
+                .watch(std::slice::from_ref(&key), &[])
+                .await
+                .is_ok_and(|read| matches!(read.versions.as_slice(), [Ok(v)] if *v == want))
+        })
+        .await;
+        assert!(recovered, "watch never reloaded slots after CLUSTERDOWN");
+    } else {
+        assert_eq!(store.version(&key).await, Err(StoreError::Protocol));
+        let recovered = wait_until(
+            Duration::from_millis(20),
+            async || matches!(store.version(&key).await, Ok(ref v) if *v == want),
+        )
+        .await;
+        assert!(recovered, "version never reloaded slots after CLUSTERDOWN");
+    }
+}
+
+/// `#580`: missing `+multi` or `+exec` stops at the empty `MULTI`/`EXEC` probe before writing any counts; once
+/// allowed again, exports resume and log it.
+#[rstest]
+#[case::multi_denied(
+    Some("-NOPERM User u has no permissions to run the 'multi' command\r\n"),
+    None
+)]
+#[case::exec_noperm(
+    None,
+    Some("-NOPERM User u has no permissions to run the 'exec' command\r\n")
+)]
+#[case::exec_abort_noperm(
+    None,
+    Some(
+        "-EXECABORT Transaction discarded because of previous errors: NOPERM User u has no permissions to run the 'exec' command\r\n"
+    )
+)]
+#[tokio::test]
+async fn usage_probe_stops_before_writing_when_multi_or_exec_is_denied(
+    #[case] multi: Option<&str>,
+    #[case] exec: Option<&str>,
+) {
+    let fake = Fake::start().await;
+    let writes = Arc::new(AtomicUsize::new(0));
+    fake.set(Script {
+        multi: multi.map(str::to_owned),
+        exec: exec.map(str::to_owned),
+        writes: Arc::clone(&writes),
+        ..Script::default()
+    });
+    let log = capture_logs();
+    let (sink, _) = usage_sink(fake.port).await;
+    let got = sink.export(&one_use(), 0).await;
+    assert_eq!(got, Err(UsageError::Unavailable));
+    assert_eq!(writes.load(Ordering::SeqCst), 0, "nothing written");
+    fake.set(Script {
+        writes: Arc::clone(&writes),
+        ..Script::default()
+    });
+    assert_eq!(sink.export(&one_use(), 0).await, Ok(()));
+    assert!(writes.load(Ordering::SeqCst) > 0);
+    assert_eq!(log.lines_with("cannot start a transaction"), 1);
+    assert_eq!(log.lines_with("can start a transaction again"), 1);
+}
+
+/// `#580`: a user configured per the docs (with `+multi +exec` and without `+discard`) passes the probe and exports.
+#[rstest]
+#[tokio::test]
+async fn usage_probe_allows_documented_user_without_discard() {
+    let fake = Fake::start().await;
+    fake.set(Script {
+        discard: Some(
+            "-NOPERM User u has no permissions to run the 'discard' command\r\n".to_owned(),
+        ),
+        ..Script::default()
+    });
+    let (sink, _) = usage_sink(fake.port).await;
+    assert_eq!(sink.export(&one_use(), 0).await, Ok(()));
+}
+
+/// `#580`: if `MULTI` is revoked after the probe succeeded, the batch returns `Refused` (neither marker presence nor
+/// absence is trustworthy outside a transaction) and subsequent exports pause on re-probe.
+#[rstest]
+#[case::only_multi_revoked(None)]
+#[case::multi_and_hincrby_revoked(Some(
+    "-NOPERM User u has no permissions to run the 'hincrby' command\r\n"
+))]
+#[tokio::test]
+async fn usage_mid_run_multi_refusal_settles_and_pauses(#[case] hincrby_refusal: Option<&str>) {
+    let fake = Fake::start().await;
+    let writes = Arc::new(AtomicUsize::new(0));
+    fake.set(Script {
+        writes: Arc::clone(&writes),
+        ..Script::default()
+    });
+    let log = capture_logs();
+    let (sink, _) = usage_sink(fake.port).await;
+    assert_eq!(sink.export(&one_use(), 0).await, Ok(()));
+    fake.set(Script {
+        multi: Some("-NOPERM User u has no permissions to run the 'multi' command\r\n".to_owned()),
+        raw: hincrby_refusal.map(|r| ("HINCRBY", r.as_bytes().to_vec())),
+        writes: Arc::clone(&writes),
+        ..Script::default()
+    });
+    assert_eq!(sink.export(&one_use(), 0).await, Err(UsageError::Refused));
+    let before = writes.load(Ordering::SeqCst);
+    assert_eq!(
+        sink.export(&one_use(), 0).await,
+        Err(UsageError::Unavailable)
+    );
+    assert_eq!(writes.load(Ordering::SeqCst), before, "paused on re-probe");
+    assert_eq!(log.lines_with("refused MULTI mid-batch"), 1);
+}
+
+/// `#581`: key-pattern ACL denying `:m:*` without naming `'set' command` falls back to unmarked writes; denying
+/// counter keys still returns `Refused`.
+#[rstest]
+#[case::marker_key_denied(":m:", Ok(()))]
+#[case::counter_key_denied(":h:", Err(UsageError::Refused))]
+#[tokio::test]
+async fn usage_key_pattern_noperm_retries_unmarked_only_for_markers(
+    #[case] needle: &'static str,
+    #[case] want: Result<(), UsageError>,
+) {
+    let fake = Fake::start().await;
+    fake.set(Script {
+        queued_key_error: Some((
+            needle,
+            "-NOPERM this user has no permissions to access one of the keys used as arguments\r\n"
+                .to_owned(),
+        )),
+        ..Script::default()
+    });
+    let log = capture_logs();
+    let (sink, _) = usage_sink(fake.port).await;
+    assert_eq!(sink.export(&one_use(), 0).await, want);
+    let disabled = usize::from(want.is_ok());
+    assert_eq!(log.lines_with("runs without delivery markers"), disabled);
+}
+
+/// `#582`: on a cluster where one shard is silent, usage writes and marker reads for flag sets on the healthy shard
+/// succeed through that shard's per-node client.
+#[rstest]
+#[tokio::test]
+async fn usage_cluster_routes_writes_and_gets_through_healthy_shard() {
+    let end = 8191;
+    let set = (0..1000)
+        .map(|n| format!("set-{n}"))
+        .find(|set| slot_of(set) > end)
+        .unwrap();
+    let (silent, healthy) = (Fake::start_as(true).await, Fake::start_as(true).await);
+    let slots = Some(split_slots(silent.port, healthy.port, end));
+    silent.set(Script {
+        slots: slots.clone(),
+        mute: true,
+        ..Script::default()
+    });
+    healthy.set(Script {
+        slots,
+        ..Script::default()
+    });
+    let store = connected(store_in_cluster_with(healthy.port, SILENT_TIMEOUTS, "").await).await;
+    let sink = ValkeyUsageSink::new(
+        Arc::try_unwrap(store).ok().unwrap(),
+        Layout::new("").unwrap(),
+        Retention::default(),
+        Box::new(|| USAGE_NOW),
+        "row",
+    );
+    let records = [UsageRecord {
+        flag_set: set,
+        ..one_use()[0].clone()
+    }];
+    let got = semaffore_testhelpers::within_test_timeout("flush", sink.export(&records, 0))
+        .await
+        .unwrap();
+    assert_eq!(got, Ok(()));
+    let gets = Arc::new(AtomicUsize::new(0));
+    healthy.set(Script {
+        slots: Some(split_slots(silent.port, healthy.port, end)),
+        hang_up_on: Some("EXEC"),
+        get: Some("$-1\r\n".to_owned()),
+        gets: Arc::clone(&gets),
+        ..Script::default()
+    });
+    let Err(UsageError::Lost(attempt)) =
+        semaffore_testhelpers::within_test_timeout("lost", sink.export(&records, 0))
+            .await
+            .unwrap()
+    else {
+        panic!("expected Lost when healthy shard hangs up on EXEC");
+    };
+    let settled = semaffore_testhelpers::within_test_timeout("settle", async {
+        loop {
+            let outcome = sink.settle(attempt).await;
+            if gets.load(Ordering::SeqCst) > 0 {
+                return outcome;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(settled, Settlement::NotApplied);
+}
+
+/// `#583`: a cluster primary replying `-READONLY` with `timeouts.io: 1s` returns `UsageError::ReadOnly` promptly
+/// instead of hitting GLIDE's 3x cluster retry timeout and returning `UsageError::Lost`.
+#[rstest]
+#[tokio::test]
+async fn usage_cluster_readonly_returns_readonly_without_cluster_retry_timeout() {
+    let fake = Fake::start_as(true).await;
+    let writes = Arc::new(AtomicUsize::new(0));
+    fake.set(Script {
+        slots: Some(slots_of(fake.port)),
+        nonempty_exec: Some(
+            "-READONLY You can't write against a read only replica.\r\n".to_owned(),
+        ),
+        writes: Arc::clone(&writes),
+        ..Script::default()
+    });
+    let timeouts = "lookupTimeout: 1s, timeouts: {connect: 1m, io: 1s}";
+    let store = connected(store_in_cluster_with(fake.port, timeouts, "").await).await;
+    let sink = ValkeyUsageSink::new(
+        Arc::try_unwrap(store).ok().unwrap(),
+        Layout::new("").unwrap(),
+        Retention::default(),
+        Box::new(|| USAGE_NOW),
+        "row",
+    );
+    let got = semaffore_testhelpers::within_test_timeout("export", sink.export(&one_use(), 0))
+        .await
+        .unwrap();
+    assert_eq!(got, Err(UsageError::ReadOnly));
+    assert!(
+        writes.load(Ordering::SeqCst) > 0,
+        "probe passed and usage write reached the shard"
+    );
 }
