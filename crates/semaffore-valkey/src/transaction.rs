@@ -26,7 +26,7 @@ impl ValkeyStore {
     /// `startRetryTx`). The try is one lookup command in `MULTI`/`EXEC`; it is back on when the command runs, any other
     /// reply leaves it off until the next try.
     pub(super) fn start_retry(&self) {
-        let Some(retry) = self.tx.recheck.claim(self.tx.now()) else {
+        let Some(retry) = self.tx.recheck.claim(|| self.tx.now()) else {
             return;
         };
         let client = self.endpoint.client.load_full();

@@ -18,9 +18,9 @@ use crate::sync::{AtomicBool, AtomicU64};
 ///
 /// let recheck = Recheck::new(true, Duration::ZERO, Duration::ZERO);
 /// assert!(recheck.refuse(Duration::ZERO));
-/// drop(recheck.claim(Duration::ZERO));
+/// drop(recheck.claim(|| Duration::ZERO));
 /// assert_eq!(recheck.tries(), 1);
-/// assert!(recheck.claim(Duration::ZERO).is_some());
+/// assert!(recheck.claim(|| Duration::ZERO).is_some());
 /// ```
 #[derive(Debug)]
 #[must_use = "dropping the retry says that the try had no answer"]
@@ -41,11 +41,11 @@ impl Retry {
     /// let second = Duration::from_secs(1);
     /// let recheck = Recheck::new(true, second, second * 15);
     /// assert!(recheck.refuse(Duration::ZERO));
-    /// if let Some(retry) = recheck.claim(second) {
+    /// if let Some(retry) = recheck.claim(|| second) {
     ///     retry.failed(second);
     /// }
-    /// assert!(recheck.claim(second * 2).is_none());
-    /// assert!(recheck.claim(second * 3).is_some());
+    /// assert!(recheck.claim(|| second * 2).is_none());
+    /// assert!(recheck.claim(|| second * 3).is_some());
     /// ```
     pub fn failed(mut self, now: Duration) {
         self.answered = true;
@@ -65,7 +65,7 @@ impl Retry {
     ///
     /// let recheck = Recheck::new(true, Duration::ZERO, Duration::ZERO);
     /// assert!(recheck.refuse(Duration::ZERO));
-    /// if let Some(retry) = recheck.claim(Duration::ZERO) {
+    /// if let Some(retry) = recheck.claim(|| Duration::ZERO) {
     ///     retry.restored();
     /// }
     /// assert!(recheck.on());
@@ -96,11 +96,11 @@ impl Drop for Retry {
 /// let minute = Duration::from_secs(60);
 /// let recheck = Recheck::new(true, minute, minute * 15);
 /// assert!(recheck.refuse(Duration::ZERO));
-/// assert!(recheck.claim(Duration::ZERO).is_none(), "not before the first wait");
-/// let Some(retry) = recheck.claim(minute) else {
+/// assert!(recheck.claim(|| Duration::ZERO).is_none(), "not before the first wait");
+/// let Some(retry) = recheck.claim(|| minute) else {
 ///     return;
 /// };
-/// assert!(recheck.claim(minute).is_none(), "one try at a time");
+/// assert!(recheck.claim(|| minute).is_none(), "one try at a time");
 /// retry.restored();
 /// assert!(recheck.on());
 /// assert_eq!(recheck.tries(), 1);
@@ -207,17 +207,20 @@ impl Recheck {
 
     /// Is a try due at `now`? The one caller that gets it makes it.
     ///
+    /// This is asked before every send to the store, so while nothing is armed it costs one atomic load and `now`, which
+    /// reads the clock of the caller, is not called.
+    ///
     /// ```
     /// use std::time::Duration;
     /// use semaffore_breaker::Recheck;
     ///
     /// let recheck = Recheck::new(true, Duration::ZERO, Duration::ZERO);
-    /// assert!(recheck.claim(Duration::ZERO).is_none(), "nothing was refused");
+    /// assert!(recheck.claim(|| Duration::ZERO).is_none(), "nothing was refused");
     /// ```
     #[must_use]
-    pub fn claim(self: &Arc<Self>, now: Duration) -> Option<Retry> {
+    pub fn claim(self: &Arc<Self>, now: impl FnOnce() -> Duration) -> Option<Retry> {
         let due = self.due_ms.load(Ordering::Acquire);
-        if due == NOT_ARMED || millis(now) < due {
+        if due == NOT_ARMED || millis(now()) < due {
             return None;
         }
         self.due_ms

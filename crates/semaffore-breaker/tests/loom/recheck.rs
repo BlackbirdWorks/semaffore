@@ -25,9 +25,9 @@ fn one_claimant_wins() {
         let recheck = refused();
         let other = {
             let recheck = Arc::clone(&recheck);
-            thread::spawn(move || recheck.claim(FIRST))
+            thread::spawn(move || recheck.claim(|| FIRST))
         };
-        let mine = recheck.claim(FIRST);
+        let mine = recheck.claim(|| FIRST);
         let theirs = other.join().unwrap();
         assert_eq!(u8::from(mine.is_some()) + u8::from(theirs.is_some()), 1);
         drop((mine, theirs));
@@ -40,11 +40,11 @@ fn one_claimant_wins() {
 fn a_released_try_does_not_block_the_next() {
     loom::model(|| {
         let recheck = refused();
-        let held = recheck.claim(FIRST).unwrap();
+        let held = recheck.claim(|| FIRST).unwrap();
         let ending = thread::spawn(move || drop(held));
-        let early = recheck.claim(FIRST);
+        let early = recheck.claim(|| FIRST);
         ending.join().unwrap();
-        let next = early.or_else(|| recheck.claim(FIRST));
+        let next = early.or_else(|| recheck.claim(|| FIRST));
         assert!(next.is_some());
         assert_eq!(recheck.tries(), 1);
     });
@@ -56,7 +56,7 @@ fn a_failed_try_is_not_claimed_again_before_it_is_due() {
     loom::model(|| {
         let recheck = refused();
         let try_once = |recheck: &Arc<Recheck>| {
-            if let Some(retry) = recheck.claim(FIRST) {
+            if let Some(retry) = recheck.claim(|| FIRST) {
                 retry.failed(FIRST);
             }
         };
@@ -79,7 +79,7 @@ fn a_refusal_is_not_claimed_before_the_first_wait() {
             let recheck = Arc::clone(&recheck);
             thread::spawn(move || recheck.refuse(Duration::ZERO))
         };
-        assert!(recheck.claim(Duration::ZERO).is_none());
+        assert!(recheck.claim(|| Duration::ZERO).is_none());
         assert!(refusing.join().unwrap());
     });
 }
@@ -89,11 +89,11 @@ fn a_refusal_is_not_claimed_before_the_first_wait() {
 fn a_refusal_beside_a_restore_is_tried_again() {
     loom::model(|| {
         let recheck = refused();
-        let held = recheck.claim(FIRST).unwrap();
+        let held = recheck.claim(|| FIRST).unwrap();
         let restoring = thread::spawn(move || held.restored());
         let refused_again = recheck.refuse(FIRST);
         restoring.join().unwrap();
         assert_eq!(recheck.on(), !refused_again);
-        assert_eq!(recheck.claim(FIRST * 2).is_some(), refused_again);
+        assert_eq!(recheck.claim(|| FIRST * 2).is_some(), refused_again);
     });
 }
