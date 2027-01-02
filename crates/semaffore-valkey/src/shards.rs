@@ -414,8 +414,11 @@ impl Shards {
     }
 
     /// Makes the table from the first seed or known live primary that says the slots, all asked at once, each within
-    /// `bound`; false when none does. Existing healthy shard connections are preserved in place.
-    pub(super) async fn seed(&self, link: &Link, bound: Duration) -> bool {
+    /// `bound`; `None` when none does. Existing healthy shard connections are preserved in place.
+    ///
+    /// Returns the primaries that the accepted reply names, then the address that gave it, which is known to be
+    /// reachable: the configured addresses may all be gone.
+    pub(super) async fn seed(&self, link: &Link, bound: Duration) -> Option<Vec<Address>> {
         let previous = self.table.load_full();
         let mut candidates = link.addresses.clone();
         if let Some(table) = previous.as_deref() {
@@ -443,20 +446,23 @@ impl Shards {
                     .ok()?
                     .ok()
                     .filter(|found| !found.is_empty())
+                    .map(|found| (seed, found))
             })
             .collect();
         while let Some(answer) = asked.next().await {
-            if let Some(ranges) = answer {
+            if let Some((seed, ranges)) = answer {
                 self.claim_after_running().await;
                 let _loading = Loading(&self.loading);
                 let previous = self.table.load_full();
                 let shards = self.shards(link, previous.as_deref(), &ranges, bound).await;
+                let mut reached: Vec<Address> = ranges.iter().map(|(_, _, a)| a.clone()).collect();
+                reached.push(seed.clone());
                 self.replace(Table { ranges, shards }).await;
-                return true;
+                return Some(reached);
             }
         }
         self.stale.store(true, Ordering::Release);
-        false
+        None
     }
 
     /// Puts `table` in place and ends what the shards that are not kept in it run: no later [`Self::close`] sees

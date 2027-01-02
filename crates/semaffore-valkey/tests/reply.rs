@@ -25,7 +25,9 @@ use semaffore_core::{
 };
 use semaffore_rules::SegmentStatus;
 use semaffore_rules::{SegmentLookup, SegmentState};
-use semaffore_testhelpers::{Bomb, capture_logs, install_logs, panic_at_logs, wait_until};
+use semaffore_testhelpers::{
+    Bomb, capture_logs, install_logs, panic_at_logs, wait_until, wait_until_within,
+};
 use semaffore_testhelpers::{ManualWaiter, watch_pass};
 use semaffore_usage::{FlushSettings, Flusher, OnExhausted, UsageLedger};
 use semaffore_valkey::{GlideOptions, ValkeyStore, ValkeyValue, slot_of};
@@ -3161,6 +3163,55 @@ async fn node_by_node_remake_preserves_healthy_shard_connections() {
         after_conn, before_conn,
         "healthy shard must reuse the same connection across remake"
     );
+}
+
+/// A node-by-node remake that a known primary answered, with the one configured seed gone, leaves a cluster client
+/// that reaches the healthy nodes: what goes through it must not wait for the seed.
+#[rstest]
+#[case::seed_is_silent(false)]
+#[case::seed_refuses_connections(true)]
+#[tokio::test]
+async fn a_remake_past_the_only_configured_seed_keeps_a_working_cluster_client(
+    #[case] refuses: bool,
+) {
+    let log = capture_logs();
+    let seed = Fake::start_as(true).await;
+    let other = Fake::start_as(true).await;
+    let healthy = Script {
+        slots: Some(split_slots(seed.port, other.port, 8191)),
+        ..Script::default()
+    };
+    seed.set(healthy.clone());
+    other.set(healthy.clone());
+    let timeouts = "lookupTimeout: 1s, timeouts: {connect: 1s, io: 6s}";
+    let client = connected(store_in_cluster_with(seed.port, timeouts, "").await).await;
+    seed.set(Script {
+        dead: true,
+        ..healthy
+    });
+    // dropping the fake closes its listener; the connections it has stay, and answer nothing
+    let _silent = (!refuses).then_some(seed);
+    assert!(slot_of("bar") <= 8191);
+    let lost = ["SET", "bar", "v"].map(str::to_owned).to_vec();
+    drop(client.transaction_by(&[lost], None).await);
+    let made = wait_until(Duration::from_millis(10), async || {
+        log.lines_with("made again node by node") >= 1
+    });
+    assert!(made.await, "{}", log.text());
+    assert!(slot_of("foo") > 8191);
+    let command = ["SET", "foo", "v"].map(str::to_owned).to_vec();
+    let wrote = wait_until_within(
+        Duration::from_secs(20),
+        Duration::from_millis(50),
+        async || {
+            let told = client
+                .transaction_by(std::slice::from_ref(&command), None)
+                .await;
+            matches!(told.as_deref(), Ok([None]))
+        },
+    )
+    .await;
+    assert!(wrote, "{}", log.text());
 }
 
 /// `#567`: `Shards::read` queries known non-down shards concurrently so a silent shard does not delay slot refresh
