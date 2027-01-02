@@ -750,8 +750,12 @@ Deliberate differences from semaphore:
   evaluated: the segments are looked up first and their answers, store errors and stale states included, are part of the
   key of the remembered tag. semaphore remembers no such answer and evaluates the flags. Status, tag, body and spans are
   the same; no rule runs here, so that poll logs and counts no failed or costly rule.
-- The request line of a refused CORS preflight (`403`) is at `debug`; semaphore logs it at `warn` until
-  [semaphore#893](https://github.com/BlackbirdWorks/semaphore/issues/893) is done. Remove this entry when it is.
+- CORS on requests with a non-empty `Origin` uses `tower-http`'s `Cors` middleware: preflights return `200` instead of
+  `204`/`403`, any `OPTIONS` with a non-empty `Origin` is answered as a preflight, `Access-Control-Allow-Methods` and
+  `Access-Control-Expose-Headers` use `tower-http`'s comma-joined spelling (`GET,HEAD,PUT,PATCH,POST,DELETE` and
+  `etag,retry-after`), and `Vary` omits the preflight-only names (`Access-Control-Request-Method`,
+  `Access-Control-Request-Headers`). Requests without an `Origin` header skip the CORS layer and match semaphore's
+  headers directly.
 - A slow read is forgotten under a prefix that was listed completely also when another place had trouble; semaphore
   forgets nothing then.
 

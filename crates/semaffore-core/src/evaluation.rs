@@ -20,7 +20,7 @@ use semaffore_rules::{
 use smallvec::SmallVec;
 
 use crate::{
-    segments::{Prefetched, Segments},
+    segments::{OneLookup, Prefetched, Segments},
     state::{FlagEntry, FlagSetState, SegmentsHandle},
     trace::{Attr, Child, Trace},
 };
@@ -195,8 +195,11 @@ impl<T: Default> Groups<T> {
 }
 
 /// The memberships of one evaluation (one flag) or of one request (many flags), fetched before the rules run.
-struct Batches {
-    groups: Groups<Prefetched>,
+enum Batches<'a, 'c> {
+    Empty,
+    One(&'a Segments, OneLookup<'a, 'c>),
+    OnePrefetched(&'a Segments, Prefetched),
+    Many(Groups<Prefetched>),
 }
 
 /// Tell on the span of the evaluation whether the store was asked (Go `describeStore`): the lookups answered from the
@@ -307,54 +310,109 @@ where
     out
 }
 
-impl Batches {
+impl<'a, 'c> Batches<'a, 'c> {
     /// Fetch what the rules of `keys` can ask; `None` is every flag of the set, whose terms were collected at load.
-    async fn gather<'s>(
-        set: &'s FlagSetState,
-        entries: Option<impl IntoIterator<Item = &'s FlagEntry>>,
-        ctx: &Context,
+    async fn gather(
+        set: &'a FlagSetState,
+        entries: Option<impl IntoIterator<Item = &'a FlagEntry>>,
+        ctx: &'c Context,
         span: &mut Child,
     ) -> Self {
         let eval_ctx = ctx.eval_context();
         let trace = span.trace();
-        let listed = entries.map(|entries| terms_of(set, entries).into_list());
-        let groups = match listed {
-            Some(listed) => fetch(listed, &eval_ctx, trace).await,
+        let batches = match entries {
+            Some(entries) => {
+                let listed = terms_of(set, entries).into_list();
+                if listed.is_empty() {
+                    Self::Empty
+                } else {
+                    Self::Many(fetch(listed, &eval_ctx, trace).await)
+                }
+            }
             None => match set.whole_terms() {
-                [] => Groups::default(),
+                [] => Self::Empty,
                 [(SegmentsHandle(segments), terms)] => {
-                    let got = segments
-                        .prefetch_terms_traced(terms.iter(), &eval_ctx, &trace)
-                        .await;
-                    let mut out = Groups::default();
-                    out.push(Arc::clone(segments), got);
-                    out
+                    if let [term] = terms.as_ref() {
+                        let got = segments.prefetch_one_traced(term, &eval_ctx, &trace).await;
+                        Self::One(segments, got)
+                    } else {
+                        let got = segments
+                            .prefetch_unique_terms_traced(terms, &eval_ctx, &trace)
+                            .await;
+                        Self::OnePrefetched(segments, got)
+                    }
                 }
                 many => {
                     let whole = many
                         .iter()
                         .map(|(SegmentsHandle(segments), terms)| (Arc::clone(segments), terms))
                         .collect();
-                    fetch(whole, &eval_ctx, trace).await
+                    Self::Many(fetch(whole, &eval_ctx, trace).await)
                 }
             },
         };
         if span.is_on() {
-            let mut total = SegmentTally::default();
-            for (_, fetched) in groups.list() {
-                total.add(fetched.tally());
-            }
-            describe_store(span, total);
+            describe_store(span, batches.tally());
         }
-        Self { groups }
+        batches
+    }
+
+    fn tally(&self) -> SegmentTally {
+        let mut total = SegmentTally::default();
+        match self {
+            Self::Empty => {}
+            Self::One(_, one) => total.add(one.tally()),
+            Self::OnePrefetched(_, got) => total.add(got.tally()),
+            Self::Many(groups) => {
+                for (_, fetched) in groups.list() {
+                    total.add(fetched.tally());
+                }
+            }
+        }
+        total
     }
 
     fn lookup(&self, set: &FlagSetState, entry: &FlagEntry) -> &dyn SegmentLookup {
         let none: &dyn SegmentLookup = &Unprovided;
         // a flag with no `segment()` term never asks its lookup
-        set.segments_for(entry)
-            .and_then(|segments| self.groups.get(segments))
-            .map_or(none, |fetched| fetched)
+        let Some(segments) = set.segments_for(entry) else {
+            return none;
+        };
+        match self {
+            Self::Empty => none,
+            Self::One(only_seg, one) => {
+                if std::ptr::eq(Arc::as_ptr(segments), *only_seg) {
+                    one
+                } else {
+                    none
+                }
+            }
+            Self::OnePrefetched(only_seg, got) => {
+                if std::ptr::eq(Arc::as_ptr(segments), *only_seg) {
+                    got
+                } else {
+                    none
+                }
+            }
+            Self::Many(groups) => groups.get(segments).map_or(none, |fetched| fetched),
+        }
+    }
+
+    fn answer_to(
+        &self,
+        segments: Option<&SegmentsHandle>,
+        term: &SegmentTerm,
+        eval_ctx: &EvalContext<'_>,
+    ) -> Option<SegmentAnswer> {
+        let handle = segments?;
+        match self {
+            Self::Empty => None,
+            Self::One(only_seg, one) => std::ptr::eq(Arc::as_ptr(&handle.0), *only_seg)
+                .then(|| one.answer_to(term, eval_ctx))?,
+            Self::OnePrefetched(only_seg, got) => std::ptr::eq(Arc::as_ptr(&handle.0), *only_seg)
+                .then(|| got.answer_to(term, eval_ctx))?,
+            Self::Many(groups) => groups.get(&handle.0)?.answer_to(term, eval_ctx),
+        }
     }
 }
 
@@ -485,7 +543,7 @@ pub struct BulkEvaluation<'a, 'c> {
     // a list is searched once, not the whole flag set walked; both are ordered by key
     listed: Vec<(&'a String, &'a FlagEntry)>,
     ctx: &'c Context,
-    batches: Batches,
+    batches: Batches<'a, 'c>,
 }
 
 impl<'a, 'c> BulkEvaluation<'a, 'c> {
@@ -530,10 +588,14 @@ impl<'a, 'c> BulkEvaluation<'a, 'c> {
     /// ([`FlagSetState::pre_tag`]).
     #[must_use]
     pub fn tag_inputs(&self) -> Option<TagInputs> {
-        if let Some(inputs) = self.set.tag_inputs_without_lookups(self.wanted) {
-            return Some(inputs);
-        }
         let content = self.set.pre_tag(self.wanted)?;
+        if !self.set.has_looked_up(self.wanted) {
+            return Some(TagInputs {
+                content,
+                dynamic: false,
+                answers: String::new(),
+            });
+        }
         let eval_ctx = self.ctx.eval_context();
         let answers = match self.set.whole_looked_up() {
             Some(whole) if self.wanted.is_empty() => self.whole_tag_answers(whole, &eval_ctx),
@@ -551,11 +613,10 @@ impl<'a, 'c> BulkEvaluation<'a, 'c> {
         segments: Option<&SegmentsHandle>,
         term: &SegmentTerm,
         eval_ctx: &EvalContext<'_>,
-    ) -> [char; 2] {
-        let fetched = segments.and_then(|handle| self.batches.groups.get(&handle.0));
-        fetched
-            .and_then(|fetched| fetched.answer_to(term, eval_ctx))
-            .map_or(['-', '-'], letters)
+    ) -> &'static str {
+        self.batches
+            .answer_to(segments, term, eval_ctx)
+            .map_or("--", letters)
     }
 
     fn whole_tag_answers(
@@ -565,7 +626,7 @@ impl<'a, 'c> BulkEvaluation<'a, 'c> {
     ) -> String {
         let mut answers = String::with_capacity(whole.order.len().saturating_mul(2));
         // each distinct term is asked once, whatever the number of flags that name it
-        let resolved: SmallVec<[[char; 2]; SHARED_TERMS]> = whole
+        let resolved: SmallVec<[&'static str; SHARED_TERMS]> = whole
             .unique
             .iter()
             .map(|(segments, term)| self.resolve_one_tag_answer(segments.as_ref(), term, eval_ctx))
@@ -575,8 +636,8 @@ impl<'a, 'c> BulkEvaluation<'a, 'c> {
                 .ok()
                 .and_then(|at| resolved.get(at))
                 .copied()
-                .unwrap_or(['-', '-']);
-            answers.extend(pair);
+                .unwrap_or("--");
+            answers.push_str(pair);
         }
         answers
     }
@@ -585,13 +646,21 @@ impl<'a, 'c> BulkEvaluation<'a, 'c> {
         let mut answers = String::new();
         for (_, entry) in self.chosen().filter(|(_, entry)| !entry.never_asks()) {
             let segments = self.set.segments_for(entry);
-            let fetched = segments.and_then(|segments| self.batches.groups.get(segments));
             let looked_up = entry.segment_terms().iter().filter(|term| {
                 segments.is_none_or(|segments| segments.static_digest(&term.name).is_none())
             });
             for term in looked_up {
-                let answer = fetched.and_then(|fetched| fetched.answer_to(term, eval_ctx));
-                answers.extend(answer.map_or(['-', '-'], letters));
+                let answer = segments.and_then(|segments| match &self.batches {
+                    Batches::Empty => None,
+                    Batches::One(only_seg, one) => std::ptr::eq(Arc::as_ptr(segments), *only_seg)
+                        .then(|| one.answer_to(term, eval_ctx))?,
+                    Batches::OnePrefetched(only_seg, got) => {
+                        std::ptr::eq(Arc::as_ptr(segments), *only_seg)
+                            .then(|| got.answer_to(term, eval_ctx))?
+                    }
+                    Batches::Many(groups) => groups.get(segments)?.answer_to(term, eval_ctx),
+                });
+                answers.push_str(answer.map_or("--", letters));
             }
         }
         answers
@@ -601,27 +670,34 @@ impl<'a, 'c> BulkEvaluation<'a, 'c> {
     /// the probes are answered meanwhile; the steps limit nothing.
     pub async fn evaluate(self, clock: &(dyn Clock + Send + Sync)) -> Vec<(&'a str, Outcome<'a>)> {
         let set = self.set;
-        let only_lookup = match self.batches.groups.list() {
-            [] => Some(None),
-            [(_, only)] if set.segments.is_some() => Some(Some(only)),
+        let has_single_segments = set.segments.is_some() || set.shared_segments.is_some();
+        let only_lookup: Option<&(dyn SegmentLookup + Sync)> = match &self.batches {
+            Batches::Empty => Some(&Unprovided),
+            Batches::One(_, one) if has_single_segments => Some(one),
+            Batches::OnePrefetched(_, got) if has_single_segments => Some(got),
+            Batches::Many(groups) => match groups.list() {
+                [] => Some(&Unprovided),
+                [(_, only)] if has_single_segments => Some(only),
+                _ => None,
+            },
             _ => None,
         };
         let mut out = Vec::with_capacity(self.flag_count());
         let mut spent = 0_usize;
-        // one for the request: the flags that compare one attribute fold it once
+        // shared across the flags of this bulk request so attributes and dates are resolved at most once
         let mut folds = Folds::default();
+        let date_cache = Cell::new(None);
         for (key, entry) in self.chosen() {
             if spent >= YIELD_STEPS {
                 spent = 0;
                 tokio::task::yield_now().await;
             }
             let steps = Cell::new(FLAG_STEPS);
-            let lookup: &dyn SegmentLookup = match only_lookup {
-                Some(None) => &Unprovided,
-                Some(Some(only)) => only,
-                None => self.batches.lookup(set, entry),
-            };
-            let inputs = EvalInputs::new(clock, lookup).counting(&steps);
+            let lookup: &dyn SegmentLookup =
+                only_lookup.map_or_else(|| self.batches.lookup(set, entry), |only| only);
+            let inputs = EvalInputs::new(clock, lookup)
+                .counting(&steps)
+                .with_date_cache(&date_cache);
             let mut outcome = evaluate_folding(entry, key, self.ctx, inputs, &mut folds);
             hold_nothing_dynamic(set, (key, entry), &mut outcome);
             spent = spent.saturating_add(steps.get());
@@ -659,18 +735,22 @@ pub struct TagInputs {
 const SHARED_TERMS: usize = 64;
 
 /// One letter for the membership and one for how it was had: an answer shows both.
-const fn letters(answer: SegmentAnswer) -> [char; 2] {
-    let state = match answer.state {
-        SegmentState::Unknown => 'u',
-        SegmentState::NotMember => 'n',
-        SegmentState::Member => 'm',
-    };
-    let status = match answer.status {
-        SegmentStatus::None => '-',
-        SegmentStatus::Healthy => 'h',
-        SegmentStatus::Stale => 's',
-        SegmentStatus::StoreError => 'e',
-        SegmentStatus::NotConfigured => 'c',
-    };
-    [state, status]
+const fn letters(answer: SegmentAnswer) -> &'static str {
+    match (answer.state, answer.status) {
+        (SegmentState::Unknown, SegmentStatus::None) => "u-",
+        (SegmentState::Unknown, SegmentStatus::Healthy) => "uh",
+        (SegmentState::Unknown, SegmentStatus::Stale) => "us",
+        (SegmentState::Unknown, SegmentStatus::StoreError) => "ue",
+        (SegmentState::Unknown, SegmentStatus::NotConfigured) => "uc",
+        (SegmentState::NotMember, SegmentStatus::None) => "n-",
+        (SegmentState::NotMember, SegmentStatus::Healthy) => "nh",
+        (SegmentState::NotMember, SegmentStatus::Stale) => "ns",
+        (SegmentState::NotMember, SegmentStatus::StoreError) => "ne",
+        (SegmentState::NotMember, SegmentStatus::NotConfigured) => "nc",
+        (SegmentState::Member, SegmentStatus::None) => "m-",
+        (SegmentState::Member, SegmentStatus::Healthy) => "mh",
+        (SegmentState::Member, SegmentStatus::Stale) => "ms",
+        (SegmentState::Member, SegmentStatus::StoreError) => "me",
+        (SegmentState::Member, SegmentStatus::NotConfigured) => "mc",
+    }
 }

@@ -76,6 +76,16 @@ const KNOWN_DIFFERENCES: &[(&[&str], &[&str], &str)] = &[
         &["body"],
         "a ramp from 0 to 1.013 percent over 100,000,000 s, 1 ns before its end, key in bucket 1012: Go's float sum gives 1013.0 buckets, past the end percentage, and serves the end variation; semaffore holds the ramp between its two percentages and serves the initial one",
     ),
+    (
+        &["method/options-preflight"],
+        &["status", "headers"],
+        "CORS uses tower-http's Cors middleware: preflights answer 200 with comma-joined Access-Control-Allow-Methods and without preflight-only Vary names; Go answers 204 with space-separated methods and preflight Vary",
+    ),
+    (
+        &["cors/origin-on-post"],
+        &["headers"],
+        "CORS uses tower-http's Cors middleware: Access-Control-Expose-Headers is lowercased without spaces (etag,retry-after); Go sends ETag, Retry-After",
+    ),
 ];
 
 /// The word of the emulator as `fromEnvB64` reads it.

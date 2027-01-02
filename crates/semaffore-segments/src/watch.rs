@@ -1,37 +1,14 @@
 //! The watcher of what the segments of one connection follow.
 
 use std::panic::AssertUnwindSafe;
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 use futures_util::FutureExt;
 
-use crate::served::{Resting, bindings, connection_down};
-use semaffore_core::{BoxFuture, PassLines, Registry, Segments, Snapshot, StoreCheck, Waiter};
-
-/// The [`bindings`] of the snapshot served, gathered once for each snapshot: most ticks find the last one, and then
-/// walk no flag set.
-#[derive(Default)]
-struct Gathered {
-    /// Weak: a replaced snapshot is not kept alive until the next tick; its address is not reused while this is held.
-    of: Option<Weak<Snapshot>>,
-    bindings: Vec<Arc<Segments>>,
-}
-
-impl Gathered {
-    fn of(&mut self, snapshot: &Arc<Snapshot>) -> &[Arc<Segments>] {
-        if !self
-            .of
-            .as_ref()
-            .is_some_and(|held| std::ptr::eq(held.as_ptr(), Arc::as_ptr(snapshot)))
-        {
-            self.bindings = bindings(snapshot).cloned().collect();
-            self.of = Some(Arc::downgrade(snapshot));
-        }
-        &self.bindings
-    }
-}
+use crate::served::{Gathered, Resting, bindings, connection_down};
+use semaffore_core::{BoxFuture, PassLines, Registry, Segments, StoreCheck, Waiter};
 
 /// The resolution of the watcher of the versions: a binding is read when its due time has come (semaphore
 /// `segmentVersionTick`).
@@ -229,6 +206,9 @@ fn due_pass(
 
 /// What each binding reads at this tick: its own due groups, and those that a due one reads too.
 fn joined(connection: &str, mut asked: Vec<DueSet>) -> Vec<DueSet> {
+    if !asked.iter().any(|(_, due)| due.lookups || due.snapshots) {
+        return asked;
+    }
     for at in 0..asked.len() {
         let Some((set, due)) = asked.get(at) else {
             continue;
@@ -271,6 +251,15 @@ type DueSet = (Arc<Segments>, semaffore_core::Due);
 /// What one binding of a pass reads: its segments, what is due and the checks of its store.
 type Work = (Arc<Segments>, semaffore_core::Due, Vec<StoreCheck>);
 
+/// Calls `on_pass(false)` when dropped, so a pass that panics or is cancelled never leaves the tracker active.
+struct PassGuard(Arc<dyn Fn(bool) + Send + Sync>);
+
+impl Drop for PassGuard {
+    fn drop(&mut self) {
+        (self.0)(false);
+    }
+}
+
 /// The work of one pass. It is guarded whole, so a panic ends the pass and never the watcher.
 fn watch_work(
     work: Vec<Work>,
@@ -281,35 +270,36 @@ fn watch_work(
     ),
     alive: Arc<std::sync::atomic::AtomicU64>,
 ) -> BoxFuture<'static, ()> {
+    let guard = PassGuard(done);
     Box::pin(
         semaffore_core::guarded("segment watcher", async move {
-                        let mut lines = PassLines::default();
-                        let mut share = semaffore_core::PassShare::default();
-                        for (segments, due, checks) in work {
-                            // the check of the store first, then the reads (semaphore `poll`)
-                            let read = AssertUnwindSafe(async {
-                                let tracer = pass_tracer.as_ref();
-                                segments
-                                    .check_lines(&name, checks, tracer, &mut lines)
-                                    .await;
-                                segments
-                                    .watch_pass_shared((&name, due), tracer, &mut lines, &mut share)
-                                    .await;
-                            });
-                            if let Err(payload) = read.catch_unwind().await {
-                                semaffore_core::discard_panic(payload);
-                                tracing::error!(connection = %name, "a segment pass panicked; the next due tick reads again");
-                            }
-                            alive.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        }
-                        // the lines after every read, by the state of the whole connection (`reportErrors`)
-                        if !lines.is_empty() {
-                            let now = served.load();
-                            let down = connection_down(&name, bindings(&now));
-                            lines.write(&name, down);
-                        }
-                        done(false);
-                    })
+            let _guard = guard;
+            let mut lines = PassLines::default();
+            let mut share = semaffore_core::PassShare::default();
+            for (segments, due, checks) in work {
+                // the check of the store first, then the reads (semaphore `poll`)
+                let read = AssertUnwindSafe(async {
+                    let tracer = pass_tracer.as_ref();
+                    segments
+                        .check_lines(&name, checks, tracer, &mut lines)
+                        .await;
+                    segments
+                        .watch_pass_shared((&name, due), tracer, &mut lines, &mut share)
+                        .await;
+                });
+                if let Err(payload) = read.catch_unwind().await {
+                    semaffore_core::discard_panic(payload);
+                    tracing::error!(connection = %name, "a segment pass panicked; the next due tick reads again");
+                }
+                alive.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+            // the lines after every read, by the state of the whole connection (`reportErrors`)
+            if !lines.is_empty() {
+                let now = served.load();
+                let down = connection_down(&name, bindings(&now));
+                lines.write(&name, down);
+            }
+        })
         .map(drop),
     )
 }

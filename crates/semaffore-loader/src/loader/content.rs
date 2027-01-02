@@ -199,6 +199,15 @@ impl Parses {
         parse
     }
 
+    /// Drop dead weak entries so removed flag file digests do not linger.
+    pub(crate) fn sweep(&self) {
+        let mut held = self.files.lock();
+        held.retain(|_, parse| parse.strong_count() > 0);
+        if held.capacity() > held.len().saturating_mul(4).max(64) {
+            held.shrink_to_fit();
+        }
+    }
+
     /// How many parses some object refers to.
     pub(crate) fn len(&self) -> usize {
         let held = self.files.lock();

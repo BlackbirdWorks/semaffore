@@ -14,7 +14,7 @@ Axum HTTP/HTTPS server adapter serving OFREP, health probes, `/info`, key authen
 flowchart TB
   Client["API clients (OFREP / streams / in-process / collector)"] --> Listen["listen/ (TCP, TLS reload, maxConnections, TLS handshake timeout)"]
   OpsClient["Ops callers (probes / /info)"] --> Listen
-  Listen --> MW["Middleware (panic catch, traced.rs / spanattr.rs, access.rs, cors.rs)"]
+  Listen --> MW["Middleware (panic catch, traced.rs / spanattr.rs, access.rs, tower-http Cors)"]
   MW --> Auth["auth.rs (X-API-Key / Bearer / ?apiKey=, fixed 401 texts)"]
   Auth --> Ofrep["ofrep.rs (single & bulk, etag.rs, tag.rs, configsync.rs)"]
   Auth --> Streams["sse.rs, ws.rs, streams.rs (opt-in)"]
@@ -39,7 +39,7 @@ flowchart TB
 
 | Module | Responsibility |
 | --- | --- |
-| `src/server.rs`, `src/server/cors.rs` | Router construction, probe routes, panic catching, CORS |
+| `src/server.rs` | Router construction, probe routes, panic catching, CORS (`tower-http`) |
 | `src/listen.rs`, `src/listen/`, `src/tls.rs` | TCP/TLS listeners, `handshake`, `held`, `keepalive`, `limits`, live cert reload |
 | `src/ofrep.rs`, `src/etag.rs`, `src/tag.rs`, `src/configsync.rs`, `src/request.rs`, `src/cleanpath.rs` | OFREP single/bulk routes, `ETag`/`If-None-Match`, bulk tags, `configSync`, body/path helpers |
 | `src/sse.rs`, `src/ws.rs`, `src/streams.rs` | Opt-in SSE and WebSocket change streams backed by `semaffore-stream` |

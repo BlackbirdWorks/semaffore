@@ -62,3 +62,11 @@ fn parse_rule_a_flag_rule_is_joined_before_it_is_parsed_and_answers_as_semaphore
 fn parse_rule(#[case] rule: &str, #[case] want: bool) {
     assert_eq!(Query::parse_rule(rule).is_ok(), want);
 }
+
+#[rstest]
+#[case::many_unicode_escapes(4_000)]
+fn parse_unicode_escapes(#[case] count: usize) {
+    let body = r"\u0041".repeat(count);
+    let rule = format!(r#"a eq "{body}""#);
+    assert!(Query::parse(&rule).is_ok());
+}

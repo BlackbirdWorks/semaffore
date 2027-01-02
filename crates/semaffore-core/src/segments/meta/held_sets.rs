@@ -2,6 +2,7 @@
 
 use super::super::HeldSet;
 use super::super::Segments;
+use super::super::snapshots::free_off_thread;
 use super::{ConnState, Keys, Said, segment_span};
 use crate::store::Members;
 use crate::store::SdkMeta;
@@ -13,34 +14,76 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-/// Hold what a whole read of a set gave, unless the set is of an older generation by now. The error of the read.
+/// Compares a newly scanned held set against the current one off the runtime worker thread; reuses the existing `Arc`
+/// when unchanged and drops the redundant set on the blocking thread.
+async fn kept_or_new_held(
+    old: Option<Arc<Members>>,
+    read: Result<Option<Members>, StoreError>,
+) -> Result<Option<Arc<Members>>, StoreError> {
+    let Ok(Some(new_members)) = read else {
+        return read.map(|opt| opt.map(Arc::new));
+    };
+    let Some(old_members) = old else {
+        return Ok(Some(Arc::new(new_members)));
+    };
+    let compare = move || {
+        if *old_members == new_members {
+            old_members
+        } else {
+            Arc::new(new_members)
+        }
+    };
+    match tokio::task::spawn_blocking(compare).await {
+        Ok(chosen) => Ok(Some(chosen)),
+        Err(ended) => ended
+            .try_into_panic()
+            .map_or(Err(StoreError::Unavailable), |panic| {
+                std::panic::resume_unwind(panic)
+            }),
+    }
+}
+
+/// Hold what a whole read of a set gave, unless the set is of an older generation by now. Returns the error of the
+/// read and any displaced members to drop off the worker thread.
 pub(super) fn settle_held(
     (name, seg): (&str, &super::super::LookupSegment),
     (epoch, read_at): (u64, Duration),
-    read: Result<Option<Members>, StoreError>,
-) -> Result<(), StoreError> {
+    read: Result<Option<Arc<Members>>, StoreError>,
+) -> (Result<(), StoreError>, Option<Arc<Members>>) {
     let mut due = seg.hold_due.lock();
     if seg.epoch.load(Ordering::Acquire) != epoch {
         // the members are of an older set; a call that failed still counts, and ends the round
         drop(due);
-        return read.map(drop);
+        return match read {
+            Ok(Some(unused)) => (Ok(()), Some(unused)),
+            Ok(None) => (Ok(()), None),
+            Err(error) => (Err(error), None),
+        };
     }
     *due = Some(read_at.saturating_add(seg.hold_period()));
-    let ended = match read {
+    let (ended, replaced) = match read {
         Err(error) => {
-            let expired = (**seg.held.load())
+            let old = (**seg.held.load())
                 .as_ref()
-                .is_some_and(|held| read_at.saturating_sub(held.read_at) >= seg.spec.ttl);
-            if expired {
+                .filter(|held| read_at.saturating_sub(held.read_at) >= seg.spec.ttl)
+                .map(|held| Arc::clone(&held.members));
+            if old.is_some() {
                 seg.held.store(Arc::new(None));
             }
-            Err(error)
+            (Err(error), old)
         }
         Ok(None) => {
+            let old = (**seg.held.load())
+                .as_ref()
+                .map(|held| Arc::clone(&held.members));
             seg.held.store(Arc::new(None));
-            Ok(())
+            (Ok(()), old)
         }
         Ok(Some(members)) => {
+            let old = (**seg.held.load())
+                .as_ref()
+                .map(|held| Arc::clone(&held.members));
+            let replaced = old.filter(|old| !Arc::ptr_eq(old, &members));
             // a new generation (semaphore `RefreshHeld`): a lookup still on its way is older than the set,
             // so it is neither cached nor joined
             seg.epoch.fetch_add(1, Ordering::AcqRel);
@@ -48,11 +91,11 @@ pub(super) fn settle_held(
             seg.held.store(Arc::new(Some(HeldSet { members, read_at })));
             seg.taken.store(true, Ordering::Release);
             Segments::note_present(name, seg);
-            Ok(())
+            (Ok(()), replaced)
         }
     };
     drop(due);
-    ended
+    (ended, replaced)
 }
 
 /// A store that answered about one key (another type, a bad reply) still answers the next call.
@@ -77,9 +120,9 @@ impl Segments {
         seen: &HashMap<String, SdkMeta>,
     ) {
         for (name, key) in segs.iter().filter(|(name, _)| !failed.contains(name)) {
-            let cell = self.snapshots.get(name).map_or_else(
+            let cell = self.snapshots.get(name.as_str()).map_or_else(
                 || {
-                    let lookup = self.lookups.get(name)?;
+                    let lookup = self.lookups.get(name.as_str())?;
                     lookup.state.live_said(key)
                 },
                 |snap| Some(snap.said(key)),
@@ -132,7 +175,11 @@ impl Segments {
         }
         let mut unread = 0_usize;
         for (name, _) in wanted {
-            let Some(seg) = self.lookups.get(name).filter(|seg| !seg.declares_version) else {
+            let Some(seg) = self
+                .lookups
+                .get(name.as_str())
+                .filter(|seg| !seg.declares_version)
+            else {
                 continue;
             };
             match self.meta_version(name) {
@@ -195,7 +242,7 @@ impl Segments {
             .filter(|(_, seg)| !seg.unsupported.load(Ordering::Acquire))
             .filter_map(|(name, seg)| {
                 let due = seg.hold_due.lock().unwrap_or_default();
-                (due <= now).then_some((due, name.as_str(), seg))
+                (due <= now).then_some((due, name.as_ref(), seg))
             })
             .collect();
         // the sets that could not be read, and whether the store did not answer
@@ -214,8 +261,16 @@ impl Segments {
                 continue;
             };
             let read = self.read_whole(seg).await;
+            let old = (**seg.held.load())
+                .as_ref()
+                .map(|held| Arc::clone(&held.members));
+            let read = kept_or_new_held(old, read).await;
             reads = reads.saturating_add(1);
-            if let Err(error) = settle_held((name, seg), (epoch, step_now), read) {
+            let (settled, replaced) = settle_held((name, seg), (epoch, step_now), read);
+            if let Some(replaced) = replaced {
+                free_off_thread(replaced).await;
+            }
+            if let Err(error) = settled {
                 failed = failed.saturating_add(1);
                 seg.state.count_store_error();
                 silent = unanswered(&error);

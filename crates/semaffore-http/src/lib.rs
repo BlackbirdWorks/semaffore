@@ -59,7 +59,7 @@ pub use ofrep::{evaluate_bulk, evaluate_one};
 pub use otel_info::{OpenTelemetryInfo, SignalInfo};
 pub use request::{
     BodyError, EvaluationContext, EvaluationRequest, FlagConfigurationRequest, decode_eval_context,
-    decode_flag_list,
+    decode_eval_context_for, decode_flag_list,
 };
 pub use server::{
     AccessClock, AppState, EVALUATE_BULK, FLAG_CHANGE, FLAG_CONFIGURATION, ListenerConnections,
@@ -164,8 +164,8 @@ struct StreamInfo {
     websocket: TransportInfo,
 }
 
-pub(crate) fn json_bytes_response(status: StatusCode, bytes: Vec<u8>) -> Response {
-    let mut response = Response::new(Body::from(bytes));
+pub(crate) fn json_bytes_response(status: StatusCode, bytes: impl Into<Body>) -> Response {
+    let mut response = Response::new(bytes.into());
     *response.status_mut() = status;
     let mut headers = HeaderMap::with_capacity(SINGLE_HEADERS);
     headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(JSON));

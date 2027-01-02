@@ -59,6 +59,46 @@ enum Said {
 #[derive(Debug, Default)]
 pub(super) struct SaidCell(Mutex<Option<Said>>);
 
+/// Cache-line-padded stripe for hot per-lookup counters so concurrent cores do not bounce one cache line.
+#[repr(align(64))]
+#[derive(Debug, Default)]
+struct LookupStripe {
+    lookups: AtomicU64,
+    cache_hits: AtomicU64,
+}
+
+const LOOKUP_STRIPES: usize = 16;
+static NEXT_STRIPE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+thread_local! {
+    static THREAD_STRIPE: std::cell::Cell<usize> = std::cell::Cell::new(
+        NEXT_STRIPE.fetch_add(1, Ordering::Relaxed) & (LOOKUP_STRIPES - 1)
+    );
+}
+
+fn stripe_index() -> usize {
+    THREAD_STRIPE.with(std::cell::Cell::get)
+}
+
+#[derive(Debug, Default)]
+struct LookupStripes([LookupStripe; LOOKUP_STRIPES]);
+
+impl LookupStripes {
+    fn current(&self) -> Option<&LookupStripe> {
+        let idx = stripe_index();
+        self.0.get(idx).or_else(|| self.0.first())
+    }
+
+    fn totals(&self) -> (u64, u64) {
+        self.0.iter().fold((0_u64, 0_u64), |(lookups, hits), s| {
+            (
+                lookups.saturating_add(s.lookups.load(Ordering::Relaxed)),
+                hits.saturating_add(s.cache_hits.load(Ordering::Relaxed)),
+            )
+        })
+    }
+}
+
 /// What one connection remembers about the metadata read, whatever the flag set.
 #[derive(Debug, Default)]
 pub struct ConnState {
@@ -77,10 +117,8 @@ pub struct ConnState {
     lookups_failing: AtomicBool,
     /// What the calls of lookups and pulls told last (semaphore `connection.observe`).
     calls: Mutex<Calls>,
-    /// Ids looked up in the lookup segments, those the relay answered itself, and failed lookup calls and pulls: for
-    /// the metrics, since the start of the relay.
-    lookups: AtomicU64,
-    cache_hits: AtomicU64,
+    /// Striped lookups and cache hits to avoid cross-core cache-line bouncing on hot evaluation paths.
+    lookup_stripes: LookupStripes,
     store_errors: AtomicU64,
     /// Lookups left unknown, by [`UnknownReason`].
     unknown: [AtomicU64; 5],
@@ -178,15 +216,19 @@ pub(super) const UNKNOWN_REASONS: [&str; 5] = [
 
 impl ConnState {
     pub(crate) fn count_lookup(&self, hit: bool) {
-        self.lookups.fetch_add(1, Ordering::Relaxed);
-        if hit {
-            self.count_late_hit();
+        if let Some(stripe) = self.lookup_stripes.current() {
+            stripe.lookups.fetch_add(1, Ordering::Relaxed);
+            if hit {
+                stripe.cache_hits.fetch_add(1, Ordering::Relaxed);
+            }
         }
     }
 
     /// A lookup already counted that the cache answered after all.
     pub(crate) fn count_late_hit(&self) {
-        self.cache_hits.fetch_add(1, Ordering::Relaxed);
+        if let Some(stripe) = self.lookup_stripes.current() {
+            stripe.cache_hits.fetch_add(1, Ordering::Relaxed);
+        }
     }
 
     /// One lookup call that carries `commands` goes to the store.
@@ -280,9 +322,10 @@ impl ConnState {
 
     /// Lookups, cache hits and store errors.
     pub(crate) fn counts(&self) -> (u64, u64, u64) {
+        let (lookups, cache_hits) = self.lookup_stripes.totals();
         (
-            self.lookups.load(Ordering::Relaxed),
-            self.cache_hits.load(Ordering::Relaxed),
+            lookups,
+            cache_hits,
             self.store_errors.load(Ordering::Relaxed),
         )
     }

@@ -581,8 +581,8 @@ impl Limiter {
     /// ```
     pub async fn all_closed(&self) {
         loop {
-            // made before the look, so a word between the two is not lost
-            let closed = self.closed.notified();
+            let mut closed = std::pin::pin!(self.closed.notified());
+            closed.as_mut().enable();
             if self.open() == 0 {
                 return;
             }
@@ -779,8 +779,8 @@ impl Slot {
     /// the call.
     pub async fn ended(&self) {
         loop {
-            // made before the look, so a word between the two is not lost
-            let changed = self.end.changed.notified();
+            let mut changed = std::pin::pin!(self.end.changed.notified());
+            changed.as_mut().enable();
             if self.is_ending() {
                 return;
             }

@@ -87,7 +87,7 @@ impl Roots {
 pub struct Dial {
     host: String,
     port: u16,
-    tls: Option<Roots>,
+    tls: Option<Arc<rustls::ClientConfig>>,
     /// The bound of the whole dial.
     bound: Duration,
 }
@@ -96,10 +96,11 @@ impl Dial {
     /// The dial of the first of `addresses`; `roots` is set when TLS is on.
     #[must_use]
     pub fn of(addresses: &[(String, u16)], roots: Option<Roots>, bound: Duration) -> Option<Self> {
+        let tls = roots.and_then(|roots| Self::config(&roots).map(Arc::new));
         addresses.first().map(|(host, port)| Self {
             host: host.clone(),
             port: *port,
-            tls: roots,
+            tls,
             bound,
         })
     }
@@ -160,9 +161,9 @@ impl Dial {
             }
             Ok(Ok(stream)) => stream,
         };
-        let roots = self.tls.as_ref()?;
+        let config = self.tls.as_ref()?;
         let name = ServerName::try_from(self.host.clone()).ok()?;
-        let connector = tokio_rustls::TlsConnector::from(Arc::new(Self::config(roots)?));
+        let connector = tokio_rustls::TlsConnector::from(Arc::clone(config));
         match tokio::time::timeout_at(deadline, connector.connect(name, stream)).await {
             Err(_) => Some(Class::Timeout),
             Ok(Ok(_)) => None,

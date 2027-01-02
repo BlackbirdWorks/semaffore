@@ -14,6 +14,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::task::{Context, Poll, ready};
 
+use pin_project_lite::pin_project;
+
 use crate::server::MainRoute;
 use axum::body::{Body, HttpBody};
 use axum::extract::{ConnectInfo, Request};
@@ -44,10 +46,7 @@ fn bound(value: &str) -> Cow<'_, str> {
     if value.len() <= MAX_FIELD_BYTES {
         return Cow::Borrowed(value);
     }
-    let mut end = MAX_FIELD_BYTES;
-    while end > 0 && !value.is_char_boundary(end) {
-        end = end.saturating_sub(1);
-    }
+    let end = value.floor_char_boundary(MAX_FIELD_BYTES);
     let head = value.get(..end).unwrap_or_default();
     Cow::Owned(format!("{head}...[cut: {} bytes]", value.len()))
 }
@@ -227,6 +226,77 @@ impl<S> Traced<S> {
     }
 }
 
+pin_project! {
+    #[project = TracedStateProj]
+    enum TracedState<F> {
+        Bypass {
+            #[pin]
+            future: F,
+        },
+        Observed {
+            #[pin]
+            future: F,
+            unanswered: Unanswered,
+            read: Arc<BodyRead>,
+        },
+    }
+}
+
+pin_project! {
+    /// The response future of [`Traced`], stored inline without heap boxing.
+    pub struct TracedFuture<F> {
+        #[pin]
+        inner: TracedState<F>,
+    }
+}
+
+impl<F> Future for TracedFuture<F>
+where
+    F: Future<Output = Result<Response, Infallible>>,
+{
+    type Output = Result<Response, Infallible>;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        match self.project().inner.project() {
+            TracedStateProj::Bypass { future } => future.poll(cx),
+            TracedStateProj::Observed {
+                future,
+                unanswered,
+                read,
+            } => {
+                let answered = ready!(future.poll(cx));
+                let span = unanswered.span.take();
+                Poll::Ready(Ok(finish_traced(answered, span, read)))
+            }
+        }
+    }
+}
+
+fn finish_traced(
+    answered: Result<Response, Infallible>,
+    span: Option<Box<dyn Span>>,
+    read: &BodyRead,
+) -> Response {
+    match answered {
+        Ok(response) => {
+            if let Some(mut span) = span {
+                if response.extensions().get::<Panicked>().is_some() {
+                    // a fixed text: the panic value may quote what the handler held
+                    span.record_exception("panic", "panic recovered in a request handler");
+                }
+                span.finish(SpanEnd {
+                    status: Some(response.status().as_u16()),
+                    failed: false,
+                    request_body: read.bytes.load(Ordering::Relaxed),
+                    response_body: response.body().size_hint().exact().unwrap_or(0),
+                });
+            }
+            response
+        }
+        Err(never) => match never {},
+    }
+}
+
 impl<S> Service<Request> for Traced<S>
 where
     S: Service<Request, Response = Response, Error = Infallible>,
@@ -234,7 +304,7 @@ where
 {
     type Response = Response;
     type Error = Infallible;
-    type Future = Pin<Box<dyn Future<Output = Result<Response, Infallible>> + Send>>;
+    type Future = TracedFuture<S::Future>;
 
     fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Infallible>> {
         self.inner.poll_ready(cx)
@@ -244,7 +314,11 @@ where
         let path = request.uri().path();
         let cleaned = cleaned_path(path);
         if HEALTH_PATHS.contains(&cleaned.as_ref()) || self.tracer.skips(&cleaned) {
-            return Box::pin(self.inner.call(request));
+            return TracedFuture {
+                inner: TracedState::Bypass {
+                    future: self.inner.call(request),
+                },
+            };
         }
         let headers = request.headers();
         let text = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
@@ -304,27 +378,12 @@ where
         // built here for a request that may write no line
         let future = self.inner.call(request);
         unanswered.span = Some(span);
-        Box::pin(async move {
-            let answered = future.await;
-            let span = unanswered.span.take();
-            match answered {
-                Ok(response) => {
-                    if let Some(mut span) = span {
-                        if response.extensions().get::<Panicked>().is_some() {
-                            // a fixed text: the panic value may quote what the handler held
-                            span.record_exception("panic", "panic recovered in a request handler");
-                        }
-                        span.finish(SpanEnd {
-                            status: Some(response.status().as_u16()),
-                            failed: false,
-                            request_body: read.bytes.load(Ordering::Relaxed),
-                            response_body: response.body().size_hint().exact().unwrap_or(0),
-                        });
-                    }
-                    Ok(response)
-                }
-                Err(never) => match never {},
-            }
-        })
+        TracedFuture {
+            inner: TracedState::Observed {
+                future,
+                unanswered,
+                read,
+            },
+        }
     }
 }

@@ -73,7 +73,10 @@ fn run() -> ExitCode {
         );
         return ExitCode::FAILURE;
     };
+    let max_blocking =
+        std::thread::available_parallelism().map_or(16, |n| n.get().saturating_mul(2).max(16));
     let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .max_blocking_threads(max_blocking)
         .enable_all()
         .build()
     {

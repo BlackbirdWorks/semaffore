@@ -441,18 +441,29 @@ impl ServerMetric {
             .elapsed()
             .saturating_sub(self.started)
             .as_secs_f64();
-        let mut attrs = Vec::with_capacity(6);
-        attrs.push(KeyValue::new("http.request.method", self.method));
-        attrs.push(KeyValue::new("url.scheme", scheme(self.tls)));
-        attrs.push(KeyValue::new("network.protocol.name", "http"));
-        attrs.push(KeyValue::new("network.protocol.version", self.http_version));
-        if let Some(route) = self.route {
-            attrs.push(KeyValue::new("http.route", route));
+        let mut attrs = [
+            KeyValue::new("http.request.method", self.method),
+            KeyValue::new("url.scheme", scheme(self.tls)),
+            KeyValue::new("network.protocol.name", "http"),
+            KeyValue::new("network.protocol.version", self.http_version),
+            KeyValue::new("http.route", ""),
+            KeyValue::new("http.response.status_code", 0_i64),
+        ];
+        let mut len = 4_usize;
+        if let Some(route) = self.route
+            && let Some(slot) = attrs.get_mut(len)
+        {
+            *slot = KeyValue::new("http.route", route);
+            len = len.saturating_add(1);
         }
-        if let Some(code) = status {
-            attrs.push(KeyValue::new("http.response.status_code", i64::from(code)));
+        if let Some(code) = status
+            && let Some(slot) = attrs.get_mut(len)
+        {
+            *slot = KeyValue::new("http.response.status_code", i64::from(code));
+            len = len.saturating_add(1);
         }
-        self.histogram.record(elapsed, &attrs);
+        self.histogram
+            .record(elapsed, attrs.get(..len).unwrap_or(&attrs));
     }
 }
 
@@ -592,9 +603,11 @@ impl Span for OtelSpan {
     }
 
     fn fail(&mut self, description: &str) {
-        self.cx
-            .span()
-            .set_status(Status::error(description.to_owned()));
+        if self.cx.span().is_recording() {
+            self.cx
+                .span()
+                .set_status(Status::error(description.to_owned()));
+        }
     }
 
     fn ok(&mut self) {
@@ -634,15 +647,14 @@ fn standard_method(method: &str) -> Option<&'static str> {
     .find(|known| *known == method)
 }
 
-fn method_attributes(method: &str, attrs: &mut Vec<KeyValue>) {
-    let upper = method.to_ascii_uppercase();
+fn method_attributes(method: &str, known: Option<&'static str>, attrs: &mut Vec<KeyValue>) {
     if method.is_empty() {
         attrs.push(KeyValue::new("http.request.method", "_OTHER"));
         return;
     }
     attrs.push(KeyValue::new(
         "http.request.method",
-        standard_method(&upper).unwrap_or("_OTHER"),
+        known.unwrap_or("_OTHER"),
     ));
     if standard_method(method).is_none() {
         attrs.push(KeyValue::new(
@@ -680,7 +692,7 @@ const fn scheme(tls: bool) -> &'static str {
     if tls { "https" } else { "http" }
 }
 
-fn server_attributes(start: &ServerStart<'_>) -> Vec<KeyValue> {
+fn server_attributes(start: &ServerStart<'_>, known: Option<&'static str>) -> Vec<KeyValue> {
     let mut attrs = Vec::with_capacity(14);
     let (host, port) = host_port(start.host);
     attrs.push(KeyValue::new("server.address", host));
@@ -690,10 +702,11 @@ fn server_attributes(start: &ServerStart<'_>) -> Vec<KeyValue> {
     if let Some(port) = port.filter(|p| *p > 0 && *p != default_port) {
         attrs.push(KeyValue::new("server.port", port));
     }
-    method_attributes(start.method, &mut attrs);
+    method_attributes(start.method, known, &mut attrs);
     let peer: Option<SocketAddr> = start.peer;
-    if let Some(peer) = peer {
-        attrs.push(KeyValue::new("network.peer.address", peer.ip().to_string()));
+    let peer_ip = peer.map(|p| StringValue::from(p.ip().to_string()));
+    if let (Some(peer), Some(ip)) = (peer, peer_ip.clone()) {
+        attrs.push(KeyValue::new("network.peer.address", ip));
         attrs.push(KeyValue::new("network.peer.port", i64::from(peer.port())));
     }
     if let Some(agent) = start.user_agent.filter(|a| !a.is_empty()) {
@@ -701,8 +714,8 @@ fn server_attributes(start: &ServerStart<'_>) -> Vec<KeyValue> {
     }
     let client = start
         .client
-        .map(str::to_owned)
-        .or_else(|| peer.map(|p| p.ip().to_string()));
+        .map(|addr| StringValue::from(addr.to_owned()))
+        .or(peer_ip);
     if let Some(client) = client {
         attrs.push(KeyValue::new("client.address", client));
     }
@@ -730,13 +743,15 @@ impl Tracer for OtelTracer {
     }
 
     fn server(&self, start: &ServerStart<'_>) -> Box<dyn Span> {
-        let upper = start.method.to_ascii_uppercase();
-        let known = standard_method(&upper);
-        let name = match (known.is_some(), start.route) {
-            (true, Some(route)) => format!("{upper} {route}"),
-            (true, None) => upper.clone(),
-            (false, Some(route)) => format!("HTTP {route}"),
-            (false, None) => "HTTP".to_owned(),
+        let known = standard_method(start.method).or_else(|| {
+            let upper = start.method.to_ascii_uppercase();
+            standard_method(&upper)
+        });
+        let name = match (known, start.route) {
+            (Some(method), Some(route)) => format!("{method} {route}"),
+            (Some(method), None) => method.to_owned(),
+            (None, Some(route)) => format!("HTTP {route}"),
+            (None, None) => "HTTP".to_owned(),
         };
         let carrier = Carrier(start.headers);
         let remote = self.propagator.extract(&carrier);
@@ -745,7 +760,7 @@ impl Tracer for OtelTracer {
             .server_tracer
             .span_builder(name)
             .with_kind(SpanKind::Server)
-            .with_attributes(server_attributes(start));
+            .with_attributes(server_attributes(start, known));
         let parent = if self.trusted {
             remote
         } else {

@@ -97,7 +97,6 @@ pub struct Line {
     method: &'static str,
     uri: Uri,
     started: Duration,
-    preflight: bool,
 }
 
 impl Line {
@@ -109,15 +108,7 @@ impl Line {
             method: method_name(request.method()),
             uri: request.uri().clone(),
             started,
-            preflight: false,
         }
-    }
-
-    /// The line of a CORS preflight. It is written at `debug` also when the policy refuses it, as that of a refused key
-    /// is: a caller needs no key for it either.
-    pub(crate) const fn of_preflight(mut self) -> Self {
-        self.preflight = true;
-        self
     }
 
     /// Write the line of the answer, when its level is on; nothing is built otherwise.
@@ -147,13 +138,9 @@ impl Line {
         };
         // a monitoring path never answers 404 itself: its listener has no route for it
         // a file of the page that is not there is a path that the caller picked, like one with no route
-        let level = if self.preflight {
-            Level::DEBUG
-        } else {
-            level_of(status, || {
-                quiet.is_some() || [UNMATCHED, ApiDocs::ASSET_ROUTE].contains(&route())
-            })
-        };
+        let level = level_of(status, || {
+            quiet.is_some() || [UNMATCHED, ApiDocs::ASSET_ROUTE].contains(&route())
+        });
         let answer = Answer {
             now,
             status,

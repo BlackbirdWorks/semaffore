@@ -59,7 +59,7 @@ fn trim_start<'a>(value: &'a [u8], set: &[u8]) -> &'a [u8] {
 /// closed.
 fn next_item(list: &[u8]) -> Option<(&[u8], &[u8])> {
     let Some(quoted) = list.strip_prefix(b"\"") else {
-        let end = list.iter().position(|&b| b == b',').unwrap_or(list.len());
+        let end = memchr::memchr(b',', list).unwrap_or(list.len());
         let (mut item, next) = list.split_at_checked(end)?;
         while let [head @ .., b' ' | b'\t'] = item {
             item = head;
@@ -67,11 +67,11 @@ fn next_item(list: &[u8]) -> Option<(&[u8], &[u8])> {
         return Some((item, next));
     };
     // the two quotes and what is between them
-    let end = quoted.iter().position(|&b| b == b'"')?.checked_add(2)?;
+    let end = memchr::memchr(b'"', quoted)?.checked_add(2)?;
     let (item, after) = list.split_at_checked(end)?;
     let after = trim_start(after, b" \t");
     if after.first().is_some_and(|&b| b != b',') {
-        let comma = after.iter().position(|&b| b == b',').unwrap_or(after.len());
+        let comma = memchr::memchr(b',', after).unwrap_or(after.len());
         return Some((b"", after.get(comma..)?));
     }
     Some((item, after))

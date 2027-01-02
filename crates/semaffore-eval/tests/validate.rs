@@ -173,6 +173,10 @@ fn with_query(query: &str) -> String {
 #[case::a_segment_term(with_query(r#"targetingKey in segment("beta")"#), None)]
 #[case::in_segment_of_json_logic(with_query(r#"{"inSegment": [{"var": "a"}, "beta"]}"#), None)]
 #[case::in_segment_as_a_value(with_query(r#"{"==": [{"var": "a"}, "inSegment"]}"#), None)]
+#[case::a_progressive_rollout_on_a_new_variation(
+    r"{date: 2030-01-01T00:00:00Z, variations: {a: 1, b: 2, c: 3}, targeting: [{name: ramp, query: 'a eq 1', progressiveRollout: {initial: {variation: a, date: 2030-01-01T00:00:00Z}, end: {variation: c, date: 2030-02-01T00:00:00Z}}}]}",
+    None
+)]
 fn validate_flag_file(#[case] step: impl AsRef<str>, #[case] want: Option<&str>) {
     let found = step_findings(step.as_ref()).unwrap();
     assert_eq!(found.len(), usize::from(want.is_some()), "{found:?}");

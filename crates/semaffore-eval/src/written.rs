@@ -2,11 +2,126 @@
 
 use std::borrow::Cow;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
+use bytes::Bytes;
 use semaffore_rules::SegmentStatus;
 use serde_json::value::RawValue;
 
 use crate::engine::Reason;
+
+/// Maximum total bytes retained across all [`AnswerSlot`]s process-wide (bounds warm-load RSS).
+pub(crate) const MAX_TOTAL_HELD_BYTES: usize = 16 * 1024 * 1024;
+
+static HELD_BYTES: AtomicUsize = AtomicUsize::new(0);
+
+fn try_reserve(len: usize) -> bool {
+    let mut current = HELD_BYTES.load(Ordering::Relaxed);
+    loop {
+        let Some(next) = current.checked_add(len) else {
+            return false;
+        };
+        if next > MAX_TOTAL_HELD_BYTES {
+            return false;
+        }
+        match HELD_BYTES.compare_exchange_weak(current, next, Ordering::Relaxed, Ordering::Relaxed)
+        {
+            Ok(_) => return true,
+            Err(actual) => current = actual,
+        }
+    }
+}
+
+fn release_bytes(len: usize) {
+    let _ = HELD_BYTES.try_update(Ordering::Relaxed, Ordering::Relaxed, |cur| {
+        Some(cur.saturating_sub(len))
+    });
+}
+
+fn pack_names(key: &str, variant: &str) -> (Box<str>, usize) {
+    let mut names = String::with_capacity(key.len().saturating_add(variant.len()));
+    names.push_str(key);
+    names.push_str(variant);
+    (names.into_boxed_str(), key.len())
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ShapeMeta {
+    key_len: usize,
+    reason: Reason,
+    segment_status: SegmentStatus,
+    dynamic_segment: bool,
+    legacy_only: bool,
+    form: AnswerForm,
+}
+
+impl ShapeMeta {
+    const fn of(shape: AnswerShape<'_>) -> Self {
+        Self {
+            key_len: shape.key.len(),
+            reason: shape.reason,
+            segment_status: shape.segment_status,
+            dynamic_segment: shape.dynamic_segment,
+            legacy_only: shape.legacy_only,
+            form: shape.form,
+        }
+    }
+
+    fn fits(&self, names: &str, shape: AnswerShape<'_>) -> bool {
+        let (held_key, held_variant) = names.split_at_checked(self.key_len).unwrap_or(("", ""));
+        held_key == shape.key
+            && held_variant == shape.variant
+            && self.reason == shape.reason
+            && self.segment_status == shape.segment_status
+            && self.dynamic_segment == shape.dynamic_segment
+            && self.legacy_only == shape.legacy_only
+            && self.form == shape.form
+    }
+}
+
+#[derive(Debug)]
+struct Held {
+    names: Box<str>,
+    meta: ShapeMeta,
+    text: Option<Box<RawValue>>,
+}
+
+impl Held {
+    fn take_text(mut self) -> Option<Box<RawValue>> {
+        let text = self.text.take()?;
+        release_bytes(text.get().len());
+        Some(text)
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        if let Some(text) = &self.text {
+            release_bytes(text.get().len());
+        }
+    }
+}
+
+#[derive(Debug)]
+struct HeldSingle {
+    names: Box<str>,
+    meta: ShapeMeta,
+    /// JSON body with trailing `\n` ready for zero-copy `Body::from`.
+    bytes: Bytes,
+}
+
+impl Drop for HeldSingle {
+    fn drop(&mut self) {
+        release_bytes(self.bytes.len());
+    }
+}
+
+const fn is_transient(status: SegmentStatus) -> bool {
+    matches!(
+        status,
+        SegmentStatus::Stale | SegmentStatus::StoreError | SegmentStatus::NotConfigured
+    )
+}
 
 /// Which answer holds the variation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,30 +152,6 @@ pub struct AnswerShape<'a> {
     pub legacy_only: bool,
     /// Which of the two answers of a rule is asked for.
     pub form: AnswerForm,
-}
-
-#[derive(Debug, Clone)]
-struct Held {
-    key: Box<str>,
-    variant: Box<str>,
-    reason: Reason,
-    segment_status: SegmentStatus,
-    dynamic_segment: bool,
-    legacy_only: bool,
-    form: AnswerForm,
-    text: Box<RawValue>,
-}
-
-impl Held {
-    fn fits(&self, shape: AnswerShape<'_>) -> bool {
-        *self.key == *shape.key
-            && *self.variant == *shape.variant
-            && self.reason == shape.reason
-            && self.segment_status == shape.segment_status
-            && self.dynamic_segment == shape.dynamic_segment
-            && self.legacy_only == shape.legacy_only
-            && self.form == shape.form
-    }
 }
 
 /// The longest text a slot keeps, in bytes: a longer answer is written afresh each time, so that a large value is not
@@ -96,13 +187,57 @@ pub const LONGEST_HELD_TEXT: usize = 1024;
 /// let other = AnswerShape { key: "g", ..shape };
 /// assert!(slot.get_or_write(other, || None).is_none());
 /// ```
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default)]
 pub struct AnswerSlot {
-    single: OnceLock<Option<Box<Held>>>,
+    single: OnceLock<Option<Box<HeldSingle>>>,
     bulk: OnceLock<Option<Box<Held>>>,
 }
 
+impl Clone for AnswerSlot {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
 impl AnswerSlot {
+    /// Zero-copy cached response bytes (with trailing `\n`) for a single-flag answer matching `shape`.
+    pub fn get_or_write_single(
+        &self,
+        shape: AnswerShape<'_>,
+        write: impl FnOnce() -> Option<Bytes>,
+    ) -> Option<Bytes> {
+        if let Some(held) = self.single.get() {
+            return held
+                .as_deref()
+                .filter(|held| held.meta.fits(&held.names, shape))
+                .map(|held| held.bytes.clone());
+        }
+        if is_transient(shape.segment_status) {
+            return write();
+        }
+        let bytes = write()?;
+        let body_len = bytes
+            .len()
+            .saturating_sub(usize::from(bytes.ends_with(b"\n")));
+        if body_len > LONGEST_HELD_TEXT {
+            drop(self.single.set(None));
+            return Some(bytes);
+        }
+        if !try_reserve(bytes.len()) {
+            return Some(bytes);
+        }
+        let (names, _) = pack_names(shape.key, shape.variant);
+        let held = Box::new(HeldSingle {
+            names,
+            meta: ShapeMeta::of(shape),
+            bytes,
+        });
+        match self.single.set(Some(held)) {
+            Ok(()) => self.single.get()?.as_deref().map(|held| held.bytes.clone()),
+            Err(rejected) => rejected.map(|mut held| std::mem::take(&mut held.bytes)),
+        }
+    }
+
     /// The text for `shape`: the one held, or what `write` makes for an empty slot, which the slot then keeps unless
     /// another was kept meanwhile. `None` when the slot holds another shape or `write` made nothing.
     pub fn get_or_write(
@@ -110,36 +245,52 @@ impl AnswerSlot {
         shape: AnswerShape<'_>,
         write: impl FnOnce() -> Option<Box<RawValue>>,
     ) -> Option<Cow<'_, RawValue>> {
-        let slot = match shape.form {
-            AnswerForm::Single { .. } => &self.single,
-            AnswerForm::Item => &self.bulk,
-        };
-        if let Some(held) = slot.get() {
+        if matches!(shape.form, AnswerForm::Single { .. }) {
+            let bytes = self.get_or_write_single(shape, || {
+                let raw = write()?;
+                let mut buf = Vec::with_capacity(raw.get().len().saturating_add(1));
+                buf.extend_from_slice(raw.get().as_bytes());
+                buf.push(b'\n');
+                Some(Bytes::from(buf))
+            })?;
+            let slice = bytes.strip_suffix(b"\n").unwrap_or(&bytes);
+            let text = std::str::from_utf8(slice).ok()?.to_owned();
+            return RawValue::from_string(text).ok().map(Cow::Owned);
+        }
+        if let Some(held) = self.bulk.get() {
             return held
                 .as_deref()
-                .filter(|held| held.fits(shape))
-                .map(|held| Cow::Borrowed(&*held.text));
+                .filter(|held| held.meta.fits(&held.names, shape))
+                .and_then(|held| held.text.as_deref().map(Cow::Borrowed));
         }
-        let text = write();
-        let short = text
-            .as_ref()
-            .filter(|text| text.get().len() <= LONGEST_HELD_TEXT);
-        // a slot that held nothing for a long text is set too, so that later answers are not written twice
-        let held = short.map(|text| {
-            Box::new(Held {
-                key: shape.key.into(),
-                variant: shape.variant.into(),
-                reason: shape.reason,
-                segment_status: shape.segment_status,
-                dynamic_segment: shape.dynamic_segment,
-                legacy_only: shape.legacy_only,
-                form: shape.form,
-                text: text.clone(),
-            })
+        // never lock a transient degraded status into the slot for the snapshot's lifetime
+        if is_transient(shape.segment_status) {
+            return write().map(Cow::Owned);
+        }
+        let text = write()?;
+        let len = text.get().len();
+        if len > LONGEST_HELD_TEXT {
+            // a slot that held nothing for a long text is set too, so that later answers are not written twice
+            drop(self.bulk.set(None));
+            return Some(Cow::Owned(text));
+        }
+        if !try_reserve(len) {
+            return Some(Cow::Owned(text));
+        }
+        let (names, _) = pack_names(shape.key, shape.variant);
+        let held = Box::new(Held {
+            names,
+            meta: ShapeMeta::of(shape),
+            text: Some(text),
         });
-        // refused when another worker was first: this answer has its own text either way
-        drop(slot.set(held));
-        text.map(Cow::Owned)
+        match self.bulk.set(Some(held)) {
+            Ok(()) => self
+                .bulk
+                .get()?
+                .as_deref()
+                .and_then(|held| held.text.as_deref().map(Cow::Borrowed)),
+            Err(rejected) => rejected.and_then(|held| held.take_text().map(Cow::Owned)),
+        }
     }
 
     /// The bytes of the texts this slot keeps.
@@ -151,10 +302,22 @@ impl AnswerSlot {
     /// ```
     #[must_use]
     pub fn held_text_bytes(&self) -> usize {
-        [&self.single, &self.bulk]
-            .into_iter()
-            .filter_map(|slot| slot.get()?.as_deref())
-            .fold(0, |sum, held| sum.saturating_add(held.text.get().len()))
+        let single = self
+            .single
+            .get()
+            .and_then(Option::as_deref)
+            .map_or(0, |held| {
+                held.bytes
+                    .len()
+                    .saturating_sub(usize::from(held.bytes.ends_with(b"\n")))
+            });
+        let bulk = self
+            .bulk
+            .get()
+            .and_then(Option::as_deref)
+            .and_then(|held| held.text.as_deref())
+            .map_or(0, |text| text.get().len());
+        single.saturating_add(bulk)
     }
 }
 

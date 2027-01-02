@@ -8,8 +8,16 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
-# hex of the bulk tag into a stack array (already in the tree through the AWS SDK)
-hex = "0.4"
+# SIMD hex encoding for tags and fingerprints (already in the tree)
+const-hex = "1"
+# SIMD byte scanning for request parsing, ETag, and path checks (already in the tree)
+memchr = "2.8"
+# wipes dropped private key PEM buffers from heap memory (already in the tree)
+zeroize = { version = "1", default-features = false }
+# pin projection for TracedFuture without heap-boxing every request (already in the tree)
+pin-project-lite = "0.2"
+# stack-allocated dedup lists for request span attributes (already in the tree)
+smallvec = "1"
 arc-swap.workspace = true
 aws-lc-rs.workspace = true
 axum = { workspace = true, features = ["http1", "tokio", "ws"] }
@@ -37,6 +45,8 @@ tokio-rustls = { workspace = true, features = ["aws_lc_rs", "tls12"] }
 x509-parser = { version = "0.18", default-features = false }
 tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "rt", "sync", "time"] }
 tower-service = "0.3"
+# CORS of the main port (already in the tree)
+tower-http = { version = "0.6", default-features = false, features = ["cors"] }
 tracing.workspace = true
 jiff = { workspace = true, features = ["serde"] }
 percent-encoding = "2"

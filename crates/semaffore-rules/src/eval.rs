@@ -418,12 +418,13 @@ fn compare_ascii_text(have: &str, op: CompareOp, folded: &str) -> Option<bool> {
                 .and_then(|start| have.get(start..))
                 .is_some_and(|tail| tail.eq_ignore_ascii_case(folded)),
         ),
-        CompareOp::Gt
-        | CompareOp::Lt
-        | CompareOp::Ge
-        | CompareOp::Le
-        | CompareOp::Co
-        | CompareOp::In => None,
+        CompareOp::Gt | CompareOp::Lt | CompareOp::Ge | CompareOp::Le => from_ordering(
+            op,
+            have.bytes()
+                .map(|b| b.to_ascii_lowercase())
+                .cmp(folded.bytes()),
+        ),
+        CompareOp::Co | CompareOp::In => None,
     }
 }
 
@@ -440,7 +441,7 @@ fn member(left: Operand<'_>, right: &Literal) -> Option<bool> {
         },
         Literal::Floats(list) => {
             let have = left.to_float()?;
-            Some(list.iter().any(|f| float_eq(*f, have)))
+            Some(list.contains(have))
         }
         Literal::Strs(list) => match left {
             Operand::Str(s) => Some(list.contains(s)),

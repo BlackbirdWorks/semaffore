@@ -8,6 +8,8 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+# zero-copy pre-serialized single-flag response bytes (already in the tree)
+bytes = "1"
 # the 64-bit FNV-1a that semaphore names a flag configuration with
 fnv = "1"
 jiff.workspace = true

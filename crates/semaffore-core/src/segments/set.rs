@@ -97,7 +97,7 @@ impl Segments {
     /// Define a static segment.
     pub fn add_static(&mut self, name: &str, members: impl IntoIterator<Item = String>) {
         let members = StaticMembers::new(members.into_iter().collect());
-        self.statics.insert(name.to_owned(), Arc::new(members));
+        self.statics.insert(Arc::from(name), Arc::new(members));
     }
 
     /// The digest of the members of the static segment `name`; none when the segment is not static.
@@ -139,14 +139,16 @@ impl Segments {
 
     /// The lookup segments the background work is for: in a binding of a file, those that a flag set holds. A
     /// definition that every flag set skips, for an earlier one of its name, costs no store command and holds nothing.
-    pub(super) fn used_lookups(&self) -> impl Iterator<Item = (&String, &Arc<LookupSegment>)> {
+    pub(super) fn used_lookups(&self) -> impl Iterator<Item = (&Arc<str>, &Arc<LookupSegment>)> {
         self.lookups
             .iter()
             .filter(|(_, seg)| !self.shared || Arc::strong_count(seg) > 1)
     }
 
     /// The snapshot segments, as [`Segments::used_lookups`].
-    pub(super) fn used_snapshots(&self) -> impl Iterator<Item = (&String, &Arc<SnapshotSegment>)> {
+    pub(super) fn used_snapshots(
+        &self,
+    ) -> impl Iterator<Item = (&Arc<str>, &Arc<SnapshotSegment>)> {
         self.snapshots
             .iter()
             .filter(|(_, snap)| !self.shared || Arc::strong_count(snap) > 1)
@@ -287,7 +289,7 @@ impl Segments {
                 .entry(lookup.spec.connection.as_str())
                 .or_default()
                 .push(ProbeSegment {
-                    name: name.clone(),
+                    name: name.to_string(),
                     layout: lookup.spec.layout,
                     key: lookup.spec.key.clone(),
                     missing: lookup.spec.missing,
@@ -302,7 +304,7 @@ impl Segments {
                 .entry(snap.spec.connection.as_str())
                 .or_default()
                 .push(ProbeSegment {
-                    name: name.clone(),
+                    name: name.to_string(),
                     layout: Layout::Set,
                     key: snap.spec.key.clone(),
                     missing: snap.spec.missing,
@@ -571,7 +573,7 @@ impl Segments {
         let cache = Answered::new(spec.max_entries);
         let state = self.states.of(&spec.connection);
         self.lookups.insert(
-            name.to_owned(),
+            Arc::from(name),
             Arc::new(LookupSegment {
                 state,
                 breaker: breaker.map(Breaker::new).map(Arc::new),
@@ -660,10 +662,10 @@ impl Segments {
                 .watch
                 .lock()
                 .get(connection)
-                .and_then(|watch| watch.classes.get(name).copied());
+                .and_then(|watch| watch.classes.get(name.as_ref()).copied());
             if let Some(class) = class {
                 let watch = told.entry(connection.clone()).or_default();
-                watch.classes.insert(name.clone(), class);
+                watch.classes.insert(name.as_ref().to_owned(), class);
             }
             let mut sharers = held.set.sharers.lock();
             sharers

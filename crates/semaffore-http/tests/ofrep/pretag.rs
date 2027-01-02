@@ -183,14 +183,9 @@ impl Relay {
             headers.insert(header::IF_NONE_MATCH, tag);
         }
         let mut request = Request::new(Body::from(ask.body.to_owned()));
+        *request.uri_mut() = Uri::from_static("/ofrep/v1/evaluate/flags");
         *request.headers_mut() = headers;
-        evaluate_bulk(
-            State(self.state.clone()),
-            Uri::from_static("/ofrep/v1/evaluate/flags"),
-            Some(Extension(trace)),
-            request,
-        )
-        .await
+        evaluate_bulk(State(self.state.clone()), Some(Extension(trace)), request).await
     }
 
     async fn send_traced(&self, ask: Ask<'_>, tag: Option<&str>, trace: Trace) -> Answer {
@@ -1109,17 +1104,12 @@ async fn a_request_holds_no_count_of_the_relay_snapshot_while_its_body_arrives()
         Ok::<_, std::convert::Infallible>(VIP)
     });
     let request = Request::builder()
+        .uri("/ofrep/v1/evaluate/flags")
         .header("x-api-key", sample_value(KEY_ONE))
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from_stream(body))
         .expect("request");
-    let response = evaluate_bulk(
-        State(relay.state.clone()),
-        Uri::from_static("/ofrep/v1/evaluate/flags"),
-        None,
-        request,
-    )
-    .await;
+    let response = evaluate_bulk(State(relay.state.clone()), None, request).await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(*during.lock(), before);
 }

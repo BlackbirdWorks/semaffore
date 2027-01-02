@@ -58,9 +58,38 @@ fn id_at(text: &str, place: Place) -> Option<&str> {
 }
 
 impl Members {
+    /// An empty set with room reserved for `entries` ids so building a set of known size avoids repeated growth.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_core::Members;
+    ///
+    /// let mut members = Members::with_capacity(2);
+    /// members.insert("u-1");
+    /// members.insert("u-2");
+    /// assert_eq!(members.len(), 2);
+    /// ```
+    #[must_use]
+    pub fn with_capacity(entries: usize) -> Self {
+        if entries == 0 {
+            return Self::default();
+        }
+        Self {
+            hasher: std::hash::RandomState::default(),
+            blocks: vec![Block {
+                places: HashTable::with_capacity(entries),
+                text: String::with_capacity(entries.saturating_mul(16)),
+            }],
+        }
+    }
+
     /// Whether `id` is one of the ids.
     #[must_use]
     pub fn contains(&self, id: &str) -> bool {
+        if self.blocks.is_empty() {
+            return false;
+        }
         let hash = self.hasher.hash_one(id);
         self.blocks.iter().any(|block| {
             block
@@ -124,12 +153,16 @@ impl Members {
     pub fn fitted(mut self) -> Self {
         let hasher = &self.hasher;
         for block in &mut self.blocks {
-            // a copy: an allocator may leave a text that is told to shrink where it is, with all its room
-            block.text = block.text.as_str().to_owned();
-            let text = &block.text;
-            block
-                .places
-                .shrink_to_fit(|place| hasher.hash_one(id_at(text, *place).unwrap_or_default()));
+            if block.text.capacity() > block.text.len() {
+                // a copy: an allocator may leave a text that is told to shrink where it is, with all its room
+                block.text = block.text.as_str().to_owned();
+            }
+            if block.places.capacity() > block.places.len() {
+                let text = &block.text;
+                block.places.shrink_to_fit(|place| {
+                    hasher.hash_one(id_at(text, *place).unwrap_or_default())
+                });
+            }
         }
         self
     }

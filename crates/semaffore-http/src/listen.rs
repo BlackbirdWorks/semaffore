@@ -573,6 +573,27 @@ struct Stop {
     first_by: Option<(Instant, Duration)>,
 }
 
+async fn call_service<S>(
+    mut service: S,
+    request: Request,
+    write: Option<Duration>,
+) -> Result<Response, Cut>
+where
+    S: Service<Request, Response = Response, Error = Infallible>,
+{
+    let call = async {
+        poll_fn(|cx| service.poll_ready(cx))
+            .await
+            .map_err(|never| match never {})?;
+        service.call(request).await
+    };
+    let response = match write {
+        Some(limit) => tokio::time::timeout(limit, call).await.map_err(|_| Cut)?,
+        None => call.await,
+    };
+    Ok(response.unwrap_or_else(|never: Infallible| match never {}))
+}
+
 async fn run<I, S>(speaks: Speaks, conn: Conn<I>, service: S, served: Served)
 where
     I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -610,26 +631,17 @@ where
         },
     };
     let io = TokioIo::new(stream);
-    let write = limits.write.unwrap_or(Duration::MAX);
+    let write = limits.write;
     let bounded_streams = limits.write.is_some();
     let hyper_service = service_fn(move |mut request: hyper::Request<Incoming>| {
-        let mut service = service.clone();
+        let service = service.clone();
         told.asked.store(true, Ordering::Relaxed);
         let stopping = told.stopping.load(Ordering::Relaxed);
         let h2 = request.version() == Version::HTTP_2;
         describe(&mut request, peer, tls, &place);
         let request = request.map(axum::body::Body::new);
         async move {
-            let call = async {
-                poll_fn(|cx| service.poll_ready(cx))
-                    .await
-                    .map_err(|never| match never {})?;
-                service.call(request).await
-            };
-            let mut response = tokio::time::timeout(write, call)
-                .await
-                .map_err(|_| Cut)?
-                .unwrap_or_else(|never: Infallible| match never {});
+            let mut response = call_service(service, request, write).await?;
             Ok::<_, Cut>(if h2 {
                 held(response, bounded_streams)
             } else {

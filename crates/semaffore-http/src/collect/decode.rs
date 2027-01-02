@@ -120,7 +120,7 @@ impl<'de> Visitor<'de> for Top<'_> {
         let mut room = usize::MAX;
         let keep = (self.admission.takes)(EventKind::Feature);
         let mut batch = None;
-        while let Some(name) = access.next_key::<String>()? {
+        while let Some(Name(name)) = access.next_key::<Name<'de>>()? {
             if spells(&name, "meta") {
                 access.next_value_seed(Check {
                     kind: &mut kind,
@@ -227,7 +227,7 @@ impl<'de> Visitor<'de> for Element<'_, '_> {
 
     fn visit_map<A: MapAccess<'de>>(self, mut access: A) -> Result<(), A::Error> {
         let mut fields = Fields::default();
-        while let Some(name) = access.next_key::<String>()? {
+        while let Some(Name(name)) = access.next_key::<Name<'de>>()? {
             fields.read(&name, &mut access, self.events.admission, self.events.tally)?;
         }
         self.batch
@@ -343,6 +343,20 @@ impl Fields {
         admission: &Admission<'_>,
         tally: &mut Tally,
     ) -> Result<(), A::Error> {
+        // fast path exact canonical camelCase names before falling back to Unicode folding
+        if let Some(member) = match name {
+            "kind" => Some(&mut self.kind),
+            "contextKind" => Some(&mut self.context_kind),
+            "userKey" => Some(&mut self.user_key),
+            "key" => Some(&mut self.key),
+            "variation" => Some(&mut self.variation),
+            "version" => Some(&mut self.version),
+            "source" => Some(&mut self.source),
+            _ => None,
+        } {
+            member.put(access.next_value_seed(Reader::Scalar)?, Read::text);
+            return Ok(());
+        }
         let text = [
             ("kind", &mut self.kind),
             ("contextKind", &mut self.context_kind),

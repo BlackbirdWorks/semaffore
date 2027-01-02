@@ -1,6 +1,7 @@
 //! The recovery of a lost connection, wired to this adapter: what a lookup call told, the probe commands, the sends,
 //! the read of the slots, the waits and the log lines. Every decision is in [`semaffore_breaker`].
 
+use std::fmt::Write as _;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -64,13 +65,30 @@ fn key_of(command: &Command) -> &str {
 }
 
 /// Another key of the slot of `key`, with `key` in front: the key with itself as a hash tag after it, which a key that
-/// has a tag keeps its own of. A name with braces of its own that leave no such tag gets a number after it, the first
-/// that gives the slot (one in 16384 does).
+/// has a tag keeps its own of, or `:probe` when the key already has a tag. A name with braces of its own that leave no
+/// usable tag gets a number after it in one reused buffer, bounded to avoid stalling under the recovery lock.
 fn beside(key: &str) -> Option<String> {
     let slot = slot_of(key);
-    std::iter::once(format!("{key}{{{key}}}"))
-        .chain((0..1_u32 << 20).map(|n| format!("{key}#{n}")))
-        .find(|other| slot_of(other) == slot)
+    let tagged = format!("{key}{{{key}}}");
+    if slot_of(&tagged) == slot {
+        return Some(tagged);
+    }
+    let suffixed = format!("{key}:probe");
+    if slot_of(&suffixed) == slot {
+        return Some(suffixed);
+    }
+    let mut cand = String::with_capacity(key.len().saturating_add(16));
+    cand.push_str(key);
+    cand.push('#');
+    let base = cand.len();
+    for n in 0..65_536_u32 {
+        cand.truncate(base);
+        let _ = write!(cand, "{n}");
+        if slot_of(&cand) == slot {
+            return Some(cand);
+        }
+    }
+    None
 }
 
 /// What a reply of the lookup call told of its command.

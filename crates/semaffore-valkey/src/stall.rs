@@ -229,9 +229,10 @@ impl Remaker {
             tracing::warn!(connection = %name, "the valkey client of a node could not be made again");
         }
         // the client tells no cause: the relay's own dial does
+        let roots = link.roots.as_deref().cloned();
         match Dial::of(
             std::slice::from_ref(&node.address),
-            link.roots.clone(),
+            roots,
             link.connect_timeout,
         ) {
             Some(dial) => Some(dial.class().await.unwrap_or(Class::Timeout)),

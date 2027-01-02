@@ -53,7 +53,7 @@ pub enum Literal {
     /// A list of integers.
     Ints(IntList),
     /// A list of decimals.
-    Floats(Vec<f64>),
+    Floats(FloatList),
     /// A list of strings.
     Strs(StrList),
 }
@@ -158,6 +158,60 @@ impl From<Vec<String>> for StrList {
     fn from(mut list: Vec<String>) -> Self {
         list.sort_unstable();
         Self(list.into_iter().map(String::into_boxed_str).collect())
+    }
+}
+
+/// The finite decimals of a list literal, sorted and searched by halves as [`StrList`] is; repeats stay.
+///
+/// Negative zero is normalized to positive zero so binary search matches IEEE equality (`-0.0 == 0.0`).
+///
+/// # Examples
+///
+/// ```
+/// use semaffore_rules::FloatList;
+///
+/// let list = FloatList::from(vec![3.5, -0.0, 3.5]);
+/// assert!(list.contains(0.0) && list.contains(3.5) && !list.contains(f64::NAN));
+/// assert_eq!(list.len(), 3);
+/// ```
+#[derive(Debug, Clone, PartialEq)]
+pub struct FloatList(Box<[f64]>);
+
+impl FloatList {
+    /// Whether `item` is in the list (NaN never matches).
+    #[must_use]
+    pub fn contains(&self, item: f64) -> bool {
+        if item.is_nan() {
+            return false;
+        }
+        let target = if item == 0.0 { 0.0 } else { item };
+        self.0
+            .binary_search_by(|held| held.total_cmp(&target))
+            .is_ok()
+    }
+
+    /// The number of elements, repeats included.
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Whether the list has no element.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl From<Vec<f64>> for FloatList {
+    fn from(mut list: Vec<f64>) -> Self {
+        for value in &mut list {
+            if *value == 0.0 {
+                *value = 0.0;
+            }
+        }
+        list.sort_unstable_by(f64::total_cmp);
+        Self(list.into_boxed_slice())
     }
 }
 
@@ -285,5 +339,53 @@ impl Query {
     #[must_use]
     pub const fn has_segments(&self) -> bool {
         !self.terms.is_empty()
+    }
+
+    /// Top-level attribute names this query reads from [`crate::EvalContext::attribute`], or `None` when the query
+    /// can read dynamic or whole-context attributes. `"key"`, `"targetingKey"`, and `"anonymous"` are read from
+    /// dedicated fields of [`crate::EvalContext`] and are omitted.
+    #[must_use]
+    pub fn needed_attributes(&self) -> Option<Vec<&str>> {
+        let mut out = Vec::new();
+        collect_node_attributes(&self.root, &self.terms, &mut out).then_some(out)
+    }
+}
+
+pub(crate) fn note_root<'a>(path: &'a [String], out: &mut Vec<&'a str>) {
+    let Some(first) = path.first().map(String::as_str) else {
+        return;
+    };
+    if matches!(first, "key" | "targetingKey" | "anonymous") {
+        return;
+    }
+    if !out.contains(&first) {
+        out.push(first);
+    }
+}
+
+fn collect_node_attributes<'a>(
+    node: &'a Node,
+    terms: &'a [SegmentTerm],
+    out: &mut Vec<&'a str>,
+) -> bool {
+    match node {
+        Node::Paren { inner, .. } => collect_node_attributes(inner, terms, out),
+        Node::Logical { first, rest } => {
+            collect_node_attributes(first, terms, out)
+                && rest
+                    .iter()
+                    .all(|link| collect_node_attributes(&link.operand, terms, out))
+        }
+        Node::Present(path) | Node::Compare { path, .. } => {
+            note_root(path, out);
+            true
+        }
+        Node::Segment(index) => {
+            if let Some(term) = terms.get(*index) {
+                note_root(&term.path, out);
+            }
+            true
+        }
+        Node::JsonLogic(logic) => logic.collect_needed(terms, out),
     }
 }

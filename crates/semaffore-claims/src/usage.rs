@@ -42,7 +42,9 @@ impl UsageSlot {
     /// ```
     #[inline]
     pub fn add(&self, by: i64, now: i64) {
-        self.last.fetch_max(now, Ordering::Relaxed);
+        if self.last.load(Ordering::Relaxed) < now {
+            self.last.fetch_max(now, Ordering::Relaxed);
+        }
         // `Release`, with the `Acquire` of the take: the take that has this count also sees its time
         self.count.fetch_add(by, Ordering::Release);
     }

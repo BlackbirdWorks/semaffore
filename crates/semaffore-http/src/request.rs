@@ -19,6 +19,7 @@ use semaffore_rules::num::{float_to_int, is_integral};
 use serde::Deserializer as _;
 use serde::de::{self, DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Number, Value};
+use smallvec::SmallVec;
 use thiserror::Error;
 
 const MAX_CONVERT_DEPTH: u8 = 16;
@@ -111,6 +112,301 @@ pub fn decode_eval_context(
         },
         wanted,
     )))
+}
+
+/// Fast single-flag variant of [`decode_eval_context`] that allocates only the needed attributes.
+///
+/// Allocates `targetingKey`, `anonymous`, and the top-level attributes listed in `needed`, while still validating the
+/// rest of the JSON body identically. Falls back to [`decode_eval_context`] for repeated, escaped, deeply nested, or
+/// wide objects.
+///
+/// # Errors
+/// [`BodyError`] for the exact same invalid inputs as [`decode_eval_context`].
+///
+/// # Examples
+///
+/// ```
+/// use std::sync::Arc;
+///
+/// use semaffore_http::{BodyError, decode_eval_context_for};
+///
+/// let body = br#"{"context":{"targetingKey":"user","plan":"pro","unused":{"a":1}}}"#;
+/// let needed = [Box::from("plan")];
+/// let context = decode_eval_context_for(body, false, &Arc::default(), &needed)?.ok_or(BodyError)?;
+/// assert_eq!(context.key, "user");
+/// assert_eq!(context.attributes.len(), 1);
+/// # Ok::<(), BodyError>(())
+/// ```
+pub fn decode_eval_context_for(
+    body: &[u8],
+    allow_date: bool,
+    enrichment: &Arc<Map<String, Value>>,
+    needed: &[Box<str>],
+) -> Result<Option<Context>, BodyError> {
+    let text = BodyError::utf8_lossy_per_byte(body);
+    let text = BodyError::mend_surrogates(&text);
+    let mut fallback = false;
+    let mut deserializer = serde_json::Deserializer::from_str(&text);
+    let result = (&mut deserializer).deserialize_any(SelectiveTop {
+        needed,
+        fallback: &mut fallback,
+    });
+    if fallback {
+        return decode_eval_context(body, allow_date, false, enrichment)
+            .map(|opt| opt.map(|(ctx, _)| ctx));
+    }
+    let slots = result.map_err(|_| BodyError)?;
+    deserializer.end().map_err(|_| BodyError)?;
+    let Some(slots) = slots else {
+        return Ok(None);
+    };
+    let key = match slots.targeting_key {
+        Value::String(key) => key,
+        _ => String::new(),
+    };
+    let req_anon = if slots.anonymous_value.is_null() {
+        slots.attributes.get("anonymous")
+    } else {
+        Some(&slots.anonymous_value)
+    };
+    let anonymous = enrichment.get("anonymous").or(req_anon) == Some(&Value::Bool(true));
+    Ok(Some(Context {
+        key,
+        anonymous,
+        attributes: slots.attributes,
+        enrichment: Arc::clone(enrichment),
+    }))
+}
+
+#[derive(Default)]
+struct SelectiveSlots {
+    present: bool,
+    targeting_key: Value,
+    anonymous_value: Value,
+    attributes: Map<String, Value>,
+}
+
+impl SelectiveSlots {
+    fn clear(&mut self) {
+        self.present = false;
+        self.targeting_key = Value::Null;
+        self.anonymous_value = Value::Null;
+        self.attributes.clear();
+    }
+}
+
+struct SelectiveTop<'a> {
+    needed: &'a [Box<str>],
+    fallback: &'a mut bool,
+}
+
+impl<'de> Visitor<'de> for SelectiveTop<'_> {
+    type Value = Option<SelectiveSlots>;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("an object or null")
+    }
+
+    fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+        Ok(None)
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut access: A) -> Result<Self::Value, A::Error> {
+        let mut slots = SelectiveSlots::default();
+        let mut saw_context = false;
+        while let Some(BorrowedKey(name)) = access.next_key::<BorrowedKey<'de>>()? {
+            if !is_member(&name, "context") {
+                access.next_value::<IgnoredAny>()?;
+                continue;
+            }
+            if saw_context {
+                *self.fallback = true;
+                return Err(de::Error::custom(""));
+            }
+            saw_context = true;
+            access.next_value_seed(SelectiveContext {
+                slots: &mut slots,
+                needed: self.needed,
+                fallback: self.fallback,
+            })?;
+        }
+        Ok(slots.present.then_some(slots))
+    }
+}
+
+struct SelectiveContext<'a> {
+    slots: &'a mut SelectiveSlots,
+    needed: &'a [Box<str>],
+    fallback: &'a mut bool,
+}
+
+impl<'de> DeserializeSeed<'de> for SelectiveContext<'_> {
+    type Value = ();
+
+    fn deserialize<D: de::Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
+        deserializer.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for SelectiveContext<'_> {
+    type Value = ();
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("an object or null")
+    }
+
+    fn visit_unit<E: de::Error>(self) -> Result<(), E> {
+        self.slots.clear();
+        Ok(())
+    }
+
+    fn visit_map<A: MapAccess<'de>>(mut self, mut access: A) -> Result<(), A::Error> {
+        self.slots.present = true;
+        let wants_anon = self.needed.iter().any(|want| want.as_ref() == "anonymous");
+        let mut seen: SmallVec<[&'de str; 16]> = SmallVec::new();
+        while let Some(BorrowedKey(name)) = access.next_key::<BorrowedKey<'de>>()? {
+            let Cow::Borrowed(borrowed) = name else {
+                *self.fallback = true;
+                return Err(de::Error::custom(""));
+            };
+            if seen.len() == 16 || seen.contains(&borrowed) {
+                *self.fallback = true;
+                return Err(de::Error::custom(""));
+            }
+            seen.push(borrowed);
+            self.read_member(&mut access, borrowed, wants_anon)?;
+        }
+        Ok(())
+    }
+}
+
+impl SelectiveContext<'_> {
+    fn read_member<'de, A: MapAccess<'de>>(
+        &mut self,
+        access: &mut A,
+        name: &str,
+        wants_anon: bool,
+    ) -> Result<(), A::Error> {
+        if name == "targetingKey" {
+            return access.next_value_seed(Merge::new(&mut self.slots.targeting_key, 0));
+        }
+        if name == "anonymous" && !wants_anon {
+            return access.next_value_seed(Merge::new(&mut self.slots.anonymous_value, 0));
+        }
+        if self.needed.iter().any(|want| want.as_ref() == name) {
+            let slot = self
+                .slots
+                .attributes
+                .entry(name.to_owned())
+                .or_insert(Value::Null);
+            return access.next_value_seed(Merge::new(slot, 0));
+        }
+        access.next_value_seed(ValidateSkip {
+            depth: 0,
+            fallback: self.fallback,
+        })
+    }
+}
+
+/// Validates a skipped JSON value identically to [`Merge`] without allocating strings or maps.
+struct ValidateSkip<'a> {
+    depth: u8,
+    fallback: &'a mut bool,
+}
+
+impl<'de> DeserializeSeed<'de> for ValidateSkip<'_> {
+    type Value = ();
+
+    fn deserialize<D: de::Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
+        deserializer.deserialize_any(self)
+    }
+}
+
+impl ValidateSkip<'_> {
+    fn check_number<E: de::Error>(self, read: &Number) -> Result<(), E> {
+        read.as_f64()
+            .and_then(|float| normalize_f64(float, self.depth))
+            .ok_or_else(|| E::custom("number out of range"))?;
+        Ok(())
+    }
+}
+
+impl<'de> Visitor<'de> for ValidateSkip<'_> {
+    type Value = ();
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("any JSON value")
+    }
+
+    fn visit_unit<E: de::Error>(self) -> Result<(), E> {
+        Ok(())
+    }
+
+    fn visit_bool<E: de::Error>(self, _: bool) -> Result<(), E> {
+        Ok(())
+    }
+
+    fn visit_i64<E: de::Error>(self, v: i64) -> Result<(), E> {
+        self.check_number(&Number::from(v))
+    }
+
+    fn visit_u64<E: de::Error>(self, v: u64) -> Result<(), E> {
+        self.check_number(&Number::from(v))
+    }
+
+    fn visit_f64<E: de::Error>(self, v: f64) -> Result<(), E> {
+        normalize_f64(v, self.depth).ok_or_else(|| E::custom("number out of range"))?;
+        Ok(())
+    }
+
+    fn visit_borrowed_str<E: de::Error>(self, _: &'de str) -> Result<(), E> {
+        Ok(())
+    }
+
+    fn visit_str<E: de::Error>(self, _: &str) -> Result<(), E> {
+        Ok(())
+    }
+
+    fn visit_string<E: de::Error>(self, _: String) -> Result<(), E> {
+        Ok(())
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut access: A) -> Result<(), A::Error> {
+        let next_depth = self.depth.saturating_add(1);
+        while access
+            .next_element_seed(ValidateSkip {
+                depth: next_depth,
+                fallback: self.fallback,
+            })?
+            .is_some()
+        {}
+        Ok(())
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut access: A) -> Result<(), A::Error> {
+        if self.depth >= MAX_CONVERT_DEPTH {
+            *self.fallback = true;
+            return Err(de::Error::custom(""));
+        }
+        let next_depth = self.depth.saturating_add(1);
+        let mut seen: SmallVec<[&'de str; 8]> = SmallVec::new();
+        while let Some(BorrowedKey(name)) = access.next_key::<BorrowedKey<'de>>()? {
+            let Cow::Borrowed(borrowed) = name else {
+                *self.fallback = true;
+                return Err(de::Error::custom(""));
+            };
+            if seen.len() == 8 || seen.contains(&borrowed) {
+                *self.fallback = true;
+                return Err(de::Error::custom(""));
+            }
+            seen.push(borrowed);
+            access.next_value_seed(ValidateSkip {
+                depth: next_depth,
+                fallback: self.fallback,
+            })?;
+        }
+        Ok(())
+    }
 }
 
 fn flag_list_of(context: &Map<String, Value>) -> BTreeSet<String> {
@@ -483,12 +779,25 @@ impl<'de> Visitor<'de> for FlagList {
     }
 }
 
-/// `encoding/json` v2 with `MatchCaseInsensitiveNames`: case is ignored, and so are `_` and `-`.
+/// `encoding/json` v2 with `MatchCaseInsensitiveNames`: case is ignored (including `ſ` -> `s` and `K` -> `k` as Go
+/// `strings.EqualFold` does), and so are `_` and `-`.
 fn is_member(name: &str, member: &str) -> bool {
-    name.bytes()
-        .filter(|b| !matches!(b, b'_' | b'-'))
-        .map(|b| b.to_ascii_lowercase())
-        .eq(member.bytes())
+    if name.is_ascii() {
+        return name
+            .bytes()
+            .filter(|b| !matches!(b, b'_' | b'-'))
+            .map(|b| b.to_ascii_lowercase())
+            .eq(member.bytes());
+    }
+    let folded = name
+        .chars()
+        .filter(|c| !matches!(c, '_' | '-'))
+        .map(|c| match c {
+            '\u{017F}' => 's',
+            '\u{212A}' => 'k',
+            other => other.to_ascii_lowercase(),
+        });
+    folded.eq(member.chars())
 }
 
 impl BodyError {
@@ -519,24 +828,29 @@ impl BodyError {
 
     /// A surrogate escape that has no partner becomes `�`, as Go reads it; a pair stays. Only strings are looked at.
     pub(crate) fn mend_surrogates(text: &str) -> Cow<'_, str> {
-        if !text.as_bytes().contains(&b'\\') || !text.contains("\\u") {
+        let bytes = text.as_bytes();
+        if memchr::memchr(b'\\', bytes).is_none() || memchr::memmem::find(bytes, b"\\u").is_none() {
             return Cow::Borrowed(text);
         }
-        let bytes = text.as_bytes();
         let mut out = String::new();
         let mut copied = 0;
         let (mut i, mut in_string) = (0, false);
-        while let Some(&byte) = bytes.get(i) {
-            match byte {
-                b'"' => in_string = !in_string,
-                b'\\' if in_string => {
+        while let Some(rest) = bytes.get(i..) {
+            let Some(offset) = memchr::memchr2(b'"', b'\\', rest) else {
+                break;
+            };
+            i = i.saturating_add(offset);
+            match bytes.get(i) {
+                Some(b'"') => {
+                    in_string = !in_string;
+                    i = i.saturating_add(1);
+                }
+                Some(b'\\') if in_string => {
                     let step = mend_surrogate_escape(text, bytes, i, &mut copied, &mut out);
                     i = i.saturating_add(step);
-                    continue;
                 }
-                _ => {}
+                _ => i = i.saturating_add(1),
             }
-            i = i.saturating_add(1);
         }
         if out.is_empty() {
             return Cow::Borrowed(text);

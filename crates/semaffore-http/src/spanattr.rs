@@ -2,13 +2,14 @@
 //!
 //! Request headers and flag metadata keys: the lists of the bootstrap, and for one flag the ones that the flag adds.
 
-use std::collections::HashSet;
+use std::borrow::Cow;
 
 use axum::http::{HeaderMap, header};
 use semaffore_config::{Flag, check_span_header};
 use semaffore_core::{Attr, Child};
 use semaffore_eval::Outcome;
 use serde_json::Value;
+use smallvec::SmallVec;
 
 /// The longest value of a span attribute: a longer one is cut on a character boundary.
 const MAX_VALUE_BYTES: usize = 256;
@@ -27,10 +28,7 @@ pub struct SpanEntries {
 }
 
 fn capped(value: &str) -> String {
-    let mut end = value.len().min(MAX_VALUE_BYTES);
-    while !value.is_char_boundary(end) {
-        end = end.saturating_sub(1);
-    }
+    let end = value.floor_char_boundary(MAX_VALUE_BYTES);
     value.get(..end).unwrap_or_default().to_owned()
 }
 
@@ -54,18 +52,22 @@ impl SpanEntries {
         headers: &HeaderMap,
         names: impl Iterator<Item = &'a String>,
     ) {
-        let mut seen = HashSet::new();
+        let mut seen: SmallVec<[Cow<'a, str>; 8]> = SmallVec::new();
         for name in names {
-            let lower = name.to_ascii_lowercase();
+            let lower = if name.bytes().any(|b| b.is_ascii_uppercase()) {
+                Cow::Owned(name.to_ascii_lowercase())
+            } else {
+                Cow::Borrowed(name.as_str())
+            };
             // the tag that a client sends back can be derived from the API key
             if lower == header::IF_NONE_MATCH.as_str()
                 || check_span_header(&lower, &self.refused_headers).is_err()
-                || !seen.insert(lower.clone())
+                || seen.iter().any(|item| item.as_ref() == lower.as_ref())
             {
                 continue;
             }
             let values: Vec<String> = headers
-                .get_all(&lower)
+                .get_all(lower.as_ref())
                 .iter()
                 .take(MAX_HEADER_VALUES)
                 .map(|value| capped(&String::from_utf8_lossy(value.as_bytes())))
@@ -73,12 +75,13 @@ impl SpanEntries {
             if !values.is_empty() {
                 span.set_named(&format!("http.request.header.{lower}"), Attr::Strs(values));
             }
+            seen.push(lower);
         }
     }
 
     /// The span of a request that answers many flags, or none: the headers of the bootstrap (Go `SpanRequestHeaders`).
     pub(crate) fn record_request(&self, span: &mut Child, headers: &HeaderMap) {
-        if span.is_on() {
+        if span.is_on() && !self.request_headers.is_empty() {
             self.record_headers(span, headers, self.request_headers.iter());
         }
     }
@@ -95,22 +98,27 @@ impl SpanEntries {
             return;
         }
         let own = flag.and_then(|flag| flag.span_attributes.as_ref());
-        self.record_headers(
-            span,
-            headers,
-            self.request_headers
-                .iter()
-                .chain(own.iter().flat_map(|own| own.request_headers.iter())),
-        );
-        let mut seen = HashSet::new();
+        if !self.request_headers.is_empty()
+            || own.is_some_and(|own| !own.request_headers.is_empty())
+        {
+            self.record_headers(
+                span,
+                headers,
+                self.request_headers
+                    .iter()
+                    .chain(own.iter().flat_map(|own| own.request_headers.iter())),
+            );
+        }
+        let mut seen: SmallVec<[&str; 8]> = SmallVec::new();
         for key in self
             .flag_metadata
             .iter()
             .chain(own.iter().flat_map(|own| own.flag_metadata.iter()))
         {
-            if key.is_empty() || !seen.insert(key.as_str()) {
+            if key.is_empty() || seen.contains(&key.as_str()) {
                 continue;
             }
+            seen.push(key.as_str());
             // the rule name is not in the flag's metadata, and takes the place of a flag entry of that name
             let value = match outcome.evaluated_rule_name() {
                 Some(name) if key == "evaluatedRuleName" => Some(Attr::Str(name.to_owned())),

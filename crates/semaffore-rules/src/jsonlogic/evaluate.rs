@@ -180,7 +180,7 @@ impl Args {
         let value = only.eval(env)?;
         Ok(value
             .items(env.budget)?
-            .map_or_else(|| Evaluated::One(value.clone()), Evaluated::List))
+            .map_or(Evaluated::One(value), Evaluated::List))
     }
 }
 

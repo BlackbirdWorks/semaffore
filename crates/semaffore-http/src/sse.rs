@@ -144,7 +144,7 @@ impl Drop for Live {
 
 impl Live {
     fn is_allowed(&self) -> bool {
-        self.stream.is_allowed(&self.registry.load())
+        self.stream.is_allowed(&self.registry.peek())
     }
 
     /// The next frame; none ends the stream. The rights are looked at before each frame, so that a client whose
@@ -193,7 +193,7 @@ impl Streamed {
     pub(crate) async fn ended(self) {
         let mut publications = self.registry.watch_publications();
         let slot = self.stream.slot();
-        while self.stream.is_allowed(&self.registry.load()) {
+        while self.stream.is_allowed(&self.registry.peek()) {
             tokio::select! {
                 () = slot.ended() => return,
                 changed = publications.changed() => if changed.is_err() {

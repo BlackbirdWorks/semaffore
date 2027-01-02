@@ -101,3 +101,109 @@ fn decode_flag_list(
     let want = want.map(|list| list.iter().map(ToString::to_string).collect::<Vec<_>>());
     assert_eq!(semaffore_http::decode_flag_list(body).ok(), want);
 }
+
+fn enrich_anon(value: bool) -> Arc<Map<String, Value>> {
+    let mut map = Map::new();
+    map.insert("anonymous".to_owned(), Value::Bool(value));
+    Arc::new(map)
+}
+
+#[rstest]
+#[case::key_only_rich_context(
+    br#"{"context":{"targetingKey":"u1","plan":"pro","nested":{"a":[1,2.0,true,null,"x"]}}}"#,
+    &[][..],
+    None,
+    false,
+)]
+#[case::selective_subset(
+    br#"{"context":{"targetingKey":"u1","plan":"pro","age":31,"unused":{"k":"v"}}}"#,
+    &["plan", "age"][..],
+    None,
+    false,
+)]
+#[case::dup_conflict_in_skipped(
+    br#"{"context":{"targetingKey":"u1","unused":"a","unused":1}}"#,
+    &[][..],
+    None,
+    true,
+)]
+#[case::dup_same_type_in_skipped(
+    br#"{"context":{"targetingKey":"u1","unused":"a","unused":"b"}}"#,
+    &[][..],
+    None,
+    true,
+)]
+#[case::nested_dup_conflict_in_skipped(
+    br#"{"context":{"targetingKey":"u1","unused":{"x":1,"x":"s"}}}"#,
+    &[][..],
+    None,
+    true,
+)]
+#[case::escaped_dup_key(
+    br#"{"context":{"targetingKey":"u1","a":1,"\u0061":"s"}}"#,
+    &[][..],
+    None,
+    true,
+)]
+#[case::repeated_context_fallback(
+    br#"{"context":{"targetingKey":"u1","plan":"free"},"context":{"plan":"pro"}}"#,
+    &["plan"][..],
+    None,
+    true,
+)]
+#[case::anonymous_enrichment_overrides(
+    br#"{"context":{"targetingKey":"u1","anonymous":true,"plan":"pro"}}"#,
+    &["plan"][..],
+    Some(false),
+    false,
+)]
+#[case::bucketing_key_anonymous(
+    br#"{"context":{"targetingKey":"u1","anonymous":true,"unused":1}}"#,
+    &["anonymous"][..],
+    None,
+    false,
+)]
+#[case::wide_object_fallback(
+    br#"{"context":{"a0":0,"a1":1,"a2":2,"a3":3,"a4":4,"a5":5,"a6":6,"a7":7,"a8":8,"a9":9,"b0":0,"b1":1,"b2":2,"b3":3,"b4":4,"b5":5,"b6":6,"plan":"pro","targetingKey":"u1"}}"#,
+    &["plan"][..],
+    None,
+    true,
+)]
+#[case::null_body(b"null", &["plan"][..], None, false)]
+#[case::empty_object(b"{}", &["plan"][..], None, false)]
+#[case::null_context(br#"{"context":null}"#, &["plan"][..], None, false)]
+#[case::number_out_of_range(br#"{"context":{"targetingKey":"u1","huge":1e999}}"#, &[][..], None, false)]
+#[case::non_string_targeting_key(br#"{"context":{"targetingKey":123,"plan":"pro"}}"#, &["plan"][..], None, false)]
+fn decode_eval_context_for_matches_full(
+    #[case] body: &[u8],
+    #[case] needed: &[&str],
+    #[case] enrichment_anon: Option<bool>,
+    #[case] falls_back: bool,
+) {
+    let enrichment = enrichment_anon.map_or_else(Arc::default, enrich_anon);
+    let wanted: Vec<Box<str>> = needed.iter().map(|name| Box::from(*name)).collect();
+    let full = decode_eval_context(body, false, false, &enrichment).map(|opt| opt.map(|(c, _)| c));
+    let fast = semaffore_http::decode_eval_context_for(body, false, &enrichment, &wanted);
+    match (full, fast) {
+        (Err(e1), Err(e2)) => assert_eq!(e1, e2),
+        (Ok(None), Ok(None)) => {}
+        (Ok(Some(expected)), Ok(Some(actual))) => {
+            assert_eq!(actual.key, expected.key);
+            assert_eq!(actual.anonymous, expected.anonymous);
+            for name in needed {
+                assert_eq!(actual.attributes.get(*name), expected.attributes.get(*name));
+            }
+            if falls_back {
+                assert_eq!(actual.attributes, expected.attributes);
+            } else {
+                assert!(
+                    actual
+                        .attributes
+                        .keys()
+                        .all(|key| needed.contains(&key.as_str()))
+                );
+            }
+        }
+        (full, fast) => panic!("mismatch: full={full:?}, fast={fast:?}"),
+    }
+}

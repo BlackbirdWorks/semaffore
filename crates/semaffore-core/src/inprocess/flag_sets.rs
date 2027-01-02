@@ -175,7 +175,7 @@ impl FlagSetState {
         if let Some(ready) = current() {
             return ready;
         }
-        let owned = (&self.forms.0, builds);
+        let owned = (self.forms.kept(), builds);
         shared(owned, |kept| &kept.change, current, make).await
     }
 
@@ -233,7 +233,7 @@ impl FlagSetState {
         if let Some(ready) = current() {
             return ready;
         }
-        let owned = (&self.forms.0, builds);
+        let owned = (self.forms.kept(), builds);
         shared(owned, |kept| &kept.configuration, current, make).await
     }
 

@@ -10,6 +10,8 @@ use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 use std::hash::Hasher as _;
+use std::io;
+use std::num::{NonZeroU8, NonZeroU16};
 use std::sync::{Arc, OnceLock};
 
 use fnv::FnvHasher;
@@ -19,7 +21,7 @@ use serde_json::{Map, Value};
 
 use semaffore_rules::num::int_to_float;
 
-use crate::bucket::{MULTIPLIER, PercentagePlan, hash, trunc_u32};
+use crate::bucket::{MULTIPLIER, PercentagePlan, fnv1a_prefix, hash_from, trunc_u32};
 use crate::metadata::AnswerMetadata;
 use crate::prepared::PreparedFlag;
 use crate::queries::Queries;
@@ -380,25 +382,64 @@ impl Outcome<'_> {
     }
 }
 
+/// Inline slot indices for a rule's answers (`place + 1`, fitting `MOST_SLOTS = 32` in one byte).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+enum RuleSlots {
+    #[default]
+    None,
+    One(NonZeroU8),
+    Many(Box<[Option<NonZeroU8>]>),
+}
+
+impl RuleSlots {
+    fn get(&self, place: usize) -> Option<usize> {
+        let slot = match self {
+            Self::None => None,
+            Self::One(slot) => (place == 0).then_some(*slot),
+            Self::Many(slots) => slots.get(place).copied().flatten(),
+        }?;
+        usize::from(slot.get()).checked_sub(1)
+    }
+
+    fn from_iter(iter: impl Iterator<Item = Option<usize>>) -> Self {
+        let packed = |slot: Option<usize>| {
+            slot.and_then(|at| u8::try_from(at.checked_add(1)?).ok())
+                .and_then(NonZeroU8::new)
+        };
+        let mut iter = iter.map(packed);
+        let Some(first) = iter.next() else {
+            return Self::None;
+        };
+        let Some(second) = iter.next() else {
+            return first.map_or(Self::None, Self::One);
+        };
+        let mut many = Vec::with_capacity(iter.size_hint().0.saturating_add(2));
+        many.push(first);
+        many.push(second);
+        many.extend(iter);
+        Self::Many(many.into_boxed_slice())
+    }
+}
+
 /// The precomputed evaluation metadata for one targeting rule.
 #[derive(Debug, Clone, PartialEq)]
 struct PreparedRule {
     condition: Condition,
-    plan: Option<PercentagePlan>,
-    variation_index: Option<usize>,
+    plan: Option<Box<PercentagePlan>>,
+    variation_index: Option<NonZeroU16>,
     requires_bucketing: bool,
     dynamic: bool,
-    written: Box<[Option<usize>]>,
+    written: RuleSlots,
 }
 
 /// The precomputed evaluation metadata for the default rule.
 #[derive(Debug, Clone, PartialEq)]
 struct PreparedDefault {
-    plan: Option<PercentagePlan>,
-    variation_index: Option<usize>,
+    plan: Option<Box<PercentagePlan>>,
+    variation_index: Option<NonZeroU16>,
     requires_bucketing: bool,
     dynamic: bool,
-    written: Box<[Option<usize>]>,
+    written: RuleSlots,
 }
 
 /// The flag as it serves between two dates of its scheduled steps.
@@ -437,9 +478,19 @@ enum Condition {
 fn plan_of(
     rule: &Rule,
     variations: Option<&semaffore_config::Variations>,
-) -> Option<PercentagePlan> {
+) -> Option<Box<PercentagePlan>> {
     let shares = rule.percentage.as_ref().filter(|p| !p.is_empty())?;
-    Some(PercentagePlan::new(shares.iter(), variations))
+    Some(Box::new(PercentagePlan::new(shares.iter(), variations)))
+}
+
+fn compact_index(index: Option<usize>) -> Option<NonZeroU16> {
+    u16::try_from(index?.checked_add(1)?)
+        .ok()
+        .and_then(NonZeroU16::new)
+}
+
+fn expand_index(index: Option<NonZeroU16>) -> Option<usize> {
+    usize::from(index?.get()).checked_sub(1)
 }
 
 /// Most slots of one stage: with [`crate::LONGEST_HELD_TEXT`] it bounds what the answers of a flag can hold.
@@ -469,10 +520,11 @@ impl<'a> SlotPlaces<'a> {
     }
 
     /// The slot of each answer a rule can give, by its place in the percentage plan (which walks the names last to
-    /// first). A disabled rule gives none, and a progressive rule keeps none: what it serves changes with the date.
-    fn of_rule(&mut self, rule: &'a Rule, targeted: bool) -> Box<[Option<usize>]> {
-        if rule.progressive_rollout.is_some() || rule.disable.unwrap_or(false) {
-            return Box::default();
+    /// first). A disabled targeting rule gives none, and a progressive rule keeps none: what it serves changes with the
+    /// date.
+    fn of_rule(&mut self, rule: &'a Rule, targeted: bool) -> RuleSlots {
+        if rule.progressive_rollout.is_some() || (targeted && rule.disable.unwrap_or(false)) {
+            return RuleSlots::None;
         }
         let rule_name = rule
             .name
@@ -488,8 +540,8 @@ impl<'a> SlotPlaces<'a> {
             })
         };
         match rule.percentage.as_ref().filter(|shares| !shares.is_empty()) {
-            Some(shares) => shares.iter().rev().map(|(name, _)| place(name)).collect(),
-            None => rule.variation.as_deref().map(place).into_iter().collect(),
+            Some(shares) => RuleSlots::from_iter(shares.iter().rev().map(|(name, _)| place(name))),
+            None => RuleSlots::from_iter(rule.variation.as_deref().map(place).into_iter()),
         }
     }
 }
@@ -518,7 +570,7 @@ impl Stage {
             .default_rule
             .as_ref()
             .filter(|_| keeps)
-            .map_or_else(Box::default, |rule| places.of_rule(rule, false));
+            .map_or(RuleSlots::None, |rule| places.of_rule(rule, false));
         let variations = flag.variations();
         let rules = flag
             .targeting
@@ -527,25 +579,27 @@ impl Stage {
             .map(|rule| PreparedRule {
                 condition: condition_of(rule, queries),
                 plan: plan_of(rule, variations),
-                variation_index: rule
-                    .variation
-                    .as_deref()
-                    .and_then(|name| variations?.position(name)),
+                variation_index: compact_index(
+                    rule.variation
+                        .as_deref()
+                        .and_then(|name| variations?.position(name)),
+                ),
                 requires_bucketing: rule_requires_bucketing(rule),
                 dynamic: is_dynamic(rule),
                 written: if keeps {
                     places.of_rule(rule, true)
                 } else {
-                    Box::default()
+                    RuleSlots::None
                 },
             })
             .collect();
         let default_rule = flag.default_rule.as_ref().map(|rule| PreparedDefault {
             plan: plan_of(rule, variations),
-            variation_index: rule
-                .variation
-                .as_deref()
-                .and_then(|name| variations?.position(name)),
+            variation_index: compact_index(
+                rule.variation
+                    .as_deref()
+                    .and_then(|name| variations?.position(name)),
+            ),
             requires_bucketing: rule_requires_bucketing(rule),
             dynamic: is_dynamic(rule),
             written: default_written,
@@ -566,10 +620,22 @@ impl Stage {
 
     pub(crate) fn content_hash(&self) -> Option<u64> {
         *self.content_hash.get_or_init(|| {
-            let text = gojson::to_vec(&self.flag).ok()?;
-            let mut hasher = FnvHasher::default();
-            hasher.write(&text);
-            Some(hasher.finish())
+            struct HashWriter(FnvHasher);
+
+            impl io::Write for HashWriter {
+                fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                    self.0.write(buf);
+                    Ok(buf.len())
+                }
+
+                fn flush(&mut self) -> io::Result<()> {
+                    Ok(())
+                }
+            }
+
+            let mut writer = HashWriter(FnvHasher::default());
+            gojson::to_writer(&mut writer, &self.flag).ok()?;
+            Some(writer.0.finish())
         })
     }
 
@@ -592,7 +658,7 @@ impl Stage {
             Some(at) => &self.prepared_rule(at)?.written,
             None => &self.default_rule.as_ref()?.written,
         };
-        self.written.get((*slots.get(place)?)?)
+        self.written.get(slots.get(place)?)
     }
 
     /// The answer slots of this stage.
@@ -643,6 +709,19 @@ pub(crate) fn rule_requires_bucketing(rule: &Rule) -> bool {
 
 /// The evaluation date in nanoseconds since the epoch: the `currentDateTime` of the context (RFC 3339 only, as
 /// semaphore reads it) or the clock.
+fn cached_date(cached: Option<&Cell<Option<i128>>>, ctx: &Context, clock: &dyn Clock) -> i128 {
+    cached.map_or_else(
+        || current_date(ctx, clock),
+        |cell| {
+            cell.get().unwrap_or_else(|| {
+                let now = current_date(ctx, clock);
+                cell.set(Some(now));
+                now
+            })
+        },
+    )
+}
+
 fn current_date(ctx: &Context, clock: &dyn Clock) -> i128 {
     let read = |name: &str| -> Option<i128> {
         let text = ctx.attribute(name)?.get("currentDateTime")?.as_str()?;
@@ -744,7 +823,7 @@ fn progressive_current(
     Some(clamp_progressive(initial_pct, end_pct, current))
 }
 
-fn progressive<'a>(rule: &'a Rule, flag_key: &str, key: &str, now: i128) -> Option<&'a str> {
+fn progressive<'a>(rule: &'a Rule, flag_key_hash: u32, key: &str, now: i128) -> Option<&'a str> {
     let rollout = rule.progressive_rollout.as_ref()?;
     let (initial, end) = (rollout.initial.as_ref()?, rollout.end.as_ref()?);
     let (initial_date, end_date) = (initial.date?.unix_nanos(), end.date?.unix_nanos());
@@ -763,7 +842,7 @@ fn progressive<'a>(rule: &'a Rule, flag_key: &str, key: &str, now: i128) -> Opti
         ),
         now,
     )?;
-    let bucket = hash(flag_key, key, trunc_u32(100.0 * MULTIPLIER));
+    let bucket = hash_from(flag_key_hash, key, trunc_u32(100.0 * MULTIPLIER));
     Some(if bucket < trunc_u32(current) {
         end_variation
     } else {
@@ -859,15 +938,17 @@ fn rule_matches<'c>(
 
 fn rule_variation<'a>(
     (rule, plan, fixed_index): (&'a Rule, Option<&'a PercentagePlan>, Option<usize>),
-    flag_key: &str,
+    (flag_key, flag_key_hash): (&str, Option<u32>),
     key: &str,
     now: Option<i128>,
 ) -> Option<(&'a str, Option<usize>, usize)> {
     if rule.progressive_rollout.is_some() {
-        return progressive(rule, flag_key, key, now?).map(|name| (name, None, 0));
+        let prefix = flag_key_hash.unwrap_or_else(|| fnv1a_prefix(flag_key));
+        return progressive(rule, prefix, key, now?).map(|name| (name, None, 0));
     }
     if let Some(plan) = plan {
-        return plan.serving(flag_key, key);
+        let prefix = flag_key_hash.unwrap_or_else(|| fnv1a_prefix(flag_key));
+        return plan.serving(prefix, key);
     }
     rule.variation.as_deref().map(|name| (name, fixed_index, 0))
 }
@@ -878,6 +959,7 @@ pub struct EvalInputs<'a> {
     clock: &'a dyn Clock,
     segments: &'a dyn SegmentLookup,
     steps: Option<&'a Cell<usize>>,
+    date: Option<&'a Cell<Option<i128>>>,
 }
 
 impl<'a> EvalInputs<'a> {
@@ -906,6 +988,36 @@ impl<'a> EvalInputs<'a> {
             clock,
             segments,
             steps: None,
+            date: None,
+        }
+    }
+
+    /// Cache the resolved evaluation date in `date` across multiple flags of one request so `currentDateTime` and
+    /// `clock.now()` run at most once per bulk evaluation (and never when no flag reads a date).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::cell::Cell;
+    /// use semaffore_eval::{Clock, EvalInputs};
+    /// use semaffore_rules::NoSegments;
+    ///
+    /// struct Epoch;
+    ///
+    /// impl Clock for Epoch {
+    ///     fn now(&self) -> jiff::Timestamp {
+    ///         jiff::Timestamp::UNIX_EPOCH
+    ///     }
+    /// }
+    ///
+    /// let date = Cell::new(None);
+    /// let _inputs = EvalInputs::new(&Epoch, &NoSegments).with_date_cache(&date);
+    /// ```
+    #[must_use]
+    pub const fn with_date_cache(self, date: &'a Cell<Option<i128>>) -> Self {
+        Self {
+            date: Some(date),
+            ..self
         }
     }
 
@@ -1021,7 +1133,7 @@ pub fn evaluate_folding<'a, 'c>(
     // semaphore reads the date for each flag that depends on it, so a flag that does not reads none
     let Some(now) = original
         .reads_date()
-        .then(|| current_date(ctx, inputs.clock))
+        .then(|| cached_date(inputs.date, ctx, inputs.clock))
     else {
         // no date of this flag is ever compared, so it has no scheduled step either
         return on_stage(
@@ -1088,7 +1200,7 @@ struct Unservable;
 /// The choice of the first targeting rule that matches; `None` when none does.
 fn targeted<'a, 'c>(
     stage: &'a Stage,
-    (flag_key, key, static_flag): (&str, &str, bool),
+    (flag_key, key, static_flag): ((&str, Option<u32>), &str, bool),
     (ctx, now, folds): (&'c Context, Option<i128>, &mut Folds<'c>),
     inputs: EvalInputs<'_>,
     tally: &mut Tally,
@@ -1113,7 +1225,11 @@ fn targeted<'a, 'c>(
             continue;
         }
         let Some((variation, variation_index, place)) = rule_variation(
-            (rule, prepared.plan.as_ref(), prepared.variation_index),
+            (
+                rule,
+                prepared.plan.as_deref(),
+                expand_index(prepared.variation_index),
+            ),
             flag_key,
             key,
             now,
@@ -1140,7 +1256,7 @@ fn targeted<'a, 'c>(
 /// The choice of the default rule.
 fn by_default<'a>(
     stage: &'a Stage,
-    (flag_key, key, static_flag): (&str, &str, bool),
+    (flag_key, key, static_flag): ((&str, Option<u32>), &str, bool),
     now: Option<i128>,
 ) -> Result<Chosen<'a>, Unservable> {
     let (Some(default), Some(prepared)) = (
@@ -1153,7 +1269,11 @@ fn by_default<'a>(
         return Err(Unservable);
     }
     let Some((variation, variation_index, place)) = rule_variation(
-        (default, prepared.plan.as_ref(), prepared.variation_index),
+        (
+            default,
+            prepared.plan.as_deref(),
+            expand_index(prepared.variation_index),
+        ),
         flag_key,
         key,
         now,
@@ -1224,7 +1344,7 @@ fn on_stage<'a, 'c>(
         };
     }
     let mut tally = Tally::default();
-    let keys = (flag_key, key, static_flag);
+    let keys = ((flag_key, original.flag_key_hash()), key, static_flag);
     let chosen = match targeted(stage, keys, (ctx, now, folds), inputs, &mut tally) {
         Ok(Some(chosen)) => Ok(chosen),
         Ok(None) => by_default(stage, keys, now),

@@ -153,7 +153,7 @@ impl<'de> Visitor<'de> for UniqueNames {
 
     fn visit_map<A: MapAccess<'de>>(self, mut entries: A) -> Result<Self, A::Error> {
         let mut names = HashSet::new();
-        while let Some(name) = entries.next_key::<String>()? {
+        while let Some(name) = entries.next_key::<std::borrow::Cow<'de, str>>()? {
             if !names.insert(name) {
                 return Err(A::Error::custom("a name is written twice"));
             }

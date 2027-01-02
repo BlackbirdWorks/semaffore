@@ -87,7 +87,7 @@ pub(super) fn serve_state(def: &SetDef, state: FlagSetState, entries: &mut Vec<L
         file: def.file.clone(),
         unknown: Vec::new(),
         objects: Arc::default(),
-        files: Vec::new(),
+        files: Arc::default(),
         unkept: None,
         provider_files: None,
         unreadable: false,
@@ -237,8 +237,14 @@ impl Loader {
         let Some(entry) = self.sets.of_mut(&def.name, def.file.as_ref()) else {
             return;
         };
-        if let Some(copies) = &mut entry.taken {
-            copies.retain(|copy| files.contains(&copy.id));
+        if let Some(copies) = &mut entry.taken
+            && copies.iter().any(|copy| !files.contains(&copy.id))
+        {
+            *copies = copies
+                .iter()
+                .filter(|copy| files.contains(&copy.id))
+                .cloned()
+                .collect();
         }
         // semaphore `forgetUnnamed`: the content of a flag file that left the definition never serves again
         if let Some(good) = &mut entry.good {

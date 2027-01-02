@@ -5,6 +5,7 @@
 //! Keywords are lower case or upper case, never mixed.
 
 use std::ops::Range;
+use std::sync::OnceLock;
 
 use thiserror::Error;
 
@@ -29,11 +30,7 @@ impl Elements {
         let Self { ints, floats, strs } = self;
         match (ints.is_empty(), floats.is_empty(), strs.is_empty()) {
             (false, true, true) => Some(Literal::Ints(ints.into())),
-            (true, false, true) => {
-                let mut floats = floats;
-                floats.shrink_to_fit();
-                Some(Literal::Floats(floats))
-            }
+            (true, false, true) => Some(Literal::Floats(floats.into())),
             (true, true, false) => Some(Literal::Strs(strs.into())),
             _ => None,
         }
@@ -98,9 +95,17 @@ impl Query {
     /// ```
     pub fn parse_rule(text: &str) -> Result<Self, ParseError> {
         if crate::jsonlogic::is_json_logic(text) {
-            return Self::parse(text);
+            return Self::parse_json_logic(text);
         }
-        Self::parse(&crate::trim::str_trim(text))
+        read_rule(&crate::trim::str_trim(text)).map(|read| read.query)
+    }
+
+    fn parse_json_logic(text: &str) -> Result<Self, ParseError> {
+        let (compiled, terms) = crate::jsonlogic::JsonLogic::compile(text)?;
+        Ok(Self {
+            root: Node::JsonLogic(Box::new(compiled)),
+            terms,
+        })
     }
 
     /// Parse a query.
@@ -122,11 +127,7 @@ impl Query {
     /// ```
     pub fn parse(text: &str) -> Result<Self, ParseError> {
         if crate::jsonlogic::is_json_logic(text) {
-            let (compiled, terms) = crate::jsonlogic::JsonLogic::compile(text)?;
-            return Ok(Self {
-                root: Node::JsonLogic(Box::new(compiled)),
-                terms,
-            });
+            return Self::parse_json_logic(text);
         }
         read_rule(text).map(|read| read.query)
     }
@@ -134,6 +135,8 @@ impl Query {
 
 /// The strings of a rule, which are stepped over, and its words, each with the parenthesis that may call it.
 const CALLS: &str = r#""(?:\\(?s:.)|[^"\\])*"?|([A-Za-z0-9_:.\-]+)(?:[ \t\r\n]*(\())?"#;
+
+static CALLS_RE: OnceLock<Option<regex_lite::Regex>> = OnceLock::new();
 
 /// Whether a rules-format text calls `segment(`, outside its strings, whether or not the rule or the call is valid
 /// (semaphore `parser.HasSegmentCall`).
@@ -148,12 +151,19 @@ const CALLS: &str = r#""(?:\\(?s:.)|[^"\\])*"?|([A-Za-z0-9_:.\-]+)(?:[ \t\r\n]*(
 /// ```
 #[must_use]
 pub fn has_segment_call(rule: &str) -> bool {
+    if !rule.contains("segment") {
+        return false;
+    }
     // the pattern is a constant that compiles; a rule that it could not read would be judged as one with a call
-    regex_lite::Regex::new(CALLS).map_or(true, |calls| {
-        calls.captures_iter(rule).any(|found| {
-            found.get(2).is_some() && found.get(1).is_some_and(|word| word.as_str() == "segment")
+    CALLS_RE
+        .get_or_init(|| regex_lite::Regex::new(CALLS).ok())
+        .as_ref()
+        .is_none_or(|calls| {
+            calls.captures_iter(rule).any(|found| {
+                found.get(2).is_some()
+                    && found.get(1).is_some_and(|word| word.as_str() == "segment")
+            })
         })
-    })
 }
 
 /// A rule as the parser read it.
@@ -518,8 +528,11 @@ impl Parser<'_> {
                         Some('"' | '\\' | '/' | 'b' | 'f' | 'n' | 'r' | 't') => self.advance(1),
                         Some('u') => {
                             self.advance(1);
-                            let hex = self.rest().chars().take(4).all(|c| c.is_ascii_hexdigit())
-                                && self.rest().chars().count() >= 4;
+                            let hex = self
+                                .rest()
+                                .as_bytes()
+                                .get(..4)
+                                .is_some_and(|b| b.iter().all(u8::is_ascii_hexdigit));
                             if !hex {
                                 return Err(self.syntax("invalid unicode escape"));
                             }

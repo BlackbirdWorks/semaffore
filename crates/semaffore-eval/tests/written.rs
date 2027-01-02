@@ -134,3 +134,24 @@ fn a_text_by_its_length(#[case] length: usize, #[case] kept: bool) {
         kept.then_some(text.as_str())
     );
 }
+
+#[rstest]
+#[case::store_error(SegmentStatus::StoreError)]
+#[case::stale(SegmentStatus::Stale)]
+#[case::not_configured(SegmentStatus::NotConfigured)]
+fn a_non_healthy_segment_status_is_not_held(#[case] status: SegmentStatus) {
+    let slot = AnswerSlot::default();
+    let transient = AnswerShape {
+        segment_status: status,
+        ..HELD
+    };
+    let healthy = AnswerShape {
+        segment_status: SegmentStatus::Healthy,
+        ..HELD
+    };
+    assert_eq!(text_in(&slot, transient, "1").as_deref(), Some("1"));
+    assert_eq!(slot.held_text_bytes(), 0);
+    assert_eq!(text_in(&slot, healthy, "2").as_deref(), Some("2"));
+    assert_eq!(slot.held_text_bytes(), 1);
+    assert_eq!(text_in(&slot, healthy, "3").as_deref(), Some("2"));
+}

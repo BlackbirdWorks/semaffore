@@ -258,7 +258,7 @@ impl ValkeyStore {
             shard: Some(shard),
             sent: Instant::now(),
         };
-        let sent = shard.send(pipeline).await;
+        let sent = shard.send_client(&client, pipeline).await;
         if !matches!(sent, Sent::Answer(Err(GlideError::Timeout(_)))) {
             call.store = None;
         }
@@ -895,36 +895,42 @@ impl ValkeyStore {
         if !matches!(made, Ok(Ok(()))) {
             return Err(self.not_connected(trace));
         }
-        if !matches!(*self.endpoint.client.load_full(), Client::Cluster(_)) {
+        if !matches!(**self.endpoint.client.load(), Client::Cluster(_)) {
             let all: Vec<&Command> = commands.iter().collect();
             let values = self
-                .batch_retry(
-                    &all,
-                    false,
-                    call,
-                    self.owner_of(&all)
-                        .as_deref()
-                        .map_or(Via::Cluster, Via::Slot),
-                )
+                .batch_retry(&all, false, call, Via::Cluster)
                 .await
                 .map_err(StoreError::from)?;
             return Ok(values.into_iter().map(Ok).collect());
         }
         self.start_reload();
         let (checked, plain) = cluster_groups(commands, self.tx.recheck.on());
-        let mut calls = Vec::with_capacity(checked.len());
-        for indexes in checked {
-            calls.push(self.group(commands, indexes, call).boxed());
-        }
-        // At most this many at once, so a call with many slots never opens one transaction for each together. A batch
-        // that ended makes room at once, whatever came before it (`buffered` would keep it until the slower ones ended,
-        // and the later groups would miss the deadline unsent): each answer carries its own indexes.
-        let (mut answers, rest): (Vec<_>, Vec<_>) = futures_util::join!(
-            futures_util::stream::iter(calls)
-                .buffer_unordered(MAX_CLUSTER_CONCURRENCY)
-                .collect(),
-            self.plain_groups(commands, plain, call)
-        );
+        let (mut answers, rest): (Vec<_>, Vec<_>) = if checked.len() <= 1 {
+            match checked.into_iter().next() {
+                None => (Vec::new(), self.plain_groups(commands, plain, call).await),
+                Some(indexes) => {
+                    let (first, rest) = futures_util::join!(
+                        self.group(commands, indexes, call),
+                        self.plain_groups(commands, plain, call)
+                    );
+                    (vec![first], rest)
+                }
+            }
+        } else {
+            let mut calls = Vec::with_capacity(checked.len());
+            for indexes in checked {
+                calls.push(self.group(commands, indexes, call).boxed());
+            }
+            // At most this many at once, so a call with many slots never opens one transaction for each together. A batch
+            // that ended makes room at once, whatever came before it (`buffered` would keep it until the slower ones ended,
+            // and the later groups would miss the deadline unsent): each answer carries its own indexes.
+            futures_util::join!(
+                futures_util::stream::iter(calls)
+                    .buffer_unordered(MAX_CLUSTER_CONCURRENCY)
+                    .collect(),
+                self.plain_groups(commands, plain, call)
+            )
+        };
         answers.extend(rest);
         merge_groups(commands.len(), answers)
     }

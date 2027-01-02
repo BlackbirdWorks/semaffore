@@ -127,7 +127,7 @@ macro_rules! client_settings {
             .lazy_connect($lazy);
         if let Some(pems) = &$options.tls {
             cfg = cfg.tls(TlsConfig::SecureTls);
-            for pem in pems {
+            for pem in pems.iter() {
                 cfg = cfg.tls_ca_cert(pem.clone());
             }
         }
@@ -546,8 +546,8 @@ impl ValkeyStore {
             read_from: options.read_from.clone().unwrap_or_default(),
             io_timeout: io_timeout_of(timeouts.and_then(|t| t.io), options, lookup_timeout),
             connect_timeout,
-            tls: roots.as_ref().map(dial::Roots::pems),
-            roots,
+            tls: roots.as_ref().map(|r| Arc::from(r.pems())),
+            roots: roots.map(Arc::new),
             login,
             db: conn.db.unwrap_or(0),
             read_only_endpoint: options.read_only_endpoint,

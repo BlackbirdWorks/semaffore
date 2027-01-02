@@ -3,11 +3,12 @@
 
 use crate::tag;
 use crate::{
-    Admitted, CloseUnread, JSON, READ_TIMEOUT, ReadError, bulk_response, json_body, matches_tag,
-    request::BodyError,
+    Admitted, CloseUnread, JSON, READ_TIMEOUT, ReadError, bulk_response, json_body,
+    json_bytes_response, matches_tag, request::BodyError,
 };
 use std::borrow::Cow;
 use std::collections::BTreeSet;
+use std::io::Write as _;
 use std::sync::Arc;
 
 use axum::Extension;
@@ -269,6 +270,12 @@ fn text_of(answer: &impl Serialize) -> Option<Box<RawValue>> {
     RawValue::from_string(String::from_utf8(bytes).ok()?).ok()
 }
 
+fn bytes_of(answer: &impl Serialize) -> Option<Bytes> {
+    let mut bytes = gojson::to_vec(answer).ok()?;
+    bytes.push(b'\n');
+    Some(Bytes::from(bytes))
+}
+
 #[derive(Serialize, ToSchema)]
 #[schema(as = evaluationFailure)]
 struct EvaluateError<'a> {
@@ -327,12 +334,11 @@ impl ReadError {
     }
 }
 
-async fn read_eval_context(
+async fn read_eval_body(
     headers: &HeaderMap,
     body: Body,
     settings: &crate::Settings,
-    read_flag_list: bool,
-) -> Result<Option<(Context, BTreeSet<String>)>, ReadError> {
+) -> Result<Option<Bytes>, ReadError> {
     let limit = settings.max_body_bytes;
     let declared = declared_length(headers);
     if declared == Some(0) {
@@ -345,9 +351,18 @@ async fn read_eval_context(
         return Err(ReadError::Unsupported);
     }
     let bytes = read_limited(body, limit).await?;
-    if bytes.is_empty() {
+    Ok((!bytes.is_empty()).then_some(bytes))
+}
+
+async fn read_eval_context(
+    headers: &HeaderMap,
+    body: Body,
+    settings: &crate::Settings,
+    read_flag_list: bool,
+) -> Result<Option<(Context, BTreeSet<String>)>, ReadError> {
+    let Some(bytes) = read_eval_body(headers, body, settings).await? else {
         return Ok(None);
-    }
+    };
     // a body `null` decodes to an empty request in Go: the context is missing, which is not a bad body
     crate::decode_eval_context(
         &bytes,
@@ -356,6 +371,38 @@ async fn read_eval_context(
         &settings.context_enrichment,
     )
     .map_err(|_| ReadError::Bad)
+}
+
+async fn read_eval_context_for(
+    headers: &HeaderMap,
+    body: Body,
+    settings: &crate::Settings,
+    needed: Option<&[Box<str>]>,
+) -> Result<Option<Context>, ReadError> {
+    let Some(bytes) = read_eval_body(headers, body, settings).await? else {
+        return Ok(None);
+    };
+    needed.map_or_else(
+        || {
+            crate::decode_eval_context(
+                &bytes,
+                settings.allow_context_date_time,
+                false,
+                &settings.context_enrichment,
+            )
+            .map(|opt| opt.map(|(ctx, _)| ctx))
+            .map_err(|_| ReadError::Bad)
+        },
+        |needed| {
+            crate::decode_eval_context_for(
+                &bytes,
+                settings.allow_context_date_time,
+                &settings.context_enrichment,
+                needed,
+            )
+            .map_err(|_| ReadError::Bad)
+        },
+    )
 }
 
 fn invalid_context_response(key: &str, error_details: String) -> Response {
@@ -569,9 +616,14 @@ pub async fn evaluate_one(
     };
     // after the authentication: the `Path` extractor would answer a bad key before it, in its own words
     let flag_key = flag_key_of(uri.path());
+    let needed = set.as_deref().map_or(Some(&[][..]), |set| {
+        set.flags
+            .get(flag_key.as_ref())
+            .map_or(Some(&[][..]), |entry| entry.needed_attributes())
+    });
     // matched where it is read: a binding of the whole result would be held across the evaluation
-    let ctx = match read_eval_context(&headers, body, &state.settings, false).await {
-        Ok(Some((ctx, _))) => ctx,
+    let ctx = match read_eval_context_for(&headers, body, &state.settings, needed).await {
+        Ok(Some(ctx)) => ctx,
         Ok(None) => return invalid_context_response(&flag_key, NO_CONTEXT.to_owned()),
         Err(err) => {
             return err.closing(invalid_context_response(&flag_key, err.details()));
@@ -622,11 +674,13 @@ pub async fn evaluate_one(
         },
     );
     let held = outcome.written.and_then(|slot| {
-        slot.get_or_write(shape, || text_of(&single(&flag_key, &outcome, legacy_only)))
+        slot.get_or_write_single(shape, || {
+            bytes_of(&single(&flag_key, &outcome, legacy_only))
+        })
     });
     held.map_or_else(
         || json_body(StatusCode::OK, &single(&flag_key, &outcome, legacy_only)),
-        |text| json_body(StatusCode::OK, &text.as_ref()),
+        |bytes| json_bytes_response(StatusCode::OK, bytes),
     )
 }
 
@@ -650,11 +704,19 @@ fn single<'a>(key: &'a str, outcome: &'a Outcome<'_>, legacy_only: bool) -> Sing
     }
 }
 
-fn tag_of(body: &[u8]) -> String {
+fn tag_of(body: &[u8]) -> Option<HeaderValue> {
     // the library of TLS: its assembly is faster than plain Rust on a processor without SHA instructions
     let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA1_FOR_LEGACY_USE_ONLY, body);
-    let hex = semaffore_core::hex(digest.as_ref());
-    format!("\"{}-{hex}\"", body.len())
+    let mut digits = [0_u8; 40];
+    const_hex::encode_to_slice(digest.as_ref(), &mut digits).ok()?;
+    let mut buf = [0_u8; 64];
+    let mut cursor = buf.as_mut_slice();
+    write!(cursor, "\"{}-", body.len()).ok()?;
+    cursor.write_all(&digits).ok()?;
+    cursor.write_all(b"\"").ok()?;
+    let rem = cursor.len();
+    let used = buf.len().saturating_sub(rem);
+    HeaderValue::from_bytes(buf.get(..used)?).ok()
 }
 
 /// Go `countUsage`: the answer holds the flags of the list that the set holds (all when the list is empty), each once,
@@ -767,13 +829,13 @@ fn item<'a>(key: &'a str, outcome: &'a Outcome<'_>, legacy_only: bool) -> Item<'
 )]
 pub async fn evaluate_bulk(
     State(state): State<AppState>,
-    uri: axum::http::Uri,
     trace: Option<Extension<Trace>>,
     request: Request,
 ) -> Response {
     let (
         Parts {
             headers,
+            uri,
             mut extensions,
             ..
         },
@@ -817,13 +879,7 @@ pub async fn evaluate_bulk(
         .span_entries
         .record_request(&mut span, &headers);
     // Go `answerNotModified`, `noteNotModified`: a client that holds the tag of this answer costs no evaluation
-    // the advertised URL carries the key of the caller, so two keys of one flag set have two bodies
-    let advertised = state.settings.event_stream.as_deref();
-    let caller = advertised.and_then(|_| Admitted::header_key(&headers).map(|(key, _)| key));
-    let streams = advertised.map(|stream| [stream.of(caller)]);
-    let stream = streams
-        .as_ref()
-        .and_then(|streams| gojson::to_vec(streams).ok());
+    let (streams, stream) = advertised_streams(&state.settings, &headers);
     // one flag set and one set of segment answers, from the tag to the last byte
     let asked = tag::Asked {
         set: set.as_deref(),
@@ -871,7 +927,27 @@ pub async fn evaluate_bulk(
         legacy_only,
         ahead: ahead.as_deref(),
     };
-    written(&headers, items, streams, tag)
+    written(
+        &headers,
+        items,
+        streams,
+        tag,
+        set.as_deref().filter(|_| wanted.is_empty()),
+    )
+}
+
+/// The advertised URL carries the key of the caller, so two keys of one flag set have two bodies.
+fn advertised_streams<'a>(
+    settings: &'a crate::server::Settings,
+    headers: &'a HeaderMap,
+) -> (Option<[sse::EventStream<'a>; 1]>, Option<Vec<u8>>) {
+    let advertised = settings.event_stream.as_deref();
+    let caller = advertised.and_then(|_| Admitted::header_key(headers).map(|(key, _)| key));
+    let streams = advertised.map(|stream| [stream.of(caller)]);
+    let stream = streams
+        .as_ref()
+        .and_then(|streams| gojson::to_vec(streams).ok());
+    (streams, stream)
 }
 
 /// The answer of an evaluation: under its input tag, or under the tag of its body where the date decides it.
@@ -880,15 +956,22 @@ fn written(
     items: Items<'_>,
     event_streams: Option<[sse::EventStream<'_>; 1]>,
     tag: Option<HeaderValue>,
+    whole_set: Option<&FlagSetState>,
 ) -> Response {
     let outcomes = items.outcomes;
-    let room = outcomes.len().saturating_mul(BULK_ITEM_BYTES);
+    let base_room = outcomes.len().saturating_mul(BULK_ITEM_BYTES);
+    let room = whole_set
+        .map_or(0, FlagSetState::bulk_body_hint)
+        .max(base_room);
     let bulk = Bulk {
         flags: items,
         event_streams,
     };
     let mut bytes = gojson::to_vec_sized(&bulk, room).unwrap_or_default();
     bytes.push(b'\n');
+    if let Some(set) = whole_set {
+        set.note_bulk_body_len(bytes.len());
+    }
     match tag {
         // a failure that the inputs do not decide must not be confirmed by them: no tag, so the next poll evaluates
         Some(tag) => answer(bytes, repeatable(outcomes).then_some(tag)),
@@ -926,8 +1009,7 @@ fn answer(bytes: Vec<u8>, tag: Option<HeaderValue>) -> Response {
 
 /// Go `writeTagged`, for an answer that the date decides: the tag of its body, a 304 when the request holds it.
 fn tagged(headers: &HeaderMap, bytes: Vec<u8>) -> Response {
-    let tag = tag_of(&bytes);
-    let tag = HeaderValue::from_str(&tag).unwrap_or_else(|_| HeaderValue::from_static("\"\""));
+    let tag = tag_of(&bytes).unwrap_or_else(|| HeaderValue::from_static("\"\""));
     not_modified(Some(&tag), headers).unwrap_or_else(|| answer(bytes, Some(tag)))
 }
 

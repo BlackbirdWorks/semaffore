@@ -7,8 +7,10 @@
 //! has Go's exponent form, and `<`, `>`, `&`, U+2028 and U+2029 are escaped. The `ETag` of a bulk answer hashes these
 //! bytes, so a client that moves between the two relays sees the same tag.
 
+use std::fmt::Write as _;
 use std::io::{self, Write};
 
+use arrayvec::ArrayString;
 use serde::Serialize;
 use serde_json::Serializer;
 use serde_json::ser::{CompactFormatter, Formatter};
@@ -35,9 +37,26 @@ pub fn to_vec(value: &impl Serialize) -> Result<Vec<u8>, serde_json::Error> {
 /// ```
 pub fn to_vec_sized(value: &impl Serialize, capacity: usize) -> Result<Vec<u8>, serde_json::Error> {
     let mut out = Vec::with_capacity(capacity);
-    let mut serializer = Serializer::with_formatter(&mut out, GoFormatter);
-    value.serialize(&mut serializer)?;
+    to_writer(&mut out, value)?;
     Ok(out)
+}
+
+/// Serialise `value` in Go's JSON form directly into `writer` without an intermediate buffer.
+///
+/// # Errors
+/// [`serde_json::Error`] when the value cannot be serialised or `writer` returns an I/O error.
+///
+/// # Examples
+///
+/// ```
+/// let mut out = Vec::new();
+/// semaffore_config::gojson::to_writer(&mut out, &[1.0])?;
+/// assert_eq!(out, b"[1]");
+/// # Ok::<(), serde_json::Error>(())
+/// ```
+pub fn to_writer<W: Write>(writer: W, value: &impl Serialize) -> Result<(), serde_json::Error> {
+    let mut serializer = Serializer::with_formatter(writer, GoFormatter);
+    value.serialize(&mut serializer)
 }
 
 struct GoFormatter;
@@ -54,24 +73,16 @@ fn write_go_float<W: ?Sized + Write>(writer: &mut W, value: f64) -> io::Result<(
     if uses_plain_form(value) {
         return write!(writer, "{value}");
     }
-    writer.write_all(go_exponent(value).as_bytes())
-}
-
-/// Byte index right after `'e'` when Go inserts an explicit `'+'` for a non-negative exponent.
-fn exponent_plus_at(text: &str) -> Option<usize> {
-    let bytes = text.as_bytes();
-    let at = bytes.iter().position(|&b| b == b'e')?;
-    let next = at.checked_add(1)?;
-    (bytes.get(next) != Some(&b'-')).then_some(next)
-}
-
-/// The exponent form Go gives a very large or very small float.
-fn go_exponent(value: f64) -> String {
-    let mut text = format!("{value:e}");
-    if let Some(at) = exponent_plus_at(&text) {
-        text.insert(at, '+');
+    let mut buf = ArrayString::<32>::new();
+    let _ = write!(buf, "{value:e}");
+    match buf.split_once('e') {
+        Some((mantissa, exponent)) if !exponent.starts_with('-') => {
+            writer.write_all(mantissa.as_bytes())?;
+            writer.write_all(b"e+")?;
+            writer.write_all(exponent.as_bytes())
+        }
+        _ => writer.write_all(buf.as_bytes()),
     }
-    text
 }
 
 impl Formatter for GoFormatter {

@@ -29,6 +29,8 @@ rustls-webpki = { version = "0.103", default-features = false, features = ["std"
 pem.workspace = true
 tokio-rustls = { workspace = true, features = ["aws_lc_rs", "tls12"] }
 tracing.workspace = true
+# SIMD byte scanning for cluster hash-tag extraction (already in the tree)
+memchr = "2.8"
 
 [features]
 # Tests that start real Valkey servers in Docker (`task test-emulator`).

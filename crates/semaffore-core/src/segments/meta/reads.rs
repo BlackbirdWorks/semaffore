@@ -96,7 +96,7 @@ impl Segments {
                     (None, Some(result)) => result,
                     (None, None) => Err(StoreError::Unavailable),
                 });
-            if let Some(seg) = self.lookups.get(name) {
+            if let Some(seg) = self.lookups.get(name.as_str()) {
                 share
                     .versions
                     .insert(Arc::as_ptr(&seg.kept).addr(), result.clone());
@@ -156,7 +156,7 @@ impl Segments {
         let kind = self.stores.get(connection)?.kind();
         let followed = self.followed(connection);
         let table = self.meta.lock();
-        let failed: BTreeMap<&String, &StoreError> = followed
+        let failed: BTreeMap<&str, &StoreError> = followed
             .filter_map(|name| Some((name, table.failed.get(name)?)))
             .collect();
         let lines: Vec<String> = failed
@@ -200,10 +200,10 @@ impl Segments {
             && (wants
                 .versions
                 .iter()
-                .any(|(name, _)| self.lookups.contains_key(name))
+                .any(|(name, _)| self.lookups.contains_key(name.as_str()))
                 || meta_wanted
                     .iter()
-                    .any(|(name, _)| self.lookups.contains_key(name)));
+                    .any(|(name, _)| self.lookups.contains_key(name.as_str())));
         let snapshot_span = (versions && due.snapshots && self.has_snapshots(connection))
             .then(|| segment_span(tracer, "snapshot refresh", connection));
         let version_span = run_lookups.then(|| segment_span(tracer, "version check", connection));
@@ -272,7 +272,7 @@ impl Segments {
         share: &mut PassShare,
     ) -> usize {
         let mut failed = 0_usize;
-        let mut names: Vec<&String> = self
+        let mut names: Vec<&Arc<str>> = self
             .used_snapshots()
             .filter(|(_, snap)| snap.spec.connection == connection)
             .map(|(name, _)| name)
@@ -282,7 +282,7 @@ impl Segments {
             let Some(snap) = self.snapshots.get(name) else {
                 continue;
             };
-            let read = results.remove(name.as_str());
+            let read = results.remove(name.as_ref());
             if snap.unsupported.load(Ordering::Acquire) {
                 // not pulled: the last good set answers as stale, and the change of format was told when it was read
                 snap.failing.store(true, Ordering::Release);
@@ -308,7 +308,7 @@ impl Segments {
             };
             if self.record_refresh((connection, name, snap), class, share) {
                 failed = failed.saturating_add(usize::from(class.is_some()));
-                outcomes.push((name.clone(), class));
+                outcomes.push((name.to_string(), class));
             }
         }
         failed
@@ -610,22 +610,23 @@ impl Segments {
             table.seen.remove(name);
             table.failed.remove(name);
             table.bad.remove(name);
+            table.answered.remove(name);
         }
     }
 
     /// The segments of a connection that follow their metadata, of both groups.
-    fn followed<'a>(&'a self, connection: &'a str) -> impl Iterator<Item = &'a String> {
+    fn followed<'a>(&'a self, connection: &'a str) -> impl Iterator<Item = &'a str> {
         self.used_snapshots()
             .filter(move |(_, snap)| {
                 snap.spec.connection == connection && snap.spec.meta_key.is_some()
             })
-            .map(|(name, _)| name)
+            .map(|(name, _)| name.as_ref())
             .chain(
                 self.used_lookups()
                     .filter(move |(_, seg)| {
                         seg.spec.connection == connection && seg.spec.meta_key.is_some()
                     })
-                    .map(|(name, _)| name),
+                    .map(|(name, _)| name.as_ref()),
             )
     }
 }

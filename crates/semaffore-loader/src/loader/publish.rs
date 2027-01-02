@@ -614,16 +614,16 @@ impl Loader {
 
     /// The last good content of the flag files of a served flag set, under the version it was read at: a place that
     /// takes it over reads a file that differs from it.
-    pub(super) fn copies_of(&self, set: &str) -> Vec<FileCopy> {
+    pub(super) fn copies_of(&self, set: &str) -> Arc<[FileCopy]> {
         let Some(good) = self.sets.good(set) else {
             // taken over and not built since (the size bound keeps it unread): what was handed over goes on
             let taken = self.sets.held(set).and_then(|e| e.taken.as_ref());
-            return taken.map_or_else(Vec::new, Clone::clone);
+            return taken.map_or_else(Arc::default, Arc::clone);
         };
         Self::copies(good)
     }
 
-    pub(super) fn copies(good: &Good) -> Vec<FileCopy> {
+    pub(super) fn copies(good: &Good) -> Arc<[FileCopy]> {
         let flags = good.flags.iter().map(|(id, cached)| FileCopy {
             id: id.clone(),
             content: Copied::Flags(cached.as_ref().clone()),

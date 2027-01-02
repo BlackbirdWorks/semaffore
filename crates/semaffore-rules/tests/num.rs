@@ -53,11 +53,21 @@ fn is_integral(#[case] value: f64, #[case] want: bool) {
 #[rstest]
 #[case::decimal("1.5", Some(1.5))]
 #[case::hexadecimal("0x1p3", Some(8.0))]
+#[case::uppercase_hex("0X1P3", Some(8.0))]
 #[case::underscores("1_000", Some(1000.0))]
 #[case::infinity("Infinity", Some(f64::INFINITY))]
+#[case::zero("0", Some(0.0))]
+#[case::negative_zero("-0.0", Some(-0.0))]
+#[case::hex_zero("0x0p0", Some(0.0))]
+#[case::hex_min_subnormal("0x1p-1074", Some(f64::from_bits(1)))]
+#[case::decimal_underflow("1e-400", Some(0.0))]
+#[case::hex_underflow("0x1p-2000", Some(0.0))]
 #[case::out_of_range("1e999", None)]
 #[case::not_a_number_text("one", None)]
 #[case::empty("", None)]
 fn go_parse_float(#[case] text: &str, #[case] want: Option<f64>) {
-    assert_eq!(num::go_parse_float(text), want);
+    assert_eq!(
+        num::go_parse_float(text).map(f64::to_bits),
+        want.map(f64::to_bits)
+    );
 }
