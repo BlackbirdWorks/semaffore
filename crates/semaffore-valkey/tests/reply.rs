@@ -90,6 +90,8 @@ struct Script {
     cursors: Arc<Mutex<Vec<String>>>,
     /// The reply to the command of this name, as bytes.
     raw: Option<(&'static str, Vec<u8>)>,
+    /// How many `CLUSTER` commands arrived (counted before awaiting `gate`).
+    slots_calls: Arc<AtomicUsize>,
     /// While it holds `false` no command is answered: the handshake of a dial does not end.
     gate: Option<tokio::sync::watch::Receiver<bool>>,
 }
@@ -443,6 +445,12 @@ impl Session {
 /// The row's script as it stands when a command arrives, after its gate is open and its note is counted.
 async fn script_for(shared: &Shared, words: &[String], session: &mut Session) -> Script {
     let script = shared.lock().clone();
+    if words
+        .first()
+        .is_some_and(|w| w.eq_ignore_ascii_case("CLUSTER"))
+    {
+        script.slots_calls.fetch_add(1, Ordering::SeqCst);
+    }
     if let Some(mut gate) = script.gate.clone() {
         drop(gate.wait_for(|open| *open).await);
     }
@@ -3248,7 +3256,7 @@ async fn scan_retry_waits_for_slot_reload_and_succeeds() {
     let moved_all = split_slots(second.port, second.port, end);
     let (open_tx, open_rx) = tokio::sync::watch::channel(false);
     first.set(Script {
-        slots: Some(initial),
+        slots: Some(initial.clone()),
         key_raw: Some((
             key.clone(),
             format!("-MOVED {} 127.0.0.1:{}\r\n", slot_of(&key), second.port).into_bytes(),
@@ -3256,7 +3264,7 @@ async fn scan_retry_waits_for_slot_reload_and_succeeds() {
         ..Script::default()
     });
     second.set(Script {
-        slots: Some(moved_all.clone()),
+        slots: Some(initial),
         raw: Some(("SSCAN", b"*2\r\n$1\r\n0\r\n*1\r\n$1\r\na\r\n".to_vec())),
         ..Script::default()
     });
@@ -3264,10 +3272,16 @@ async fn scan_retry_waits_for_slot_reload_and_succeeds() {
     let store = connected(store_in_cluster_with(first.port, timeouts, "").await).await;
     // Hold a background reload open at `second`'s gate before starting the scan.
     let scans = Arc::new(AtomicUsize::new(0));
-    let entered = Arc::new(AtomicUsize::new(0));
+    let second_slots_calls = Arc::new(AtomicUsize::new(0));
+    let trigger_key = (0..1000)
+        .map(|n| format!("trigger-k-{n}"))
+        .find(|k| slot_of(k) <= end)
+        .unwrap();
     first.set(Script {
         slots: Some("*0\r\n".to_owned()),
         scans: Arc::clone(&scans),
+        // Hanging up on EXISTS makes `once()` return `Unavailable` so `shards.doubt()` marks the table stale.
+        hang_up_on: Some("EXISTS"),
         key_raw: Some((
             key.clone(),
             format!("-MOVED {} 127.0.0.1:{}\r\n", slot_of(&key), second.port).into_bytes(),
@@ -3276,28 +3290,32 @@ async fn scan_retry_waits_for_slot_reload_and_succeeds() {
     });
     second.set(Script {
         slots: Some(moved_all),
+        slots_calls: Arc::clone(&second_slots_calls),
         gate: Some(open_rx),
         raw: Some(("SSCAN", b"*2\r\n$1\r\n0\r\n*1\r\n$1\r\na\r\n".to_vec())),
         ..Script::default()
     });
-    let reload_store = Arc::clone(&store);
-    let trigger_key = key.clone();
-    let entered_bg = Arc::clone(&entered);
-    let trigger = tokio::spawn(async move {
-        // Trigger `start_reload()` so `LoadGate` is held at `second`'s closed gate.
-        while entered_bg.load(Ordering::SeqCst) == 0 {
-            let _ = reload_store
-                .round_trip(&[Command::Exists {
-                    key: trigger_key.clone(),
-                }])
-                .await;
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    });
+    // Step A: fail with CLUSTERDOWN so `shards.doubt()` marks the table stale.
+    let _ = store
+        .round_trip(&[Command::Exists {
+            key: trigger_key.clone(),
+        }])
+        .await;
+    // Step B: trigger `start_reload()` so `LoadGate` is held at `second`'s closed gate.
+    let _ = store
+        .round_trip(&[Command::Exists { key: trigger_key }])
+        .await;
+    // Step C: wait until `second` has actually received `CLUSTER SLOTS`.
+    let reload_held = wait_until(Duration::from_millis(10), async || {
+        second_slots_calls.load(Ordering::SeqCst) >= 1
+    })
+    .await;
+    assert!(reload_held, "background reload never reached second");
+    // Step D: only now start the scan so it hits `claim_after_running()`.
     let scan_store = Arc::clone(&store);
     let scan_key = key.clone();
     let scan = tokio::spawn(async move { scan_store.members(&scan_key).await });
-    // Wait until the scan has hit `MOVED` while `second`'s `CLUSTER SLOTS` gate is closed.
+    // Step E: wait until the scan hits `MOVED`, then verify it waits rather than burning attempts.
     let hit_moved = wait_until(Duration::from_millis(10), async || {
         scans.load(Ordering::SeqCst) >= 1
     })
@@ -3307,9 +3325,69 @@ async fn scan_retry_waits_for_slot_reload_and_succeeds() {
         !scan.is_finished(),
         "scan must wait for the in-flight reload"
     );
-    entered.store(1, Ordering::SeqCst);
+    assert_eq!(scans.load(Ordering::SeqCst), 1);
     open_tx.send_replace(true);
-    let _ = trigger.await;
     let members = scan.await.unwrap().unwrap().unwrap();
     assert!(members.contains("a"));
+}
+
+/// `#564` / `#570`: an inline `-CLUSTERDOWN` reply on a single or batched primary read marks the slot table stale so a
+/// subsequent read reloads slots and reaches the promoted primary.
+#[rstest]
+#[case::single_version(false)]
+#[case::batched_watch(true)]
+#[tokio::test]
+async fn primary_reads_doubt_slot_table_on_inline_clusterdown(#[case] batched: bool) {
+    let end = 8191;
+    let key = (0..1000)
+        .map(|n| format!("cd-ver-{n}"))
+        .find(|k| slot_of(k) <= end)
+        .unwrap();
+    let (first, second) = (Fake::start_as(true).await, Fake::start_as(true).await);
+    let initial = split_slots(first.port, second.port, end);
+    let moved_all = split_slots(second.port, second.port, end);
+    first.set(Script {
+        slots: Some(initial.clone()),
+        ..Script::default()
+    });
+    second.set(Script {
+        slots: Some(initial),
+        get: Some("$2\r\nv2\r\n".to_owned()),
+        ..Script::default()
+    });
+    let timeouts = "lookupTimeout: 2s, timeouts: {connect: 1m, io: 2s}";
+    let store = connected(store_in_cluster_with(first.port, timeouts, "").await).await;
+    // After connect, `first` answers `-CLUSTERDOWN` to `GET` and reports no slots.
+    first.set(Script {
+        slots: Some("*0\r\n".to_owned()),
+        raw: Some(("GET", b"-CLUSTERDOWN The cluster is down\r\n".to_vec())),
+        ..Script::default()
+    });
+    second.set(Script {
+        slots: Some(moved_all),
+        get: Some("$2\r\nv2\r\n".to_owned()),
+        ..Script::default()
+    });
+    let want = semaffore_valkey::decode_version(&ValkeyValue::BulkString(b"v2".as_slice().into()))
+        .unwrap();
+    if batched {
+        let first_read = store.watch(std::slice::from_ref(&key), &[]).await.unwrap();
+        assert!(matches!(first_read.versions.as_slice(), [Err(_)]));
+        let recovered = wait_until(Duration::from_millis(20), async || {
+            store
+                .watch(std::slice::from_ref(&key), &[])
+                .await
+                .is_ok_and(|read| matches!(read.versions.as_slice(), [Ok(v)] if *v == want))
+        })
+        .await;
+        assert!(recovered, "watch never reloaded slots after CLUSTERDOWN");
+    } else {
+        assert!(store.version(&key).await.is_err());
+        let recovered = wait_until(
+            Duration::from_millis(20),
+            async || matches!(store.version(&key).await, Ok(ref v) if *v == want),
+        )
+        .await;
+        assert!(recovered, "version never reloaded slots after CLUSTERDOWN");
+    }
 }

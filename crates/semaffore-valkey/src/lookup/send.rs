@@ -289,6 +289,9 @@ impl ValkeyStore {
         };
         // `GlideNode::send` always keeps error replies inline, so convert a single-key error reply back to its error.
         if let Some(ValkeyValue::ServerError(err)) = values.first() {
+            if no_primary(err.err_code()) {
+                self.endpoint.shards.doubt();
+            }
             return Err(
                 match crate::ServerReply::of(err.err_code(), err.details()) {
                     crate::ServerReply::WrongType => StoreError::WrongType,
@@ -365,7 +368,7 @@ impl ValkeyStore {
         timed_out: bool,
         out: &[Result<ValkeyValue, StoreError>],
     ) {
-        if !any_answered {
+        if !any_answered || out.iter().any(Result::is_err) {
             let (kind, text) = if timed_out {
                 (TIMED_OUT, "the call timed out")
             } else {
@@ -376,7 +379,7 @@ impl ValkeyStore {
         }
         let has_error = out
             .iter()
-            .any(|item| matches!(item, Err(_) | Ok(ValkeyValue::ServerError(_))));
+            .any(|item| matches!(item, Ok(ValkeyValue::ServerError(_))));
         if has_error {
             set_class(&mut call.span, "store");
             call.span.fail("a command answered with an error");
@@ -435,10 +438,10 @@ impl ValkeyStore {
         let outcome = tokio::time::timeout_at(deadline, self.run_mode(&pipeline, true, via)).await;
         match outcome {
             Ok(Ok(values)) if values.len() == indexes.len() => {
-                let entries = self
+                let (expired, entries) = self
                     .settle_primary_group(words, indexes, values, deadline)
                     .await;
-                (true, false, entries)
+                (true, expired, entries)
             }
             other => {
                 self.endpoint.shards.doubt();
@@ -469,7 +472,7 @@ impl ValkeyStore {
         indexes: Vec<usize>,
         values: Vec<ValkeyValue>,
         deadline: Instant,
-    ) -> Vec<(usize, Result<ValkeyValue, StoreError>)> {
+    ) -> (bool, Vec<(usize, Result<ValkeyValue, StoreError>)>) {
         let mut out = Vec::with_capacity(indexes.len());
         let mut moved: BTreeMap<u16, Vec<usize>> = BTreeMap::new();
         for (index, value) in indexes.into_iter().zip(values) {
@@ -480,13 +483,19 @@ impl ValkeyStore {
                     .map_or(0, |k| slot_of(k));
                 moved.entry(slot).or_default().push(index);
             } else {
+                if matches!(&value, ValkeyValue::ServerError(err) if no_primary(err.err_code())) {
+                    self.endpoint.shards.doubt();
+                }
                 out.push((index, Ok(value)));
             }
         }
+        let mut expired = false;
         if !moved.is_empty() {
-            out.extend(self.resend_moved_primary(words, moved, deadline).await);
+            let (moved_expired, resent) = self.resend_moved_primary(words, moved, deadline).await;
+            expired = moved_expired;
+            out.extend(resent);
         }
-        out
+        (expired, out)
     }
 
     async fn resend_moved_primary(
@@ -494,7 +503,7 @@ impl ValkeyStore {
         words: &[Vec<&str>],
         moved: BTreeMap<u16, Vec<usize>>,
         deadline: Instant,
-    ) -> Vec<(usize, Result<ValkeyValue, StoreError>)> {
+    ) -> (bool, Vec<(usize, Result<ValkeyValue, StoreError>)>) {
         let calls = moved.into_values().map(|indexes| async move {
             let group_words: Vec<Vec<&str>> = indexes
                 .iter()
@@ -505,26 +514,33 @@ impl ValkeyStore {
                 tokio::time::timeout_at(deadline, self.run_mode(&pipeline, true, Via::Cluster))
                     .await;
             match outcome {
-                Ok(Ok(values)) if values.len() == indexes.len() => indexes
-                    .into_iter()
-                    .zip(values.into_iter().map(Ok))
-                    .collect::<Vec<_>>(),
-                other => {
-                    let err = Self::primary_group_err(other);
+                Ok(Ok(values)) if values.len() == indexes.len() => (
+                    false,
                     indexes
                         .into_iter()
-                        .map(|i| (i, Err(err.clone())))
-                        .collect::<Vec<_>>()
+                        .zip(values.into_iter().map(Ok))
+                        .collect::<Vec<_>>(),
+                ),
+                other => {
+                    let expired = other.is_err();
+                    let err = Self::primary_group_err(other);
+                    (
+                        expired,
+                        indexes
+                            .into_iter()
+                            .map(|i| (i, Err(err.clone())))
+                            .collect::<Vec<_>>(),
+                    )
                 }
             }
         });
-        futures_util::stream::iter(calls)
+        let results: Vec<_> = futures_util::stream::iter(calls)
             .buffer_unordered(MAX_CLUSTER_CONCURRENCY)
-            .collect::<Vec<_>>()
-            .await
-            .into_iter()
-            .flatten()
             .collect()
+            .await;
+        let expired = results.iter().any(|(timed_out, _)| *timed_out);
+        let entries = results.into_iter().flat_map(|(_, items)| items).collect();
+        (expired, entries)
     }
 
     fn note_no_primary(&self, commands: &[&Command]) {
