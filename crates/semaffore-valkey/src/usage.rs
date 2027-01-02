@@ -588,10 +588,14 @@ impl UsageSink for ValkeyUsageSink {
         self.attempts.lock().len()
     }
 
-    /// One chunk as one transaction. A refusal is read by its reply code (Go `judge`): `ERR`, `NOPERM` and `WRONGTYPE`
-    /// are final, every other reply leaves the counts owed. A `NOPERM` that names the marker command (`SET`) sends the
-    /// chunk again without a marker (Go `resendUnmarked`). A lost answer is [`UsageError::Lost`] when a marker was
-    /// written, so that [`UsageSink::settle`] can tell whether it was applied.
+    /// One chunk as one transaction, sent only after `MULTI` was proved to work: until then a refusal of it leaves the
+    /// counts owed. A refusal is read by its reply code (Go `judge`): a read-only store is [`UsageError::ReadOnly`];
+    /// `ERR`, `NOPERM` and `WRONGTYPE` are final, every other reply leaves the counts owed. A `NOPERM` that names the
+    /// marker command (`SET`) or no command (a key pattern) sends the chunk again without a marker (Go
+    /// `resendUnmarked`). A `MULTI` refused in a batch is final too, since its commands may have run, and `MULTI` is
+    /// proved again before the next write. Counts refused inside an applied batch are
+    /// [`UsageError::PartlyRefused`]. A lost answer is [`UsageError::Lost`] when a marker was written, so that
+    /// [`UsageSink::settle`] can tell whether it was applied.
     fn export<'a>(
         &'a self,
         records: &'a [UsageRecord],

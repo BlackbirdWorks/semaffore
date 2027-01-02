@@ -743,6 +743,10 @@ impl Flusher {
             self.stats.failed.fetch_add(1, Ordering::Relaxed);
             self.failed_now();
         }
+        // a stop at shutdown that cut the flush says nothing of the store: no failure is told or ended by it
+        if !pass.failed_over() {
+            return;
+        }
         if !unreached {
             // refused counts alone fail a flush but the store answers: they have their own lines
             let ended = self.outage.lock().take();

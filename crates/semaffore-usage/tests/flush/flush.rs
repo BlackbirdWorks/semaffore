@@ -3,7 +3,7 @@
 use parking_lot::Mutex;
 use rstest::rstest;
 use semaffore_testhelpers::count;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
@@ -1194,4 +1194,86 @@ async fn partly_refused_clears_read_only_state() {
     assert_eq!(flusher.stats().written(), 2);
     assert_eq!(flusher.state().usage_dropped, 1);
     assert_eq!(log.lines_with("accepts writes again"), 1);
+}
+
+/// The first write fails and stops the flusher; in the second row the first write loses its answer, and the question
+/// about it, asked by the periodic flush, stops the flusher before a chunk is sent.
+struct StopsMidFlush {
+    stop: CancellationToken,
+    loses_first: bool,
+    writes: AtomicUsize,
+}
+
+impl UsageSink for StopsMidFlush {
+    fn kind(&self) -> &'static str {
+        "valkey"
+    }
+
+    fn export<'a>(
+        &'a self,
+        _records: &'a [UsageRecord],
+        _index: usize,
+    ) -> BoxFuture<'a, Result<(), UsageError>> {
+        let first = self.writes.fetch_add(1, Ordering::SeqCst) == 0;
+        Box::pin(async move {
+            match (first, self.loses_first) {
+                (true, true) => Err(UsageError::Lost(AttemptId(1))),
+                (true, false) => {
+                    self.stop.cancel();
+                    Err(UsageError::Unavailable)
+                }
+                (false, _) => std::future::pending().await,
+            }
+        })
+    }
+
+    fn settle(&self, _attempt: AttemptId) -> BoxFuture<'_, Settlement> {
+        Box::pin(async {
+            self.stop.cancel();
+            Settlement::NotApplied
+        })
+    }
+}
+
+/// A stop at shutdown that cuts a periodic flush is no failure to warn of, and ends none.
+#[rstest]
+#[case::during_a_retry_wait(false, 8, 0)]
+#[case::before_any_chunk(true, 1, 1)]
+#[tokio::test(start_paused = true)]
+async fn a_flush_cut_by_the_stop_says_nothing_of_the_store(
+    #[case] outage_before: bool,
+    #[case] max_attempts: u32,
+    #[case] warnings: usize,
+) {
+    let log = capture_logs();
+    let ledger = Arc::new(UsageLedger::new());
+    let stop = CancellationToken::new();
+    let sink = Arc::new(StopsMidFlush {
+        stop: stop.clone(),
+        loses_first: outage_before,
+        writes: AtomicUsize::new(0),
+    });
+    let settings = FlushSettings {
+        retry: RetrySettings {
+            max_attempts,
+            ..RetrySettings::default()
+        },
+        drain_timeout: Duration::from_millis(50),
+        ..FlushSettings::default()
+    };
+    let flusher = Flusher::new("usage", Arc::clone(&ledger), sink, settings);
+    let waiter = ManualWaiter::new();
+    count(&ledger, "one", "a", 5);
+    if outage_before {
+        flusher.flush(&waiter).await;
+    }
+    waiter.tick();
+    flusher.run(&waiter, stop).await;
+    assert_eq!(
+        (
+            log.lines_with("the export failed through every attempt"),
+            log.lines_with("the exporter exports again"),
+        ),
+        (warnings, 0)
+    );
 }
