@@ -617,3 +617,55 @@ fn exists_of_the_dead_half() -> Command {
         key: key_where(|slot| slot > LAST_LIVE_SLOT),
     }
 }
+
+/// `#564`: a `MULTI`/`EXEC` returning `CLUSTERDOWN` while another shard is already queued in `Recovery` still records
+/// the `CLUSTERDOWN` shard for probing and recovers once it answers again.
+#[rstest]
+#[tokio::test]
+async fn clusterdown_while_another_node_is_waiting_still_probes_the_shard() {
+    let first = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let second = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (live, dead) = (
+        first.local_addr().unwrap().port(),
+        second.local_addr().unwrap().port(),
+    );
+    let make = || {
+        Arc::new(Node {
+            live,
+            dead,
+            refusal: "CLUSTERDOWN",
+            failed_over: AtomicBool::new(false),
+            keeps_table: AtomicBool::new(true),
+            asks_away: AtomicBool::new(false),
+            refused: AtomicUsize::new(0),
+            received: Mutex::default(),
+        })
+    };
+    let (one, two) = (make(), make());
+    let fakes = [
+        Served::start(first, Arc::clone(&one)),
+        Served::start(second, Arc::clone(&two)),
+    ];
+    let waiter = Arc::new(ManualWaiter::new());
+    let hand = RetryWaiter(Arc::new(Paced(Arc::clone(&waiter))));
+    let store = cluster_store_waiting(live, "1m", Some(hand)).await;
+    let first_half = [Command::Exists {
+        key: key_where(|slot| slot <= LAST_LIVE_SLOT),
+    }];
+    let second_half = [exists_of_the_dead_half()];
+    // Seed `Recovery` so it is non-idle (one shard already failing), then send a `CLUSTERDOWN` batch on the second.
+    let _ = store.round_trip(&second_half).await;
+    one.failed_over.store(true, Ordering::SeqCst);
+    let _ = store.round_trip(&first_half).await;
+    // Now mark the second shard as answering again and verify recovery probes it and increments reconnects.
+    two.failed_over.store(true, Ordering::SeqCst);
+    let recovered = wait_until(EVERY, async || {
+        waiter.tick();
+        store.reconnects() > 0 && !two.received.lock().is_empty()
+    })
+    .await;
+    for fake in fakes {
+        fake.stop().await;
+    }
+    assert!(recovered);
+}

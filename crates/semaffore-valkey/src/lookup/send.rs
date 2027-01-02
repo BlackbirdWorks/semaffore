@@ -240,6 +240,227 @@ impl ValkeyStore {
         matches!(self.cluster_link.read_from, ReadFrom::Primary)
     }
 
+    /// Whether primary reads should be routed per shard on a cluster connection.
+    pub(super) async fn use_shard_reads(&self) -> Result<bool, StoreError> {
+        if !self.reads_primary() {
+            return Ok(false);
+        }
+        self.phases.ready(self.io_timeout).await.map_err(|_| {
+            self.note(false);
+            StoreError::Unavailable
+        })?;
+        Ok(matches!(**self.endpoint.client.load(), Client::Cluster(_)))
+    }
+
+    /// Sends one single-key primary read through the owning shard on a cluster.
+    pub(super) async fn single_primary_read(
+        &self,
+        words: &[Vec<&str>],
+    ) -> Result<Vec<ValkeyValue>, StoreError> {
+        self.start_reload();
+        let owner = words
+            .first()
+            .and_then(|cmd| cmd.get(1))
+            .and_then(|key| self.endpoint.shards.owner(slot_of(key)));
+        if owner.as_deref().is_some_and(Shard::is_down) {
+            self.endpoint.shards.doubt();
+            self.note(false);
+            return Err(StoreError::Unavailable);
+        }
+        let via = owner.as_deref().map_or(Via::Cluster, Via::Slot);
+        let pipeline = of_words(words);
+        let send = tokio::time::timeout(self.io_timeout, self.run_mode(&pipeline, false, via));
+        self.answered(self.reported(words, false, 0, send).await)
+    }
+
+    /// Splits a batched primary read (`watch`, `metadata`) by shard owner so one failed shard fails only its own keys.
+    pub(super) async fn cluster_primary_reads(
+        &self,
+        words: &[Vec<&str>],
+    ) -> Result<Vec<Result<ValkeyValue, StoreError>>, StoreError> {
+        self.start_reload();
+        let deadline = Instant::now()
+            .checked_add(self.io_timeout)
+            .unwrap_or_else(Instant::now);
+        let groups = self.primary_groups(words);
+        let calls = groups
+            .into_iter()
+            .map(|batch| self.send_primary_group(words, batch, deadline));
+        let outcomes: Vec<_> = futures_util::stream::iter(calls)
+            .buffer_unordered(MAX_CLUSTER_CONCURRENCY)
+            .collect()
+            .await;
+        let mut any_answered = false;
+        let mut out = vec![Err(StoreError::Protocol); words.len()];
+        for (answered, entries) in outcomes {
+            any_answered |= answered;
+            for (index, reply) in entries {
+                if let Some(slot) = out.get_mut(index) {
+                    *slot = reply;
+                }
+            }
+        }
+        if !any_answered {
+            self.note(false);
+            return Err(StoreError::Unavailable);
+        }
+        self.note(true);
+        Ok(out)
+    }
+
+    fn primary_groups(&self, words: &[Vec<&str>]) -> Vec<NodeBatch> {
+        let mut by_shard: Vec<(Arc<Shard<GlideNode>>, Vec<usize>)> = Vec::new();
+        let mut unknown: BTreeMap<u16, Vec<usize>> = BTreeMap::new();
+        for (index, cmd) in words.iter().enumerate() {
+            let slot = cmd.get(1).map_or(0, |key| slot_of(key));
+            let Some(owner) = self.endpoint.shards.owner(slot) else {
+                unknown.entry(slot).or_default().push(index);
+                continue;
+            };
+            match by_shard
+                .iter_mut()
+                .find(|(known, _)| Arc::ptr_eq(known, &owner))
+            {
+                Some((_, list)) => list.push(index),
+                None => by_shard.push((owner, vec![index])),
+            }
+        }
+        by_shard
+            .into_iter()
+            .map(|(owner, list)| (Some(owner), list))
+            .chain(unknown.into_values().map(|list| (None, list)))
+            .collect()
+    }
+
+    async fn send_primary_group(
+        &self,
+        words: &[Vec<&str>],
+        (owner, indexes): NodeBatch,
+        deadline: Instant,
+    ) -> (bool, Vec<(usize, Result<ValkeyValue, StoreError>)>) {
+        if owner.as_deref().is_some_and(Shard::is_down) {
+            self.endpoint.shards.doubt();
+            let err = StoreError::Unavailable;
+            return (
+                false,
+                indexes.into_iter().map(|i| (i, Err(err.clone()))).collect(),
+            );
+        }
+        let group_words: Vec<Vec<&str>> = indexes
+            .iter()
+            .filter_map(|i| words.get(*i).cloned())
+            .collect();
+        let pipeline = of_words(&group_words);
+        let via = owner.as_deref().map_or(Via::Cluster, Via::Node);
+        let send = tokio::time::timeout_at(deadline, self.run_mode(&pipeline, true, via));
+        let outcome = self.reported(&group_words, false, 0, send).await;
+        match outcome {
+            Ok(Ok(values)) if values.len() == indexes.len() => {
+                let entries = self
+                    .settle_primary_group(words, indexes, values, deadline)
+                    .await;
+                (true, entries)
+            }
+            other => {
+                self.endpoint.shards.doubt();
+                let err = Self::primary_group_err(other);
+                (
+                    false,
+                    indexes.into_iter().map(|i| (i, Err(err.clone()))).collect(),
+                )
+            }
+        }
+    }
+
+    fn primary_group_err(
+        sent: Result<Result<Vec<ValkeyValue>, GlideError>, tokio::time::error::Elapsed>,
+    ) -> StoreError {
+        match sent {
+            Ok(Ok(_)) => StoreError::Protocol,
+            Ok(Err(err)) => crate::errors::classify(&err),
+            Err(_) => StoreError::Unavailable,
+        }
+    }
+
+    async fn settle_primary_group(
+        &self,
+        words: &[Vec<&str>],
+        indexes: Vec<usize>,
+        values: Vec<ValkeyValue>,
+        deadline: Instant,
+    ) -> Vec<(usize, Result<ValkeyValue, StoreError>)> {
+        let mut out = Vec::with_capacity(indexes.len());
+        let mut moved: BTreeMap<u16, Vec<usize>> = BTreeMap::new();
+        for (index, value) in indexes.into_iter().zip(values) {
+            if Shards::is_redirect(&value) {
+                let slot = words
+                    .get(index)
+                    .and_then(|w| w.get(1))
+                    .map_or(0, |k| slot_of(k));
+                moved.entry(slot).or_default().push(index);
+            } else {
+                out.push((index, Ok(value)));
+            }
+        }
+        if !moved.is_empty() {
+            out.extend(self.resend_moved_primary(words, moved, deadline).await);
+        }
+        out
+    }
+
+    async fn resend_moved_primary(
+        &self,
+        words: &[Vec<&str>],
+        moved: BTreeMap<u16, Vec<usize>>,
+        deadline: Instant,
+    ) -> Vec<(usize, Result<ValkeyValue, StoreError>)> {
+        let calls = moved.into_values().map(|indexes| async move {
+            let group_words: Vec<Vec<&str>> = indexes
+                .iter()
+                .filter_map(|i| words.get(*i).cloned())
+                .collect();
+            let pipeline = of_words(&group_words);
+            let send =
+                tokio::time::timeout_at(deadline, self.run_mode(&pipeline, true, Via::Cluster));
+            let outcome = self.reported(&group_words, false, 0, send).await;
+            match outcome {
+                Ok(Ok(values)) if values.len() == indexes.len() => indexes
+                    .into_iter()
+                    .zip(values.into_iter().map(Ok))
+                    .collect::<Vec<_>>(),
+                other => {
+                    let err = Self::primary_group_err(other);
+                    indexes
+                        .into_iter()
+                        .map(|i| (i, Err(err.clone())))
+                        .collect::<Vec<_>>()
+                }
+            }
+        });
+        futures_util::stream::iter(calls)
+            .buffer_unordered(MAX_CLUSTER_CONCURRENCY)
+            .collect::<Vec<_>>()
+            .await
+            .into_iter()
+            .flatten()
+            .collect()
+    }
+
+    fn note_no_primary(&self, commands: &[&Command]) {
+        let cluster = matches!(**self.endpoint.client.load(), Client::Cluster(_));
+        let node = |command: &Command| {
+            if cluster {
+                let slot = slot_of(key_of(command));
+                let owner = self.endpoint.shards.owner(slot);
+                owner.map_or_else(|| usize::from(slot), |shard| Arc::as_ptr(&shard).addr())
+            } else {
+                usize::MAX
+            }
+        };
+        self.revival
+            .heard(commands.iter().copied(), node, crate::recovery::probe_of);
+    }
+
     /// The commands of a snapshot read, as words with the key second. They go to the primary also with replica reads,
     /// as semaphore's do (`isSnapshotCommand`): a cursor belongs to one node, and a version or metadata read from
     /// replicas in turn can go back in time. On a cluster each then goes by itself to the primary of its key.
@@ -372,6 +593,9 @@ impl ValkeyStore {
                 call.failed(FAILED, "the call failed");
                 if reply_code(&err).is_some_and(|code| no_primary(&code)) {
                     self.revival.slot_lost();
+                    self.endpoint.shards.doubt();
+                    self.note(false);
+                    self.note_no_primary(commands);
                 }
                 Err(Failure::of(&err))
             }
@@ -428,9 +652,11 @@ impl ValkeyStore {
             }
             // a connection that is not made is refused at once, whatever the retry block says: the read retries are for
             // a connection that was made
+            let down = matches!(via, Via::Slot(shard) | Via::Node(shard) if shard.is_down());
             if !self.read_retry
                 || (!plain && self.tx.recheck.on())
                 || self.phases.now() != connector::Phase::Up
+                || down
             {
                 break;
             }

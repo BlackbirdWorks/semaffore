@@ -49,6 +49,8 @@ struct Script {
     exec: Option<String>,
     /// When set, `element` is the reply only of the lookups whose key holds this text.
     only_key: Option<&'static str>,
+    /// When set, overrides the reply for any command whose key (arg 1) equals `.0`.
+    key_raw: Option<(String, Vec<u8>)>,
     /// The reply to `CLUSTER SLOTS` of a fake that is one node of several.
     slots: Option<String>,
     /// Set to a count of `EXEC`s: the first is answered by `exec`, no later one gets an answer.
@@ -355,6 +357,11 @@ struct Session {
 impl Session {
     /// The reply that the row puts in place of the usual one. Inside a transaction the line is taken when it runs.
     fn scripted_line(&self, script: &Script, name: &str, words: &[String]) -> Option<LostAnswer> {
+        if let Some((key, raw)) = &script.key_raw
+            && words.get(1).is_some_and(|k| k == key)
+        {
+            return Some(LostAnswer::Reply(raw.clone()));
+        }
         self.queued
             .is_none()
             .then(|| queued_reply(script, name, words))
@@ -3063,4 +3070,194 @@ fn a_caller_dropped_before_the_bound_starts_no_second_read_of_the_password() {
         );
         assert_eq!(log.lines_with(&word), 0, "{}", log.text());
     });
+}
+
+/// `#570`: on a cluster where one shard is silent, `watch` and `metadata` return per-key failures for the silent
+/// shard while keeping the healthy shard's replies; `version` and `size` on the healthy shard succeed; when both
+/// shards are silent, `watch` and `metadata` return `Err(StoreError::Unavailable)`.
+#[rstest]
+#[tokio::test]
+async fn primary_reads_isolate_a_silent_shard_and_keep_healthy_replies() {
+    let end = 8191;
+    let key_in = |want: bool, prefix: &str| {
+        (0..2000)
+            .map(|n| format!("{prefix}-{n}"))
+            .find(|k| (slot_of(k) <= end) == want)
+            .unwrap()
+    };
+    let (v_dead, m_dead) = (key_in(true, "vd"), key_in(true, "md"));
+    let (v_live, m_live, s_live) = (
+        key_in(false, "vl"),
+        key_in(false, "ml"),
+        key_in(false, "sl"),
+    );
+    let (silent, healthy) = (Fake::start_as(true).await, Fake::start_as(true).await);
+    let slots = Some(split_slots(silent.port, healthy.port, end));
+    silent.set(Script {
+        slots: slots.clone(),
+        ..Script::default()
+    });
+    healthy.set(Script {
+        slots: slots.clone(),
+        raw: Some(("GET", b"$2\r\nv1\r\n".to_vec())),
+        key_raw: Some((s_live.clone(), b":7\r\n".to_vec())),
+        ..Script::default()
+    });
+    let timeouts = "lookupTimeout: 1s, timeouts: {connect: 1m, io: 1s}";
+    let store = connected(store_in_cluster_with(healthy.port, timeouts, "").await).await;
+    // Silence the first shard after the initial connect and slot load.
+    silent.set(Script {
+        slots: slots.clone(),
+        dead: true,
+        ..Script::default()
+    });
+    // Healthy single-key reads succeed immediately.
+    assert_eq!(store.version(&v_live).await, Ok(Some("v:v1".to_owned())));
+    assert_eq!(store.size(&s_live).await, Ok(Some(7)));
+    let absent_hash = format!("*10\r\n{}", "$-1\r\n".repeat(10)).into_bytes();
+    // Batched `watch` keeps healthy shard answers and fails only the silent shard's keys.
+    healthy.set(Script {
+        slots: slots.clone(),
+        raw: Some(("GET", b"$2\r\nv1\r\n".to_vec())),
+        key_raw: Some((m_live.clone(), absent_hash)),
+        ..Script::default()
+    });
+    let watched = store
+        .watch(
+            &[v_dead.clone(), v_live.clone()],
+            &[m_dead.clone(), m_live.clone()],
+        )
+        .await
+        .unwrap();
+    assert!(watched.versions[0].is_err());
+    assert_eq!(watched.versions[1], Ok(Some("v:v1".to_owned())));
+    assert_eq!(watched.meta[0], MetaRead::Failed);
+    assert_eq!(watched.meta[1], MetaRead::Absent);
+    // Batched `metadata` isolates the silent shard too.
+    let metas = store.metadata(&[m_dead.clone(), m_live]).await.unwrap();
+    assert_eq!(metas, [MetaRead::Failed, MetaRead::Absent]);
+    // When every queried shard is silent, `watch` and `metadata` return `Unavailable`.
+    assert_eq!(
+        store.watch(&[v_dead], std::slice::from_ref(&m_dead)).await,
+        Err(StoreError::Unavailable)
+    );
+    assert_eq!(
+        store.metadata(&[m_dead]).await,
+        Err(StoreError::Unavailable)
+    );
+}
+
+/// `#570`: a `MOVED` reply for one key inside a shard batch of `watch` is resent via the cluster client while
+/// sibling replies from the shard are kept.
+#[rstest]
+#[tokio::test]
+async fn watch_resends_only_a_redirected_key_and_keeps_siblings() {
+    let end = 8191;
+    let first_key = |prefix: &str| {
+        (0..2000)
+            .map(|n| format!("{prefix}-{n}"))
+            .find(|k| slot_of(k) <= end)
+            .unwrap()
+    };
+    let kept = first_key("kept");
+    let moved = first_key("moved");
+    let (first, second) = (Fake::start_as(true).await, Fake::start_as(true).await);
+    let slots = Some(split_slots(first.port, second.port, end));
+    let moved_reply = format!("-MOVED {} 127.0.0.1:{}\r\n", slot_of(&moved), second.port);
+    first.set(Script {
+        slots: slots.clone(),
+        raw: Some(("GET", b"$4\r\nkept\r\n".to_vec())),
+        key_raw: Some((moved.clone(), moved_reply.into_bytes())),
+        ..Script::default()
+    });
+    second.set(Script {
+        slots,
+        raw: Some(("GET", b"$5\r\nmoved\r\n".to_vec())),
+        ..Script::default()
+    });
+    let store = connected(store_in_cluster(first.port, "").await).await;
+    let watched = store.watch(&[kept, moved], &[]).await.unwrap();
+    assert_eq!(
+        watched.versions,
+        [
+            Ok(Some("v:kept".to_owned())),
+            Ok(Some("v:moved".to_owned()))
+        ]
+    );
+}
+
+/// `#568` (retry stop): with `read_retry` enabled on a plain lookup, a shard that refuses connections (marked down)
+/// stops retrying immediately instead of spinning backoff attempts until `lookupTimeout`.
+#[rstest]
+#[tokio::test]
+async fn down_shard_stops_read_retries_immediately() {
+    let end = 8191;
+    let dead_key = (0..2000)
+        .map(|n| format!("down-{n}"))
+        .find(|k| slot_of(k) <= end)
+        .unwrap();
+    let (gone, healthy) = (Fake::start_as(true).await, Fake::start_as(true).await);
+    let gone_port = gone.port;
+    let slots = Some(split_slots(gone_port, healthy.port, end));
+    gone.set(Script {
+        slots: slots.clone(),
+        ..Script::default()
+    });
+    healthy.set(Script {
+        slots,
+        ..Script::default()
+    });
+    let timeouts = "lookupTimeout: 2s, timeouts: {connect: 1m, io: 2s}";
+    let extra = ", atomic: false, retry: {attempts: 3}";
+    let store = connected(store_in_cluster_with(healthy.port, timeouts, extra).await).await;
+    // Silence existing connections on `gone` and drop its listener so the shard's dial refuses and marks it down.
+    gone.set(Script {
+        slots: Some(split_slots(gone_port, healthy.port, end)),
+        dead: true,
+        ..Script::default()
+    });
+    drop(gone);
+    let commands = [Command::Exists { key: dead_key }];
+    // Wait until at least one lookup fails (marking the shard down), then verify no further retries spin.
+    let failed = wait_until(Duration::from_millis(20), async || {
+        matches!(store.round_trip(&commands).await.as_deref(), Ok([Err(_)]))
+    })
+    .await;
+    assert!(failed);
+    let before = store.lookup_retries();
+    let got = store.round_trip(&commands).await;
+    assert!(matches!(got.as_deref(), Ok([Err(_)])), "{got:?}");
+    assert_eq!(store.lookup_retries(), before);
+}
+
+/// `#571`: a scan retry after a `MOVED` redirect waits for an in-flight slot reload instead of failing immediately
+/// when `claim_now()` is busy.
+#[rstest]
+#[tokio::test]
+async fn scan_retry_waits_for_slot_reload_and_succeeds() {
+    let end = 8191;
+    let key = (0..2000)
+        .map(|n| format!("scan-move-{n}"))
+        .find(|k| slot_of(k) <= end)
+        .unwrap();
+    let (first, second) = (Fake::start_as(true).await, Fake::start_as(true).await);
+    let initial = split_slots(first.port, second.port, end);
+    let moved_all = split_slots(second.port, second.port, end);
+    first.set(Script {
+        slots: Some(initial),
+        key_raw: Some((
+            key.clone(),
+            format!("-MOVED {} 127.0.0.1:{}\r\n", slot_of(&key), second.port).into_bytes(),
+        )),
+        ..Script::default()
+    });
+    second.set(Script {
+        slots: Some(moved_all),
+        raw: Some(("SSCAN", b"*2\r\n$1\r\n0\r\n*1\r\n$1\r\na\r\n".to_vec())),
+        ..Script::default()
+    });
+    let timeouts = "lookupTimeout: 2s, timeouts: {connect: 1m, io: 2s}";
+    let store = connected(store_in_cluster_with(first.port, timeouts, "").await).await;
+    let members = store.members(&key).await.unwrap().unwrap();
+    assert!(members.contains("a"));
 }
