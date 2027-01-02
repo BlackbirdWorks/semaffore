@@ -49,8 +49,9 @@ jobs:
       contents: read
     env:
       SEMAFFORE_SAMPLE: "30"
-      # Miri isolates the environment: without this the tests never see SEMAFFORE_SAMPLE and read every row
-      MIRIFLAGS: "-Zmiri-env-forward=SEMAFFORE_SAMPLE"
+      # Miri isolates the environment: without these the tests never see SEMAFFORE_SAMPLE and read every row, and never
+      # see the TEST_TIMEOUT set above
+      MIRIFLAGS: "-Zmiri-env-forward=SEMAFFORE_SAMPLE -Zmiri-env-forward=TEST_TIMEOUT"
       # cargo-miri hands every dependency to every target, which trips the workspace `unused_crate_dependencies` deny
       RUSTFLAGS: "--cap-lints warn"
     steps:

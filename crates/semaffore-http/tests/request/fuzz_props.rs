@@ -6,8 +6,7 @@ use std::fmt::Write as _;
 use std::sync::Arc;
 
 use proptest::prelude::{
-    Just, ProptestConfig, Strategy, TestCaseError, any, prop, prop_assert, prop_assert_eq,
-    prop_oneof, proptest,
+    Just, Strategy, TestCaseError, any, prop, prop_assert, prop_assert_eq, prop_oneof, proptest,
 };
 use rstest::rstest;
 use semaffore_http::Target;
@@ -67,7 +66,7 @@ fn object() -> impl Strategy<Value = Map<String, Value>> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(300))]
+    #![proptest_config(semaffore_testhelpers::proptest_config!(300))]
 
     #[test]
     fn any_bytes_are_a_context_or_the_one_error(body in prop::collection::vec(any::<u8>(), 0..300)) {

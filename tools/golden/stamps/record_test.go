@@ -42,7 +42,7 @@ func TestRecordStamps(t *testing.T) {
 
 		require.NoError(t, json.Unmarshal(lines.Bytes(), &row))
 
-		date := time.Unix(row.Seconds, row.Nanos)
+		date := time.Unix(row.Seconds, row.Nanos).UTC()
 		step := flagdef.ScheduledStep{Date: &flagspec.UTCTime{Time: date}}
 		set := &FlagSet{Flags: map[string]*flagdef.InternalFlag{
 			"dated": {Scheduled: &[]flagdef.ScheduledStep{step}},

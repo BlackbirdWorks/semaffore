@@ -116,8 +116,9 @@ pub fn unquote(literal: &str) -> Option<Vec<u8>> {
 
 /// Run `work` on a thread with the given stack and wait at most `limit` for it.
 ///
-/// A hang is an error instead of a stalled run. Under Miri the bound is 100 times `limit`: the interpreter runs
-/// thousands of times slower, so a bound of a plain run fails work that ends.
+/// A hang is an error instead of a stalled run. Under Miri the bound is 8 times `limit`: the interpreter runs
+/// thousands of times slower, so a bound of a plain run fails work that ends. With the default `TEST_TIMEOUT` that is
+/// 40 minutes, under the 90 of the nightly Miri job, so a hang fails by name before the job is cancelled.
 ///
 /// # Errors
 /// [`NoAnswer::TimedOut`] when `work` gives no answer within `limit`, [`NoAnswer::NoThread`] when no thread can be
@@ -131,7 +132,7 @@ pub fn bounded<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, NoAnswer> {
     let limit = if cfg!(miri) {
-        limit.saturating_mul(100)
+        limit.saturating_mul(8)
     } else {
         limit
     };

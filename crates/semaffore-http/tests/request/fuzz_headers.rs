@@ -15,8 +15,7 @@ mod rows {
     use axum::http::{HeaderName, HeaderValue, StatusCode, header};
     use http_body_util::BodyExt;
     use proptest::prelude::{
-        Just, ProptestConfig, Strategy, any, prop, prop_assert, prop_assert_eq, prop_oneof,
-        proptest,
+        Just, Strategy, any, prop, prop_assert, prop_assert_eq, prop_oneof, proptest,
     };
     use semaffore_core::{Registry, Status};
     use semaffore_eval::Queries;
@@ -136,7 +135,7 @@ mod rows {
     }
 
     proptest! {
-        #![proptest_config(ProptestConfig::with_cases(200))]
+        #![proptest_config(semaffore_testhelpers::proptest_config!(200))]
 
         #[test]
         fn any_header_lines_give_an_answer_or_a_refusal(
