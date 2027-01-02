@@ -90,6 +90,17 @@ const FULL_VARY: &str = "Authorization, X-API-Key, Origin";
     &[("vary", FULL_VARY)],
     &["access-control-allow-origin"]
 )]
+#[case::ofrep_a_401_with_an_origin(
+    (Method::POST, "/ofrep/v1/evaluate/flags"),
+    &[ORIGIN],
+    401,
+    &[
+        ("vary", FULL_VARY),
+        ("access-control-allow-origin", "*"),
+        ("access-control-expose-headers", "etag,retry-after"),
+    ],
+    &[]
+)]
 #[case::a_404_without_an_origin(
     (Method::GET, "/nope"),
     &[],

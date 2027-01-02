@@ -25,7 +25,7 @@ use crate::bucket::{MULTIPLIER, PercentagePlan, fnv1a_prefix, hash_from, trunc_u
 use crate::metadata::AnswerMetadata;
 use crate::prepared::PreparedFlag;
 use crate::queries::Queries;
-use crate::written::AnswerSlot;
+use crate::written::{AnswerSlot, HeldBudget};
 
 /// The variation name of an answer that serves the default value of the caller.
 pub const SDK_DEFAULT: &str = "SdkDefault";
@@ -664,6 +664,13 @@ impl Stage {
     /// The answer slots of this stage.
     pub(crate) fn slots(&self) -> &[AnswerSlot] {
         &self.written
+    }
+
+    /// Attach `budget` to every answer slot of this stage.
+    pub(crate) fn set_budget(&mut self, budget: &Arc<HeldBudget>) {
+        for slot in &mut self.written {
+            slot.set_budget(budget);
+        }
     }
 
     /// The metadata of the flag.

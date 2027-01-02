@@ -149,6 +149,92 @@ proptest! {
     }
 
     #[test]
+    fn decode_eval_context_for_matches_full_on_random_bytes(
+        body in prop::collection::vec(any::<u8>(), 0..300),
+        allow_date in any::<bool>(),
+    ) {
+        let needed = [
+            Box::from("plan"),
+            Box::from("anonymous"),
+            Box::from("semaphore"),
+            Box::from("gofeatureflag"),
+        ];
+        let enrichment = Arc::default();
+        let full = decode_eval_context(&body, allow_date, false, &enrichment)
+            .map(|opt| opt.map(|(ctx, _)| ctx));
+        let fast =
+            semaffore_http::decode_eval_context_for(&body, allow_date, &enrichment, &needed);
+        match (full, fast) {
+            (Err(_), Err(_)) | (Ok(None), Ok(None)) => {}
+            (Ok(Some(want)), Ok(Some(got))) => {
+                prop_assert_eq!(&got.key, &want.key);
+                prop_assert_eq!(got.anonymous, want.anonymous);
+                for name in &needed {
+                    prop_assert_eq!(
+                        got.attributes.get(name.as_ref()),
+                        want.attributes.get(name.as_ref())
+                    );
+                }
+            }
+            (want, got) => {
+                return Err(TestCaseError::fail(format!(
+                    "mismatch allow_date={allow_date}: want={want:?}, got={got:?}"
+                )));
+            }
+        }
+    }
+
+    #[test]
+    fn decode_eval_context_for_matches_full_on_objects(
+        mut context in object(),
+        allow_date in any::<bool>(),
+        include_semaphore in any::<bool>(),
+        include_gff in any::<bool>(),
+        needed in prop::collection::vec(
+            prop::sample::select(vec!["plan", "anonymous", "semaphore", "gofeatureflag", "region"]),
+            0..4,
+        ),
+    ) {
+        if include_semaphore {
+            context.insert(
+                "semaphore".to_owned(),
+                json!({ "currentDateTime": "2026-01-01T00:00:00Z", "flagList": ["a"] }),
+            );
+        }
+        if include_gff {
+            context.insert(
+                "gofeatureflag".to_owned(),
+                json!({ "currentDateTime": "2026-01-01T00:00:00Z", "extra": 1 }),
+            );
+        }
+        let body = serde_json::to_vec(&json!({ "context": context })).unwrap();
+        let wanted: Vec<Box<str>> = needed.into_iter().map(Box::from).collect();
+        let enrichment = Arc::default();
+        let full = decode_eval_context(&body, allow_date, false, &enrichment)
+            .map(|opt| opt.map(|(ctx, _)| ctx));
+        let fast =
+            semaffore_http::decode_eval_context_for(&body, allow_date, &enrichment, &wanted);
+        match (full, fast) {
+            (Err(_), Err(_)) | (Ok(None), Ok(None)) => {}
+            (Ok(Some(want)), Ok(Some(got))) => {
+                prop_assert_eq!(&got.key, &want.key);
+                prop_assert_eq!(got.anonymous, want.anonymous);
+                for name in &wanted {
+                    prop_assert_eq!(
+                        got.attributes.get(name.as_ref()),
+                        want.attributes.get(name.as_ref())
+                    );
+                }
+            }
+            (want, got) => {
+                return Err(TestCaseError::fail(format!(
+                    "mismatch allow_date={allow_date}: want={want:?}, got={got:?}"
+                )));
+            }
+        }
+    }
+
+    #[test]
     fn a_query_is_a_target_or_nothing(raw in "\\PC{0,200}") {
         let target = gofuzz::bounded(LIMIT, STACK, move || Target::from_query(&raw)).unwrap();
         if let Some(target) = target {

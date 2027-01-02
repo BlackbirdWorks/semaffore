@@ -624,7 +624,7 @@ impl Loader {
         let (object, parse) = self
             .flags_parsing
             .run(parse_of, move || {
-                parse_flags(object, &key, &refused, (&before, now), cache.queries())
+                parse_flags(object, &key, &refused, (&before, now), &cache)
             })
             .await;
         if let Ok(parsed) = &parse {

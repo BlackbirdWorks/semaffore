@@ -33,9 +33,12 @@ impl Target {
         if !raw.contains("flagConfig") && !raw.contains('%') {
             return None;
         }
+        if raw.split('&').nth(MAX_QUERY_PARAMETERS).is_some() {
+            return None;
+        }
         let mut etag: Option<Vec<u8>> = None;
         let mut modified: Option<Vec<u8>> = None;
-        for pair in raw.split('&').take(MAX_QUERY_PARAMETERS) {
+        for pair in raw.split('&') {
             parse_pair(pair, &mut etag, &mut modified);
             if etag.is_some() && modified.is_some() {
                 break;

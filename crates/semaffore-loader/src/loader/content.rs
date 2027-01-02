@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Weak};
 
 use semaffore_config::UnknownKeys;
+use semaffore_eval::HeldBudget;
 use semaffore_eval::Queries;
 use semaffore_eval::SharedQueries;
 
@@ -173,11 +174,17 @@ pub(crate) struct Parses {
     files: Mutex<HashMap<ContentDigest, Weak<Parse>>>,
     /// One parsed query for each distinct text, over every flag set and every reload.
     queries: SharedQueries,
+    /// Shared byte budget capping cached answer text across all flags loaded by this relay.
+    held_budget: Arc<HeldBudget>,
 }
 
 impl Parses {
     pub(crate) const fn queries(&self) -> &SharedQueries {
         &self.queries
+    }
+
+    pub(crate) const fn held_budget(&self) -> &Arc<HeldBudget> {
+        &self.held_budget
     }
 
     /// The parse of this content, when an object refers to one.

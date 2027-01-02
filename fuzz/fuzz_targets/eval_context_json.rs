@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use libfuzzer_sys::fuzz_target;
-use semaffore_http::decode_eval_context;
+use semaffore_http::{decode_eval_context, decode_eval_context_for};
 use semaffore_rules::num::{float_to_int, is_integral};
 use serde::de::IgnoredAny;
 use serde_json::{Map, Number, Value};
@@ -118,5 +118,33 @@ fuzz_target!(|data: &[u8]| {
         && let Some(want) = reference(text)
     {
         assert_eq!(first, want);
+    }
+    let needed = [
+        Box::from("plan"),
+        Box::from("anonymous"),
+        Box::from("semaphore"),
+        Box::from("gofeatureflag"),
+    ];
+    let enrichment = Arc::default();
+    for allow_date in [false, true] {
+        let full = decode_eval_context(data, allow_date, false, &enrichment)
+            .map(|opt| opt.map(|(context, _)| context));
+        let fast = decode_eval_context_for(data, allow_date, &enrichment, &needed);
+        match (full, fast) {
+            (Err(_), Err(_)) | (Ok(None), Ok(None)) => {}
+            (Ok(Some(want)), Ok(Some(got))) => {
+                assert_eq!(got.key, want.key);
+                assert_eq!(got.anonymous, want.anonymous);
+                for name in &needed {
+                    assert_eq!(
+                        got.attributes.get(name.as_ref()),
+                        want.attributes.get(name.as_ref())
+                    );
+                }
+            }
+            (want, got) => {
+                panic!("selective mismatch allow_date={allow_date}: want={want:?}, got={got:?}");
+            }
+        }
     }
 });

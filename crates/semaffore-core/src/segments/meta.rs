@@ -68,16 +68,17 @@ struct LookupStripe {
 }
 
 const LOOKUP_STRIPES: usize = 16;
-static NEXT_STRIPE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 thread_local! {
-    static THREAD_STRIPE: std::cell::Cell<usize> = std::cell::Cell::new(
-        NEXT_STRIPE.fetch_add(1, Ordering::Relaxed) & (LOOKUP_STRIPES - 1)
-    );
+    static THREAD_STRIPE: usize = {
+        let mut hasher = std::hash::DefaultHasher::new();
+        std::hash::Hash::hash(&std::thread::current().id(), &mut hasher);
+        usize::try_from(std::hash::Hasher::finish(&hasher)).unwrap_or(0) & (LOOKUP_STRIPES - 1)
+    };
 }
 
 fn stripe_index() -> usize {
-    THREAD_STRIPE.with(std::cell::Cell::get)
+    THREAD_STRIPE.with(|&idx| idx)
 }
 
 #[derive(Debug, Default)]

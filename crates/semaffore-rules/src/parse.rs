@@ -97,7 +97,7 @@ impl Query {
         if crate::jsonlogic::is_json_logic(text) {
             return Self::parse_json_logic(text);
         }
-        read_rule(&crate::trim::str_trim(text)).map(|read| read.query)
+        Self::parse(&crate::trim::str_trim(text))
     }
 
     fn parse_json_logic(text: &str) -> Result<Self, ParseError> {

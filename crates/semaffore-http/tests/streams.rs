@@ -422,6 +422,32 @@ mod rows {
         assert_eq!(limiter.open(), 0);
     }
 
+    #[tokio::test]
+    async fn a_503_stream_refusal_with_origin_carries_cors_headers() {
+        let (state, limiter) = (state(false), limiter(1));
+        let app = service(&state, &limiter, false);
+        let key = sample_value(KEY);
+        let held = call(&app, request(&format!("{EVENTS}?apiKey={key}"), &[])).await;
+        assert_eq!(held.status(), StatusCode::OK);
+        let refused = call(
+            &app,
+            request(
+                &format!("{EVENTS}?apiKey={key}"),
+                &[("origin", "https://app.example".to_owned())],
+            ),
+        )
+        .await;
+        assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let headers = refused.headers();
+        assert_eq!(headers[header::RETRY_AFTER], "3");
+        assert_eq!(headers[header::ACCESS_CONTROL_ALLOW_ORIGIN], "*");
+        assert_eq!(
+            headers[header::ACCESS_CONTROL_EXPOSE_HEADERS],
+            "etag,retry-after"
+        );
+        drop(held);
+    }
+
     #[rstest]
     #[tokio::test]
     async fn the_slot_is_given_back_when_the_handler_panics_or_the_route_does_not_take_it() {

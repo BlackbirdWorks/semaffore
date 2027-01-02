@@ -11,7 +11,7 @@ use crate::engine::{Stage, rule_requires_bucketing};
 use crate::metadata::AnswerMetadata;
 use crate::queries::Queries;
 use crate::schedule;
-use crate::written::AnswerSlot;
+use crate::written::{AnswerSlot, HeldBudget};
 
 /// How many scheduled dates after the current one have their flag ready. With the current one a [`PreparedFlag`] holds
 /// its flag at most five times (as loaded and four stages), whatever the number of steps. The dates of a rollout are
@@ -49,7 +49,7 @@ struct ScheduleState {
 /// assert!(flag.is_prepared(0));
 /// # Ok::<(), semaffore_config::ConfigError>(())
 /// ```
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct PreparedFlag {
     base: Arc<Stage>,
     schedule: Option<Box<ScheduleState>>,
@@ -60,6 +60,8 @@ pub struct PreparedFlag {
     reads_date: bool,
     /// Precomputed 32-bit FNV-1a prefix of the flag key for percentage and progressive rollouts.
     flag_key_hash: Option<u32>,
+    /// Shared budget capping memory held by cached answers across the flag's stages.
+    budget: Option<Arc<HeldBudget>>,
     /// Top-level context attributes read by this flag, or `None` when any attribute (or date) may be read.
     needed_attributes: Option<Box<[Box<str>]>>,
 }
@@ -100,6 +102,7 @@ impl PreparedFlag {
             segment_terms,
             reads_date,
             flag_key_hash: None,
+            budget: None,
             needed_attributes,
         };
         prepared.extend(now);
@@ -123,6 +126,34 @@ impl PreparedFlag {
     #[must_use]
     pub fn with_flag_key(mut self, flag_key: &str) -> Self {
         self.flag_key_hash = Some(crate::bucket::fnv1a_prefix(flag_key));
+        self
+    }
+
+    /// Attach a shared [`HeldBudget`] to every answer slot of this flag and future scheduled stages.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use semaffore_config::Flags;
+    /// use semaffore_eval::{HeldBudget, PreparedFlag, Queries};
+    ///
+    /// let flags = Flags::from_yaml_noting("f: {variations: {a: 1}, defaultRule: {variation: a}}")?.0;
+    /// let queries = Queries::for_flags(flags.0.values());
+    /// let budget = Arc::new(HeldBudget::default());
+    /// let flag = PreparedFlag::new_at(flags.0["f"].clone(), &queries, i128::MIN).with_budget(&budget);
+    /// assert_eq!(flag.held_text_bytes(), 0);
+    /// # Ok::<(), semaffore_config::ConfigError>(())
+    /// ```
+    #[must_use]
+    pub fn with_budget(mut self, budget: &Arc<HeldBudget>) -> Self {
+        self.budget = Some(Arc::clone(budget));
+        Arc::make_mut(&mut self.base).set_budget(budget);
+        if let Some(schedule) = self.schedule.as_deref_mut() {
+            for stage in &mut schedule.stages {
+                Arc::make_mut(stage).set_budget(budget);
+            }
+        }
         self
     }
 
@@ -339,12 +370,16 @@ impl PreparedFlag {
                 schedule::apply_step(&mut current, step);
             }
             if at >= first {
-                stages.push(Arc::new(Stage::new(
+                let mut stage = Stage::new(
                     current.clone(),
                     &schedule.queries,
                     self.base.metadata.clone(),
                     true,
-                )));
+                );
+                if let Some(budget) = &self.budget {
+                    stage.set_budget(budget);
+                }
+                stages.push(Arc::new(stage));
             }
         }
         schedule.first = first;
@@ -383,6 +418,18 @@ impl PreparedFlag {
 
     pub(crate) fn metadata(&self) -> &AnswerMetadata {
         &self.base.metadata
+    }
+}
+
+impl PartialEq for PreparedFlag {
+    fn eq(&self, other: &Self) -> bool {
+        self.base == other.base
+            && self.schedule == other.schedule
+            && self.requires_bucketing == other.requires_bucketing
+            && self.segment_terms == other.segment_terms
+            && self.reads_date == other.reads_date
+            && self.flag_key_hash == other.flag_key_hash
+            && self.needed_attributes == other.needed_attributes
     }
 }
 

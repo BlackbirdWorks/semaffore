@@ -9,7 +9,7 @@ use super::problems::flagspec_code;
 use super::problems::named_flags;
 use super::problems::redact;
 use super::stem;
-use crate::loader::Parsed;
+use crate::loader::{Parsed, Parses};
 use semaffore_config::ApiKey;
 use semaffore_config::ConfigError;
 use semaffore_config::Flags;
@@ -23,6 +23,7 @@ use semaffore_core::FlagMap;
 use semaffore_core::FlagTerms;
 use semaffore_core::Object;
 use semaffore_eval::FlagFinding;
+use semaffore_eval::HeldBudget;
 use semaffore_eval::PreparedFlag;
 use semaffore_eval::Queries;
 use semaffore_eval::SharedQueries;
@@ -50,6 +51,7 @@ pub(super) fn shared_flags(
     flags: Flags,
     queries: &Queries,
     (before, now): (&FlagMap, i128),
+    budget: &Arc<HeldBudget>,
 ) -> FlagMap {
     flags
         .0
@@ -59,7 +61,13 @@ pub(super) fn shared_flags(
                 .get(&key)
                 .filter(|held| held.flag().same_definition(&flag));
             let shared = held.map_or_else(
-                || Arc::new(PreparedFlag::new_at(flag, queries, now).with_flag_key(&key)),
+                || {
+                    Arc::new(
+                        PreparedFlag::new_at(flag, queries, now)
+                            .with_flag_key(&key)
+                            .with_budget(budget),
+                    )
+                },
                 |held| Arc::clone(&held.prepared),
             );
             (key, shared.into())
@@ -85,11 +93,11 @@ pub(super) fn prepare_flags(
     body: &[u8],
     refused: &[String],
     since: (&FlagMap, i128),
-    shared: &SharedQueries,
+    cache: &Parses,
 ) -> Result<Parsed, Refusal> {
-    let (flags, unknown, queries, rejected) = read_flags(body, refused, shared)?;
+    let (flags, unknown, queries, rejected) = read_flags(body, refused, cache.queries())?;
     Ok(Parsed {
-        flags: Arc::new(shared_flags(flags, &queries, since)),
+        flags: Arc::new(shared_flags(flags, &queries, since, cache.held_budget())),
         queries: Arc::new(queries),
         unknown,
         rejected,
@@ -101,11 +109,11 @@ pub(super) fn parse_flags(
     key: &str,
     refused: &[String],
     since: (&FlagMap, i128),
-    shared: &SharedQueries,
+    cache: &Parses,
 ) -> (Object, Result<Parsed, Refusal>) {
     let parsed = require_yaml(key)
         .map_err(|_| Refusal::NotYaml)
-        .and_then(|()| prepare_flags(&object.body, refused, since, shared));
+        .and_then(|()| prepare_flags(&object.body, refused, since, cache));
     (object, parsed)
 }
 

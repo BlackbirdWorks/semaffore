@@ -4,12 +4,13 @@
 
 use rstest::rstest;
 use semaffore_eval::{
-    AnswerForm, AnswerShape, AnswerSlot, Context, EvalInputs, LONGEST_HELD_TEXT, PreparedFlag,
-    Queries, Reason, SegmentStatus, evaluate,
+    AnswerForm, AnswerShape, AnswerSlot, Context, EvalInputs, HeldBudget, LONGEST_HELD_TEXT,
+    PreparedFlag, Queries, Reason, SegmentStatus, evaluate,
 };
 use semaffore_rules::NoSegments;
 use semaffore_testhelpers::FixedClock;
 use serde_json::value::RawValue;
+use std::sync::{Arc, Barrier};
 
 const HELD: AnswerShape<'static> = AnswerShape {
     key: "f",
@@ -154,4 +155,57 @@ fn a_non_healthy_segment_status_is_not_held(#[case] status: SegmentStatus) {
     assert_eq!(text_in(&slot, healthy, "2").as_deref(), Some("2"));
     assert_eq!(slot.held_text_bytes(), 1);
     assert_eq!(text_in(&slot, healthy, "3").as_deref(), Some("2"));
+}
+
+#[test]
+fn held_budget_caps_and_releases_on_drop() {
+    let budget = Arc::new(HeldBudget::new(8));
+    let slot = AnswerSlot::with_budget(Arc::clone(&budget));
+    let other = AnswerSlot::with_budget(Arc::clone(&budget));
+    let single = AnswerShape {
+        form: AnswerForm::Single { cacheable: true },
+        ..HELD
+    };
+    let body = bytes::Bytes::from_static(b"12345\n");
+    assert_eq!(
+        slot.get_or_write_single(single, || Some(body.clone())),
+        Some(body.clone())
+    );
+    assert_eq!(budget.used(), 6);
+    assert_eq!(
+        other.get_or_write_single(single, || Some(body.clone())),
+        Some(body)
+    );
+    assert_eq!(budget.used(), 6);
+    drop(slot);
+    drop(other);
+    assert_eq!(budget.used(), 0);
+}
+
+#[test]
+fn held_budget_does_not_leak_when_concurrent_single_writes_race() {
+    let budget = Arc::new(HeldBudget::default());
+    let slot = Arc::new(AnswerSlot::with_budget(Arc::clone(&budget)));
+    let single = AnswerShape {
+        form: AnswerForm::Single { cacheable: true },
+        ..HELD
+    };
+    let threads = 8;
+    let barrier = Arc::new(Barrier::new(threads));
+    let payload = bytes::Bytes::from_static(br#"{"value":true}"#);
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            let slot = Arc::clone(&slot);
+            let barrier = Arc::clone(&barrier);
+            let payload = payload.clone();
+            scope.spawn(move || {
+                barrier.wait();
+                let got = slot.get_or_write_single(single, || Some(payload));
+                assert!(got.is_some());
+            });
+        }
+    });
+    assert_eq!(budget.used(), payload.len());
+    drop(slot);
+    assert_eq!(budget.used(), 0);
 }

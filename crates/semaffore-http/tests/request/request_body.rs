@@ -174,36 +174,57 @@ fn enrich_anon(value: bool) -> Arc<Map<String, Value>> {
 #[case::null_context(br#"{"context":null}"#, &["plan"][..], None, false)]
 #[case::number_out_of_range(br#"{"context":{"targetingKey":"u1","huge":1e999}}"#, &[][..], None, false)]
 #[case::non_string_targeting_key(br#"{"context":{"targetingKey":123,"plan":"pro"}}"#, &["plan"][..], None, false)]
+#[case::reserved_semaphore_date_stripped_when_disallowed(
+    br#"{"context":{"targetingKey":"u1","semaphore":{"currentDateTime":"2026-01-01T00:00:00Z","flagList":["a"]}}}"#,
+    &["semaphore"][..],
+    None,
+    false,
+)]
+#[case::reserved_gofeatureflag_date_stripped_when_disallowed(
+    br#"{"context":{"targetingKey":"u1","gofeatureflag":{"currentDateTime":"2026-01-01T00:00:00Z","extra":1}}}"#,
+    &["gofeatureflag"][..],
+    None,
+    false,
+)]
 fn decode_eval_context_for_matches_full(
     #[case] body: &[u8],
     #[case] needed: &[&str],
     #[case] enrichment_anon: Option<bool>,
     #[case] falls_back: bool,
 ) {
-    let enrichment = enrichment_anon.map_or_else(Arc::default, enrich_anon);
-    let wanted: Vec<Box<str>> = needed.iter().map(|name| Box::from(*name)).collect();
-    let full = decode_eval_context(body, false, false, &enrichment).map(|opt| opt.map(|(c, _)| c));
-    let fast = semaffore_http::decode_eval_context_for(body, false, &enrichment, &wanted);
-    match (full, fast) {
-        (Err(e1), Err(e2)) => assert_eq!(e1, e2),
-        (Ok(None), Ok(None)) => {}
-        (Ok(Some(expected)), Ok(Some(actual))) => {
-            assert_eq!(actual.key, expected.key);
-            assert_eq!(actual.anonymous, expected.anonymous);
-            for name in needed {
-                assert_eq!(actual.attributes.get(*name), expected.attributes.get(*name));
+    for allow_date in [false, true] {
+        let enrichment = enrichment_anon.map_or_else(Arc::default, enrich_anon);
+        let wanted: Vec<Box<str>> = needed.iter().map(|name| Box::from(*name)).collect();
+        let full = decode_eval_context(body, allow_date, false, &enrichment)
+            .map(|opt| opt.map(|(c, _)| c));
+        let fast = semaffore_http::decode_eval_context_for(body, allow_date, &enrichment, &wanted);
+        match (full, fast) {
+            (Err(e1), Err(e2)) => assert_eq!(e1, e2),
+            (Ok(None), Ok(None)) => {}
+            (Ok(Some(expected)), Ok(Some(actual))) => {
+                assert_eq!(actual.key, expected.key);
+                assert_eq!(actual.anonymous, expected.anonymous);
+                for name in needed {
+                    assert_eq!(
+                        actual.attributes.get(*name),
+                        expected.attributes.get(*name),
+                        "allow_date={allow_date}, attr={name}"
+                    );
+                }
+                if falls_back {
+                    assert_eq!(actual.attributes, expected.attributes);
+                } else {
+                    assert!(
+                        actual
+                            .attributes
+                            .keys()
+                            .all(|key| needed.contains(&key.as_str()))
+                    );
+                }
             }
-            if falls_back {
-                assert_eq!(actual.attributes, expected.attributes);
-            } else {
-                assert!(
-                    actual
-                        .attributes
-                        .keys()
-                        .all(|key| needed.contains(&key.as_str()))
-                );
+            (full, fast) => {
+                panic!("mismatch (allow_date={allow_date}): full={full:?}, fast={fast:?}")
             }
         }
-        (full, fast) => panic!("mismatch: full={full:?}, fast={fast:?}"),
     }
 }

@@ -89,11 +89,7 @@ pub fn decode_eval_context(
         BTreeSet::new()
     };
     if !allow_date && slots.has_reserved {
-        for name in ["semaphore", "gofeatureflag"] {
-            if let Some(Value::Object(reserved)) = slots.attributes.get_mut(name) {
-                reserved.remove("currentDateTime");
-            }
-        }
+        strip_reserved_date(&mut slots.attributes);
     }
     let key = match slots.targeting_key {
         Value::String(key) => key,
@@ -157,9 +153,12 @@ pub fn decode_eval_context_for(
     }
     let slots = result.map_err(|_| BodyError)?;
     deserializer.end().map_err(|_| BodyError)?;
-    let Some(slots) = slots else {
+    let Some(mut slots) = slots else {
         return Ok(None);
     };
+    if !allow_date && slots.has_reserved {
+        strip_reserved_date(&mut slots.attributes);
+    }
     let key = match slots.targeting_key {
         Value::String(key) => key,
         _ => String::new(),
@@ -181,6 +180,7 @@ pub fn decode_eval_context_for(
 #[derive(Default)]
 struct SelectiveSlots {
     present: bool,
+    has_reserved: bool,
     targeting_key: Value,
     anonymous_value: Value,
     attributes: Map<String, Value>,
@@ -189,9 +189,18 @@ struct SelectiveSlots {
 impl SelectiveSlots {
     fn clear(&mut self) {
         self.present = false;
+        self.has_reserved = false;
         self.targeting_key = Value::Null;
         self.anonymous_value = Value::Null;
         self.attributes.clear();
+    }
+}
+
+fn strip_reserved_date(attributes: &mut Map<String, Value>) {
+    for name in ["semaphore", "gofeatureflag"] {
+        if let Some(Value::Object(reserved)) = attributes.get_mut(name) {
+            reserved.remove("currentDateTime");
+        }
     }
 }
 
@@ -294,6 +303,9 @@ impl SelectiveContext<'_> {
             return access.next_value_seed(Merge::new(&mut self.slots.anonymous_value, 0));
         }
         if self.needed.iter().any(|want| want.as_ref() == name) {
+            if matches!(name, "semaphore" | "gofeatureflag") {
+                self.slots.has_reserved = true;
+            }
             let slot = self
                 .slots
                 .attributes

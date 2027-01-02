@@ -1,8 +1,8 @@
 //! The place where whoever writes answers keeps the written form of one that a flag gives again and again.
 
 use std::borrow::Cow;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use bytes::Bytes;
 use semaffore_rules::SegmentStatus;
@@ -10,32 +10,107 @@ use serde_json::value::RawValue;
 
 use crate::engine::Reason;
 
-/// Maximum total bytes retained across all [`AnswerSlot`]s process-wide (bounds warm-load RSS).
+/// Maximum total bytes retained across all [`AnswerSlot`]s sharing a default [`HeldBudget`].
 pub(crate) const MAX_TOTAL_HELD_BYTES: usize = 16 * 1024 * 1024;
 
-static HELD_BYTES: AtomicUsize = AtomicUsize::new(0);
+/// Shared byte budget capping memory held by cached answers across [`AnswerSlot`]s.
+///
+/// # Examples
+///
+/// ```
+/// use semaffore_eval::HeldBudget;
+///
+/// let budget = HeldBudget::default();
+/// assert_eq!(budget.used(), 0);
+/// assert!(budget.limit() > 0);
+/// ```
+#[derive(Debug)]
+pub struct HeldBudget {
+    used: AtomicUsize,
+    limit: usize,
+}
 
-fn try_reserve(len: usize) -> bool {
-    let mut current = HELD_BYTES.load(Ordering::Relaxed);
-    loop {
-        let Some(next) = current.checked_add(len) else {
-            return false;
-        };
-        if next > MAX_TOTAL_HELD_BYTES {
-            return false;
+impl Default for HeldBudget {
+    fn default() -> Self {
+        Self::new(MAX_TOTAL_HELD_BYTES)
+    }
+}
+
+impl HeldBudget {
+    /// Creates a budget allowing up to `limit` cached bytes.
+    #[must_use]
+    pub const fn new(limit: usize) -> Self {
+        Self {
+            used: AtomicUsize::new(0),
+            limit,
         }
-        match HELD_BYTES.compare_exchange_weak(current, next, Ordering::Relaxed, Ordering::Relaxed)
-        {
-            Ok(_) => return true,
-            Err(actual) => current = actual,
+    }
+
+    /// Bytes currently reserved in this budget.
+    #[must_use]
+    pub fn used(&self) -> usize {
+        self.used.load(Ordering::Relaxed)
+    }
+
+    /// Maximum bytes allowed in this budget.
+    #[must_use]
+    pub const fn limit(&self) -> usize {
+        self.limit
+    }
+
+    fn try_reserve(self: &Arc<Self>, len: usize) -> Option<HeldReservation> {
+        let mut current = self.used.load(Ordering::Relaxed);
+        loop {
+            let next = current.checked_add(len)?;
+            if next > self.limit {
+                return None;
+            }
+            match self.used.compare_exchange_weak(
+                current,
+                next,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => {
+                    return Some(HeldReservation {
+                        budget: Some(Arc::clone(self)),
+                        len,
+                    });
+                }
+                Err(actual) => current = actual,
+            }
+        }
+    }
+
+    fn release(&self, len: usize) {
+        let _ = self
+            .used
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |cur| {
+                Some(cur.saturating_sub(len))
+            });
+    }
+}
+
+/// RAII token that always returns reserved bytes to its [`HeldBudget`] on drop.
+#[derive(Debug)]
+struct HeldReservation {
+    budget: Option<Arc<HeldBudget>>,
+    len: usize,
+}
+
+impl Drop for HeldReservation {
+    fn drop(&mut self) {
+        if let Some(budget) = &self.budget {
+            budget.release(self.len);
         }
     }
 }
 
-fn release_bytes(len: usize) {
-    let _ = HELD_BYTES.try_update(Ordering::Relaxed, Ordering::Relaxed, |cur| {
-        Some(cur.saturating_sub(len))
-    });
+fn reserve_bytes(budget: Option<&Arc<HeldBudget>>, len: usize) -> Option<HeldReservation> {
+    budget.map_or_else(
+        || Some(HeldReservation { budget: None, len }),
+        |budget| budget.try_reserve(len),
+    )
 }
 
 fn pack_names(key: &str, variant: &str) -> (Box<str>, usize) {
@@ -83,23 +158,8 @@ impl ShapeMeta {
 struct Held {
     names: Box<str>,
     meta: ShapeMeta,
-    text: Option<Box<RawValue>>,
-}
-
-impl Held {
-    fn take_text(mut self) -> Option<Box<RawValue>> {
-        let text = self.text.take()?;
-        release_bytes(text.get().len());
-        Some(text)
-    }
-}
-
-impl Drop for Held {
-    fn drop(&mut self) {
-        if let Some(text) = &self.text {
-            release_bytes(text.get().len());
-        }
-    }
+    text: Box<RawValue>,
+    _reservation: HeldReservation,
 }
 
 #[derive(Debug)]
@@ -108,12 +168,7 @@ struct HeldSingle {
     meta: ShapeMeta,
     /// JSON body with trailing `\n` ready for zero-copy `Body::from`.
     bytes: Bytes,
-}
-
-impl Drop for HeldSingle {
-    fn drop(&mut self) {
-        release_bytes(self.bytes.len());
-    }
+    _reservation: HeldReservation,
 }
 
 const fn is_transient(status: SegmentStatus) -> bool {
@@ -189,17 +244,36 @@ pub const LONGEST_HELD_TEXT: usize = 1024;
 /// ```
 #[derive(Debug, Default)]
 pub struct AnswerSlot {
+    budget: Option<Arc<HeldBudget>>,
     single: OnceLock<Option<Box<HeldSingle>>>,
     bulk: OnceLock<Option<Box<Held>>>,
 }
 
 impl Clone for AnswerSlot {
     fn clone(&self) -> Self {
-        Self::default()
+        Self {
+            budget: self.budget.as_ref().map(Arc::clone),
+            single: OnceLock::new(),
+            bulk: OnceLock::new(),
+        }
     }
 }
 
 impl AnswerSlot {
+    /// Creates an empty slot whose cached answers count against `budget`.
+    #[must_use]
+    pub const fn with_budget(budget: Arc<HeldBudget>) -> Self {
+        Self {
+            budget: Some(budget),
+            single: OnceLock::new(),
+            bulk: OnceLock::new(),
+        }
+    }
+
+    pub(crate) fn set_budget(&mut self, budget: &Arc<HeldBudget>) {
+        self.budget = Some(Arc::clone(budget));
+    }
+
     /// Zero-copy cached response bytes (with trailing `\n`) for a single-flag answer matching `shape`.
     pub fn get_or_write_single(
         &self,
@@ -223,18 +297,19 @@ impl AnswerSlot {
             drop(self.single.set(None));
             return Some(bytes);
         }
-        if !try_reserve(bytes.len()) {
+        let Some(reservation) = reserve_bytes(self.budget.as_ref(), bytes.len()) else {
             return Some(bytes);
-        }
+        };
         let (names, _) = pack_names(shape.key, shape.variant);
         let held = Box::new(HeldSingle {
             names,
             meta: ShapeMeta::of(shape),
             bytes,
+            _reservation: reservation,
         });
         match self.single.set(Some(held)) {
             Ok(()) => self.single.get()?.as_deref().map(|held| held.bytes.clone()),
-            Err(rejected) => rejected.map(|mut held| std::mem::take(&mut held.bytes)),
+            Err(rejected) => rejected.map(|held| held.bytes.clone()),
         }
     }
 
@@ -261,7 +336,7 @@ impl AnswerSlot {
             return held
                 .as_deref()
                 .filter(|held| held.meta.fits(&held.names, shape))
-                .and_then(|held| held.text.as_deref().map(Cow::Borrowed));
+                .map(|held| Cow::Borrowed(held.text.as_ref()));
         }
         // never lock a transient degraded status into the slot for the snapshot's lifetime
         if is_transient(shape.segment_status) {
@@ -274,22 +349,23 @@ impl AnswerSlot {
             drop(self.bulk.set(None));
             return Some(Cow::Owned(text));
         }
-        if !try_reserve(len) {
+        let Some(reservation) = reserve_bytes(self.budget.as_ref(), len) else {
             return Some(Cow::Owned(text));
-        }
+        };
         let (names, _) = pack_names(shape.key, shape.variant);
         let held = Box::new(Held {
             names,
             meta: ShapeMeta::of(shape),
-            text: Some(text),
+            text,
+            _reservation: reservation,
         });
         match self.bulk.set(Some(held)) {
             Ok(()) => self
                 .bulk
                 .get()?
                 .as_deref()
-                .and_then(|held| held.text.as_deref().map(Cow::Borrowed)),
-            Err(rejected) => rejected.and_then(|held| held.take_text().map(Cow::Owned)),
+                .map(|held| Cow::Borrowed(held.text.as_ref())),
+            Err(rejected) => rejected.map(|held| Cow::Owned(held.text.clone())),
         }
     }
 
@@ -315,8 +391,7 @@ impl AnswerSlot {
             .bulk
             .get()
             .and_then(Option::as_deref)
-            .and_then(|held| held.text.as_deref())
-            .map_or(0, |text| text.get().len());
+            .map_or(0, |held| held.text.get().len());
         single.saturating_add(bulk)
     }
 }

@@ -77,23 +77,19 @@ pub fn percentage_variation<'a>(
     if percentages.is_empty() {
         return None;
     }
-    let sum: f64 = percentages.values().rev().copied().sum();
-    let bucket = hash(flag_key, bucketing_key, trunc_u32(sum * MULTIPLIER));
-    let mut start = 0.0_f64;
-    let mut last = None;
-    for (name, &pct) in percentages.iter().rev() {
-        // two rounded steps, as semaphore: a fused `mul_add` can move a bucket edge
-        let width = pct * MULTIPLIER;
-        let end = start + width;
-        if trunc_u32(start) <= bucket && trunc_u32(end) > bucket {
-            return Some(name.as_str());
+    let modulus = modulus_of(percentages.values().rev().copied());
+    let bucket = hash(flag_key, bucketing_key, modulus);
+    let mut walk = Walk::default();
+    let mut names = Vec::with_capacity(percentages.len());
+    let mut hit = None;
+    for (place, (name, &pct)) in percentages.iter().rev().enumerate() {
+        let range = walk.take(place, pct);
+        if hit.is_none() && in_range(range, bucket) {
+            hit = Some(name.as_str());
         }
-        if pct > 0.0 {
-            last = Some(name.as_str());
-        }
-        start = end;
+        names.push(name.as_str());
     }
-    last
+    hit.or_else(|| walk.last.and_then(|place| names.get(place).copied()))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

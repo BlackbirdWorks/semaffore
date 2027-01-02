@@ -499,7 +499,7 @@ impl Loader {
             let now = self.prepare_from();
             let cache = Arc::clone(&self.parses);
             let parsed = offload::run_blocking(move || {
-                prepare_flags(&body, &refused, (&FlagMap::new(), now), cache.queries())
+                prepare_flags(&body, &refused, (&FlagMap::new(), now), &cache)
             })
             .await
             .ok()?;
