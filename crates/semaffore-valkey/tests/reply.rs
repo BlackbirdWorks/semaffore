@@ -2849,6 +2849,30 @@ async fn a_quick_transport_error_does_not_replace_a_cluster_client() {
     assert_eq!((name, told), ("valkey.ping", want));
 }
 
+/// With one configured address that is silent at the start, the reconnect loop connects once the address answers.
+#[rstest]
+#[tokio::test]
+async fn a_silent_only_address_is_connected_once_it_answers() {
+    let fake = Fake::start_as(true).await;
+    let (open, gate) = tokio::sync::watch::channel(false);
+    fake.set(Script {
+        gate: Some(gate),
+        ..Script::default()
+    });
+    let timeouts = "lookupTimeout: 100ms, timeouts: {connect: 100ms, io: 1s}";
+    let store = store_in_cluster_with(fake.port, timeouts, "").await;
+    let failed = wait_until(Duration::from_millis(10), async || !store.ping().await).await;
+    assert!(failed, "the silent address answered");
+    open.send_replace(true);
+    let up = wait_until_within(
+        Duration::from_secs(20),
+        Duration::from_millis(50),
+        async || store.ping().await,
+    )
+    .await;
+    assert!(up, "the connection was not made");
+}
+
 /// A node that is silent keeps the cluster client from being made again; the other nodes are then dialled one by one,
 /// as at the first connect.
 #[rstest]
