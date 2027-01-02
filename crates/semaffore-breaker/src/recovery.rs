@@ -9,6 +9,10 @@
 //! to [`MAX_HOLD`] of them. So a breaker that probed too early is let through again soon, and a store that answers
 //! probes while its lookups keep failing is soon tried no oftener than by the breakers' own cool-down.
 //!
+//! While a reconnect runs, a node stays to be asked about though a lookup of it is served: the answer of the reconnect
+//! is what lets the open breakers probe. A node whose probe went unanswered and that then serves a lookup has answered:
+//! it is counted with no other probe, so a probe that cannot pass does not keep the reconnect running.
+//!
 //! A count ages out: a node that is never looked up again (its slots moved away, or a replica is no longer chosen)
 //! would otherwise have every served lookup take the lock until the process ends.
 
@@ -213,6 +217,8 @@ struct Asked<P> {
     hold: u32,
     /// It has been held: its next answer is counted.
     held: bool,
+    /// A lookup of it was served after a probe of it was not answered, and none failed since.
+    served: bool,
 }
 
 #[derive(Debug)]
@@ -264,6 +270,16 @@ impl<P> Nodes<P> {
         self.counted.insert(node, Count { times, since: None });
         self.asked.remove(at);
         true
+    }
+
+    /// Takes a served lookup of `node`. While a reconnect runs it stays to be asked about, see the module.
+    fn take_served(&mut self, node: usize, running: bool) {
+        self.counted.remove(&node);
+        if !running {
+            self.asked.retain(|asked| asked.node != node);
+        } else if let Some(asked) = self.asked.iter_mut().find(|asked| asked.node == node) {
+            asked.served = asked.down;
+        }
     }
 
     /// Drops the counts of nodes that are gone: no lookup is served by one again, and a count that stayed would
@@ -423,8 +439,9 @@ impl<P: Clone> Recovery<P> {
             if let Some(count) = nodes.counted.get_mut(&node) {
                 count.since = None;
             }
-            if nodes.asked.len() < MAX_ASKED
-                && !nodes.asked.iter().any(|asked| asked.node == node)
+            if let Some(asked) = nodes.asked.iter_mut().find(|asked| asked.node == node) {
+                asked.served = false;
+            } else if nodes.asked.len() < MAX_ASKED
                 && let Some(probe) = ask(lookup)
             {
                 nodes.asked.push(Asked {
@@ -433,6 +450,7 @@ impl<P: Clone> Recovery<P> {
                     down: false,
                     hold: 0,
                     held: false,
+                    served: false,
                 });
             }
         }
@@ -462,11 +480,7 @@ impl<P: Clone> Recovery<P> {
         let mut nodes = self.nodes.lock();
         let running = self.turn.load(Ordering::Acquire) & RUNNING != 0;
         for lookup in served {
-            let node = node(lookup);
-            nodes.counted.remove(&node);
-            if !running {
-                nodes.asked.retain(|asked| asked.node != node);
-            }
+            nodes.take_served(node(lookup), running);
         }
         nodes.age(now, self.keeps);
         self.noted.store(nodes.noted(), Ordering::Release);
@@ -514,15 +528,15 @@ impl<P: Clone> Recovery<P> {
         self.nodes.lock().asked.is_empty()
     }
 
-    /// The probes of one round: those of the nodes that are not held back.
-    fn to_ask(&self) -> Vec<(usize, P)> {
+    /// The probes of one round: those of the nodes that are not held back. A node that has served a lookup needs none.
+    fn to_ask(&self) -> Vec<(usize, Option<P>)> {
         let mut nodes = self.nodes.lock();
         let due = nodes.asked.iter_mut().filter_map(|asked| {
             if asked.hold > 0 {
                 asked.hold = asked.hold.saturating_sub(1);
                 return None;
             }
-            Some((asked.node, asked.probe.clone()))
+            Some((asked.node, (!asked.served).then(|| asked.probe.clone())))
         });
         let due = due.collect();
         drop(nodes);
@@ -762,7 +776,11 @@ async fn before<T>(
     }
 }
 
-async fn try_one<P>(link: &dyn Lifeline<P>, node: usize, probe: P) -> (usize, Probed) {
+/// One try of `node`; with no probe, the lookup it served is the answer.
+async fn try_one<P>(link: &dyn Lifeline<P>, node: usize, probe: Option<P>) -> (usize, Probed) {
+    let Some(probe) = probe else {
+        return (node, Probed::Answered);
+    };
     let probed = match select(link.probe(probe), link.probe_over()).await {
         Either::Left((probed, _)) => probed,
         Either::Right(_) => Probed::Silent,

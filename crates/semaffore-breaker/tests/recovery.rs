@@ -255,6 +255,86 @@ async fn served(#[case] gone: bool, #[case] looked: usize) {
     assert_eq!(asked.load(Ordering::SeqCst), looked);
 }
 
+/// A store that answers no probe until its third, while what `lookups` tells of the node is told in the first gap.
+struct ServedBeside {
+    recovery: Arc<Recovery<Key>>,
+    lookups: &'static [(Key, Looked)],
+    told: AtomicBool,
+    probes: AtomicUsize,
+}
+
+impl Lifeline<Key> for ServedBeside {
+    fn cluster(&self) -> bool {
+        true
+    }
+    fn probe(&self, _: Key) -> Pending<'_, Probed> {
+        let late = self.probes.fetch_add(1, Ordering::SeqCst) >= 2;
+        Box::pin(async move {
+            if late {
+                Probed::Answered
+            } else {
+                Probed::Silent
+            }
+        })
+    }
+    fn probe_over(&self) -> Pending<'_, ()> {
+        Box::pin(std::future::pending())
+    }
+    fn wait(&self, _: Duration) -> Pending<'_, ()> {
+        if !self.told.swap(true, Ordering::SeqCst) {
+            for told in self.lookups {
+                let wire = Wire {
+                    replied: told.1 == Looked::Served,
+                    cluster: true,
+                    up: true,
+                    node: second_node,
+                    ask: Some,
+                    now: at_start,
+                };
+                let claim = self.recovery.looked_up(&wire, std::iter::once(*told));
+                assert!(claim.is_none(), "two reconnects at once");
+            }
+        }
+        Box::pin(async {})
+    }
+    fn round_over(&self) -> Pending<'_, ()> {
+        Box::pin(std::future::pending())
+    }
+    fn answered(&self) -> Pending<'_, ()> {
+        Box::pin(async {})
+    }
+    fn report(&self, _: Note) {}
+}
+
+/// A node whose probe was not answered and that then serves a lookup is counted with no other probe: a probe that
+/// cannot pass (semaphore's probes go over the connection of its lookups) does not keep the reconnect running.
+#[rstest]
+#[case::served(&[("a", Looked::Served)], 1)]
+#[case::another_node_served(&[("b", Looked::Served)], 3)]
+#[case::lost_again_after_it_was_served(&[("a", Looked::Served), ("a", Looked::Unanswered)], 3)]
+#[tokio::test]
+async fn served_while_the_reconnect_runs(
+    #[case] lookups: &'static [(Key, Looked)],
+    #[case] probes: usize,
+) {
+    let recovery = Arc::new(Recovery::default());
+    recovery.heard(["a"], second_node, Some);
+    let store = ServedBeside {
+        recovery: Arc::clone(&recovery),
+        lookups,
+        told: AtomicBool::new(false),
+        probes: AtomicUsize::new(0),
+    };
+    claims(&recovery, NO_PRIMARY, true)
+        .unwrap()
+        .run(&store)
+        .await;
+    assert_eq!(
+        (store.probes.load(Ordering::SeqCst), recovery.succeeded()),
+        (probes, 1)
+    );
+}
+
 /// A node that left while it still waited to be asked about stays noted through [`Recovery::forget_gone`]: the probe of
 /// the reconnect goes to whichever node holds the slot now, and that reconnect takes it out. Before the connection was
 /// made no reconnect can start; the next call starts the one that is owed, though its lookup was served.
