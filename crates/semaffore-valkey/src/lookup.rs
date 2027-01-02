@@ -5,6 +5,7 @@ use port::ScanEnd;
 use port::span_names;
 
 mod send;
+pub(crate) use send::may_be_rotation;
 
 use glide::{GlideError, ValkeyValue, pipe};
 use semaffore_core::{

@@ -145,7 +145,7 @@ impl<N: Node> Shard<N> {
 
     /// Dials the node in the shard's task, unless a dial is running or one started less than [`PROBE_EVERY`] ago. A
     /// refused dial marks the node down, and the task stays to dial it until a dial passes.
-    fn start_dial(&self) {
+    pub(crate) fn start_dial(&self) {
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return;
         };

@@ -1,6 +1,5 @@
 //! The waits for the connection and the start check.
 
-use futures_util::stream::{FuturesUnordered, StreamExt};
 use glide::{GlideError, ValkeyValue, pipe};
 use semaffore_core::{BoxFuture, Check, Class, InitError};
 use std::sync::atomic::Ordering;
@@ -11,6 +10,7 @@ use super::{
     pipeline_of, probe_commands, slots::slot_groups,
 };
 use crate::{connect::Login, connector};
+use futures_util::stream::{FuturesUnordered, StreamExt};
 
 /// `GlideNode::send` always keeps error replies inline, so convert any server error reply back to `Err` for probes
 /// that expect non-inline semantics.
@@ -81,8 +81,6 @@ impl ValkeyStore {
         &self,
         limit: Duration,
     ) -> Result<Result<Vec<ValkeyValue>, GlideError>, tokio::time::error::Elapsed> {
-        let mut ping = pipe();
-        ping.cmd("PING");
         let shards = if self.reads_primary()
             && matches!(**self.endpoint.client.load(), Client::Cluster(_))
         {
@@ -91,31 +89,11 @@ impl ValkeyStore {
             Vec::new()
         };
         if shards.is_empty() {
+            let mut ping = pipe();
+            ping.cmd("PING");
             return tokio::time::timeout(limit, self.run(&ping)).await;
         }
-        let mut tries: FuturesUnordered<_> = shards
-            .iter()
-            .map(|shard| {
-                let mut ping = pipe();
-                ping.cmd("PING");
-                async move {
-                    self.run_timed_probe(&ping, false, Via::Slot(shard), limit)
-                        .await
-                }
-            })
-            .collect();
-        let mut last = None;
-        while let Some(got) = tries.next().await {
-            if matches!(&got, Ok(Ok(_))) || matches!(&got, Ok(Err(err)) if Failure::is_denied(err))
-            {
-                return got;
-            }
-            last = Some(got);
-        }
-        if let Some(last) = last {
-            return last;
-        }
-        tokio::time::timeout(limit, self.run(&ping)).await
+        self.ping_shards(&shards, limit).await
     }
 
     fn keyed_owner(&self, key: &str) -> Option<std::sync::Arc<super::Shard<super::GlideNode>>> {

@@ -13,7 +13,7 @@ use tokio::time::Instant;
 
 use crate::connector;
 use crate::errors::{classify, reply_code};
-use crate::lookup::error_code;
+use crate::lookup::{error_code, may_be_rotation};
 use crate::stall::Remaker;
 use crate::{Client, Endpoint, Link, ValkeyStore, slot_of, unanswered};
 
@@ -204,10 +204,7 @@ impl Lifeline<Command> for Reconnect {
                 call.remake = None;
             }
             if let Err(err) = &result
-                && matches!(*client, Client::Cluster(_))
-                && matches!(self.link.login, crate::connect::Login::File { .. })
-                && !matches!(err, GlideError::Timeout(_))
-                && reply_code(err).is_none()
+                && may_be_rotation(&client, &self.link.login, err)
             {
                 self.remake.refused(&client, call.sent.elapsed());
             }

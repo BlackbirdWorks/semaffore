@@ -3261,7 +3261,8 @@ async fn primary_read_shard_ping_timeout_triggers_node_remake() {
     });
     let remade = wait_until(Duration::from_millis(20), async || {
         let _ = store.ping().await;
-        log.lines_with("the valkey client of a node could not be made again") > 0
+        // made again or not: a server that stops answering may still take a new connection
+        log.lines_with("the valkey client of a node") > 0
     })
     .await;
     assert!(remade, "{}", log.text());
@@ -3320,34 +3321,175 @@ async fn io_timeout_scales_with_lookup_timeout_when_unset() {
     assert_eq!(got, Ok(Some("v:ok".to_owned())));
 }
 
-/// `#575`: when the sole configured address is already classed by `probe.class()`, the dial skips `node_by_node`.
+/// A server that accepts and never answers, so a TLS handshake with it does not end. It notes the port of each peer.
+struct Stalled {
+    port: u16,
+    peers: Arc<Mutex<Vec<u16>>>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for Stalled {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl Stalled {
+    async fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let peers = Arc::new(Mutex::new(Vec::new()));
+        let noted = Arc::clone(&peers);
+        let task = tokio::spawn(async move {
+            while let Ok((mut socket, peer)) = listener.accept().await {
+                noted.lock().push(peer.port());
+                // read and never answered, until the client closes
+                tokio::spawn(async move {
+                    drop(tokio::io::copy(&mut socket, &mut tokio::io::sink()).await);
+                });
+            }
+        });
+        Self { port, peers, task }
+    }
+}
+
+const STALL_TIMEOUTS: &str = "lookupTimeout: 200ms, timeouts: {connect: 300ms, io: 1s}";
+
+/// `#575`: the sole configured address that stalls is dialled once in a try: no client and no fallback follows the
+/// relay's own look at it.
 #[rstest]
 #[tokio::test]
-async fn single_refused_address_skips_node_by_node_fallback() {
-    let port = semaffore_testhelpers::free_port();
+async fn single_stalled_address_is_dialled_once_in_a_try() {
+    let server = Stalled::start().await;
     let spans = Arc::new(ClientSpans::default());
     let options = GlideOptions {
         cluster: true,
         dial_tracer: Some(semaffore_valkey::DialTracer(Arc::<ClientSpans>::clone(
             &spans,
         ))),
+        retry_waiter: Some(semaffore_valkey::RetryWaiter(Arc::new(
+            ManualWaiter::default(),
+        ))),
         ..GlideOptions::default()
     };
     let store = store_at_with(
-        &[port],
-        "lookupTimeout: 200ms, timeouts: {connect: 300ms, io: 1s}",
-        "",
+        &[server.port],
+        STALL_TIMEOUTS,
+        ", tls: {enable: true}",
         &options,
     )
     .await;
     assert!(!store.ping().await);
-    let saw_refused = wait_until(Duration::from_millis(20), async || {
+    let timed_out = wait_until(Duration::from_millis(20), async || {
         spans.ended().iter().any(|(name, attrs)| {
-            *name == "valkey.dial" && attrs.get("error.type") == Some(&"refused".to_owned())
+            *name == "valkey.dial" && attrs.get("error.type") == Some(&"timeout".to_owned())
         })
     })
     .await;
-    assert!(saw_refused, "{:?}", spans.ended());
+    assert!(timed_out, "{:?}", spans.ended());
+    // connections are accepted in the order made: once this one is, all earlier ones are
+    let last = TcpStream::connect(("127.0.0.1", server.port))
+        .await
+        .unwrap();
+    let mine = last.local_addr().unwrap().port();
+    let seen = wait_until(Duration::from_millis(20), async || {
+        server.peers.lock().contains(&mine)
+    })
+    .await;
+    assert!(seen);
+    assert_eq!(server.peers.lock().len(), 2, "the look and this test");
+}
+
+/// A shard `PING` that is dropped because another shard answered is no command and no failure.
+#[rstest]
+#[tokio::test]
+async fn cluster_ping_counts_one_command_when_another_shard_is_silent() {
+    let (healthy, silent) = (Fake::start_as(true).await, Fake::start_as(true).await);
+    let slots = Some(split_slots(healthy.port, silent.port, 8191));
+    healthy.set(Script {
+        slots: slots.clone(),
+        ..Script::default()
+    });
+    silent.set(Script {
+        slots: slots.clone(),
+        ..Script::default()
+    });
+    let told = Arc::new(Told::default());
+    let options = GlideOptions {
+        cluster: true,
+        ..GlideOptions::default()
+    };
+    options.pass_trace.calls().set(Arc::<Told>::clone(&told));
+    let store =
+        connected(store_in_cluster_of(healthy.port, SILENT_TIMEOUTS, "", &options).await).await;
+    silent.set(Script {
+        slots,
+        dead: true,
+        ..Script::default()
+    });
+    told.0.lock().clear();
+    assert!(store.ping().await);
+    assert_eq!(*told.0.lock(), [false]);
+}
+
+/// `#566`: replica reads that are not answered replace the cluster client although every primary answers `PING`.
+#[rstest]
+#[tokio::test]
+async fn stalled_replica_reads_remake_the_client_while_the_primary_answers_ping() {
+    let (primary, replica) = (Fake::start_as(true).await, Fake::start_as(true).await);
+    let node = |port: u16, id: &str| {
+        format!(
+            "*4\r\n$9\r\n127.0.0.1\r\n:{port}\r\n$40\r\n{}\r\n*0\r\n",
+            id.repeat(40)
+        )
+    };
+    let slots = Some(format!(
+        "*1\r\n*4\r\n:0\r\n:16383\r\n{}{}",
+        node(primary.port, "0"),
+        node(replica.port, "1")
+    ));
+    primary.set(Script {
+        slots: slots.clone(),
+        ..Script::default()
+    });
+    replica.set(Script {
+        slots: slots.clone(),
+        ..Script::default()
+    });
+    let spans = Arc::new(ClientSpans::default());
+    let options = GlideOptions {
+        cluster: true,
+        read_from: Some(semaffore_valkey::ReadFrom::PreferReplica),
+        dial_tracer: Some(semaffore_valkey::DialTracer(Arc::<ClientSpans>::clone(
+            &spans,
+        ))),
+        ..GlideOptions::default()
+    };
+    let timeouts = "lookupTimeout: 100ms, timeouts: {connect: 1s, io: 2s}";
+    let client = connected(store_at_with(&[primary.port], timeouts, "", &options).await).await;
+    let dialled = spans.ended().len();
+    let reads = Arc::new(Mutex::new(Vec::new()));
+    replica.set(Script {
+        slots,
+        mute: true,
+        looked_up: Arc::clone(&reads),
+        ..Script::default()
+    });
+    let remade = wait_until(Duration::from_millis(20), async || {
+        let _ = client
+            .round_trip(&[Command::Exists {
+                key: "stall-k".to_owned(),
+            }])
+            .await;
+        spans
+            .ended()
+            .iter()
+            .skip(dialled)
+            .any(|(name, _)| *name == "valkey.dial")
+    })
+    .await;
+    assert!(remade, "{:?}", spans.ended());
+    assert!(!reads.lock().is_empty(), "the replica was read");
 }
 
 /// `#569`: cluster probes sent through a shard still surface inline `ServerError` replies (`NOPERM`, `LOADING`).
