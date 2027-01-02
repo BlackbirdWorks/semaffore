@@ -22,7 +22,7 @@ Each workspace crate has its own root `README.md` with dependency boundaries, Me
 | Core | [`semaffore-rules`](../../crates/semaffore-rules/README.md) | Targeting query language, JSON Logic budgets, and segment inliner |
 | Core | [`semaffore-config`](../../crates/semaffore-config/README.md) | Document model, validators, env overrides, and reflective schema |
 | Core | [`semaffore-eval`](../../crates/semaffore-eval/README.md) | Single-flag evaluation, bucketing, schedules, and flag validation |
-| Core | [`semaffore-breaker`](../../crates/semaffore-breaker/README.md) | Circuit breaker and store recovery decisions, I/O passed in |
+| Core | [`semaffore-breaker`](../../crates/semaffore-breaker/README.md) | Circuit breaker, store recovery, transaction retry claim and stalled-client count, I/O passed in |
 | Core | [`semaffore-core`](../../crates/semaffore-core/README.md) | Hexagonal ports, `ArcSwap` registry, segment resolver |
 | Core | [`semaffore-loader`](../../crates/semaffore-loader/README.md) | Loader, lanes, poll loop, config sync checks |
 | Core | [`semaffore-usage`](../../crates/semaffore-usage/README.md) | Usage ledger and the flusher to the usage sinks |
