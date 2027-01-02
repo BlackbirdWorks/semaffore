@@ -2,6 +2,7 @@
 
 use proptest::prelude::*;
 use rstest::rstest;
+use std::fmt::Write as _;
 
 #[rstest]
 #[case::nothing(&[], "")]
@@ -18,7 +19,10 @@ proptest! {
     /// Every length around the vector widths: two lower-case digits for each byte.
     #[test]
     fn hex_is_two_digits_for_each_byte(bytes in proptest::collection::vec(any::<u8>(), 0..100)) {
-        let want: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+        let mut want = String::new();
+        for byte in &bytes {
+            write!(want, "{byte:02x}")?;
+        }
         prop_assert_eq!(semaffore_core::hex(&bytes), want);
     }
 }
