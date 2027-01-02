@@ -4,13 +4,11 @@
 
 use rstest::rstest;
 use std::collections::BTreeSet;
-use std::time::Duration;
 
 use proptest::prelude::{Strategy, any, prop, prop_assert, prop_assert_eq, proptest};
 use semaffore_config::{ApiKey, ConfigError, Entry, FlagSetDocument, SetFile, valid_name};
-use semaffore_testhelpers::gofuzz;
+use semaffore_testhelpers::{gofuzz, test_timeout};
 
-const LIMIT: Duration = Duration::from_secs(20);
 const STACK: usize = 2 * 1024 * 1024;
 
 /// The longest run of openers tried: the input cap of the fuzz targets' engine (fuzz/targets.yaml).
@@ -45,7 +43,7 @@ fn seeds() -> Vec<String> {
 
 /// Read `text` with both readers, twice each.
 fn read(text: String) {
-    gofuzz::bounded(LIMIT, STACK, move || {
+    gofuzz::bounded(test_timeout(), STACK, move || {
         let file = SetFile::from_yaml(&text).ok();
         assert_eq!(
             file,

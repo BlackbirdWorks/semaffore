@@ -3,14 +3,12 @@
 //! a run becomes a row of `REGRESSIONS`.
 
 use rstest::rstest;
-use std::time::Duration;
 
 use proptest::prelude::{Just, Strategy, any, prop, prop_oneof, proptest};
 use semaffore_config::ConfigError;
-use semaffore_testhelpers::gofuzz;
+use semaffore_testhelpers::{gofuzz, test_timeout};
 use serde_json::Value;
 
-const LIMIT: Duration = Duration::from_secs(20);
 const STACK: usize = 2 * 1024 * 1024;
 
 /// The longest run of openers tried: the input cap of the fuzz targets' engine (fuzz/targets.yaml).
@@ -24,7 +22,7 @@ const REGRESSIONS: &[(&str, &str)] = &[(
 )];
 
 fn read(text: String) -> bool {
-    gofuzz::bounded(LIMIT, STACK, move || {
+    gofuzz::bounded(test_timeout(), STACK, move || {
         let first = semaffore_testhelpers::flags(&text);
         let second = semaffore_testhelpers::flags(&text);
         assert_eq!(first.is_ok(), second.is_ok(), "unstable for {text:?}");

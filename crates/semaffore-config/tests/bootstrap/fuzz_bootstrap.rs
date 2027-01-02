@@ -5,13 +5,11 @@
 use crate::secrets;
 
 use rstest::rstest;
-use std::time::Duration;
 
 use proptest::prelude::{Strategy, any, prop, proptest};
-use semaffore_testhelpers::gofuzz;
+use semaffore_testhelpers::{gofuzz, test_timeout};
 use serde_json::Value;
 
-const LIMIT: Duration = Duration::from_secs(20);
 const STACK: usize = 2 * 1024 * 1024;
 
 /// The longest run of openers tried: the input cap of the fuzz targets' engine (fuzz/targets.yaml).
@@ -20,7 +18,7 @@ const OPENERS: [&str; 4] = ["[", "{a: ", "- ", "? "];
 
 /// Read `text`; true when it was accepted. A document read twice gives the same answer.
 fn read(text: String) -> bool {
-    gofuzz::bounded(LIMIT, STACK, move || {
+    gofuzz::bounded(test_timeout(), STACK, move || {
         let first = semaffore_testhelpers::bootstrap(&text);
         let second = semaffore_testhelpers::bootstrap(&text);
         assert_eq!(first.is_ok(), second.is_ok(), "unstable for {text:?}");

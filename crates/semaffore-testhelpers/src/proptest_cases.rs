@@ -2,6 +2,9 @@
 ///
 /// Under Miri: 4 cases (the interpreter runs each thousands of times slower, and the crates forbid unsafe code), and no
 /// failure persistence, whose file path needs `getcwd`, which Miri's isolation refuses.
+///
+/// Shrinking is short, because each shrunk input that still hangs costs a whole bound before the failure is printed: no
+/// further input is tried after a minute, and under Miri none at all, whose bound fits its job only once.
 #[macro_export]
 macro_rules! proptest_config {
     ($cases:expr) => {{
@@ -12,6 +15,12 @@ macro_rules! proptest_config {
                 None
             } else {
                 defaults.failure_persistence.clone()
+            },
+            max_shrink_time: 60_000,
+            max_shrink_iters: if cfg!(miri) {
+                0
+            } else {
+                defaults.max_shrink_iters
             },
             ..defaults
         }

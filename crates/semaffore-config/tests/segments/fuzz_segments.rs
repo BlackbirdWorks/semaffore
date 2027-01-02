@@ -1,20 +1,17 @@
 //! Property tests of the segments document reader (`FuzzSegmentsDocument` in semaphore): no panic, no hang, a document
 //! read twice reads the same. A crash found by a run becomes a row of `REGRESSIONS`.
 
-use std::time::Duration;
-
 use proptest::prelude::{Just, Strategy, prop, prop_oneof, proptest};
 use rstest::rstest;
-use semaffore_testhelpers::gofuzz;
+use semaffore_testhelpers::{gofuzz, test_timeout};
 
-const LIMIT: Duration = Duration::from_secs(20);
 const STACK: usize = 2 * 1024 * 1024;
 
 /// Documents that crashed or hung a run, by name.
 const REGRESSIONS: &[(&str, &str)] = &[];
 
 fn read(text: String) -> bool {
-    gofuzz::bounded(LIMIT, STACK, move || {
+    gofuzz::bounded(test_timeout(), STACK, move || {
         let first = semaffore_testhelpers::segments_document(&text);
         let second = semaffore_testhelpers::segments_document(&text);
         assert_eq!(first.is_ok(), second.is_ok(), "unstable for {text:?}");
