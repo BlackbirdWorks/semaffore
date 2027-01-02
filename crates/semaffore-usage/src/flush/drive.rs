@@ -510,6 +510,7 @@ impl Flusher {
             cut_short: false,
             read_only: false,
             stop,
+            cut: false,
         };
         // a flush that only settles lost answers asks the store too
         let had_parked = !self.parked.lock().is_empty();
@@ -597,6 +598,7 @@ impl Flusher {
             // the time of the flush is over: this chunk and the rest were not sent and stay owed
             if pass.over() {
                 unreached |= pass.failed_over();
+                pass.cut |= !pass.timed_out();
                 stopped_at = position;
                 cut = true;
                 resume.cut_at(chunk, go_first(chunks, position, first == flag_set));
