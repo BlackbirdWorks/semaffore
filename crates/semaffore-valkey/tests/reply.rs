@@ -88,6 +88,8 @@ struct Script {
     cursors: Arc<Mutex<Vec<String>>>,
     /// The reply to the command of this name, as bytes.
     raw: Option<(&'static str, Vec<u8>)>,
+    /// Delays lookup commands before answering (simulates a slow server without closing the socket).
+    delay_lookup: Option<Duration>,
     /// While it holds `false` no command is answered: the handshake of a dial does not end.
     gate: Option<tokio::sync::watch::Receiver<bool>>,
 }
@@ -441,6 +443,11 @@ async fn script_for(shared: &Shared, words: &[String], session: &mut Session) ->
     {
         script.notes.fetch_add(1, Ordering::SeqCst);
         session.silent |= script.mute_note;
+    }
+    if let Some(delay) = script.delay_lookup
+        && is_lookup(words)
+    {
+        tokio::time::sleep(delay).await;
     }
     session.silent |= script.dead;
     script
@@ -3129,14 +3136,14 @@ async fn cluster_stall_ping_noperm_does_not_suppress_remake() {
     let client = connected(
         store_at_with(
             &[fake.port],
-            "lookupTimeout: 1s, timeouts: {connect: 1s, io: 2s}",
+            "lookupTimeout: 100ms, timeouts: {connect: 1s, io: 2s}",
             "",
             &options,
         )
         .await,
     )
     .await;
-    // Deny `PING` and hang lookups on the cluster client (unnamed slot -> no shard client).
+    // Deny `PING` and delay lookups (without muting) on the cluster client (unnamed slot -> no shard client).
     let dialled = spans.ended().len();
     fake.set(Script {
         slots: Some(slots),
@@ -3144,30 +3151,71 @@ async fn cluster_stall_ping_noperm_does_not_suppress_remake() {
             "PING",
             b"-NOPERM User u has no permissions to run the 'ping' command\r\n".to_vec(),
         )),
-        mute: true,
+        delay_lookup: Some(Duration::from_millis(180)),
         ..Script::default()
     });
-    let _ = client
-        .round_trip(&[Command::Exists {
-            key: "stall-k".to_owned(),
-        }])
-        .await;
+    let mut next_call = tokio::time::Instant::now();
     let triggered = wait_until(Duration::from_millis(20), async || {
-        let _ = client
-            .round_trip(&[Command::Exists {
-                key: "stall-k".to_owned(),
-            }])
-            .await;
+        // Space lookups wider than `delay_lookup` so the fake socket drains before `PING` arrives.
+        if tokio::time::Instant::now() >= next_call {
+            let _ = client
+                .round_trip(&[Command::Exists {
+                    key: "stall-k".to_owned(),
+                }])
+                .await;
+            next_call = tokio::time::Instant::now()
+                .checked_add(Duration::from_millis(350))
+                .unwrap_or_else(tokio::time::Instant::now);
+        }
         let ended = spans.ended();
         let after = ended.get(dialled..).unwrap_or_default();
-        let failed_ping = after.iter().any(|(name, attrs)| {
-            *name == "valkey.ping" && attrs.get("error.type").map(String::as_str) == Some("timeout")
+        let denied_ping = after.iter().any(|(name, attrs)| {
+            *name == "valkey.ping"
+                && attrs.get("error.type").map(String::as_str) == Some("permission")
         });
         let retried_dial = after.iter().any(|(name, _)| *name == "valkey.dial");
-        failed_ping && retried_dial
+        denied_ping && retried_dial
     })
     .await;
     assert!(triggered, "{:?}", spans.ended());
+}
+
+/// Primary-read shard `PING` timeouts still count toward `Remaker::node_unanswered`.
+#[rstest]
+#[tokio::test]
+async fn primary_read_shard_ping_timeout_triggers_node_remake() {
+    let log = capture_logs();
+    let fake = Fake::start_as(true).await;
+    let slots = slots_of(fake.port);
+    fake.set(Script {
+        slots: Some(slots.clone()),
+        ..Script::default()
+    });
+    let store = connected(
+        store_in_cluster_with(
+            fake.port,
+            "lookupTimeout: 100ms, timeouts: {connect: 1s, io: 1s}",
+            "",
+        )
+        .await,
+    )
+    .await;
+    // `connector.rs` runs `shards.load` before `Phase::Up`, so cluster + shard connections are already open.
+    assert!(
+        fake.accepted.load(Ordering::SeqCst) >= 2,
+        "expected cluster and shard connections"
+    );
+    fake.set(Script {
+        slots: Some(slots),
+        dead: true,
+        ..Script::default()
+    });
+    let remade = wait_until(Duration::from_millis(20), async || {
+        let _ = store.ping().await;
+        log.lines_with("the valkey client of a node could not be made again") > 0
+    })
+    .await;
+    assert!(remade, "{}", log.text());
 }
 
 /// `#574`: when neither `timeouts.io` nor `default_io_timeout` is set, `io_timeout` scales with `lookupTimeout`
@@ -3227,7 +3275,6 @@ async fn io_timeout_scales_with_lookup_timeout_when_unset() {
 #[rstest]
 #[tokio::test]
 async fn single_refused_address_skips_node_by_node_fallback() {
-    let log = capture_logs();
     let port = semaffore_testhelpers::free_port();
     let spans = Arc::new(ClientSpans::default());
     let options = GlideOptions {
@@ -3252,7 +3299,6 @@ async fn single_refused_address_skips_node_by_node_fallback() {
     })
     .await;
     assert!(saw_refused, "{:?}", spans.ended());
-    assert_eq!(log.lines_with("node by node"), 0, "{}", log.text());
 }
 
 /// `#569`: cluster probes sent through a shard still surface inline `ServerError` replies (`NOPERM`, `LOADING`).

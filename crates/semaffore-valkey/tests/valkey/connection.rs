@@ -944,6 +944,8 @@ async fn a_connect_that_never_returns_is_given_up_and_tried_again() {
     assert!(ok, "cluster not ok");
     let options = GlideOptions {
         cluster: true,
+        // Primary-read `ping()` routes per shard and remakes the node client without `CLUSTER SLOTS`;
+        // `PreferReplica` exercises `Remaker::make` on the cluster client where `wire.no_slots` blocks.
         read_from: Some(semaffore_valkey::ReadFrom::PreferReplica),
         ..GlideOptions::default()
     };
