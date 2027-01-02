@@ -555,6 +555,13 @@ lines to 1 s.
   `segmentLookups` span or `semaphore.segment.*` attributes and adds nothing to the store and breaker counts. The answer
   is as semaphore's. A store that fails is therefore noticed only through the enabled flags that ask it. Decided by the
   maintainer on 2026-12-27.
+- Stalled client of a cluster (`semaffore-valkey/src/stall.rs`), where valkey-go drops only the silent connection. Calls
+  that are not answered replace the whole cluster client, and on a cluster an answered call does not reset their count:
+  - with primary reads, a user without `+ping` cannot pass the `PING` that is asked first (a `NOPERM` is no proof that
+    every primary answers), so a healthy client is replaced after three dropped metadata reads or usage writes that are
+    less than 10 minutes apart. The documented ACL has `+ping`;
+  - with replica reads no `PING` is asked (it reaches primaries only), so replicas slower than `lookupTimeout` get the
+    client replaced, again after each 10 s pause, though every node is alive.
 - A progressive rollout never passes its own start or end percentage. semaphore can, by a rounding of floating-point
   numbers, so that just before the end date one more bucket gets the end variation (see
   [the example](../userguide/reference/differences-from-semaphore.md), BlackbirdWorks/semaphore#899). Accepted by the
