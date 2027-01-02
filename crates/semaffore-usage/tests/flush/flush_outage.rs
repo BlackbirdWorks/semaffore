@@ -952,3 +952,94 @@ async fn shutdown_mid_healthy_flush_does_not_report_failure() {
     assert_eq!(log.lines_with("the export failed"), 0);
     assert_eq!(log.lines_with("the exporter exports again"), 0);
 }
+
+/// The writes of flag sets `a` and `b` fail the given times and then pass, as do those of any other set; the stop is
+/// cancelled at one write.
+struct CutAfterFailure {
+    failures: Mutex<[u32; 2]>,
+    /// The flag set and the failures it has left at the write that cancels the stop.
+    cancel_at: (&'static str, u32),
+    stop: CancellationToken,
+}
+
+impl UsageSink for CutAfterFailure {
+    fn kind(&self) -> &'static str {
+        "valkey"
+    }
+
+    fn export<'a>(
+        &'a self,
+        records: &'a [UsageRecord],
+        _index: usize,
+    ) -> BoxFuture<'a, Result<(), UsageError>> {
+        let set = records.first().map_or("", |r| r.flag_set.as_str());
+        let mut failures = self.failures.lock();
+        let [a, b] = &mut *failures;
+        let mut none = 0;
+        let left = match set {
+            "a" => a,
+            "b" => b,
+            _ => &mut none,
+        };
+        if self.cancel_at == (set, *left) {
+            self.stop.cancel();
+        }
+        let result = if *left == 0 {
+            Ok(())
+        } else {
+            *left = left.saturating_sub(1);
+            Err(UsageError::Unavailable)
+        };
+        drop(failures);
+        Box::pin(async move { result })
+    }
+}
+
+/// A flag set that failed with its attempts spent is told, and starts an outage, when a stop then cuts the rest of the
+/// flush. The last flush at shutdown writes all, so it ends that outage.
+#[rstest]
+#[case::in_the_retry_wait_of_the_next_set([2, 1], ("b", 1))]
+#[case::between_two_chunks([2, 0], ("b", 0))]
+#[tokio::test(start_paused = true)]
+async fn a_failure_before_the_cut_of_a_stop_is_told(
+    #[case] failures: [u32; 2],
+    #[case] cancel_at: (&'static str, u32),
+) {
+    let log = capture_logs();
+    let ledger = Arc::new(UsageLedger::new());
+    let stop = CancellationToken::new();
+    let sink = Arc::new(CutAfterFailure {
+        failures: Mutex::new(failures),
+        cancel_at,
+        stop: stop.clone(),
+    });
+    let settings = FlushSettings {
+        interval: Duration::from_secs(1),
+        retry: RetrySettings {
+            max_attempts: 2,
+            ..RetrySettings::default()
+        },
+        ..FlushSettings::default()
+    };
+    let flusher = Flusher::new("usage", Arc::clone(&ledger), sink, settings);
+    for set in ["a", "b", "c"] {
+        count(&ledger, set, 10);
+    }
+    tokio::time::timeout(
+        semaffore_testhelpers::test_timeout(),
+        flusher.run(&TimerWaiter, stop),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        (
+            flusher.state().flush_failures,
+            log.lines_with("the export failed"),
+            log.lines_with("the exporter exports again"),
+            flusher.owed_count(),
+        ),
+        (1, 1, 1, 0),
+        "{}",
+        log.text()
+    );
+}

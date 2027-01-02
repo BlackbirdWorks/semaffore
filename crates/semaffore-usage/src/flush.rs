@@ -506,9 +506,24 @@ struct Pass {
     stop: Option<tokio_util::sync::CancellationToken>,
     /// The stop ended a retry wait or left a chunk unsent, with time of the flush still left.
     cut: bool,
+    /// A flush with a failure of its own is told, cut or not.
+    failure: Failure,
+}
+
+/// Did something of a flush fail that the stop did not cause?
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Failure {
+    None,
+    Own,
 }
 
 impl Pass {
+    const fn fail_if(&mut self, own: bool) {
+        if own {
+            self.failure = Failure::Own;
+        }
+    }
+
     fn stopped(&self) -> bool {
         self.stop
             .as_ref()
@@ -740,8 +755,9 @@ impl Flusher {
             self.stats.failed.fetch_add(1, Ordering::Relaxed);
         }
         // a stop at shutdown that cut the flush says nothing of the store: no failure is told or ended by it, and
-        // what `/info` says of the last flush stands. Counts given up for good are told all the same.
-        if pass.cut && !dropped {
+        // what `/info` says of the last flush stands. A failure that the stop did not cause, and counts given up for
+        // good, are told all the same.
+        if pass.cut && pass.failure == Failure::None && !dropped {
             return;
         }
         let timed_out = pass.timed_out() || pass.cut_short;
@@ -903,6 +919,7 @@ impl Flusher {
         }
         self.hand_back([chunk]);
         pass.read_only = true;
+        pass.fail_if(true);
         Sent::Stop
     }
 
@@ -924,7 +941,9 @@ impl Flusher {
             .is_none_or(|at| at >= pass.deadline);
         if spent || no_time || pass.stopped() {
             // neither the retries nor the time are over: the stop alone ends them
-            pass.cut |= !spent && !no_time;
+            let by_stop = !spent && !no_time;
+            pass.cut |= by_stop;
+            pass.fail_if(!by_stop);
             tracing::debug!(exporter = %self.name, attempts = attempt, "the usage store is unavailable: retries are over");
             return Some(Exhausted::of(spent, pass.over()));
         }

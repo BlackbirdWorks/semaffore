@@ -48,6 +48,11 @@ use std::time::Duration;
 use tokio::time::Instant;
 use tokio::time::error::Elapsed;
 
+/// The most requests of one primary read in flight at once. A key with no known slot owner is a request of its own, so
+/// fewer would let the slots of a silent node use up the deadline of the slots after them. Well under the 1000 requests
+/// in flight that GLIDE allows on one client, which the lookups share.
+const PRIMARY_READ_CONCURRENCY: usize = 256;
+
 type PrimaryEntry = (usize, Result<ValkeyValue, StoreError>);
 type PrimaryOutcome = (bool, bool, Vec<PrimaryEntry>);
 
@@ -379,10 +384,8 @@ impl ValkeyStore {
 
     /// Splits a batched primary read (`watch`, `metadata`) by shard owner so that, for keys whose owner is known, a
     /// failed shard fails only its own keys. Keys with no known owner go by slot, each slot its own request, at most
-    /// [`MAX_CLUSTER_CONCURRENCY`] at once under the one deadline: that many slots of a silent node use it up for the
-    /// slots after them, on every poll while no owner is known. Not all at once, as [`Self::plain_groups`] sends the few
-    /// slots of a lookup: a poll has the slots of every held segment, and GLIDE refuses a request past its limit in
-    /// flight on the client (1000 by default), which the lookups share.
+    /// [`PRIMARY_READ_CONCURRENCY`] at once under the one deadline. The slots are not merged into one pipeline: a
+    /// silent node would then fail the keys of the others.
     ///
     /// Emits one client span over all `words`, matching `plain_groups` and Go.
     pub(super) async fn cluster_primary_reads(
@@ -406,7 +409,7 @@ impl ValkeyStore {
             .into_iter()
             .map(|batch| self.send_primary_group(words, batch, deadline));
         let outcomes: Vec<_> = futures_util::stream::iter(calls)
-            .buffer_unordered(MAX_CLUSTER_CONCURRENCY)
+            .buffer_unordered(PRIMARY_READ_CONCURRENCY)
             .collect()
             .await;
         let (any_answered, timed_out, out) = Self::collect_primary_outcomes(words.len(), outcomes);
@@ -664,19 +667,27 @@ impl ValkeyStore {
                 .run_mode(&of_words(commands), inline, Via::Cluster)
                 .await;
         }
+        // one command, as the one of [`Self::cluster_primary_reads`], however many keys
+        let mut timed = self.timed_command();
         let mut each = Vec::with_capacity(commands.len());
         for words in commands {
             let slot = words.get(1).map_or(0, |key| slot_of(key));
             let pipeline = of_words(std::slice::from_ref(words));
-            let one = async move { self.run_mode(&pipeline, inline, Via::Primary(slot)).await };
+            let one = async move { self.send(&pipeline, inline, Via::Primary(slot)).await };
             each.push(one.boxed());
         }
         // no more at once than the lookups of a call send; the replies keep the order of the commands
-        let replies: Vec<_> = futures_util::stream::iter(each)
+        let replies: Result<Vec<_>, GlideError> = futures_util::stream::iter(each)
             .buffered(MAX_CLUSTER_CONCURRENCY)
             .try_collect()
-            .await?;
-        Ok(replies.into_iter().flatten().collect())
+            .await;
+        let values = replies.map(|replies| replies.into_iter().flatten().collect::<Vec<_>>());
+        if let Some(timed) = &mut timed {
+            timed.failed = values.as_ref().map_or(true, |values| {
+                values.iter().any(|value| failed_reply(0, value, 0))
+            });
+        }
+        values
     }
 
     /// Swap in a static client. False when the connection cannot be read-only or the client cannot be made.
