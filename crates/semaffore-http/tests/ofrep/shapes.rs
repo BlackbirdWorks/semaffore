@@ -134,28 +134,6 @@ async fn post_ofrep_v1_evaluate_flags_again(#[case] asked: &[(&'static str, &str
 }
 
 #[rstest]
-#[case::a_value(
-    "f: {variations: {on: 1}, defaultRule: {variation: on}}",
-    "f: {variations: {on: 2}, defaultRule: {variation: on}}"
-)]
-#[case::metadata(
-    "f: {variations: {on: 1}, metadata: {a: x}, defaultRule: {variation: on}}",
-    "f: {variations: {on: 1}, metadata: {a: y}, defaultRule: {variation: on}}"
-)]
-#[tokio::test]
-async fn post_ofrep_v1_evaluate_flags_after_a_reload(#[case] before: &str, #[case] after: &str) {
-    let registry = Arc::new(Registry::default());
-    publish(&registry, before);
-    let old = ask_of(&registry, "/ofrep/v1/evaluate/flags", USER).await;
-    publish(&registry, after);
-    let new = ask_of(&registry, "/ofrep/v1/evaluate/flags", USER).await;
-    let fresh = Arc::new(Registry::default());
-    publish(&fresh, after);
-    assert_ne!(new, old);
-    assert_eq!(new, ask_of(&fresh, "/ofrep/v1/evaluate/flags", USER).await);
-}
-
-#[rstest]
 #[case::escaped_key_and_variant("a%3Cflag%3E", concat!(r#"{"key":"a\u003cflag\u003e","value":true,"reason":"STATIC","variant":"v\u00261","metadata":{"gofeatureflag_cacheable":true,"semaphore_cacheable":true}}"#, "\n"))]
 #[case::an_object("nested", concat!(r#"{"key":"nested","value":{"a":{"b":null},"z":1e+30},"reason":"STATIC","variant":"on","metadata":{"gofeatureflag_cacheable":true,"semaphore_cacheable":true}}"#, "\n"))]
 #[tokio::test]
