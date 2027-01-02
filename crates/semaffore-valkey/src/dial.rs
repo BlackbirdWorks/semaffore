@@ -17,14 +17,16 @@
 //! | TLS handshake | any other kind | `other` |
 //! | all steps pass | the client failed for another reason | none (the class is `other`) |
 //!
-//! A name that resolves to several addresses is tried address by address, as Go's `net.Dialer` does: one that passes
-//! ends the dial, otherwise the class is that of the first failure. The roots are the system roots plus the bundle
+//! The addresses a name resolves to are tried all at once, as the client does, so one that stalls takes no time from
+//! the others: one that passes ends the dial, otherwise the class is that of the first address. (Go's `tls.Dialer`
+//! tries them in turn for the socket alone and shakes hands with one.) The roots are the system roots plus the bundle
 //! of the connection (semaphore `tlsroots`), for the dial and for the client alike.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use futures_util::stream::{FuturesUnordered, StreamExt};
 use pem::{EncodeConfig, LineEnding, Pem};
 use rustls::CertificateError;
 use rustls::pki_types::pem::PemObject;
@@ -126,34 +128,28 @@ impl Dial {
         if addresses.is_empty() {
             return Some(Class::Dns);
         }
-        let mut first = None;
-        let mut left = addresses.len();
-        for address in addresses {
-            match self.try_address(address, deadline, left).await {
-                None => return None,
-                Some(class) => {
-                    first.get_or_insert(class);
-                }
-            }
-            left = left.saturating_sub(1);
+        let mut tries: FuturesUnordered<_> = addresses
+            .into_iter()
+            .enumerate()
+            .map(|(at, address)| async move { (at, self.try_address(address, deadline).await) })
+            .collect();
+        let mut failed = Vec::new();
+        while let Some((at, class)) = tries.next().await {
+            failed.push((at, class?));
         }
-        first
+        failed
+            .into_iter()
+            .min_by_key(|(at, _)| *at)
+            .map(|(_, class)| class)
     }
 
-    /// One address: connect, then the handshake when TLS is on. `left` addresses (this one included) share the time.
+    /// One address: connect, then the handshake when TLS is on.
     async fn try_address(
         &self,
         address: SocketAddr,
         deadline: tokio::time::Instant,
-        left: usize,
     ) -> Option<Class> {
-        let now = tokio::time::Instant::now();
-        let remaining = deadline.saturating_duration_since(now);
-        let share = remaining
-            .checked_div(u32::try_from(left).unwrap_or(1).max(1))
-            .unwrap_or(remaining);
-        let slice = now.checked_add(share).unwrap_or(deadline);
-        let stream = match tokio::time::timeout_at(slice, TcpStream::connect(address)).await {
+        let stream = match tokio::time::timeout_at(deadline, TcpStream::connect(address)).await {
             Err(_) => return Some(Class::Timeout),
             Ok(Err(err)) => {
                 return Some(match err.kind() {
