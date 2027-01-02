@@ -378,9 +378,11 @@ impl ValkeyStore {
     }
 
     /// Splits a batched primary read (`watch`, `metadata`) by shard owner so that, for keys whose owner is known, a
-    /// failed shard fails only its own keys. Beside keys with a known owner, those without go by slot, at most
-    /// [`MAX_CLUSTER_CONCURRENCY`] groups at once under the one deadline, so the slots of a silent node can use it up
-    /// for the others. With no owner known at all they go in one pipeline of the cluster client.
+    /// failed shard fails only its own keys. Keys with no known owner go by slot, each slot its own request, at most
+    /// [`MAX_CLUSTER_CONCURRENCY`] at once under the one deadline: that many slots of a silent node use it up for the
+    /// slots after them, on every poll while no owner is known. Not all at once, as [`Self::plain_groups`] sends the few
+    /// slots of a lookup: a poll has the slots of every held segment, and GLIDE refuses a request past its limit in
+    /// flight on the client (1000 by default), which the lookups share.
     ///
     /// Emits one client span over all `words`, matching `plain_groups` and Go.
     pub(super) async fn cluster_primary_reads(
@@ -492,10 +494,6 @@ impl ValkeyStore {
                 Some((_, list)) => list.push(index),
                 None => by_shard.push((owner, vec![index])),
             }
-        }
-        // no owner at all (the slots are not read): the cluster client splits one pipeline itself
-        if by_shard.is_empty() && !unknown.is_empty() {
-            return vec![(None, (0..words.len()).collect())];
         }
         by_shard
             .into_iter()
