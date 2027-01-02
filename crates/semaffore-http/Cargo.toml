@@ -8,7 +8,7 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
-# hex of the bulk tag into a stack array (already in the tree through the core crate)
+# hex of the bulk tag into a stack array (already in the tree through the AWS SDK)
 hex = "0.4"
 arc-swap.workspace = true
 aws-lc-rs.workspace = true
