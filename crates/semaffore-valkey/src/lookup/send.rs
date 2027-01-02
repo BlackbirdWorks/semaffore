@@ -625,7 +625,7 @@ impl ValkeyStore {
             if cluster {
                 let slot = slot_of(key_of(command));
                 let owner = self.endpoint.shards.owner(slot);
-                owner.map_or_else(|| usize::from(slot), |shard| Arc::as_ptr(&shard).addr())
+                owner.map_or_else(|| usize::from(slot), |shard| shard.id())
             } else {
                 usize::MAX
             }

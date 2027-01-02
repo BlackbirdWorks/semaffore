@@ -27,7 +27,8 @@ use tokio::time::Instant;
 
 use crate::{
     Address, Client, GlideError, GlideNode, Link, LoadGate, Owned, ReadFrom, Shards, Table,
-    ValkeyStore, ValkeyValue, dial, discard, pipe, reply::slot_ranges, reply_code,
+    ValkeyStore, ValkeyValue, dial, discard, errors::refused_connection, pipe, reply::slot_ranges,
+    reply_code,
 };
 
 /// The least time between two reads of the slots.
@@ -109,7 +110,7 @@ impl<N: Node> Shard<N> {
     /// Sends the pipeline to the node. A node that is down, or that refuses a connection while the request waits,
     /// fails the call at once. A node that does not answer holds the call until the caller's bound, or the client's.
     pub async fn send(&self, pipeline: &glide::pipeline::Pipeline) -> Sent {
-        let refused = || Sent::Answer(Err(GlideError::Timeout("connection refused".to_owned())));
+        let refused = || Sent::Answer(Err(refused_connection()));
         if self.is_down() {
             return refused();
         }
@@ -238,6 +239,11 @@ impl Node for GlideNode {
 }
 
 impl Shard<GlideNode> {
+    /// The stable node id of this shard's primary address.
+    pub(super) fn id(&self) -> usize {
+        self.node.id
+    }
+
     /// The connection to the node, to count its unanswered calls.
     pub(super) const fn glide(&self) -> &Arc<GlideNode> {
         &self.node
@@ -272,6 +278,20 @@ impl Drop for Loading<'_> {
     }
 }
 
+/// Restores `stale` if `Shards::load` is dropped mid-read before finishing.
+struct StaleGuard<'a> {
+    stale: &'a AtomicBool,
+    finished: bool,
+}
+
+impl Drop for StaleGuard<'_> {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.stale.store(true, Ordering::Release);
+        }
+    }
+}
+
 impl Shards {
     /// Is the reply one command's `MOVED` or `ASK`?
     pub(super) fn is_redirect(value: &ValkeyValue) -> bool {
@@ -287,7 +307,26 @@ impl Shards {
             loading: LoadGate::default(),
             waits: AtomicU64::new(0),
             loaded: Mutex::new(None),
+            ids: Mutex::default(),
         }
+    }
+
+    /// Returns a stable id for `address` starting at `SLOTS` so it never collides with unowned slot numbers.
+    fn id_for(&self, address: &Address) -> usize {
+        let mut ids = self.ids.lock();
+        if let Some(id) = ids.named.get(address) {
+            return *id;
+        }
+        let id = usize::from(crate::SLOTS).saturating_add(ids.issued);
+        ids.issued = ids.issued.saturating_add(1);
+        ids.named.insert(address.clone(), id);
+        id
+    }
+
+    /// The addresses that hold an id, and the ids given out since the store was made.
+    pub(super) fn id_counts(&self) -> (usize, usize) {
+        let ids = self.ids.lock();
+        (ids.named.len(), ids.issued)
     }
 
     /// The shard of the primary at this address; `None` for one that owns no slot, or has no client.
@@ -312,11 +351,9 @@ impl Shards {
         let Some(table) = self.table.load_full() else {
             return true;
         };
-        table
-            .shards
-            .values()
-            .any(|shard| Arc::as_ptr(shard).addr() == node)
-            || u16::try_from(node).is_ok_and(|slot| self.owner(slot).is_none())
+        table.shards.values().any(|shard| shard.id() == node)
+            || u16::try_from(node)
+                .is_ok_and(|slot| slot < crate::SLOTS && self.owner(slot).is_none())
     }
 
     /// Ends and joins the dialling task of every shard.
@@ -337,7 +374,7 @@ impl Shards {
 
     /// Is a read of the slots due? The one caller that gets true makes it, with [`Self::load`].
     pub(super) fn claim(&self) -> bool {
-        if !self.stale.load(Ordering::Relaxed) {
+        if !self.stale.load(Ordering::Acquire) {
             return false;
         }
         let recent = self
@@ -363,24 +400,52 @@ impl Shards {
     pub(super) async fn load(&self, link: &Link, cluster: &Client, bound: Duration) {
         let _loading = Loading(&self.loading);
         if !matches!(link.read_from, ReadFrom::Primary) {
-            self.stale.store(false, Ordering::Relaxed);
+            self.stale.store(false, Ordering::Release);
             return;
         }
+        // Clear before reading so a concurrent `doubt()` arriving during the read is not lost.
+        self.stale.store(false, Ordering::Release);
+        let mut restore = StaleGuard {
+            stale: &self.stale,
+            finished: false,
+        };
         let previous = self.table.load_full();
         if let Some(ranges) = Self::read(previous.as_deref(), cluster, bound).await {
+            let mut expected: Vec<Address> = ranges.iter().map(|(_, _, a)| a.clone()).collect();
+            expected.sort_unstable();
+            expected.dedup();
             let shards = self.shards(link, previous.as_deref(), &ranges, bound).await;
+            if shards.len() < expected.len() {
+                self.stale.store(true, Ordering::Release);
+            }
             self.replace(Table { ranges, shards }).await;
-            self.stale.store(false, Ordering::Relaxed);
+        } else {
+            self.stale.store(true, Ordering::Release);
         }
         *self.loaded.lock() = Some(Instant::now());
+        restore.finished = true;
     }
 
-    /// Makes the table from the first seed that says the slots, all seeds asked at once, each within `bound`; false
-    /// when none does. The table is put in place under the claim on the slot read, so that a read that runs cannot put
-    /// back the shards that are closed here.
-    pub(super) async fn seed(&self, link: &Link, bound: Duration) -> bool {
-        let mut asked: FuturesUnordered<_> = link
-            .addresses
+    /// Makes the table from the first seed or known live primary that says the slots, all asked at once, each within
+    /// `bound`; `None` when none does. Existing healthy shard connections are preserved in place.
+    ///
+    /// Returns the primaries that the accepted reply names, then the address that gave it, which is known to be
+    /// reachable: the configured addresses may all be gone.
+    pub(super) async fn seed(&self, link: &Link, bound: Duration) -> Option<Vec<Address>> {
+        let previous = self.table.load_full();
+        let mut candidates = link.addresses.clone();
+        if let Some(table) = previous.as_deref() {
+            candidates.extend(
+                table
+                    .shards
+                    .iter()
+                    .filter(|(_, shard)| !shard.is_down())
+                    .map(|(address, _)| address.clone()),
+            );
+        }
+        candidates.sort_unstable();
+        candidates.dedup();
+        let mut asked: FuturesUnordered<_> = candidates
             .iter()
             .map(|seed| async move {
                 // a refusal is told at once: the client would try for the whole bound
@@ -394,23 +459,33 @@ impl Shards {
                     .ok()?
                     .ok()
                     .filter(|found| !found.is_empty())
+                    .map(|found| (seed, found))
             })
             .collect();
         while let Some(answer) = asked.next().await {
-            if let Some(ranges) = answer {
+            if let Some((seed, ranges)) = answer {
                 self.claim_after_running().await;
                 let _loading = Loading(&self.loading);
-                let shards = self.shards(link, None, &ranges, bound).await;
+                let previous = self.table.load_full();
+                let shards = self.shards(link, previous.as_deref(), &ranges, bound).await;
+                let mut reached: Vec<Address> = ranges.iter().map(|(_, _, a)| a.clone()).collect();
+                reached.push(seed.clone());
                 self.replace(Table { ranges, shards }).await;
-                return true;
+                return Some(reached);
             }
         }
-        false
+        self.stale.store(true, Ordering::Release);
+        None
     }
 
     /// Puts `table` in place and ends what the shards that are not kept in it run: no later [`Self::close`] sees
     /// them.
     async fn replace(&self, table: Table) {
+        // an address that the slots no longer name gives its id up
+        self.ids.lock().named.retain(|address, _| {
+            table.shards.contains_key(address)
+                || table.ranges.iter().any(|(_, _, named)| named == address)
+        });
         let table = Arc::new(table);
         let previous = self.table.swap(Some(Arc::clone(&table)));
         // here for every read of the slots, not only the one the recovery makes
@@ -439,18 +514,31 @@ impl Shards {
         cluster: &Client,
         bound: Duration,
     ) -> Option<Vec<(u16, u16, Address)>> {
-        let known = previous
+        let known: Vec<_> = previous
             .iter()
             .flat_map(|table| table.shards.values())
             .filter(|shard| !shard.is_down())
             .map(|shard| shard.node.client.load_full())
-            .collect::<Vec<_>>();
-        for client in known.iter().map(AsRef::as_ref).chain([cluster]) {
-            if let Ok(Ok(found)) = tokio::time::timeout(bound, slots(client)).await
-                && !found.is_empty()
-            {
-                return Some(found);
+            .collect();
+        let mut asked: FuturesUnordered<_> = known
+            .iter()
+            .map(|client| async move {
+                tokio::time::timeout(bound, slots(client))
+                    .await
+                    .ok()?
+                    .ok()
+                    .filter(|found| !found.is_empty())
+            })
+            .collect();
+        while let Some(answer) = asked.next().await {
+            if answer.is_some() {
+                return answer;
             }
+        }
+        if let Ok(Ok(found)) = tokio::time::timeout(bound, slots(cluster)).await
+            && !found.is_empty()
+        {
+            return Some(found);
         }
         None
     }
@@ -475,6 +563,7 @@ impl Shards {
                 let dial =
                     dial::Dial::of(std::slice::from_ref(&address), None, link.connect_timeout);
                 let node = GlideNode {
+                    id: self.id_for(&address),
                     client: ArcSwap::from_pointee(client),
                     address: address.clone(),
                     dial,
