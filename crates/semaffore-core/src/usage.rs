@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 
 use jiff::Timestamp;
+pub use semaffore_claims::UsageSlot;
 use thiserror::Error;
 
 use crate::source::BoxFuture;
@@ -267,51 +268,6 @@ pub trait ExporterStatus: std::fmt::Debug + Send + Sync {
     fn open_attempts(&self) -> usize;
 }
 
-/// The counter of one flag: the flag sets that hold the flag and the [`RetainCounters`] that made them share it.
-///
-/// # Examples
-///
-/// ```
-/// use semaffore_core::UsageSlot;
-///
-/// assert_eq!(UsageSlot::default().take(7), (0, 7));
-/// ```
-#[derive(Debug, Default)]
-pub struct UsageSlot {
-    count: AtomicI64,
-    last: AtomicI64,
-}
-
-impl UsageSlot {
-    /// Take the uses counted since the last take, and the latest use of them; `before` is the latest use that the
-    /// take before this one gave. The count starts again from zero.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use std::sync::Arc;
-    ///
-    /// use semaffore_core::{SetCounters, UsageSlot};
-    ///
-    /// let slot = Arc::new(UsageSlot::default());
-    /// let counters = SetCounters::new("default", ["a"].into_iter(), |_| Arc::clone(&slot));
-    /// counters.count("a", 1_700_000_000);
-    /// assert_eq!(slot.take(0), (1, 1_700_000_000));
-    /// assert_eq!(slot.take(1_700_000_000), (0, 1_700_000_000));
-    /// ```
-    #[must_use]
-    pub fn take(&self, before: i64) -> (i64, i64) {
-        let count = self.count.swap(0, Ordering::Acquire);
-        (count, latest(&self.last, before))
-    }
-
-    fn add(&self, by: i64, now: i64) {
-        self.last.fetch_max(now, Ordering::Relaxed);
-        // `Release`, with the `Acquire` of the drain: the drain that takes this count also sees its time
-        self.count.fetch_add(by, Ordering::Release);
-    }
-}
-
 /// The counters of the flags of one flag set, made by [`RetainCounters::retain`] (semaphore `usage.Set`).
 ///
 /// Immutable but for its counts: many requests read it at once, and none of them takes a lock. The flags are released by the first
@@ -324,9 +280,8 @@ pub struct SetCounters {
     index: HashMap<Arc<str>, Arc<UsageSlot>, foldhash::fast::RandomState>,
     /// The answers that held every flag of the set: a drain adds them to the counter of each flag, so that counting a
     /// whole flag set does not depend on its size.
-    all: AtomicI64,
-    all_last: AtomicI64,
-    /// The latest `all_last` a fold took; only a fold, under the ledger's lock, touches it (see [`latest`]).
+    all: UsageSlot,
+    /// The latest time a fold took from `all`; only a fold, under the ledger's lock, touches it.
     all_taken: AtomicI64,
 }
 
@@ -385,8 +340,7 @@ impl SetCounters {
         Self {
             flag_set: flag_set.to_owned(),
             index,
-            all: AtomicI64::new(0),
-            all_last: AtomicI64::new(0),
+            all: UsageSlot::default(),
             all_taken: AtomicI64::new(0),
         }
     }
@@ -442,8 +396,7 @@ impl SetCounters {
 
     /// Count one answer that held every flag of the set: one add, whatever the number of flags.
     pub fn count_all(&self, now: i64) {
-        self.all_last.fetch_max(now, Ordering::Relaxed);
-        self.all.fetch_add(1, Ordering::Release);
+        self.all.add(1, now);
     }
 
     /// Whether the set holds exactly these flags (distinct names): a generation with the same flags takes it over.
@@ -473,25 +426,13 @@ impl SetCounters {
     /// assert_eq!(slot.take(0), (1, 1_700_000_000));
     /// ```
     pub fn fold(&self) {
-        let whole = self.all.swap(0, Ordering::Acquire);
+        let (whole, last) = self.all.take(self.all_taken.load(Ordering::Relaxed));
         if whole == 0 {
             return;
         }
-        let last = latest(&self.all_last, self.all_taken.load(Ordering::Relaxed));
         self.all_taken.store(last, Ordering::Relaxed);
         for slot in self.index.values() {
             slot.add(whole, last);
         }
-    }
-}
-
-/// The last use since the drain (or fold) before, which starts it again; `before` is what that one took.
-///
-/// Call it after the count was taken with `Acquire`. A request writes its time and then adds its count, so a count taken
-/// with no time beside it is of a request whose time the drain before already took: `before` is that time or a later one.
-fn latest(last: &AtomicI64, before: i64) -> i64 {
-    match last.swap(0, Ordering::Relaxed) {
-        0 => before,
-        since => since,
     }
 }

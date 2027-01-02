@@ -113,6 +113,7 @@ pub(crate) fn segments(meter: &Meter, registry: &Arc<Registry>) {
     store_calls(meter, registry);
     commands(meter, registry);
     cache_entries(meter, registry);
+    lookups_in_flight(meter, registry);
     held(meter, registry);
 }
 
@@ -214,6 +215,21 @@ fn cache_entries(meter: &Meter, registry: &Arc<Registry>) {
         .with_callback(move |observer| {
             let entries = of_segments(&registry, |sets| Bindings::cache_entries(sets));
             for (connection, count) in entries {
+                observer.observe(wide(count), &of_connection(connection));
+            }
+        })
+        .build();
+}
+
+fn lookups_in_flight(meter: &Meter, registry: &Arc<Registry>) {
+    let registry = Arc::clone(registry);
+    meter
+        .u64_observable_gauge("semaffore.segment.lookups.in_flight")
+        .with_unit("{lookup}")
+        .with_description("Ids of lookup segments whose store call runs now")
+        .with_callback(move |observer| {
+            let running = of_segments(&registry, |sets| Bindings::lookups_in_flight(sets));
+            for (connection, count) in running {
                 observer.observe(wide(count), &of_connection(connection));
             }
         })

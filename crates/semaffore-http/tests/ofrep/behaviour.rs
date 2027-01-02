@@ -10,9 +10,11 @@ use rstest::rstest;
 
 /// The crates of the workspace that decide no byte of a bulk answer. What is not named here or below counts as
 /// deciding, so a new crate or source file fails this test until the build script hashes it or it is named here.
-const OTHER_CRATES: [&str; 11] = [
+/// `semaffore-claims` is here as it holds usage counters only: a request adds to them and no answer reads them.
+const OTHER_CRATES: [&str; 12] = [
     "semaffore",
     "semaffore-breaker",
+    "semaffore-claims",
     "semaffore-file",
     "semaffore-http",
     "semaffore-otel",
