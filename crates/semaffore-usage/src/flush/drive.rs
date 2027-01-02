@@ -611,8 +611,8 @@ impl Flusher {
                     unreached = true;
                     self.release(&chunk.records);
                 }
-                // the chunk is parked: its flag set sends nothing more in this flush, the others go on (Go `round`)
-                Sent::Parked => {
+                // the chunk is parked or skipped: its flag set sends nothing more in this flush, the others go on (Go `round`)
+                Sent::Parked | Sent::Skipped => {
                     unreached = true;
                     blocked.extend(flag_set.map(str::to_owned));
                     if pass.over() {

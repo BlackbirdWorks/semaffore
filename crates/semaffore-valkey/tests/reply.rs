@@ -47,6 +47,12 @@ struct Script {
     queued: Option<String>,
     /// The reply to `EXEC` itself.
     exec: Option<String>,
+    /// The reply to `MULTI` itself (when set, no transaction opens).
+    multi: Option<String>,
+    /// When set, a queued command whose key contains `.0` fails with `.1`.
+    queued_key_error: Option<(&'static str, String)>,
+    /// Counts write commands (`HINCRBY`, `ZADD`, `SET`) received.
+    writes: Arc<AtomicUsize>,
     /// When set, `element` is the reply only of the lookups whose key holds this text.
     only_key: Option<&'static str>,
     /// The reply to `CLUSTER SLOTS` of a fake that is one node of several.
@@ -342,6 +348,14 @@ fn refused_when_queued(script: &Script, name: &str, lookup: bool) -> Option<Stri
     script.queued.clone().filter(|_| lookup)
 }
 
+fn refused_key_when_queued(script: &Script, words: &[String]) -> Option<String> {
+    let (needle, err) = script.queued_key_error.as_ref()?;
+    words
+        .get(1)
+        .is_some_and(|key| key.contains(needle))
+        .then(|| err.clone())
+}
+
 /// What a connection to the scripted server holds between two commands.
 #[derive(Default)]
 struct Session {
@@ -385,11 +399,24 @@ impl Session {
             }
             "PING" => "+PONG\r\n".to_owned(),
             "MULTI" => {
+                if let Some(err) = script.multi {
+                    return Some(err);
+                }
                 self.queued = Some(Vec::new());
                 self.aborted = false;
                 "+OK\r\n".to_owned()
             }
-            "EXEC" => return self.exec(script),
+            "DISCARD" => {
+                self.queued = None;
+                self.aborted = false;
+                "+OK\r\n".to_owned()
+            }
+            "EXEC" => {
+                if self.queued.is_none() && script.multi.is_some() {
+                    return Some("-ERR EXEC without MULTI\r\n".to_owned());
+                }
+                return self.exec(script);
+            }
             _ => self.command(script, &name, words),
         })
     }
@@ -419,7 +446,8 @@ impl Session {
     fn command(&mut self, script: Script, name: &str, words: Vec<String>) -> String {
         match (&mut self.queued, is_lookup(&words)) {
             (Some(items), lookup) => {
-                let refusal = refused_when_queued(&script, name, lookup);
+                let refusal = refused_key_when_queued(&script, &words)
+                    .or_else(|| refused_when_queued(&script, name, lookup));
                 queue(items, words, refusal.as_ref(), &mut self.aborted)
             }
             (None, true) if scripted(&script, &words) => {
@@ -437,6 +465,9 @@ async fn script_for(shared: &Shared, words: &[String], session: &mut Session) ->
         drop(gate.wait_for(|open| *open).await);
     }
     let name = words.first().map(|w| w.to_ascii_uppercase());
+    if matches!(name.as_deref(), Some("HINCRBY" | "ZADD" | "SET")) {
+        script.writes.fetch_add(1, Ordering::SeqCst);
+    }
     if name.as_deref() == Some("SET") && words.get(1).is_some_and(|key| key.ends_with(":retention"))
     {
         script.notes.fetch_add(1, Ordering::SeqCst);
@@ -2774,8 +2805,7 @@ async fn a_cluster_client_is_made_again_node_by_node_past_a_silent_node() {
     });
     // a key of the silent node, sent by the cluster client; waited for past the five seconds that need no `PING`
     assert!(slot_of("foo") > 8191);
-    let command = ["SET", "foo", "v"].map(str::to_owned).to_vec();
-    drop(client.transaction_by(&[command], None).await);
+    drop(client.version("foo").await);
     let made = wait_until(Duration::from_millis(10), async || {
         log.lines_with("made again node by node") == 1
     });
@@ -3063,4 +3093,150 @@ fn a_caller_dropped_before_the_bound_starts_no_second_read_of_the_password() {
         );
         assert_eq!(log.lines_with(&word), 0, "{}", log.text());
     });
+}
+
+/// `#580`: missing `+multi` stops at the `MULTI`/`DISCARD` probe before writing any counts; once allowed again,
+/// exports resume and log it.
+#[rstest]
+#[tokio::test]
+async fn usage_probe_stops_before_writing_when_multi_is_denied() {
+    let fake = Fake::start().await;
+    let writes = Arc::new(AtomicUsize::new(0));
+    fake.set(Script {
+        multi: Some("-NOPERM User u has no permissions to run the 'multi' command\r\n".to_owned()),
+        writes: Arc::clone(&writes),
+        ..Script::default()
+    });
+    let log = capture_logs();
+    let (sink, _) = usage_sink(fake.port).await;
+    let got = sink.export(&one_use(), 0).await;
+    assert_eq!(got, Err(UsageError::Unavailable));
+    assert_eq!(writes.load(Ordering::SeqCst), 0, "nothing written");
+    fake.set(Script {
+        writes: Arc::clone(&writes),
+        ..Script::default()
+    });
+    assert_eq!(sink.export(&one_use(), 0).await, Ok(()));
+    assert!(writes.load(Ordering::SeqCst) > 0);
+    assert_eq!(log.lines_with("cannot start a transaction"), 1);
+    assert_eq!(log.lines_with("can start a transaction again"), 1);
+}
+
+/// `#580`: if `MULTI` is revoked after the probe succeeded, the exporter pauses writes without reporting counts lost.
+#[rstest]
+#[tokio::test]
+async fn usage_mid_run_multi_refusal_pauses_without_dropping() {
+    let fake = Fake::start().await;
+    let writes = Arc::new(AtomicUsize::new(0));
+    fake.set(Script {
+        writes: Arc::clone(&writes),
+        ..Script::default()
+    });
+    let log = capture_logs();
+    let (sink, _) = usage_sink(fake.port).await;
+    assert_eq!(sink.export(&one_use(), 0).await, Ok(()));
+    fake.set(Script {
+        multi: Some("-NOPERM User u has no permissions to run the 'multi' command\r\n".to_owned()),
+        writes: Arc::clone(&writes),
+        ..Script::default()
+    });
+    assert_eq!(sink.export(&one_use(), 0).await, Ok(()));
+    let before = writes.load(Ordering::SeqCst);
+    assert_eq!(
+        sink.export(&one_use(), 0).await,
+        Err(UsageError::Unavailable)
+    );
+    assert_eq!(writes.load(Ordering::SeqCst), before, "paused on re-probe");
+    assert_eq!(log.lines_with("refused MULTI mid-batch"), 1);
+}
+
+/// `#581`: key-pattern ACL denying `:m:*` without naming `'set' command` falls back to unmarked writes; denying
+/// counter keys still returns `Refused`.
+#[rstest]
+#[case::marker_key_denied(":m:", Ok(()))]
+#[case::counter_key_denied(":h:", Err(UsageError::Refused))]
+#[tokio::test]
+async fn usage_key_pattern_noperm_retries_unmarked_only_for_markers(
+    #[case] needle: &'static str,
+    #[case] want: Result<(), UsageError>,
+) {
+    let fake = Fake::start().await;
+    fake.set(Script {
+        queued_key_error: Some((
+            needle,
+            "-NOPERM this user has no permissions to access one of the keys used as arguments\r\n"
+                .to_owned(),
+        )),
+        ..Script::default()
+    });
+    let log = capture_logs();
+    let (sink, _) = usage_sink(fake.port).await;
+    assert_eq!(sink.export(&one_use(), 0).await, want);
+    let disabled = usize::from(want.is_ok());
+    assert_eq!(log.lines_with("runs without delivery markers"), disabled);
+}
+
+/// `#582`: on a cluster where one shard is silent, usage writes and marker reads for flag sets on the healthy shard
+/// succeed through that shard's per-node client.
+#[rstest]
+#[tokio::test]
+async fn usage_cluster_routes_writes_and_gets_through_healthy_shard() {
+    let end = 8191;
+    let set = (0..1000)
+        .map(|n| format!("set-{n}"))
+        .find(|set| slot_of(set) > end)
+        .unwrap();
+    let (silent, healthy) = (Fake::start_as(true).await, Fake::start_as(true).await);
+    let slots = Some(split_slots(silent.port, healthy.port, end));
+    silent.set(Script {
+        slots: slots.clone(),
+        mute: true,
+        ..Script::default()
+    });
+    healthy.set(Script {
+        slots,
+        ..Script::default()
+    });
+    let store = connected(store_in_cluster_with(healthy.port, SILENT_TIMEOUTS, "").await).await;
+    let sink = ValkeyUsageSink::new(
+        Arc::try_unwrap(store).ok().unwrap(),
+        Layout::new("").unwrap(),
+        Retention::default(),
+        Box::new(|| USAGE_NOW),
+        "row",
+    );
+    let records = [UsageRecord {
+        flag_set: set,
+        ..one_use()[0].clone()
+    }];
+    let got = semaffore_testhelpers::within_test_timeout("flush", sink.export(&records, 0))
+        .await
+        .unwrap();
+    assert_eq!(got, Ok(()));
+}
+
+/// `#583`: a cluster primary replying `-READONLY` with `timeouts.io: 1s` returns `UsageError::ReadOnly` promptly
+/// instead of hitting GLIDE's 3x cluster retry timeout and returning `UsageError::Lost`.
+#[rstest]
+#[tokio::test]
+async fn usage_cluster_readonly_returns_readonly_without_cluster_retry_timeout() {
+    let fake = Fake::start_as(true).await;
+    fake.set(Script {
+        slots: Some(slots_of(fake.port)),
+        exec: Some("-READONLY You can't write against a read only replica.\r\n".to_owned()),
+        ..Script::default()
+    });
+    let timeouts = "lookupTimeout: 1s, timeouts: {connect: 1m, io: 1s}";
+    let store = connected(store_in_cluster_with(fake.port, timeouts, "").await).await;
+    let sink = ValkeyUsageSink::new(
+        Arc::try_unwrap(store).ok().unwrap(),
+        Layout::new("").unwrap(),
+        Retention::default(),
+        Box::new(|| USAGE_NOW),
+        "row",
+    );
+    let got = semaffore_testhelpers::within_test_timeout("export", sink.export(&one_use(), 0))
+        .await
+        .unwrap();
+    assert_eq!(got, Err(UsageError::ReadOnly));
 }

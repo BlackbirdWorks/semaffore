@@ -1,15 +1,61 @@
 //! Writes and single reads, told apart by the reply of the server.
 
+use std::sync::Arc;
+
 use glide::{ValkeyValue, pipe};
 use semaffore_core::StoreError;
-
-use super::{
-    ValkeyStore, Via,
-    errors::{WriteError, classify_write},
-};
 use tokio::time::Instant;
 
+use super::{
+    Client, GlideNode, Shard, ValkeyStore, Via,
+    errors::{WriteError, classify_server_error, classify_write},
+    slots::slot_of,
+};
+
+/// The hash slot shared by every command when all commands carry a key at index 1 in the same slot.
+fn slot_of_commands(commands: &[Vec<String>]) -> Option<u16> {
+    let first = commands.first()?.get(1)?;
+    let slot = slot_of(first);
+    commands
+        .iter()
+        .all(|cmd| cmd.get(1).is_some_and(|key| slot_of(key) == slot))
+        .then_some(slot)
+}
+
 impl ValkeyStore {
+    /// Checks that `MULTI`/`DISCARD` are allowed on the primary for `slot` without writing anything (Go `Probe`).
+    pub(crate) async fn probe_transactions(
+        &self,
+        slot: u16,
+        deadline: Option<Instant>,
+    ) -> Result<(), WriteError> {
+        let limit = self.write_limit(deadline).await?;
+        let mut pipeline = pipe();
+        pipeline.cmd("MULTI");
+        pipeline.cmd("DISCARD");
+        let owner = self.write_owner(Some(slot));
+        let via = self.write_via(owner.as_deref(), Via::Primary(slot))?;
+        match tokio::time::timeout(limit, self.run_mode(&pipeline, true, via)).await {
+            Ok(Ok(values)) => {
+                let (Some(multi), Some(discard)) = (values.first(), values.get(1)) else {
+                    return Err(WriteError::Owed);
+                };
+                self.check_reply_error(multi)?;
+                self.check_reply_error(discard)
+            }
+            Ok(Err(err)) => {
+                let err = self.write_refusal(classify_write(&err));
+                self.doubt_if_transient(&err);
+                Err(err)
+            }
+            // A probe writes nothing, so a timeout is never Lost.
+            Err(_) => {
+                self.endpoint.shards.doubt();
+                Err(WriteError::Owed)
+            }
+        }
+    }
+
     /// Runs the commands as one `MULTI`/`EXEC`. One round trip; not retried. The answer holds, for each command, the
     /// code of its error reply (`None` for a command that was applied): a command refused inside an applied `EXEC`
     /// (for example `WRONGTYPE`) does not fail the others. A refusal of the whole transaction is judged by its code
@@ -45,6 +91,95 @@ impl ValkeyStore {
                 pipeline.arg(arg);
             }
         }
+        let limit = self.write_limit(deadline).await?;
+        let owner = self.write_owner(slot_of_commands(commands));
+        let via = self.write_via(owner.as_deref(), Via::Cluster)?;
+        match tokio::time::timeout(limit, self.run_mode(&pipeline, true, via)).await {
+            Ok(Ok(replies)) if replies.len() == commands.len() => Ok(replies
+                .into_iter()
+                .map(|reply| match reply {
+                    ValkeyValue::ServerError(err) => Some(err.err_code().to_owned()),
+                    _ => None,
+                })
+                .collect()),
+            Ok(Err(err)) => {
+                let err = self.write_refusal(classify_write(&err));
+                self.doubt_if_transient(&err);
+                Err(err)
+            }
+            // a timeout, or an answer that does not hold one reply for each command: the outcome is unknown
+            Ok(Ok(_)) => Err(WriteError::Lost),
+            Err(_) => {
+                self.endpoint.shards.doubt();
+                Err(WriteError::Lost)
+            }
+        }
+    }
+
+    /// `GET` of one key: the value, or `None` for a missing key. Not retried.
+    ///
+    /// # Errors
+    /// [`WriteError`] when the command fails.
+    pub async fn get(&self, key: &str) -> Result<Option<String>, WriteError> {
+        let mut pipeline = pipe();
+        pipeline.cmd("GET").arg(key);
+        let owner = self.write_owner(Some(slot_of(key)));
+        let via = self.write_via(owner.as_deref(), Via::Cluster)?;
+        match tokio::time::timeout(self.io_timeout, self.run_mode(&pipeline, false, via)).await {
+            Ok(Ok(values)) => match values.into_iter().next() {
+                Some(ValkeyValue::ServerError(err)) => {
+                    Err(self.write_refusal(classify_server_error(err.err_code(), err.details())))
+                }
+                Some(ValkeyValue::BulkString(bytes)) => {
+                    Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
+                }
+                _ => Ok(None),
+            },
+            Ok(Err(err)) => {
+                let err = self.write_refusal(classify_write(&err));
+                self.doubt_if_transient(&err);
+                Err(err)
+            }
+            Err(_) => {
+                self.endpoint.shards.doubt();
+                Err(WriteError::Lost)
+            }
+        }
+    }
+
+    /// `SET` of one key with no expiry. Not retried.
+    ///
+    /// # Errors
+    /// [`WriteError`] when the command fails.
+    pub(crate) async fn set(&self, key: &str, value: &str) -> Result<(), WriteError> {
+        let mut pipeline = pipe();
+        pipeline.cmd("SET").arg(key).arg(value);
+        self.reached().await?;
+        let owner = self.write_owner(Some(slot_of(key)));
+        let via = self.write_via(owner.as_deref(), Via::Cluster)?;
+        match tokio::time::timeout(self.io_timeout, self.run_mode(&pipeline, false, via)).await {
+            Ok(Ok(values)) => {
+                if let Some(first) = values.first() {
+                    self.check_reply_error(first)?;
+                }
+                Ok(())
+            }
+            Ok(Err(err)) => {
+                let err = self.write_refusal(classify_write(&err));
+                self.doubt_if_transient(&err);
+                Err(err)
+            }
+            Err(_) => {
+                self.endpoint.shards.doubt();
+                Err(WriteError::Lost)
+            }
+        }
+    }
+
+    async fn write_limit(
+        &self,
+        deadline: Option<Instant>,
+    ) -> Result<std::time::Duration, WriteError> {
         match deadline {
             Some(at) => tokio::time::timeout_at(at, self.reached())
                 .await
@@ -58,51 +193,40 @@ impl ValkeyStore {
         if limit.is_zero() {
             return Err(WriteError::Owed);
         }
-        match tokio::time::timeout(limit, self.run_mode(&pipeline, true, Via::Cluster)).await {
-            Ok(Ok(replies)) if replies.len() == commands.len() => Ok(replies
-                .into_iter()
-                .map(|reply| match reply {
-                    ValkeyValue::ServerError(err) => Some(err.err_code().to_owned()),
-                    _ => None,
-                })
-                .collect()),
-            Ok(Err(err)) => Err(self.write_refusal(classify_write(&err))),
-            // a timeout, or an answer that does not hold one reply for each command: the outcome is unknown
-            Ok(Ok(_)) | Err(_) => Err(WriteError::Lost),
-        }
+        Ok(limit)
     }
 
-    /// `GET` of one key: the value, or `None` for a missing key. Not retried.
-    ///
-    /// # Errors
-    /// [`WriteError`] when the command fails.
-    pub async fn get(&self, key: &str) -> Result<Option<String>, WriteError> {
-        let mut pipeline = pipe();
-        pipeline.cmd("GET").arg(key);
-        match tokio::time::timeout(self.io_timeout, self.run(&pipeline)).await {
-            Ok(Ok(values)) => match values.into_iter().next() {
-                Some(ValkeyValue::BulkString(bytes)) => {
-                    Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
-                }
-                _ => Ok(None),
-            },
-            Ok(Err(err)) => Err(classify_write(&err)),
-            Err(_) => Err(WriteError::Lost),
+    /// The per-primary shard client for `slot` on a cluster, refreshing stale slots in the background.
+    fn write_owner(&self, slot: Option<u16>) -> Option<Arc<Shard<GlideNode>>> {
+        if !matches!(**self.endpoint.client.load(), Client::Cluster(_)) {
+            return None;
         }
+        self.start_reload();
+        slot.and_then(|s| self.endpoint.shards.owner(s))
     }
 
-    /// `SET` of one key with no expiry. Not retried.
-    ///
-    /// # Errors
-    /// [`WriteError`] when the command fails.
-    pub(crate) async fn set(&self, key: &str, value: &str) -> Result<(), WriteError> {
-        let mut pipeline = pipe();
-        pipeline.cmd("SET").arg(key).arg(value);
-        self.reached().await?;
-        match tokio::time::timeout(self.io_timeout, self.run(&pipeline)).await {
-            Ok(Ok(_)) => Ok(()),
-            Ok(Err(err)) => Err(classify_write(&err)),
-            Err(_) => Err(WriteError::Lost),
+    fn write_via<'a>(
+        &self,
+        owner: Option<&'a Shard<GlideNode>>,
+        fallback: Via<'a>,
+    ) -> Result<Via<'a>, WriteError> {
+        if owner.is_some_and(Shard::is_down) {
+            self.endpoint.shards.doubt();
+            return Err(WriteError::Owed);
+        }
+        Ok(owner.map_or(fallback, Via::Slot))
+    }
+
+    fn check_reply_error(&self, value: &ValkeyValue) -> Result<(), WriteError> {
+        if let ValkeyValue::ServerError(err) = value {
+            return Err(self.write_refusal(classify_server_error(err.err_code(), err.details())));
+        }
+        Ok(())
+    }
+
+    fn doubt_if_transient(&self, err: &WriteError) {
+        if matches!(err, WriteError::Lost | WriteError::Owed) {
+            self.endpoint.shards.doubt();
         }
     }
 

@@ -191,6 +191,7 @@ impl FlushSettings {
                 },
             };
         }
+        settings.timeout = FLUSH_TIMEOUT.max(settings.retry.max_elapsed);
         Ok(settings)
     }
 }
@@ -462,10 +463,23 @@ enum Sent {
     Done,
     /// The answer was lost and the chunk is parked: its flag set waits, the others go on.
     Parked,
+    /// The chunk could not be written now and stayed owed: its flag set waits, the others go on.
+    Skipped,
     /// The store cannot take more now: the flush stops.
     Stop,
     /// The retries are over and the counts were dropped (`onExhausted: drop`); the flush goes on.
     GivenUp,
+}
+
+/// Why a chunk stopped retrying in this flush.
+#[derive(Clone, Copy)]
+enum Exhausted {
+    /// The retries ran out before the flush deadline.
+    Retries,
+    /// The retries ran out at or after the flush deadline.
+    RetriesAtDeadline,
+    /// The flush deadline stopped the retries before they ran out.
+    Deadline,
 }
 
 /// The time one flush has: all its chunks share it.
@@ -739,20 +753,19 @@ impl Flusher {
     }
 
     /// No further attempt in this flush: keep the chunk owed (one whose answer was lost is parked, never resent before
-    /// the store is asked) or drop it. `onExhausted` speaks only when the retries are `over`: a flush that ran out of
+    /// the store is asked) or drop it. `onExhausted` speaks only when the retries ran out: a flush that ran out of
     /// time keeps the chunk (Go `exportBatch`: a wait that the end of the flush stops returns the failure). A parked
-    /// chunk lets the flush go on with the other flag sets; any other keep stops it.
+    /// or skipped chunk lets the flush go on with the other flag sets; a deadline stop ends it.
     fn give_up(
         &self,
         chunk: &[UsageRecord],
         total: i64,
         lost: Option<AttemptId>,
-        over: bool,
+        exhausted: Exhausted,
     ) -> Sent {
-        let on_exhausted = if over {
-            self.settings.retry.on_exhausted
-        } else {
-            OnExhausted::Keep
+        let on_exhausted = match exhausted {
+            Exhausted::Retries | Exhausted::RetriesAtDeadline => self.settings.retry.on_exhausted,
+            Exhausted::Deadline => OnExhausted::Keep,
         };
         match on_exhausted {
             OnExhausted::Keep => {
@@ -769,7 +782,10 @@ impl Flusher {
                     return Sent::Parked;
                 }
                 self.hand_back([chunk]);
-                Sent::Stop
+                match exhausted {
+                    Exhausted::Retries => Sent::Skipped,
+                    Exhausted::RetriesAtDeadline | Exhausted::Deadline => Sent::Stop,
+                }
             }
             OnExhausted::Drop => {
                 if let Some(attempt) = lost {
@@ -871,10 +887,7 @@ impl Flusher {
                     let lost = lost.clamp(0, total);
                     self.stats.dropped.fetch_add(lost, Ordering::Relaxed);
                     self.stats.lost.fetch_add(lost, Ordering::Relaxed);
-                    self.stats.chunks.fetch_add(1, Ordering::Relaxed);
-                    self.stats
-                        .written
-                        .fetch_add(total.saturating_sub(lost), Ordering::Relaxed);
+                    self.note_written(total.saturating_sub(lost));
                     tracing::warn!(exporter = %self.name, lost, "the usage store refused some counts of an applied batch for good: those are dropped");
                     return Sent::Done;
                 }
@@ -903,7 +916,12 @@ impl Flusher {
                         continue;
                     }
                     tracing::debug!(exporter = %self.name, attempts = attempt, "the usage store is unavailable: retries are over");
-                    return self.give_up(chunk, total, lost, spent);
+                    let exhausted = match (spent, pass.over()) {
+                        (true, false) => Exhausted::Retries,
+                        (true, true) => Exhausted::RetriesAtDeadline,
+                        (false, _) => Exhausted::Deadline,
+                    };
+                    return self.give_up(chunk, total, lost, exhausted);
                 }
             }
         }
@@ -931,16 +949,20 @@ impl ExporterStatus for Flusher {
 }
 
 impl Flusher {
-    fn accepted(&self, records: &[UsageRecord]) {
-        let total: i64 = records.iter().map(|r| r.count).fold(0, i64::saturating_add);
+    fn note_written(&self, written: i64) {
         self.stats.chunks.fetch_add(1, Ordering::Relaxed);
-        self.stats.written.fetch_add(total, Ordering::Relaxed);
+        self.stats.written.fetch_add(written, Ordering::Relaxed);
         if !self.delivered.swap(true, Ordering::Relaxed) {
-            tracing::info!(exporter = %self.name, events = total, "the exporter delivered its first batch");
+            tracing::info!(exporter = %self.name, events = written, "the exporter delivered its first batch");
         }
         if self.read_only.swap(false, Ordering::Relaxed) {
             tracing::info!(exporter = %self.name, "the usage exporter's store accepts writes again");
         }
+    }
+
+    fn accepted(&self, records: &[UsageRecord]) {
+        let total: i64 = records.iter().map(|r| r.count).fold(0, i64::saturating_add);
+        self.note_written(total);
     }
 
     /// The marker of a lost answer is gone and old: not sent again, counted as dropped (Go `settleEarlier`).

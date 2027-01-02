@@ -799,3 +799,29 @@ async fn a_flag_set_that_got_the_rest_of_a_flush_is_not_slow() {
     flusher.flush(&TimerWaiter).await;
     assert_eq!(*sink.order.lock(), ["a", "b", "b", "a"]);
 }
+
+/// `#585`: a configured `retry.maxElapsed` above 30 s raises the flush timeout so retries are not cut at 30 s.
+#[rstest]
+#[tokio::test(start_paused = true)]
+async fn max_elapsed_above_thirty_seconds_is_honored_from_exporter() {
+    let text = "version: 2\nconnections: {v: {type: valkey, addresses: ['localhost:6379']}, fs: {type: file, path: .}}\n\
+         exporters: {u: {kind: valkey, eventType: usage, connection: v, retry: {maxAttempts: 10, maxElapsed: 90s}}}\n\
+         flags: {sources: [{connection: fs, key: a.json}]}\n";
+    let bootstrap =
+        semaffore_config::Bootstrap::from_yaml_with(text, &semaffore_config::Overrides::default())
+            .unwrap();
+    let settings = FlushSettings::from_exporter(&bootstrap.exporters["u"]).unwrap();
+    assert_eq!(settings.timeout, Duration::from_secs(90));
+    let ledger = Arc::new(UsageLedger::new());
+    let sink = Arc::new(Slow::default());
+    let flusher = Flusher::new(
+        "usage",
+        Arc::clone(&ledger),
+        Arc::<Slow>::clone(&sink),
+        settings,
+    );
+    count(&ledger, "s", 100);
+    flusher.flush(&TimerWaiter).await;
+    // 8s * 9 attempts + backoffs (0.2 + 0.4 + 0.8 + 1.6 + 3.2 + 5 + 5 + 5 = 21.2s) fits in 90s, far past the old 30s cap (3 attempts).
+    assert_eq!(sink.0.load(Ordering::SeqCst), 9);
+}
