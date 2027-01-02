@@ -555,6 +555,10 @@ lines to 1 s.
   `segmentLookups` span or `semaphore.segment.*` attributes and adds nothing to the store and breaker counts. The answer
   is as semaphore's. A store that fails is therefore noticed only through the enabled flags that ask it. Decided by the
   maintainer on 2026-12-27.
+- A progressive rollout never passes its own start or end percentage. semaphore can, by a rounding of floating-point
+  numbers, so that just before the end date one more bucket gets the end variation (see
+  [the example](../userguide/reference/differences-from-semaphore.md), BlackbirdWorks/semaphore#899). Accepted by the
+  maintainer on 2027-01-01.
 - `droppedLogLines`, `flagSources.sources` of `/info` (`source`, `passes`, `failures`, `lastErrorAt`, `lastError` of each
   configured place) and `flagSets[].file` (the flag set file, none for the set of the `flags` block) are additions of
   this relay.

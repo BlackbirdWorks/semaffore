@@ -93,7 +93,7 @@ The usage counter of a flag (`semaffore-claims`, `usage.rs`):
 
 - a use counted beside two takes is taken once, and the take that has it has its time;
 - of the uses of two requests none is lost;
-- when the slower of two requests has the earlier time, the later time is still in a take that reports uses, also after
+- when the slower of two requests has the later time, that time is still in a take that reports uses, also after
   a take that found none.
 
 The models above take at most two takes while two requests count, as one drain at a time does.
