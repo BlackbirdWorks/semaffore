@@ -3,6 +3,7 @@
 //! waits for the end of the first dial, at most one lookup timeout, and once that wait was spent, or the first dial
 //! ended in a failure, it fails at once until a dial succeeds.
 
+use std::collections::HashSet;
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::sync::OnceLock;
@@ -277,19 +278,38 @@ pub(super) fn end_span(span: Option<Box<dyn Span>>, class: Option<Class>) {
 impl Endpoint {
     /// A cluster client that connects when used, and a client of its own for each primary the first seed that answers
     /// names, each connect within `bound`: a node that is silent keeps only its own slots out. False when that cannot be
-    /// made.
+    /// made. The cluster client is given those primaries as well as the configured addresses, and is made only once a
+    /// node answered: a client that knows only addresses that are gone would never connect.
     pub(super) async fn node_by_node(&self, link: &Link, bound: Duration) -> bool {
         if !matches!(link.read_from, ReadFrom::Primary) || link.db != 0 {
             return false;
         }
-        let Ok(client) = link.clone().cluster(true).await else {
+        let Some(reached) = self.shards.seed(link, bound).await else {
             return false;
         };
-        if !self.shards.seed(link, bound).await {
+        let Ok(client) = link.with_addresses(reached).cluster(true).await else {
             return false;
-        }
+        };
         self.client.store(Arc::new(Client::Cluster(client)));
         true
+    }
+}
+
+impl Link {
+    /// The link with `more` addresses behind the configured ones, each once; TLS, login and bounds are the same.
+    fn with_addresses(&self, more: Vec<(String, u16)>) -> Self {
+        let mut seen = HashSet::new();
+        let addresses = self
+            .addresses
+            .iter()
+            .cloned()
+            .chain(more)
+            .filter(|address| seen.insert(address.clone()))
+            .collect();
+        Self {
+            addresses,
+            ..self.clone()
+        }
     }
 }
 

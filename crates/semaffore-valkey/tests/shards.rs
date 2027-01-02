@@ -8,9 +8,11 @@ use std::time::Duration;
 use futures_util::future::BoxFuture;
 use glide::ValkeyValue;
 use rstest::rstest;
-use semaffore_core::{Class, Waiter};
+use semaffore_core::{Class, StoreError, Waiter};
 use semaffore_testhelpers::{Bomb, ManualWaiter, wait_until};
-use semaffore_valkey::{GlideError, Node, Sent, Shard};
+use semaffore_valkey::{
+    GlideError, Node, Sent, Shard, WriteError, classify, classify_check, classify_write,
+};
 
 /// The bound the caller puts on one request.
 const BOUND: Duration = Duration::from_secs(2);
@@ -324,6 +326,36 @@ async fn close(#[case] closed: bool, #[case] dials: u64) {
     }
     asked(&shard).await;
     assert_eq!(node.0.dials.load(Ordering::SeqCst), dials);
+}
+
+/// `#568`: a shard that refuses connections returns `GlideError::Connection` (classifying as `Unavailable`), not
+/// `GlideError::Timeout`.
+#[rstest]
+#[tokio::test(start_paused = true)]
+async fn refused_shard_returns_connection_error_not_timeout() {
+    let shard = Shard::new(
+        Double::new(Behaviour::Refuses),
+        Arc::new(ManualWaiter::new()),
+    );
+    let pipeline = glide::pipe();
+    let first = shard.send(&pipeline).await;
+    assert!(matches!(
+        first,
+        Sent::Answer(Err(GlideError::Connection(_)))
+    ));
+    let second = shard.send(&pipeline).await;
+    assert!(matches!(
+        second,
+        Sent::Answer(Err(GlideError::Connection(_)))
+    ));
+    for got in [first, second] {
+        let Sent::Answer(Err(err)) = got else {
+            panic!("not refused: {got:?}");
+        };
+        assert_eq!(classify_check(&err), Class::Refused);
+        assert_eq!(classify(&err), StoreError::Unavailable);
+        assert_eq!(classify_write(&err), WriteError::Lost);
+    }
 }
 
 /// A retry waiter that counts what it is asked and throws a [`Bomb`].
