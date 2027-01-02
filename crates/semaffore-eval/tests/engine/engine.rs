@@ -254,6 +254,41 @@ fn progressive_rollout_does_not_overshoot_end_percentage(
     assert_eq!(served(just_before), "old");
 }
 
+#[rstest]
+#[case::both_percentages_nan_before_the_end(".nan", ".nan", "2030-06-01T00:00:00Z")]
+#[case::both_percentages_nan_at_the_end(".nan", ".nan", "2031-01-01T00:00:00Z")]
+#[case::initial_percentage_nan(".nan", "50", "2030-06-01T00:00:00Z")]
+#[case::end_percentage_nan_before_the_end("0", ".nan", "2030-06-01T00:00:00Z")]
+fn progressive_rollout_with_nan_percentages_serves_the_initial_variation(
+    #[case] initial: &str,
+    #[case] end: &str,
+    #[case] at: &str,
+) {
+    let flags = semaffore_testhelpers::flags(&format!(
+        r"
+f:
+  variations: {{old: 1, new: 2}}
+  defaultRule:
+    progressiveRollout:
+      initial: {{variation: old, percentage: {initial}, date: 2030-01-01T00:00:00Z}}
+      end: {{variation: new, percentage: {end}, date: 2031-01-01T00:00:00Z}}
+"
+    ))
+    .unwrap()
+    .0;
+    let ctx = Context {
+        key: "u1".into(),
+        attributes: serde_json::from_str(&format!(
+            r#"{{"semaphore":{{"currentDateTime":"{at}"}}}}"#
+        ))
+        .unwrap(),
+        ..Context::default()
+    };
+    let flag = prepared(&flags["f"]);
+    let got = semaffore_eval::evaluate(&flag, "f", &ctx, inputs());
+    assert_eq!(got.variation.as_ref(), "old");
+}
+
 /// Rule 0 fails (the Go library panics), rule 1 needs more work than the limit allows, rule 2 matches.
 fn failing_rules() -> String {
     let big = vec!["0"; 400].join(",");

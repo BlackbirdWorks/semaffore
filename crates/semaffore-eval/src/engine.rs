@@ -706,9 +706,16 @@ fn progressive_seconds(from: i128, to: i128) -> f64 {
         + int_to_float(nanos.checked_rem(1_000_000_000).unwrap_or(0)) / 1e9
 }
 
+/// `current` held to `0..=100_000` and, against float rounding past a step, between the two endpoints. The Go relay
+/// has the first bound only.
 fn clamp_progressive(initial_pct: f64, end_pct: f64, current: f64) -> f64 {
-    let low = initial_pct.min(end_pct).clamp(0.0, 100.0 * MULTIPLIER);
-    let high = initial_pct.max(end_pct).clamp(0.0, 100.0 * MULTIPLIER);
+    let full = 100.0 * MULTIPLIER;
+    // two NaN endpoints would be NaN bounds, on which `f64::clamp` panics
+    if !(initial_pct.is_finite() && end_pct.is_finite()) {
+        return current.clamp(0.0, full);
+    }
+    let low = initial_pct.min(end_pct).clamp(0.0, full);
+    let high = initial_pct.max(end_pct).clamp(0.0, full);
     current.clamp(low, high)
 }
 
