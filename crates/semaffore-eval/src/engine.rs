@@ -716,19 +716,6 @@ pub(crate) fn rule_requires_bucketing(rule: &Rule) -> bool {
 
 /// The evaluation date in nanoseconds since the epoch: the `currentDateTime` of the context (RFC 3339 only, as
 /// semaphore reads it) or the clock.
-fn cached_date(cached: Option<&Cell<Option<i128>>>, ctx: &Context, clock: &dyn Clock) -> i128 {
-    cached.map_or_else(
-        || current_date(ctx, clock),
-        |cell| {
-            cell.get().unwrap_or_else(|| {
-                let now = current_date(ctx, clock);
-                cell.set(Some(now));
-                now
-            })
-        },
-    )
-}
-
 fn current_date(ctx: &Context, clock: &dyn Clock) -> i128 {
     let read = |name: &str| -> Option<i128> {
         let text = ctx.attribute(name)?.get("currentDateTime")?.as_str()?;
@@ -966,7 +953,6 @@ pub struct EvalInputs<'a> {
     clock: &'a dyn Clock,
     segments: &'a dyn SegmentLookup,
     steps: Option<&'a Cell<usize>>,
-    date: Option<&'a Cell<Option<i128>>>,
 }
 
 impl<'a> EvalInputs<'a> {
@@ -995,36 +981,6 @@ impl<'a> EvalInputs<'a> {
             clock,
             segments,
             steps: None,
-            date: None,
-        }
-    }
-
-    /// Cache the resolved evaluation date in `date` across multiple flags of one request so `currentDateTime` and
-    /// `clock.now()` run at most once per bulk evaluation (and never when no flag reads a date).
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use std::cell::Cell;
-    /// use semaffore_eval::{Clock, EvalInputs};
-    /// use semaffore_rules::NoSegments;
-    ///
-    /// struct Epoch;
-    ///
-    /// impl Clock for Epoch {
-    ///     fn now(&self) -> jiff::Timestamp {
-    ///         jiff::Timestamp::UNIX_EPOCH
-    ///     }
-    /// }
-    ///
-    /// let date = Cell::new(None);
-    /// let _inputs = EvalInputs::new(&Epoch, &NoSegments).with_date_cache(&date);
-    /// ```
-    #[must_use]
-    pub const fn with_date_cache(self, date: &'a Cell<Option<i128>>) -> Self {
-        Self {
-            date: Some(date),
-            ..self
         }
     }
 
@@ -1140,7 +1096,7 @@ pub fn evaluate_folding<'a, 'c>(
     // semaphore reads the date for each flag that depends on it, so a flag that does not reads none
     let Some(now) = original
         .reads_date()
-        .then(|| cached_date(inputs.date, ctx, inputs.clock))
+        .then(|| current_date(ctx, inputs.clock))
     else {
         // no date of this flag is ever compared, so it has no scheduled step either
         return on_stage(

@@ -684,9 +684,8 @@ impl<'a, 'c> BulkEvaluation<'a, 'c> {
         };
         let mut out = Vec::with_capacity(self.flag_count());
         let mut spent = 0_usize;
-        // shared across the flags of this bulk request so attributes and dates are resolved at most once
+        // shared across the flags of this bulk request so attributes are resolved at most once
         let mut folds = Folds::default();
-        let date_cache = Cell::new(None);
         for (key, entry) in self.chosen() {
             if spent >= YIELD_STEPS {
                 spent = 0;
@@ -695,9 +694,7 @@ impl<'a, 'c> BulkEvaluation<'a, 'c> {
             let steps = Cell::new(FLAG_STEPS);
             let lookup: &dyn SegmentLookup =
                 only_lookup.map_or_else(|| self.batches.lookup(set, entry), |only| only);
-            let inputs = EvalInputs::new(clock, lookup)
-                .counting(&steps)
-                .with_date_cache(&date_cache);
+            let inputs = EvalInputs::new(clock, lookup).counting(&steps);
             let mut outcome = evaluate_folding(entry, key, self.ctx, inputs, &mut folds);
             hold_nothing_dynamic(set, (key, entry), &mut outcome);
             spent = spent.saturating_add(steps.get());
