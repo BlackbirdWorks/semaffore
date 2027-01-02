@@ -108,6 +108,9 @@ struct Script {
     delay_lookup: Option<Duration>,
     /// The reply to `EXEC` when at least one command was queued inside `MULTI`.
     nonempty_exec: Option<String>,
+    /// The password of the server. A login with another one is refused, and a connection that logged in with another
+    /// one is closed at its next command, as after a rotation.
+    word: Option<String>,
     /// While it holds `false` no command is answered: the handshake of a dial does not end.
     gate: Option<tokio::sync::watch::Receiver<bool>>,
 }
@@ -378,6 +381,8 @@ fn refused_key_when_queued(script: &Script, words: &[String]) -> Option<String> 
 /// What a connection to the scripted server holds between two commands.
 #[derive(Default)]
 struct Session {
+    /// The words of the last login.
+    login: Vec<String>,
     /// Connection ID assigned by `Fake::start_as`.
     conn_id: usize,
     /// The commands of the open transaction.
@@ -547,6 +552,18 @@ async fn answer(
         .map_or_else(String::new, |w| w.to_ascii_uppercase());
     if name == "EXISTS" {
         script.exists_conns.lock().push(session.conn_id);
+    }
+    if let Some(word) = &script.word {
+        if matches!(name.as_str(), "HELLO" | "AUTH") {
+            session.login.clone_from(&words);
+        }
+        if !session.login.contains(word) {
+            let refusal = b"-WRONGPASS invalid username-password pair\r\n";
+            let login = matches!(name.as_str(), "HELLO" | "AUTH");
+            return login && socket.write_all(refusal).await.is_ok();
+        }
+    } else if name == "HELLO" {
+        session.login.clone_from(&words);
     }
     match session.scripted_line(&script, &name, &words) {
         Some(LostAnswer::Close) => return false,
@@ -3164,6 +3181,56 @@ fn a_caller_dropped_before_the_bound_starts_no_second_read_of_the_password() {
         );
         assert_eq!(log.lines_with(&word), 0, "{}", log.text());
     });
+}
+
+/// After a password rotation the clients of the nodes are made again by their lookups. The cluster client sends no
+/// lookup of a node that has a client, so it is the probe of the reconnect that has it made again (`#565`).
+#[rstest]
+#[tokio::test]
+async fn a_cluster_client_logs_in_again_through_the_probe_after_a_password_rotation() {
+    let log = capture_logs();
+    let fake = Fake::start_as(true).await;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("password");
+    let old = semaffore_testhelpers::word_of("first pass word");
+    let new = semaffore_testhelpers::word_of("second pass word");
+    let with = |word: &str| Script {
+        word: Some(word.to_owned()),
+        ..Script::default()
+    };
+    std::fs::write(&file, &old).unwrap();
+    fake.set(with(&old));
+    let extra = format!(", {WORD_FIELD}: {{fromFile: \"{}\"}}", file.display());
+    let options = GlideOptions {
+        cluster: true,
+        ..GlideOptions::default()
+    };
+    let timeouts = "lookupTimeout: 1s, timeouts: {connect: 5s, io: 5s}";
+    let store = connected(store_at_with(&[fake.port], timeouts, &extra, &options).await).await;
+    assert!(store.round_trip(&[exists("bar")]).await.is_ok());
+    std::fs::write(&file, &new).unwrap();
+    fake.set(with(&new));
+    let remade = wait_until_within(
+        Duration::from_secs(30),
+        Duration::from_millis(50),
+        async || {
+            let _ = store.round_trip(&[exists("bar")]).await;
+            log.lines_with("the valkey client was made again: calls had no answer") > 0
+        },
+    )
+    .await;
+    assert!(remade, "{}", log.text());
+    let served = wait_until_within(
+        Duration::from_secs(20),
+        Duration::from_millis(50),
+        async || {
+            store.round_trip(&[exists("bar")]).await == Ok(vec![Ok(Reply::Exists(true))])
+                && !store.recovery_noted()
+        },
+    )
+    .await;
+    assert!(served, "the reconnect never ended: {}", log.text());
+    assert_eq!((log.lines_with(&old), log.lines_with(&new)), (0, 0));
 }
 
 /// `#563`: when a cluster client is remade node-by-node past a silent node, the existing healthy shard connection
