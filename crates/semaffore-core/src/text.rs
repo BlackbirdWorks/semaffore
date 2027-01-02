@@ -12,7 +12,7 @@ use std::str::Utf8Error;
 /// ```
 #[must_use]
 pub fn hex(bytes: &[u8]) -> String {
-    hex::encode(bytes)
+    const_hex::encode(bytes)
 }
 
 /// The shortest text that the SIMD check of UTF-8 is faster for than that of `std`.

@@ -70,6 +70,11 @@ pub(super) enum Part {
 }
 
 impl Flights {
+    /// The ids whose call runs now.
+    pub(super) fn len(&self) -> usize {
+        self.0.len()
+    }
+
     /// Join the flight of `id`, or open one. A flight of an older generation of the segment is not joined: its answer
     /// is older than the change.
     pub(super) fn enlist(self: &Arc<Self>, id: &str, epoch: u64) -> Part {

@@ -54,6 +54,20 @@ fn unanswered(#[case] calls: &[(u64, u64, bool)], #[case] want: &[bool]) {
 }
 
 #[rstest]
+#[case::half_the_bound(50, true)]
+#[case::just_under_half(49, false)]
+fn counts(#[case] waited_ms: u64, #[case] want: bool) {
+    assert_eq!(Stall::counts(Duration::from_millis(waited_ms), BOUND), want);
+}
+
+#[rstest]
+#[case::just_under_the_long_wait(4999, true)]
+#[case::the_long_wait(5000, false)]
+fn asks_first(#[case] waited_ms: u64, #[case] want: bool) {
+    assert_eq!(Stall::asks_first(Duration::from_millis(waited_ms)), want);
+}
+
+#[rstest]
 fn one_client_is_made_at_a_time() {
     let stall = Arc::new(Stall::default());
     let long = Duration::from_secs(5);

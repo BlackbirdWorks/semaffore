@@ -3777,6 +3777,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "semaffore-claims"
+version = "0.1.0"
+dependencies = [
+ "loom",
+ "rstest",
+]
+
+[[package]]
 name = "semaffore-config"
 version = "0.1.0"
 dependencies = [
@@ -3806,13 +3814,13 @@ dependencies = [
  "arc-swap",
  "aws-lc-rs",
  "base64 0.23.1",
+ "const-hex",
  "dashmap",
  "fnv",
  "foldhash",
  "futures-util",
  "governor",
  "hashbrown 0.17.2",
- "hex",
  "jiff",
  "moka",
  "parking_lot",
@@ -3820,6 +3828,7 @@ dependencies = [
  "radix_fmt",
  "rstest",
  "semaffore-breaker",
+ "semaffore-claims",
  "semaffore-config",
  "semaffore-eval",
  "semaffore-rules",

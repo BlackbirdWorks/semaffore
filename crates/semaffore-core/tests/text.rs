@@ -1,6 +1,8 @@
 //! The text helpers.
 
+use proptest::prelude::*;
 use rstest::rstest;
+use std::fmt::Write as _;
 
 #[rstest]
 #[case::nothing(&[], "")]
@@ -9,6 +11,20 @@ use rstest::rstest;
 #[case::lower_case(&[0xab, 0xcd, 0xef], "abcdef")]
 fn hex(#[case] bytes: &[u8], #[case] want: &str) {
     assert_eq!(semaffore_core::hex(bytes), want);
+}
+
+proptest! {
+    #![proptest_config(semaffore_testhelpers::proptest_config!(300))]
+
+    /// Every length around the vector widths: two lower-case digits for each byte.
+    #[test]
+    fn hex_is_two_digits_for_each_byte(bytes in proptest::collection::vec(any::<u8>(), 0..100)) {
+        let mut want = String::new();
+        for byte in &bytes {
+            write!(want, "{byte:02x}")?;
+        }
+        prop_assert_eq!(semaffore_core::hex(&bytes), want);
+    }
 }
 
 #[rstest]
