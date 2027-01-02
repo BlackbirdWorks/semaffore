@@ -649,19 +649,25 @@ async fn clusterdown_while_another_node_is_waiting_still_probes_the_shard() {
     let waiter = Arc::new(ManualWaiter::new());
     let hand = RetryWaiter(Arc::new(Paced(Arc::clone(&waiter))));
     let store = cluster_store_waiting(live, "1m", Some(hand)).await;
-    let first_half = [Command::Exists {
-        key: key_where(|slot| slot <= LAST_LIVE_SLOT),
-    }];
-    let second_half = [exists_of_the_dead_half()];
-    // Seed `Recovery` so it is non-idle (one shard already failing), then send a `CLUSTERDOWN` batch on the second.
-    let _ = store.round_trip(&second_half).await;
-    one.failed_over.store(true, Ordering::SeqCst);
-    let _ = store.round_trip(&first_half).await;
-    // Now mark the second shard as answering again and verify recovery probes it and increments reconnects.
+    // Use a multi-command same-slot batch so `cluster_groups` sends `MULTI`/`EXEC`.
+    let upper_key = key_where(|slot| slot > LAST_LIVE_SLOT);
+    let upper_tx = [
+        Command::Exists {
+            key: upper_key.clone(),
+        },
+        Command::Members {
+            key: upper_key,
+            ids: vec!["alice".to_owned()],
+        },
+    ];
+    // Queue the upper shard in `Recovery` via `CLUSTERDOWN` so `Recovery` is non-idle.
+    let _ = store.round_trip(&upper_tx).await;
+    let before_probe = two.received.lock().len();
+    // Flip `two` to healthy and verify the probe reaches it and increments `reconnects`.
     two.failed_over.store(true, Ordering::SeqCst);
     let recovered = wait_until(EVERY, async || {
         waiter.tick();
-        store.reconnects() > 0 && !two.received.lock().is_empty()
+        store.reconnects() > 0 && two.received.lock().len() > before_probe
     })
     .await;
     for fake in fakes {

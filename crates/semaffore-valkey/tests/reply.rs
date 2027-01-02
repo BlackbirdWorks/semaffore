@@ -360,6 +360,9 @@ impl Session {
         if let Some((key, raw)) = &script.key_raw
             && words.get(1).is_some_and(|k| k == key)
         {
+            if name == "SSCAN" {
+                script.scans.fetch_add(1, Ordering::SeqCst);
+            }
             return Some(LostAnswer::Reply(raw.clone()));
         }
         self.queued
@@ -3129,7 +3132,7 @@ async fn primary_reads_isolate_a_silent_shard_and_keep_healthy_replies() {
         )
         .await
         .unwrap();
-    assert!(watched.versions[0].is_err());
+    assert_eq!(watched.versions[0], Err(StoreError::Unavailable));
     assert_eq!(watched.versions[1], Ok(Some("v:v1".to_owned())));
     assert_eq!(watched.meta[0], MetaRead::Failed);
     assert_eq!(watched.meta[1], MetaRead::Absent);
@@ -3243,6 +3246,7 @@ async fn scan_retry_waits_for_slot_reload_and_succeeds() {
     let (first, second) = (Fake::start_as(true).await, Fake::start_as(true).await);
     let initial = split_slots(first.port, second.port, end);
     let moved_all = split_slots(second.port, second.port, end);
+    let (open_tx, open_rx) = tokio::sync::watch::channel(false);
     first.set(Script {
         slots: Some(initial),
         key_raw: Some((
@@ -3252,12 +3256,47 @@ async fn scan_retry_waits_for_slot_reload_and_succeeds() {
         ..Script::default()
     });
     second.set(Script {
-        slots: Some(moved_all),
+        slots: Some(moved_all.clone()),
         raw: Some(("SSCAN", b"*2\r\n$1\r\n0\r\n*1\r\n$1\r\na\r\n".to_vec())),
         ..Script::default()
     });
     let timeouts = "lookupTimeout: 2s, timeouts: {connect: 1m, io: 2s}";
     let store = connected(store_in_cluster_with(first.port, timeouts, "").await).await;
-    let members = store.members(&key).await.unwrap().unwrap();
+    // Return empty `CLUSTER SLOTS` from `first` so reloads wait on `second`'s gated `CLUSTER SLOTS`.
+    let scans = Arc::new(AtomicUsize::new(0));
+    first.set(Script {
+        slots: Some("*0\r\n".to_owned()),
+        scans: Arc::clone(&scans),
+        key_raw: Some((
+            key.clone(),
+            format!("-MOVED {} 127.0.0.1:{}\r\n", slot_of(&key), second.port).into_bytes(),
+        )),
+        ..Script::default()
+    });
+    second.set(Script {
+        slots: Some(moved_all),
+        gate: Some(open_rx),
+        raw: Some(("SSCAN", b"*2\r\n$1\r\n0\r\n*1\r\n$1\r\na\r\n".to_vec())),
+        ..Script::default()
+    });
+    let reload_store = Arc::clone(&store);
+    let trigger_key = key.clone();
+    let trigger = tokio::spawn(async move {
+        let _ = reload_store
+            .round_trip(&[Command::Exists { key: trigger_key }])
+            .await;
+    });
+    let scan_store = Arc::clone(&store);
+    let scan_key = key.clone();
+    let scan = tokio::spawn(async move { scan_store.members(&scan_key).await });
+    // Wait until the scan has hit `MOVED` while `second`'s `CLUSTER SLOTS` gate is closed.
+    let hit_moved = wait_until(Duration::from_millis(10), async || {
+        scans.load(Ordering::SeqCst) >= 1
+    })
+    .await;
+    assert!(hit_moved);
+    open_tx.send_replace(true);
+    let _ = trigger.await;
+    let members = scan.await.unwrap().unwrap().unwrap();
     assert!(members.contains("a"));
 }

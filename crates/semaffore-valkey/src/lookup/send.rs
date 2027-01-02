@@ -46,6 +46,9 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tokio::time::Instant;
 
+type PrimaryEntry = (usize, Result<ValkeyValue, StoreError>);
+type PrimaryOutcome = (bool, bool, Vec<PrimaryEntry>);
+
 impl ValkeyStore {
     /// Runs the pipeline on a client. `inline` keeps the error replies of single commands in the answer (GLIDE
     /// `exec` with `raise_on_error = false`) instead of failing the whole call with the first one.
@@ -241,15 +244,14 @@ impl ValkeyStore {
     }
 
     /// Whether primary reads should be routed per shard on a cluster connection.
-    pub(super) async fn use_shard_reads(&self) -> Result<bool, StoreError> {
-        if !self.reads_primary() {
-            return Ok(false);
+    ///
+    /// Returns `false` when the connection is not ready yet so the existing `primary_read` + `reported` path records
+    /// the failed client span and classifies the error.
+    pub(super) async fn use_shard_reads(&self) -> bool {
+        if !self.reads_primary() || self.phases.ready(self.io_timeout).await.is_err() {
+            return false;
         }
-        self.phases.ready(self.io_timeout).await.map_err(|_| {
-            self.note(false);
-            StoreError::Unavailable
-        })?;
-        Ok(matches!(**self.endpoint.client.load(), Client::Cluster(_)))
+        matches!(**self.endpoint.client.load(), Client::Cluster(_))
     }
 
     /// Sends one single-key primary read through the owning shard on a cluster.
@@ -265,20 +267,45 @@ impl ValkeyStore {
         if owner.as_deref().is_some_and(Shard::is_down) {
             self.endpoint.shards.doubt();
             self.note(false);
+            let trace = self.pass_trace.current_segments();
+            let mut call = ClientCall::new(semaffore_core::sent_span(
+                &trace,
+                Some(span_names(false)),
+                words,
+            ));
+            call.failed(FAILED, "the shard is down");
             return Err(StoreError::Unavailable);
         }
         let via = owner.as_deref().map_or(Via::Cluster, Via::Slot);
         let pipeline = of_words(words);
         let send = tokio::time::timeout(self.io_timeout, self.run_mode(&pipeline, false, via));
-        self.answered(self.reported(words, false, 0, send).await)
+        let values = self.answered(self.reported(words, false, 0, send).await)?;
+        // `GlideNode::send` always keeps error replies inline, so convert a single-key error reply back to its error.
+        if let Some(ValkeyValue::ServerError(err)) = values.first() {
+            return Err(
+                match crate::ServerReply::of(err.err_code(), err.details()) {
+                    crate::ServerReply::WrongType => StoreError::WrongType,
+                    crate::ServerReply::Denied | crate::ServerReply::Other => StoreError::Protocol,
+                },
+            );
+        }
+        Ok(values)
     }
 
     /// Splits a batched primary read (`watch`, `metadata`) by shard owner so one failed shard fails only its own keys.
+    ///
+    /// Emits one client span over all `words`, matching `plain_groups` and Go.
     pub(super) async fn cluster_primary_reads(
         &self,
         words: &[Vec<&str>],
     ) -> Result<Vec<Result<ValkeyValue, StoreError>>, StoreError> {
         self.start_reload();
+        let trace = self.pass_trace.current_segments();
+        let mut call = ClientCall::new(semaffore_core::sent_span(
+            &trace,
+            Some(span_names(false)),
+            words,
+        ));
         let deadline = Instant::now()
             .checked_add(self.io_timeout)
             .unwrap_or_else(Instant::now);
@@ -290,22 +317,59 @@ impl ValkeyStore {
             .buffer_unordered(MAX_CLUSTER_CONCURRENCY)
             .collect()
             .await;
-        let mut any_answered = false;
-        let mut out = vec![Err(StoreError::Protocol); words.len()];
-        for (answered, entries) in outcomes {
-            any_answered |= answered;
-            for (index, reply) in entries {
-                if let Some(slot) = out.get_mut(index) {
-                    *slot = reply;
-                }
-            }
-        }
+        let (any_answered, timed_out, out) = Self::collect_primary_outcomes(words.len(), outcomes);
+        Self::settle_primary_span(&mut call, any_answered, timed_out, &out);
         if !any_answered {
             self.note(false);
             return Err(StoreError::Unavailable);
         }
         self.note(true);
         Ok(out)
+    }
+
+    fn collect_primary_outcomes(
+        len: usize,
+        outcomes: Vec<PrimaryOutcome>,
+    ) -> (bool, bool, Vec<Result<ValkeyValue, StoreError>>) {
+        let mut any_answered = false;
+        let mut timed_out = false;
+        let mut out = vec![Err(StoreError::Protocol); len];
+        for (answered, expired, entries) in outcomes {
+            any_answered |= answered;
+            timed_out |= expired;
+            for (index, reply) in entries {
+                if let Some(slot) = out.get_mut(index) {
+                    *slot = reply;
+                }
+            }
+        }
+        (any_answered, timed_out, out)
+    }
+
+    fn settle_primary_span(
+        call: &mut ClientCall,
+        any_answered: bool,
+        timed_out: bool,
+        out: &[Result<ValkeyValue, StoreError>],
+    ) {
+        if !any_answered {
+            let (kind, text) = if timed_out {
+                (TIMED_OUT, "the call timed out")
+            } else {
+                (FAILED, "the call failed")
+            };
+            call.failed(kind, text);
+            return;
+        }
+        let has_error = out
+            .iter()
+            .any(|item| matches!(item, Err(_) | Ok(ValkeyValue::ServerError(_))));
+        if has_error {
+            call.failed(FAILED, "a command answered with an error");
+        } else {
+            call.ended = true;
+            call.span.ok();
+        }
     }
 
     fn primary_groups(&self, words: &[Vec<&str>]) -> Vec<NodeBatch> {
@@ -337,11 +401,12 @@ impl ValkeyStore {
         words: &[Vec<&str>],
         (owner, indexes): NodeBatch,
         deadline: Instant,
-    ) -> (bool, Vec<(usize, Result<ValkeyValue, StoreError>)>) {
+    ) -> PrimaryOutcome {
         if owner.as_deref().is_some_and(Shard::is_down) {
             self.endpoint.shards.doubt();
             let err = StoreError::Unavailable;
             return (
+                false,
                 false,
                 indexes.into_iter().map(|i| (i, Err(err.clone()))).collect(),
             );
@@ -352,20 +417,21 @@ impl ValkeyStore {
             .collect();
         let pipeline = of_words(&group_words);
         let via = owner.as_deref().map_or(Via::Cluster, Via::Node);
-        let send = tokio::time::timeout_at(deadline, self.run_mode(&pipeline, true, via));
-        let outcome = self.reported(&group_words, false, 0, send).await;
+        let outcome = tokio::time::timeout_at(deadline, self.run_mode(&pipeline, true, via)).await;
         match outcome {
             Ok(Ok(values)) if values.len() == indexes.len() => {
                 let entries = self
                     .settle_primary_group(words, indexes, values, deadline)
                     .await;
-                (true, entries)
+                (true, false, entries)
             }
             other => {
                 self.endpoint.shards.doubt();
+                let expired = other.is_err();
                 let err = Self::primary_group_err(other);
                 (
                     false,
+                    expired,
                     indexes.into_iter().map(|i| (i, Err(err.clone()))).collect(),
                 )
             }
@@ -420,9 +486,9 @@ impl ValkeyStore {
                 .filter_map(|i| words.get(*i).cloned())
                 .collect();
             let pipeline = of_words(&group_words);
-            let send =
-                tokio::time::timeout_at(deadline, self.run_mode(&pipeline, true, Via::Cluster));
-            let outcome = self.reported(&group_words, false, 0, send).await;
+            let outcome =
+                tokio::time::timeout_at(deadline, self.run_mode(&pipeline, true, Via::Cluster))
+                    .await;
             match outcome {
                 Ok(Ok(values)) if values.len() == indexes.len() => indexes
                     .into_iter()
@@ -594,7 +660,6 @@ impl ValkeyStore {
                 if reply_code(&err).is_some_and(|code| no_primary(&code)) {
                     self.revival.slot_lost();
                     self.endpoint.shards.doubt();
-                    self.note(false);
                     self.note_no_primary(commands);
                 }
                 Err(Failure::of(&err))
