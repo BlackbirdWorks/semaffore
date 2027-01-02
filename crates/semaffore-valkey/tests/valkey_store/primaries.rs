@@ -10,7 +10,7 @@ use semaffore_config::Connection;
 use semaffore_core::{
     Awaited as _, CallTimer, Check, Class, Command, Reply, Store as _, StoreError, TimedCall,
 };
-use semaffore_testhelpers::{test_timeout, wait_until};
+use semaffore_testhelpers::wait_until;
 use semaffore_valkey::{GlideOptions, ValkeyStore, slot_of};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
@@ -153,7 +153,7 @@ async fn a_server_error_wins_over_a_later_timeout(#[case] error: &'static str) {
     let broken = Arc::new(AtomicBool::new(false));
     let store = two_primaries(error, &broken, &Default::default(), &Arc::default()).await;
     assert!(
-        wait_until(test_timeout(), async || store.check_dial().await
+        wait_until(Duration::from_millis(50), async || store.check_dial().await
             == Check::Passed)
         .await
     );
@@ -172,7 +172,7 @@ async fn a_poll_over_two_shards_records_one_command() {
     let (broken, gets, told) = (Arc::default(), Default::default(), Arc::<Told>::default());
     let store = two_primaries("ERR unused", &broken, &gets, &told).await;
     assert!(
-        wait_until(test_timeout(), async || store.check_dial().await
+        wait_until(Duration::from_millis(50), async || store.check_dial().await
             == Check::Passed)
         .await
     );
@@ -198,7 +198,7 @@ async fn plain_lookups_over_two_shards_record_one_command() {
     let (broken, gets, told) = (Arc::default(), Default::default(), Arc::<Told>::default());
     let store = two_primaries("ERR unused", &broken, &gets, &told).await;
     assert!(
-        wait_until(test_timeout(), async || store.check_dial().await
+        wait_until(Duration::from_millis(50), async || store.check_dial().await
             == Check::Passed)
         .await
     );
@@ -245,7 +245,7 @@ async fn two_unnamed_primaries() -> ValkeyStore {
 async fn a_silent_primary_with_no_known_owner_fails_its_own_keys_only() {
     let store = two_unnamed_primaries().await;
     assert!(
-        wait_until(test_timeout(), async || store.check_dial().await
+        wait_until(Duration::from_millis(50), async || store.check_dial().await
             == Check::Passed)
         .await
     );

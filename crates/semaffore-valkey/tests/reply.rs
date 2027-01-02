@@ -2864,12 +2864,7 @@ async fn a_silent_only_address_is_connected_once_it_answers() {
     let failed = wait_until(Duration::from_millis(10), async || !store.ping().await).await;
     assert!(failed, "the silent address answered");
     open.send_replace(true);
-    let up = wait_until_within(
-        Duration::from_secs(20),
-        Duration::from_millis(50),
-        async || store.ping().await,
-    )
-    .await;
+    let up = wait_until(Duration::from_millis(50), async || store.ping().await).await;
     assert!(up, "the connection was not made");
 }
 
@@ -3234,26 +3229,77 @@ async fn a_cluster_client_logs_in_again_through_the_probe_after_a_password_rotat
     assert!(store.round_trip(&[exists("bar")]).await.is_ok());
     std::fs::write(&file, &new).unwrap();
     fake.set(with(&new));
-    let remade = wait_until_within(
-        Duration::from_secs(30),
-        Duration::from_millis(50),
-        async || {
-            let _ = store.round_trip(&[exists("bar")]).await;
-            log.lines_with("the valkey client was made again: calls had no answer") > 0
-        },
-    )
+    let remade = wait_until(Duration::from_millis(50), async || {
+        let _ = store.round_trip(&[exists("bar")]).await;
+        log.lines_with("the valkey client was made again: calls had no answer") > 0
+    })
     .await;
     assert!(remade, "{}", log.text());
-    let served = wait_until_within(
-        Duration::from_secs(20),
-        Duration::from_millis(50),
-        async || {
-            store.round_trip(&[exists("bar")]).await == Ok(vec![Ok(Reply::Exists(true))])
-                && !store.recovery_noted()
-        },
-    )
+    let served = wait_until(Duration::from_millis(50), async || {
+        store.round_trip(&[exists("bar")]).await == Ok(vec![Ok(Reply::Exists(true))])
+            && !store.recovery_noted()
+    })
     .await;
     assert!(served, "the reconnect never ended: {}", log.text());
+    assert_eq!((log.lines_with(&old), log.lines_with(&new)), (0, 0));
+}
+
+/// The same when the node client is the first to log in again: the reconnect has asked once and waits while a lookup
+/// makes that client and is served. The reconnect then goes on asking, until the cluster client is made again too.
+#[rstest]
+#[tokio::test]
+async fn a_served_lookup_does_not_keep_the_cluster_client_on_the_old_password() {
+    let log = capture_logs();
+    let fake = Fake::start_as(true).await;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("password");
+    let old = semaffore_testhelpers::word_of("first pass word");
+    let new = semaffore_testhelpers::word_of("second pass word");
+    let with = |word: &str| Script {
+        word: Some(word.to_owned()),
+        ..Script::default()
+    };
+    std::fs::write(&file, &old).unwrap();
+    fake.set(with(&old));
+    let extra = format!(", {WORD_FIELD}: {{fromFile: \"{}\"}}", file.display());
+    let waiter = Arc::new(ManualWaiter::new());
+    let options = GlideOptions {
+        cluster: true,
+        retry_waiter: Some(semaffore_valkey::RetryWaiter(Arc::<ManualWaiter>::clone(
+            &waiter,
+        ))),
+        ..GlideOptions::default()
+    };
+    let timeouts = "lookupTimeout: 1s, timeouts: {connect: 5s, io: 5s}";
+    let store = connected(store_at_with(&[fake.port], timeouts, &extra, &options).await).await;
+    let served =
+        async || store.round_trip(&[exists("bar")]).await == Ok(vec![Ok(Reply::Exists(true))]);
+    assert!(
+        wait_until(Duration::from_millis(50), async || served().await
+            && store.node_ids().0 == 1)
+        .await
+    );
+    std::fs::write(&file, &new).unwrap();
+    fake.set(with(&new));
+    // no tick: the reconnect asks once and waits
+    let node_first = wait_until(Duration::from_millis(50), async || {
+        served().await
+            && log.lines_with("the valkey client of a node was made again: calls had no answer") > 0
+    })
+    .await;
+    assert!(node_first, "{}", log.text());
+    let cluster_made = "the valkey client was made again: calls had no answer";
+    assert_eq!(log.lines_with(cluster_made), 0, "{}", log.text());
+    let both = wait_until(Duration::from_millis(50), async || {
+        waiter.tick();
+        served().await && log.lines_with(cluster_made) > 0
+    })
+    .await;
+    assert!(
+        both,
+        "the cluster client kept the old password: {}",
+        log.text()
+    );
     assert_eq!((log.lines_with(&old), log.lines_with(&new)), (0, 0));
 }
 
@@ -3636,14 +3682,10 @@ async fn a_doubt_during_a_slot_read_reads_the_slots_once_more() {
     first.set(moved.clone());
     second.set(moved);
     assert!(slot_of("foo") > 8199);
-    let dropped = wait_until_within(
-        Duration::from_secs(20),
-        Duration::from_millis(50),
-        async || {
-            let _ = store.round_trip(&[exists("foo")]).await;
-            store.node_ids().0 == 1
-        },
-    )
+    let dropped = wait_until(Duration::from_millis(50), async || {
+        let _ = store.round_trip(&[exists("foo")]).await;
+        store.node_ids().0 == 1
+    })
     .await;
     assert!(dropped, "the slots were not read again");
 }
@@ -3682,14 +3724,10 @@ async fn a_new_primary_with_no_client_is_asked_for_again() {
     drop(store.members(&unowned_slot_key()).await);
     assert_eq!(store.node_ids(), (1, 1), "no client for the new primary");
     std::fs::write(&file, &word).unwrap();
-    let reached = wait_until_within(
-        Duration::from_secs(20),
-        Duration::from_millis(50),
-        async || {
-            let _ = store.round_trip(&[exists("bar")]).await;
-            store.node_ids() == (2, 2)
-        },
-    )
+    let reached = wait_until(Duration::from_millis(50), async || {
+        let _ = store.round_trip(&[exists("bar")]).await;
+        store.node_ids() == (2, 2)
+    })
     .await;
     assert!(reached, "the new primary never got a client");
 }

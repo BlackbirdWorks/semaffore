@@ -260,6 +260,44 @@ fn a_served_lookup_ends_a_reconnect_whose_probe_cannot_pass() {
     });
 }
 
+/// (d) The same beside a call that both served and lost a lookup of the node, which does not stand for a probe.
+#[test]
+fn a_call_that_also_failed_leaves_the_end_to_a_later_served_lookup() {
+    // two preemptions: every order of the locks of both sides is far too many to run
+    let mut model = loom::model::Builder::new();
+    model.preemption_bound = Some(2);
+    model.check(|| {
+        let (recovery, clock) = (recovery(), Arc::new(Clock::default()));
+        fail(&recovery, 1);
+        let claim = recovery.claim(LOST, true, true);
+        assert!(claim.is_some());
+        let (other, time) = (Arc::clone(&recovery), Arc::clone(&clock));
+        let caller = thread::spawn(move || {
+            let wire = Wire {
+                replied: true,
+                cluster: true,
+                up: true,
+                node: |n: usize| n,
+                ask: Some,
+                now: || time.now(),
+            };
+            let told = [(1, Looked::Unanswered), (1, Looked::Served)];
+            // a claim it may get, when the reconnect is over already, is given back
+            drop(other.looked_up(&wire, told.into_iter()));
+        });
+        let link = Unprobed {
+            recovery: Arc::clone(&recovery),
+            clock: Arc::clone(&clock),
+        };
+        if let Some(claim) = claim {
+            assert!(claim.run(&link).now_or_never().is_some());
+        }
+        assert!(caller.join().is_ok());
+        assert!(recovery.succeeded() >= 1);
+        assert!(recovery.claim(LOST, true, true).is_some());
+    });
+}
+
 /// One reconnect runs: of callers that claim together, one gets it.
 #[test]
 fn one_claim_at_a_time() {

@@ -11,6 +11,7 @@ use semaffore_core::{Command, Elapsed as _, StoreError, Waiter};
 use tokio::sync::Notify;
 use tokio::time::Instant;
 
+use crate::connect::Login;
 use crate::connector;
 use crate::errors::{classify, reply_code};
 use crate::lookup::{error_code, may_be_rotation};
@@ -203,12 +204,16 @@ impl Lifeline<Command> for Reconnect {
             if !matches!(result, Err(GlideError::Timeout(_))) {
                 call.remake = None;
             }
-            if let Err(err) = &result
-                && may_be_rotation(&client, &self.link.login, err)
-            {
+            let refused = result
+                .as_ref()
+                .is_err_and(|err| may_be_rotation(&client, &self.link.login, err));
+            if refused {
                 self.remake.refused(&client, call.sent.elapsed());
             }
             match result {
+                // a client that may hold an old password has not answered, whatever class its error has: the reconnect
+                // goes on until the client that takes its place does
+                Err(_) if refused => Probed::Silent,
                 Err(err) if unanswered(&classify(&err)) => Probed::Silent,
                 Err(err) => probed(reply_code(&err).as_deref()),
                 Ok(values) => probed(values.iter().filter_map(error_code)),
@@ -245,6 +250,12 @@ impl Lifeline<Command> for Reconnect {
 
     fn serves(&self, node: usize) -> bool {
         self.endpoint.shards.serves(node)
+    }
+
+    // With a password file, the probes are also what has the cluster client made again after a rotation: no lookup of
+    // a node that has a client of its own goes to it. A served lookup must not end them.
+    fn ends_by_served(&self) -> bool {
+        !matches!(self.link.login, Login::File { .. })
     }
 
     fn report(&self, note: Note) {
