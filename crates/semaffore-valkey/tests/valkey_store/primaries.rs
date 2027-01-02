@@ -8,7 +8,9 @@ use std::time::Duration;
 
 use rstest::rstest;
 use semaffore_config::Connection;
-use semaffore_core::{Awaited as _, CallTimer, Check, Class, Store as _, TimedCall};
+use semaffore_core::{
+    Awaited as _, CallTimer, Check, Class, Command, Reply, Store as _, TimedCall,
+};
 use semaffore_testhelpers::{test_timeout, wait_until};
 use semaffore_valkey::{GlideOptions, ValkeyStore, slot_of};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -60,6 +62,7 @@ async fn serve(
                     None => continue,
                 },
                 (Some("PING"), _) => "+PONG\r\n".to_owned(),
+                (Some("EXISTS"), _) => ":1\r\n".to_owned(),
                 (Some("GET"), _) => {
                     gets.fetch_add(1, Ordering::SeqCst);
                     "$1\r\n1\r\n".to_owned()
@@ -179,6 +182,31 @@ async fn a_poll_over_two_shards_records_one_command() {
     assert_eq!(
         (asked, told.0.lock().unwrap().as_slice()),
         (vec![1, 1], &[false][..])
+    );
+}
+
+/// One call of plain lookups over two shards is one command, as semaphore's one `DoMulti`.
+#[rstest]
+#[tokio::test(flavor = "multi_thread")]
+async fn plain_lookups_over_two_shards_record_one_command() {
+    let (broken, gets, told) = (Arc::default(), Default::default(), Arc::<Told>::default());
+    let store = two_primaries("ERR unused", &broken, &gets, &told).await;
+    assert!(
+        wait_until(test_timeout(), async || store.check_dial().await
+            == Check::Passed)
+        .await
+    );
+    let commands = ["b", "a"].map(|key| Command::Exists {
+        key: key.to_owned(),
+    });
+    told.0.lock().unwrap().clear();
+    let replies = store.round_trip(&commands).await;
+    assert_eq!(
+        (replies, told.0.lock().unwrap().as_slice()),
+        (
+            Ok(vec![Ok(Reply::Exists(true)), Ok(Reply::Exists(true))]),
+            &[false][..]
+        )
     );
 }
 

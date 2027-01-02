@@ -691,6 +691,8 @@ struct Call<'a> {
     node_down: &'a AtomicBool,
     /// Counts the lookups refused for a node that is dialled.
     refused: &'a AtomicU64,
+    /// Is each send a command of its own for the metrics? Not where the caller records one for several.
+    measured: bool,
 }
 
 impl Call<'_> {
