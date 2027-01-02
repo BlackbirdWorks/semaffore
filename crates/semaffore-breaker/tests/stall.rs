@@ -28,6 +28,11 @@ const BOUND: Duration = Duration::from_millis(100);
     &[false, false, false, false],
 )]
 #[case::calls_far_apart_are_not_one_stall(&[(0, 100, false), (1, 100, false), (602, 100, false)], &[false, false, false])]
+// semaphore has no such count; the same calls under two threads are the loom model `calls_of_long_ago_count_for_nothing`
+#[case::two_calls_after_a_long_quiet_count_afresh(
+    &[(0, 100, false), (1, 100, false), (7200, 100, false), (7200, 100, false)],
+    &[false, false, false, false],
+)]
 #[case::a_segment_read_every_few_minutes(&[(0, 100, false), (300, 100, false), (600, 100, false)], &[false, false, true])]
 #[case::no_second_client_within_the_pause(&[(0, 5000, false), (9, 5000, false), (10, 100, false)], &[true, false, true])]
 fn unanswered(#[case] calls: &[(u64, u64, bool)], #[case] want: &[bool]) {

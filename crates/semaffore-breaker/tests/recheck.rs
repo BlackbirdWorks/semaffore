@@ -94,6 +94,8 @@ fn refuse(#[case] recheck: Arc<Recheck>, #[case] want: bool) {
 
 #[rstest]
 #[case::nothing_was_refused(fresh(true), CAP, false)]
+// off with no wait stored, as a feature is while it is being turned off: off alone arms nothing
+#[case::off_with_no_wait_stored(fresh(false), CAP, false)]
 #[case::test_provider_metadata_recovers_from_a_no_perm_before_the_first_wait(refused(), 59, false)]
 #[case::test_provider_metadata_recovers_from_a_no_perm_at_the_first_wait(refused(), 60, true)]
 #[case::long_after_it_was_due(refused(), CAP.saturating_mul(10), true)]
@@ -121,6 +123,20 @@ fn test_provider_transaction_recheck_is_off_the_evaluation_path() {
     let first = recheck.claim(at(FIRST));
     let second = recheck.claim(at(FIRST));
     assert_eq!((first.is_some(), second.is_some()), (true, false));
+}
+
+/// The clock is read between the look at the due time and the claim. Here another caller claims the try, fails and arms
+/// the next one in that gap, so the due time that was found is stale and the claim is refused.
+#[rstest]
+fn claim_with_a_stale_due_time() {
+    let recheck = refused();
+    let stale = recheck.claim(|| {
+        if let Some(retry) = recheck.claim(at(FIRST)) {
+            retry.failed(Duration::from_secs(FIRST));
+        }
+        Duration::from_secs(FIRST)
+    });
+    assert_eq!((stale.is_some(), recheck.tries()), (false, 1));
 }
 
 /// Each try is claimed when it is due, not a millisecond before, and fails at once.
