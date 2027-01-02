@@ -496,7 +496,7 @@ impl BodyError {
     /// where `String::from_utf8_lossy` replaces a cut sequence by one.
     pub(crate) fn utf8_lossy_per_byte(bytes: &[u8]) -> Cow<'_, str> {
         // checked once: a body that is text is borrowed as it is
-        let first = match std::str::from_utf8(bytes) {
+        let first = match semaffore_core::utf8(bytes) {
             Ok(text) => return Cow::Borrowed(text),
             Err(first) => first,
         };

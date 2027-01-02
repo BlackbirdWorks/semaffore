@@ -504,7 +504,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-  # the models of semaffore-breaker (docs/dev/model-checking.md); not in ci-ok until it has been stable for a week
+  # the models of semaffore-breaker and semaffore-claims (docs/dev/model-checking.md); not in ci-ok until it has been stable for a week
   loom:
     name: loom
     runs-on: ubuntu-24.04
@@ -526,11 +526,11 @@ jobs:
       - name: loom - run the models
         env:
           RUSTFLAGS: --cfg loom
-        run: cargo test --locked --release -p semaffore-breaker --test loom
+        run: cargo test --locked --release -p semaffore-breaker -p semaffore-claims --test loom
       - name: loom - clippy on the model build
         env:
           RUSTFLAGS: --cfg loom
-        run: cargo clippy --locked -p semaffore-breaker --lib --test loom -- -D warnings
+        run: cargo clippy --locked -p semaffore-breaker -p semaffore-claims --lib --test loom -- -D warnings
 
   # The one required check: every required job succeeded (skipped or cancelled counts as failed). Then, in the same job
   # so that it takes no runner of its own, the coverage floor:

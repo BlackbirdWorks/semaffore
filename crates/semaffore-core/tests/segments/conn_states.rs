@@ -185,7 +185,7 @@ fn asking(
     let queries = Queries::for_flags(flags.values());
     let terms: BTreeMap<_, _> = flags
         .iter()
-        .map(|(name, flag)| (name.clone(), queries.segment_terms(flag)))
+        .map(|(name, flag)| (name.clone(), Arc::<[_]>::from(queries.segment_terms(flag))))
         .collect();
     let set = semaffore_testhelpers::flag_set(
         name.to_owned(),

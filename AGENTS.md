@@ -17,6 +17,9 @@ Working rules of this repository.
   (`semaffore-config/src/gojson.rs`) and the flag date reader (`semaffore-config/src/date.rs`).
   Accepted as well, for the model build only and never in a shipped build: the loom stand-ins for `parking_lot`'s
   mutex and `arc-swap` (`semaffore-breaker/src/sync.rs`, under `cfg(loom)`), since neither crate runs under loom.
+  Accepted for speed, with its storage from a crate: the step that hands a full `ArrayVec<u8, 512>` of digest parts to
+  SHA-256 and sends an oversize part straight through (`semaffore-config/src/framed.rs`); `std::io::BufWriter` does the
+  same with one heap allocation per bulk request.
 - Reading a document: unknown keys are errors where semaphore's reader is strict. A bootstrap key that semaphore knows
   and semaffore does not implement is ignored, the relay starts, and one `warn` line names it. Refused all the same: what
   the relay cannot run without or what would widen exposure (flags, segments or usage counts through a connection with
@@ -52,7 +55,8 @@ the crate graph (a core crate does not depend on an adapter, so a wrong import d
   `semaffore-loader` (loader, lanes, poll loop, config-sync checks),
   `semaffore-stream` (the cap on open change streams, its shares and the drain; no HTTP type),
   `semaffore-breaker` (circuit breaker of a lookup segment, store recovery decisions, the claim of the retry of a
-  refused transaction and the count of a stalled client's unanswered calls; no I/O).
+  refused transaction and the count of a stalled client's unanswered calls; no I/O),
+  `semaffore-claims` (counters a request adds to and a background pass takes, model-checked; no I/O).
 - Adapters, each depends on `semaffore-core` and `semaffore-config` (http also on eval, rules, usage and stream;
   valkey also on breaker; `semaffore-otel` depends on core, config, eval, usage and stream): `semaffore-file`, `semaffore-s3` (AWS SDK), `semaffore-valkey` (the official GLIDE client), `semaffore-http` (axum: OFREP routes, probes, key authentication).
 - Wiring: the `semaffore` crate (`wire.rs`: bootstrap to adapters, startup modes; `app.rs` and `app/`: run and shutdown order).

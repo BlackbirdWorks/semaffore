@@ -11,4 +11,5 @@ mod prefix_listing;
 mod publish_order;
 mod reload_lines;
 mod shared_file;
+mod shared_queries;
 mod small_batch;

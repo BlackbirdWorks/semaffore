@@ -48,7 +48,7 @@ flowchart TB
   Config --> Rules
 ```
 
-- **Core**: [`semaffore-rules`](../../crates/semaffore-rules/README.md), [`semaffore-config`](../../crates/semaffore-config/README.md), [`semaffore-eval`](../../crates/semaffore-eval/README.md), [`semaffore-breaker`](../../crates/semaffore-breaker/README.md), [`semaffore-core`](../../crates/semaffore-core/README.md), [`semaffore-usage`](../../crates/semaffore-usage/README.md), [`semaffore-segments`](../../crates/semaffore-segments/README.md), [`semaffore-loader`](../../crates/semaffore-loader/README.md), [`semaffore-stream`](../../crates/semaffore-stream/README.md)
+- **Core**: [`semaffore-rules`](../../crates/semaffore-rules/README.md), [`semaffore-config`](../../crates/semaffore-config/README.md), [`semaffore-eval`](../../crates/semaffore-eval/README.md), [`semaffore-breaker`](../../crates/semaffore-breaker/README.md), [`semaffore-claims`](../../crates/semaffore-claims/README.md), [`semaffore-core`](../../crates/semaffore-core/README.md), [`semaffore-usage`](../../crates/semaffore-usage/README.md), [`semaffore-segments`](../../crates/semaffore-segments/README.md), [`semaffore-loader`](../../crates/semaffore-loader/README.md), [`semaffore-stream`](../../crates/semaffore-stream/README.md)
 - **Adapters**: [`semaffore-file`](../../crates/semaffore-file/README.md), [`semaffore-s3`](../../crates/semaffore-s3/README.md), [`semaffore-valkey`](../../crates/semaffore-valkey/README.md), [`semaffore-http`](../../crates/semaffore-http/README.md), [`semaffore-otel`](../../crates/semaffore-otel/README.md)
 - **Binary & testing**: [`semaffore`](../../crates/semaffore/README.md), [`semaffore-testhelpers`](../../crates/semaffore-testhelpers/README.md)
 
@@ -564,7 +564,8 @@ lines to 1 s.
   another context with the same values (a `flagList` in another order or with a repeat: the list is read by rules as
   sent, so it is hashed as sent), is a 200. Flags that the date decides keep the tag of the body. Two steps of the
   OFREP scenarios expect 200 for this where the Go relay answers 304 (`TAG_OF_INPUTS` in `provider_scenarios.rs`).
-- `flagsetDigests` of `/info` (the content digest of each flag set served) is an addition of this relay.
+- `flagsetDigests` (the content digest of each flag set served) and `heldQueryTexts` (the distinct rule query texts held
+  parsed) of `/info` are additions of this relay.
 - semaphore has no OpenTelemetry metrics of its own state; [the metrics](../userguide/relay-proxy/probes-and-observability.md#opentelemetry-metrics) are an addition of this relay.
 
 - The command line flags are those of semaphore, with four differences: a refusal never repeats a value (an unexpected

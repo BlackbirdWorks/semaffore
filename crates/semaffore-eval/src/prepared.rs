@@ -180,6 +180,23 @@ impl PreparedFlag {
         self.segment_terms.as_deref().unwrap_or(&[])
     }
 
+    /// [`Self::segment_terms`] as the allocation this flag holds, for a holder that shares it; none when there are none.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_eval::{PreparedFlag, Queries};
+    ///
+    /// let flags = semaffore_testhelpers::flags("f: {variations: {a: 1}, defaultRule: {variation: a}}")?.0;
+    /// let flag = PreparedFlag::new_at(flags["f"].clone(), &Queries::for_flags(flags.values()), i128::MIN);
+    /// assert!(flag.shared_segment_terms().is_none());
+    /// # Ok::<(), semaffore_config::ConfigError>(())
+    /// ```
+    #[must_use]
+    pub const fn shared_segment_terms(&self) -> Option<&Arc<[SegmentTerm]>> {
+        self.segment_terms.as_ref()
+    }
+
     /// Whether any rule splits users.
     pub(crate) const fn requires_bucketing(&self) -> bool {
         self.requires_bucketing

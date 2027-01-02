@@ -75,10 +75,10 @@ tasks:
     cmds:
       - RUSTUP_TOOLCHAIN="$(grep -v '^#' fuzz/nightly-toolchain)" toolkit fuzz run --lang rust --config fuzz/targets.yaml --keep-dir fuzz/kept --seconds 10
   loom:
-    desc: Model checks of semaffore-breaker, which holds the decisions that can be built under loom (CI job loom). RUSTFLAGS="--cfg loom" is for this model build only, never for a build that ships; it has a target directory of its own
+    desc: Model checks of semaffore-breaker and semaffore-claims, which hold the decisions that can be built under loom (CI job loom). RUSTFLAGS="--cfg loom" is for this model build only, never for a build that ships; it has a target directory of its own
     cmds:
-      - CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-target}/loom" RUSTFLAGS="--cfg loom" cargo test --locked --release -p semaffore-breaker --test loom
-      - CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-target}/loom" RUSTFLAGS="--cfg loom" cargo clippy --locked -p semaffore-breaker --lib --test loom -- -D warnings
+      - CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-target}/loom" RUSTFLAGS="--cfg loom" cargo test --locked --release -p semaffore-breaker -p semaffore-claims --test loom
+      - CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-target}/loom" RUSTFLAGS="--cfg loom" cargo clippy --locked -p semaffore-breaker -p semaffore-claims --lib --test loom -- -D warnings
   kani:
     desc: Bounded model checks of pure arithmetic with Kani (workflow kani-weekly; needs cargo-kani 0.69.0). Uses a target directory of its own
     cmds:

@@ -524,6 +524,27 @@ impl Loader {
         self
     }
 
+    /// How many distinct query texts the loader holds a parsed query for. Flag sets with the same rule text share one
+    /// parsed query. The text of a removed flag set is gone after the first pass that finds nothing holding it, which may
+    /// be the pass after the one that saw the removal.
+    ///
+    /// ```
+    /// # use std::sync::Arc;
+    /// # use semaffore_core::{Registry, Status};
+    /// # use semaffore_loader::{Loader, LoaderConfig};
+    /// let loader = Loader::new(
+    ///     LoaderConfig::default(),
+    ///     Default::default(),
+    ///     Arc::new(Registry::default()),
+    ///     Arc::new(Status::default()),
+    /// );
+    /// assert_eq!(loader.held_queries(), 0);
+    /// ```
+    #[must_use]
+    pub fn held_queries(&self) -> usize {
+        self.parses.queries().len()
+    }
+
     /// The counters of the loader.
     #[must_use]
     pub fn stats(&self) -> LoaderStats {

@@ -1,6 +1,8 @@
 //! The text helpers.
 
+use proptest::prelude::*;
 use rstest::rstest;
+use std::fmt::Write as _;
 
 #[rstest]
 #[case::nothing(&[], "")]
@@ -9,6 +11,20 @@ use rstest::rstest;
 #[case::lower_case(&[0xab, 0xcd, 0xef], "abcdef")]
 fn hex(#[case] bytes: &[u8], #[case] want: &str) {
     assert_eq!(semaffore_core::hex(bytes), want);
+}
+
+proptest! {
+    #![proptest_config(semaffore_testhelpers::proptest_config!(300))]
+
+    /// Every length around the vector widths: two lower-case digits for each byte.
+    #[test]
+    fn hex_is_two_digits_for_each_byte(bytes in proptest::collection::vec(any::<u8>(), 0..100)) {
+        let mut want = String::new();
+        for byte in &bytes {
+            write!(want, "{byte:02x}")?;
+        }
+        prop_assert_eq!(semaffore_core::hex(&bytes), want);
+    }
 }
 
 #[rstest]
@@ -28,4 +44,34 @@ fn hex(#[case] bytes: &[u8], #[case] want: &str) {
 #[case::neither(b"o\xffk".as_slice(), None)]
 fn document(#[case] body: &[u8], #[case] want: Option<&str>) {
     assert_eq!(semaffore_core::document(body).as_deref(), want);
+}
+
+/// A text long enough for the vector check, with `bad` written at `at`.
+fn long(at: usize, bad: &[u8]) -> Vec<u8> {
+    let mut body = "a".repeat(512).into_bytes();
+    body.splice(at..at, bad.iter().copied());
+    body
+}
+
+/// The place of the first byte that is not UTF-8 is the one `std` gives, also behind the vector check.
+#[rstest]
+#[case::short_text(b"ok".to_vec(), Ok(2))]
+#[case::long_text(long(0, b""), Ok(512))]
+#[case::long_text_not_ascii(long(300, "é".as_bytes()), Ok(514))]
+#[case::short_and_invalid(b"o\xffk".to_vec(), Err(1))]
+#[case::invalid_first(long(0, b"\xff"), Err(0))]
+#[case::invalid_behind_a_long_start(long(300, b"\xff"), Err(300))]
+#[case::cut_sequence_at_the_end(long(512, b"\xc3"), Err(512))]
+fn utf8(#[case] body: Vec<u8>, #[case] want: Result<usize, usize>) {
+    let got = semaffore_core::utf8(&body)
+        .map(str::len)
+        .map_err(|error| error.valid_up_to());
+    assert_eq!(got, want);
+}
+
+#[rstest]
+#[case::long_text(long(0, b""), true)]
+#[case::invalid_behind_a_long_start(long(300, b"\xff"), false)]
+fn long_document(#[case] body: Vec<u8>, #[case] read: bool) {
+    assert_eq!(semaffore_core::document(&body).is_some(), read);
 }

@@ -10,7 +10,7 @@ use std::cmp::Ordering;
 use serde_json::Value;
 use thiserror::Error;
 
-use crate::ast::{CompareOp, Link, Literal, Node, Query};
+use crate::ast::{CompareOp, Link, Literal, Needle, Node, Query};
 use crate::context::EvalContext;
 use crate::jsonlogic::BYTES_PER_STEP;
 use crate::num::{cmp_float_int, int_to_float};
@@ -255,7 +255,7 @@ const fn invalid_operation(op: CompareOp, right: &Literal) -> bool {
             op,
             CompareOp::Co | CompareOp::Sw | CompareOp::Ew | CompareOp::In
         ),
-        Literal::Str { .. } | Literal::Strs(_) => false,
+        Literal::Str(_) | Literal::Contains(_) | Literal::Strs(_) => false,
     }
 }
 
@@ -280,7 +280,8 @@ fn compare<'a>(
             | CompareOp::In => None,
         },
         Literal::Bool(want) => compare_bool(left, op, *want),
-        Literal::Str { folded, .. } => compare_text(left, op, folded.as_str(), folds),
+        Literal::Str(folded) => compare_text(left, op, folded, folds),
+        Literal::Contains(needle) => compare_contains(left, op, needle, folds),
         // by exact value (semaphore's `IntOperation`): 5.5 is not 5, and 1e30 is above every integer
         Literal::Int(want) => match left {
             Operand::Int(have) => from_ordering(op, have.cmp(want)),
@@ -378,6 +379,30 @@ fn compare_text<'a>(
     }
 }
 
+/// `co`: a text that holds the needle, both in lower case. The parser gives a needle to no other operator.
+fn compare_contains<'a>(
+    left: Operand<'a>,
+    op: CompareOp,
+    needle: &Needle,
+    folds: &mut Folds<'a>,
+) -> Option<bool> {
+    let Operand::Str(have) = left else {
+        return None;
+    };
+    match op {
+        CompareOp::Co => Some(needle.is_in(folds.lowered(have))),
+        CompareOp::Eq
+        | CompareOp::Ne
+        | CompareOp::Gt
+        | CompareOp::Lt
+        | CompareOp::Ge
+        | CompareOp::Le
+        | CompareOp::Sw
+        | CompareOp::Ew
+        | CompareOp::In => None,
+    }
+}
+
 /// Zero-allocation comparison for ASCII inputs against a pre-folded literal.
 fn compare_ascii_text(have: &str, op: CompareOp, folded: &str) -> Option<bool> {
     match op {
@@ -429,7 +454,8 @@ fn member(left: Operand<'_>, right: &Literal) -> Option<bool> {
         | Literal::Bool(_)
         | Literal::Int(_)
         | Literal::Float(_)
-        | Literal::Str { .. }
+        | Literal::Str(_)
+        | Literal::Contains(_)
         | Literal::Version(_) => None,
     }
 }
@@ -652,7 +678,8 @@ const fn looked_through(left: Operand<'_>, right: &Literal) -> usize {
         | Literal::Bool(_)
         | Literal::Int(_)
         | Literal::Float(_)
-        | Literal::Str { .. }
+        | Literal::Str(_)
+        | Literal::Contains(_)
         | Literal::Version(_) => 0,
     };
     text.saturating_add(elements)

@@ -38,10 +38,14 @@ fn with_enrichment(
 }
 
 #[rstest]
-#[case::of_the_request("plan", Some("free"))]
-#[case::a_name_that_is_not_there("team", None)]
-fn attribute(#[case] name: &str, #[case] want: Option<&str>) {
-    let attributes = map(Some("free"));
+#[case::of_the_request("plan", 0, Some("free"))]
+#[case::a_name_that_is_not_there("team", 0, None)]
+#[case::a_name_as_long_as_one_that_is_there("seat", 0, None)]
+#[case::among_many_keys("plan", 40, Some("free"))]
+#[case::not_among_many_keys("team", 40, None)]
+fn attribute(#[case] name: &str, #[case] others: usize, #[case] want: Option<&str>) {
+    let mut attributes = map(Some("free"));
+    attributes.extend((0..others).map(|n| (format!("other{n}"), Value::from(n))));
     let ctx = EvalContext::new(&attributes, "u1", false);
     assert_eq!(ctx.attribute(name), want.map(Value::from).as_ref());
 }

@@ -259,7 +259,11 @@ const fn type_name(value: &Value) -> &'static str {
 
 fn percentage_finite(rule: &Rule) -> Option<FindingKind> {
     let bad = |p: f64| !p.is_finite();
-    if rule.percentage.iter().flatten().any(|(_, p)| bad(*p)) {
+    if rule
+        .percentage
+        .iter()
+        .any(|shares| shares.iter().any(|(_, p)| bad(p)))
+    {
         return Some(FindingKind::NonFiniteNumber);
     }
     let rollout = rule.progressive_rollout.as_ref()?;
@@ -337,8 +341,8 @@ fn check_percentages(rule: &Rule, variations: &Variations, path: &str, found: &m
     }
     let mut refused_share = false;
     let mut sum = 0.0_f64;
-    for (name, share) in percentages {
-        if *share < 0.0 || !share.is_finite() {
+    for (name, share) in percentages.iter() {
+        if share < 0.0 || !share.is_finite() {
             refused_share = true;
             found.push((
                 path.to_owned(),
@@ -354,7 +358,7 @@ fn check_percentages(rule: &Rule, variations: &Variations, path: &str, found: &m
         if !variations.contains_key(name) {
             found.push((
                 path.to_owned(),
-                FindingKind::PercentageVariationUnknown(name.clone()),
+                FindingKind::PercentageVariationUnknown(name.to_owned()),
             ));
             if found.every {
                 continue;
@@ -578,7 +582,10 @@ fn check_rule(
         .as_ref()
         .filter(|name| !variations.contains_key(name));
     if let (true, Some(name)) = (simple, unknown) {
-        found.push((path.to_owned(), FindingKind::InvalidVariation(name.clone())));
+        found.push((
+            path.to_owned(),
+            FindingKind::InvalidVariation(name.to_string()),
+        ));
     }
 }
 
@@ -732,7 +739,10 @@ fn check_steps(flag: &Flag, flag_variations: &Variations, found: &mut Found<'_>)
                 .filter(|name| !variations.contains_key(name));
             if let (None, None, Some(name)) = (&rule.percentage, &rule.progressive_rollout, unknown)
             {
-                found.push((path.clone(), FindingKind::InvalidVariation(name.clone())));
+                found.push((
+                    path.clone(),
+                    FindingKind::InvalidVariation(name.to_string()),
+                ));
             }
         }
     }

@@ -50,7 +50,7 @@ fn set_of(yaml: &str, segments: &Arc<Segments>) -> Snapshot {
     let queries = Queries::for_flags(flags.values());
     let terms: BTreeMap<_, _> = flags
         .iter()
-        .map(|(key, flag)| (key.clone(), queries.segment_terms(flag)))
+        .map(|(key, flag)| (key.clone(), Arc::<[_]>::from(queries.segment_terms(flag))))
         .collect();
     let set = semaffore_testhelpers::flag_set(
         "a".to_owned(),
@@ -210,4 +210,59 @@ b:
             ("b", "on", Reason::TargetingMatch),
         ]
     );
+}
+
+/// Two flags for each of `terms` segments, so each term is asked by two; `alice` is a member of every segment but those
+/// in `without`.
+fn shared_by_two(terms: usize, without: Option<usize>) -> Snapshot {
+    let store = Arc::new(MemoryStore::new());
+    let mut segments = Segments::new(Arc::new(ManualTicker::default()), 0);
+    segments.add_store("v", Arc::<MemoryStore>::clone(&store));
+    let mut yaml = String::new();
+    for at in 0..terms {
+        let name = format!("s{at:03}");
+        let key = default_key("", &name, Layout::Set);
+        let member = if without == Some(at) { "bob" } else { "alice" };
+        store.put_set(&key, &[member]);
+        segments.add_lookup(&name, lookup_spec(key));
+        for flag in ["a", "b"] {
+            let _ = writeln!(
+                yaml,
+                "{flag}{at:03}:\n  variations: {{on: true, off: false}}\n  targeting:\n    - {{query: 'targetingKey in segment(\"{name}\")', variation: on}}\n  defaultRule: {{variation: off}}"
+            );
+        }
+    }
+    set_of(&yaml, &Arc::new(segments))
+}
+
+async fn tag_of(snapshot: &Snapshot) -> semaffore_core::TagInputs {
+    let set = snapshot.public().unwrap();
+    let context = Context {
+        key: "alice".to_owned(),
+        ..Context::default()
+    };
+    let wanted = BTreeSet::new();
+    semaffore_core::BulkEvaluation::prepare(&set, &wanted, &context, &mut Child::default())
+        .await
+        .tag_inputs()
+        .unwrap()
+}
+
+/// Equal states give equal inputs; the answer to any one term changes them, at both flags that ask it.
+#[rstest]
+#[case::few_terms(3)]
+#[case::more_terms_than_eight(12)]
+#[case::more_terms_than_are_held_on_the_stack(70)]
+#[tokio::test]
+async fn the_tag_of_a_whole_set_follows_the_answer_to_each_term(#[case] terms: usize) {
+    let all = tag_of(&shared_by_two(terms, None)).await;
+    assert_eq!(all, tag_of(&shared_by_two(terms, None)).await);
+    assert_eq!(all.answers, "mh".repeat(terms.saturating_mul(2)));
+    for without in 0..terms {
+        let changed = tag_of(&shared_by_two(terms, Some(without))).await;
+        let mut want = vec!["mh"; terms.saturating_mul(2)];
+        want[without] = "nh";
+        want[terms.saturating_add(without)] = "nh";
+        assert_eq!(changed.answers, want.concat(), "term {without}");
+    }
 }

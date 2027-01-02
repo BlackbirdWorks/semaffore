@@ -178,7 +178,7 @@ impl<'a> Inliner<'a> {
     fn rules(&mut self, rules: Option<&mut [Rule]>, budget: &mut Budget) -> Result<(), Refusal> {
         for (index, rule) in rules.into_iter().flatten().enumerate() {
             if let Some(query) = rule.query.as_mut().filter(|query| uses_segment(query)) {
-                *query = self.rule(index, query, budget)?;
+                *query = self.rule(index, query, budget)?.into_boxed_str();
             }
         }
         Ok(())

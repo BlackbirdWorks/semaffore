@@ -78,16 +78,16 @@ pub use source::{
 };
 pub use state::{
     CacheState, Collisions, ConfigCheck, DEFINED_TWICE, DefaultSet, FlagEntry, FlagMap,
-    FlagSetState, Followed, IgnoredReloads, KeyId, LaneCount, LineDrops, LoaderStats, PUBLIC_NAME,
-    Publications, Readiness, Registry, RejectedReloads, ReloadedPlaces, RunningChecks, START_CUT,
-    SegmentsHandle, SetSource, Snapshot, StartCause, StartPlaces, Status,
+    FlagSetState, FlagTerms, Followed, IgnoredReloads, KeyId, LaneCount, LineDrops, LoaderStats,
+    PUBLIC_NAME, Publications, Readiness, Registry, RejectedReloads, ReloadedPlaces, RunningChecks,
+    START_CUT, SegmentsHandle, SetSource, Snapshot, StartCause, StartPlaces, Status,
 };
 pub use store::{
     Command, DialState, InitError, Members, MetaFault, MetaRead, PROBE_ID, ProbePlan, ProbeSegment,
     Reply, SdkMeta, SnapshotProbe, SpanNames, Store, StoreError, Stores, WatchRead, WriterHints,
     client_span, sent_span,
 };
-pub use text::{document, hex};
+pub use text::{document, hex, utf8};
 pub use trace::{
     Attr, BackgroundSpan, Child, Component, HeaderLookup, Parent, PassTrace, ServerStart,
     SharedTracer, Span, SpanEnd, SpanKind, SpanLink, Trace, Tracer, ids_span,

@@ -245,7 +245,7 @@ fn loader(meter: &Meter, status: &Arc<Status>) {
         (
             "semaffore.loader.queries.parsed",
             "{query}",
-            "Rule queries parsed while flag files were loaded",
+            "Distinct query texts of each flag file parsed, added up; a failing one for each rule",
             |stats| stats.queries_parsed,
         ),
         (

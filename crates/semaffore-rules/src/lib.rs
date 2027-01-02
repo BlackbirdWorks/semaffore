@@ -17,7 +17,7 @@ pub mod numbers;
 pub mod parse;
 pub mod trim;
 
-pub use ast::{CompareOp, IntList, Link, Literal, Node, Path, Query, SegmentTerm, StrList};
+pub use ast::{CompareOp, IntList, Link, Literal, Needle, Node, Path, Query, SegmentTerm, StrList};
 pub use context::EvalContext;
 pub use eval::{
     EvalError, Evaluated, Folds, Match, NoSegments, SegmentAnswer, SegmentLookup, SegmentState,

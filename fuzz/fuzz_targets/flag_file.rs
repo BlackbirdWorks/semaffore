@@ -125,7 +125,7 @@ fn serves_nobody(rule: &Rule) -> bool {
         .map_or_else(
             || rule.variation.is_none(),
             |shares| {
-                let buckets = shares.values().sum::<f64>() * MULTIPLIER;
+                let buckets = shares.iter().map(|(_, share)| share).sum::<f64>() * MULTIPLIER;
                 !(1.0..=f64::from(u32::MAX)).contains(&buckets)
             },
         )
@@ -134,7 +134,12 @@ fn serves_nobody(rule: &Rule) -> bool {
 fn evaluates(flags: &Flags) {
     let queries = Queries::for_flags(flags.0.values());
     for (key, flag) in &flags.0 {
-        if flag.scheduled_rollout.as_ref().map_or(0, Vec::len) > MAX_EVALUATED {
+        if flag
+            .scheduled_rollout
+            .as_ref()
+            .map_or(0, |steps| steps.len())
+            > MAX_EVALUATED
+        {
             continue;
         }
         let prepared = prepare_flag(flag.clone(), &queries);

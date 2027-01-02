@@ -68,6 +68,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "arrayvec"
+version = "0.7.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
+
+[[package]]
 name = "asn1-rs"
 version = "0.7.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3015,9 +3021,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "semaffore-claims"
+version = "0.1.0"
+dependencies = [
+ "loom",
+]
+
+[[package]]
 name = "semaffore-config"
 version = "0.1.0"
 dependencies = [
+ "arrayvec",
  "aws-lc-rs",
  "constant_time_eq",
  "http",
@@ -3039,23 +3053,26 @@ dependencies = [
  "arc-swap",
  "aws-lc-rs",
  "base64 0.23.1",
+ "const-hex",
  "dashmap",
  "fnv",
  "foldhash",
  "futures-util",
  "governor",
  "hashbrown 0.17.2",
- "hex",
  "jiff",
  "moka",
  "parking_lot",
  "radix_fmt",
  "semaffore-breaker",
+ "semaffore-claims",
  "semaffore-config",
  "semaffore-eval",
  "semaffore-rules",
  "serde",
  "serde_json",
+ "simdutf8",
+ "smallvec",
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
@@ -3163,7 +3180,6 @@ dependencies = [
  "semaffore-config",
  "semaffore-core",
  "semaffore-eval",
- "semaffore-rules",
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
@@ -3204,6 +3220,7 @@ name = "semaffore-rules"
 version = "0.1.0"
 dependencies = [
  "icu_properties",
+ "memchr",
  "num-traits",
  "regex-lite",
  "semver",

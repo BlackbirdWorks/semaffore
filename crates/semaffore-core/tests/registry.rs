@@ -260,7 +260,7 @@ fn set_over(segments: &Arc<Segments>) -> FlagSetState {
     let queries = Queries::for_flags(flags.values());
     let terms: BTreeMap<_, _> = flags
         .iter()
-        .map(|(name, flag)| (name.clone(), queries.segment_terms(flag)))
+        .map(|(name, flag)| (name.clone(), Arc::<[_]>::from(queries.segment_terms(flag))))
         .collect();
     flag_set(
         "one".to_owned(),

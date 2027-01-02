@@ -59,6 +59,7 @@ const SEGMENT_NAMES: &[&str] = &[
     "semaffore.segment.commands semaphore.segment.command,semaphore.segment.connection",
     "semaffore.segment.inline.lists ",
     "semaffore.segment.lookups semaphore.segment.connection",
+    "semaffore.segment.lookups.in_flight semaphore.segment.connection",
     "semaffore.segment.members.held semaphore.segment.kind",
     "semaffore.segment.metadata.reads semaphore.segment.connection",
     "semaffore.segment.round_trips semaphore.segment.connection",
@@ -129,6 +130,7 @@ fn segment_rows(
         ("semaffore.segment.commands main-valkey,smismember", trips),
         ("semaffore.segment.commands exists,main-valkey", 0),
         ("semaffore.segment.cache.entries main-valkey", entries),
+        ("semaffore.segment.lookups.in_flight main-valkey", 0),
         ("semaffore.segment.snapshot.loads main-valkey", 0),
         ("semaffore.segment.metadata.reads main-valkey", 0),
         ("semaffore.segment.inline.lists ", 0),
@@ -1108,7 +1110,7 @@ async fn the_member_lists_stay_counted_after_a_reload_without_segments() {
     let queries = Queries::for_flags(flags.values());
     let terms: BTreeMap<_, _> = flags
         .iter()
-        .map(|(key, flag)| (key.clone(), queries.segment_terms(flag)))
+        .map(|(key, flag)| (key.clone(), Arc::<[_]>::from(queries.segment_terms(flag))))
         .collect();
     let flag_set = semaffore_testhelpers::flag_set(
         "main".to_owned(),
