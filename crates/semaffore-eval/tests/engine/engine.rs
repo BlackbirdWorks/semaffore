@@ -210,6 +210,50 @@ sub-micro:
     assert_eq!(new_at("2030-01-01T00:00:00.000001900Z"), keys.len());
 }
 
+/// Rounding in `elapsed * ((end - initial) / total)` must not serve `new` 1 ns before the end when `end` serves `old`.
+#[rstest]
+#[case::overshoot_at_1013(
+    "ramp-edge",
+    "user-169430",
+    "2033-03-03T09:46:39.999999999Z",
+    "2033-03-03T09:46:40Z"
+)]
+fn progressive_rollout_does_not_overshoot_end_percentage(
+    #[case] flag_key: &str,
+    #[case] key: &str,
+    #[case] just_before: &str,
+    #[case] at_end: &str,
+) {
+    let flags = semaffore_testhelpers::flags(&format!(
+        r"
+{flag_key}:
+  variations: {{old: 1, new: 2}}
+  defaultRule:
+    progressiveRollout:
+      initial: {{variation: old, percentage: 0, date: 2030-01-01T00:00:00Z}}
+      end: {{variation: new, percentage: 1.013, date: {at_end}}}
+"
+    ))
+    .unwrap()
+    .0;
+    let flag = prepared(flags.get(flag_key).unwrap());
+    let served = |at: &str| {
+        let ctx = Context {
+            key: key.into(),
+            attributes: serde_json::from_str(&format!(
+                r#"{{"semaphore":{{"currentDateTime":"{at}"}}}}"#
+            ))
+            .unwrap(),
+            ..Context::default()
+        };
+        semaffore_eval::evaluate(&flag, flag_key, &ctx, inputs())
+            .variation
+            .into_owned()
+    };
+    assert_eq!(served(at_end), "old");
+    assert_eq!(served(just_before), "old");
+}
+
 /// Rule 0 fails (the Go library panics), rule 1 needs more work than the limit allows, rule 2 matches.
 fn failing_rules() -> String {
     let big = vec!["0"; 400].join(",");

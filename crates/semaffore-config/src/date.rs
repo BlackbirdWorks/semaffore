@@ -227,3 +227,77 @@ impl FromStr for UtcTime {
         parse_utc(text).map(Self).ok_or(crate::ScalarError::Date)
     }
 }
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    /// For every byte slice up to 8 bytes and `count` in `1..=4`, `Cursor::fixed` never overflows and fits in `0..10^count`; `Cursor::fraction` returns `0 <= nanos < 1_000_000_000`.
+    #[kani::proof]
+    #[kani::unwind(10)]
+    fn date_cursor_fixed_and_fraction() {
+        let bytes: [u8; 8] = kani::any();
+        let len: usize = kani::any();
+        let count: usize = kani::any();
+        kani::assume(len <= bytes.len());
+        kani::assume((1..=4).contains(&count));
+        let slice = bytes.get(..len).unwrap_or_default();
+
+        let mut cur = Cursor(slice);
+        if let Some(value) = cur.fixed(count) {
+            let limit = match count {
+                1 => 10,
+                2 => 100,
+                3 => 1_000,
+                _ => 10_000,
+            };
+            assert!((0..limit).contains(&value));
+        }
+
+        let mut frac = Cursor(slice);
+        let nanos = frac.fraction();
+        assert!((0..NANOS_PER_SECOND).contains(&nanos));
+    }
+
+    /// For every byte slice up to 10 bytes, `time_of_day` stays in `0..86_400` and `zone_offset` stays in `-90_000..=90_000`.
+    #[kani::proof]
+    #[kani::unwind(12)]
+    fn date_time_and_zone_arithmetic() {
+        let bytes: [u8; 10] = kani::any();
+        let len: usize = kani::any();
+        kani::assume(len <= bytes.len());
+        let slice = bytes.get(..len).unwrap_or_default();
+        let sep: u8 = if kani::any() { b'T' } else { b' ' };
+        let loose: bool = kani::any();
+
+        let mut tcur = Cursor(slice);
+        if let Some(secs) = time_of_day(&mut tcur, sep, loose) {
+            assert!((0..86_400).contains(&secs));
+        }
+
+        let mut zcur = Cursor(slice);
+        if let Some(offset) = zone_offset(&mut zcur) {
+            assert!((-90_000..=90_000).contains(&offset));
+        }
+    }
+
+    /// For every epoch second in years 0000..9999 and valid time, offset and fraction fields, nanosecond assembly never overflows `i128`.
+    #[kani::proof]
+    fn date_epoch_assembly_no_overflow() {
+        let epoch_seconds: i128 = kani::any();
+        let since_midnight: i128 = kani::any();
+        let offset: i128 = kani::any();
+        let nanos: i128 = kani::any();
+        kani::assume((FIRST_SECOND..END_SECOND).contains(&epoch_seconds));
+        kani::assume((0..86_400).contains(&since_midnight));
+        kani::assume((-90_000..=90_000).contains(&offset));
+        kani::assume((0..NANOS_PER_SECOND).contains(&nanos));
+
+        let total = epoch_seconds
+            .checked_add(since_midnight)
+            .and_then(|s| s.checked_sub(offset))
+            .and_then(|s| s.checked_mul(NANOS_PER_SECOND))
+            .and_then(|n| n.checked_add(nanos));
+        assert!(total.is_some());
+    }
+}

@@ -65,3 +65,21 @@ fn one_client_is_made_at_a_time() {
     let after = stall.unanswered(later, long).is_some();
     assert_eq!([claimed, held, after], [true, false, true]);
 }
+
+#[rstest]
+#[case::past_48_bit_timestamp(
+    &[(1_u64 << 48) - 2_000, (1_u64 << 48) + 1_000, (1_u64 << 48) + 1_000],
+    &[false, false, true],
+)]
+fn unanswered_across_48_bit_ms_boundary(#[case] times_ms: &[u64], #[case] want: &[bool]) {
+    let stall = Arc::new(Stall::default());
+    let got: Vec<bool> = times_ms
+        .iter()
+        .map(|&at_ms| {
+            stall
+                .unanswered(Duration::from_millis(at_ms), BOUND)
+                .is_some()
+        })
+        .collect();
+    assert_eq!(got, want);
+}

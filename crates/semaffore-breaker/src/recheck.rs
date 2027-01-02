@@ -51,9 +51,7 @@ impl Retry {
         self.answered = true;
         let recheck = &self.of;
         recheck.tries.fetch_add(1, Ordering::Relaxed);
-        let wait = Duration::from_millis(recheck.wait_ms.load(Ordering::Relaxed))
-            .saturating_mul(2)
-            .min(recheck.cap);
+        let wait = next_wait(recheck.wait_ms.load(Ordering::Relaxed), recheck.cap);
         recheck.arm(now, wait);
     }
 
@@ -124,6 +122,18 @@ fn millis(time: Duration) -> u64 {
     u64::try_from(time.as_millis()).unwrap_or(u64::MAX)
 }
 
+fn initial_wait(first: Duration, cap: Duration) -> Duration {
+    first.min(cap)
+}
+
+fn next_wait(wait_ms: u64, cap: Duration) -> Duration {
+    Duration::from_millis(wait_ms).saturating_mul(2).min(cap)
+}
+
+fn due_at(now: Duration, ms: u64) -> u64 {
+    millis(now).saturating_add(ms).min(NOT_ARMED - 1)
+}
+
 impl Recheck {
     /// A feature that is in use when `on`, and otherwise stays unused: it was never refused, so it is never tried.
     /// `first` is the wait before the first try of a refused one, `cap` the longest wait.
@@ -142,7 +152,7 @@ impl Recheck {
             due_ms: AtomicU64::new(NOT_ARMED),
             wait_ms: AtomicU64::new(0),
             tries: AtomicU64::new(0),
-            first,
+            first: initial_wait(first, cap),
             cap,
         })
     }
@@ -200,7 +210,7 @@ impl Recheck {
     fn arm(&self, now: Duration, wait: Duration) {
         let ms = millis(wait);
         self.wait_ms.store(ms, Ordering::Relaxed);
-        let due = millis(now).saturating_add(ms).min(NOT_ARMED - 1);
+        let due = due_at(now, ms);
         // released to the claimant, which then reads this wait
         self.due_ms.store(due, Ordering::Release);
     }
@@ -231,5 +241,45 @@ impl Recheck {
                 due,
                 answered: false,
             })
+    }
+}
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    /// Once armed with `first` and `cap` in `1ms..=34 years`, initial arm and doubling never exceed `cap`, never reach zero, and `due_at` never equals `NOT_ARMED`.
+    #[kani::proof]
+    fn retry_wait_never_exceeds_cap_or_zero() {
+        let first_s: u64 = kani::any();
+        let cap_s: u64 = kani::any();
+        let now_s: u64 = kani::any();
+        let max_s: u64 = 1_u64 << 30;
+        kani::assume((1..=max_s).contains(&first_s) && (1..=max_s).contains(&cap_s));
+        kani::assume(now_s <= max_s);
+        let first = Duration::from_secs(first_s);
+        let cap = Duration::from_secs(cap_s);
+        let now = Duration::from_secs(now_s);
+
+        let first_ms = millis(initial_wait(first, cap));
+        assert!(first_ms >= 1);
+        assert!(Duration::from_millis(first_ms) <= cap);
+
+        let stepped = next_wait(first_ms, cap);
+        let stepped_ms = millis(stepped);
+        assert!(stepped <= cap);
+        assert!(stepped_ms >= 1);
+        assert!(due_at(now, stepped_ms) != NOT_ARMED);
+    }
+
+    /// For any `now` and any `ms`, `due_at` never produces `NOT_ARMED` so an armed retry stays claimable.
+    #[kani::proof]
+    fn retry_due_never_not_armed() {
+        let now_s: u64 = kani::any();
+        let now_n: u32 = kani::any();
+        let ms: u64 = kani::any();
+        kani::assume(now_n < 1_000_000_000);
+        let due = due_at(Duration::new(now_s, now_n), ms);
+        assert!(due < NOT_ARMED);
     }
 }

@@ -205,3 +205,11 @@ fn dropped(#[case] next: u64) {
     let again = recheck.claim(at(next)).is_some();
     assert_eq!((after_the_drop, again), ((false, 1), true));
 }
+
+#[rstest]
+#[case::first_above_cap(120, 30)]
+fn initial_wait_does_not_exceed_cap(#[case] first: u64, #[case] cap: u64) {
+    let recheck = Recheck::new(true, Duration::from_secs(first), Duration::from_secs(cap));
+    assert!(recheck.refuse(Duration::ZERO));
+    assert_eq!(claimed_at(&recheck, cap, drop), (false, true));
+}

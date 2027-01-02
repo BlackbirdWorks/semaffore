@@ -106,9 +106,9 @@ missing_docs = "deny"
 unreachable_pub = "deny"
 unused_crate_dependencies = "deny"
 unused_qualifications = "deny"
-# `--cfg loom` is the model build of semaffore-breaker (docs/dev/model-checking.md); a crate that takes the workspace
-# lints cannot add to them, so the name is declared here
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(loom)"] }
+# `--cfg loom` is the model build of semaffore-breaker (docs/dev/model-checking.md) and `cfg(kani)` is the proof build
+# (docs/dev/proofs.md); a crate that takes the workspace lints cannot add to them, so the names are declared here
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(loom)", "cfg(kani)"] }
 
 [workspace.lints.clippy]
 all = { level = "deny", priority = -1 }

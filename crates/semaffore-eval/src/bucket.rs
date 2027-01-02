@@ -83,6 +83,17 @@ pub(crate) struct PercentagePlan {
     last: Option<usize>,
 }
 
+fn bucket_step(start: f64, pct: f64) -> (f64, (u32, u32)) {
+    // two rounded steps, as semaphore: a fused `mul_add` can move a bucket edge
+    let width = pct * MULTIPLIER;
+    let end = start + width;
+    (end, (trunc_u32(start), trunc_u32(end)))
+}
+
+const fn in_range((start, end): (u32, u32), hash: u32) -> bool {
+    start <= hash && end > hash
+}
+
 impl PercentagePlan {
     pub(crate) fn new(
         percentages: &BTreeMap<String, f64>,
@@ -99,8 +110,7 @@ impl PercentagePlan {
             .rev()
             .enumerate()
             .map(|(place, (name, pct))| {
-                let end = start + pct * MULTIPLIER;
-                let range = (trunc_u32(start), trunc_u32(end));
+                let (end, range) = bucket_step(start, *pct);
                 if *pct > 0.0 {
                     last = Some(place);
                 }
@@ -125,7 +135,7 @@ impl PercentagePlan {
         let hash = hash(flag_key, bucketing_key, self.modulus);
         self.entries
             .iter()
-            .position(|entry| entry.start <= hash && entry.end > hash)
+            .position(|entry| in_range((entry.start, entry.end), hash))
             .or(self.last)
     }
 
@@ -139,5 +149,92 @@ impl PercentagePlan {
         self.entries
             .get(place)
             .map(|entry| (entry.name.as_ref(), entry.index, place))
+    }
+}
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    /// For every `f64`, `trunc_u32` never panics, returns 0 for NaN or non-positive values, and saturates at `u32::MAX` above range.
+    #[kani::proof]
+    fn trunc_u32_never_panics_and_saturates() {
+        let value: f64 = kani::any();
+        let out = trunc_u32(value);
+        if value.is_nan() || value <= 0.0 {
+            assert!(out == 0);
+        } else if value >= f64::from(u32::MAX) {
+            assert!(out == u32::MAX);
+        }
+    }
+
+    /// For every bounded flag/bucketing key (1+1 ASCII bytes) and every `modulus`, `hash` never overflows, gives 0 when `modulus == 0`, and stays below `modulus` otherwise.
+    #[kani::proof]
+    #[kani::unwind(4)]
+    fn hash_in_modulus_range() {
+        let fk = [b'a'];
+        let bk = [kani::any::<u8>() & 0x7f];
+        let modulus: u32 = kani::any();
+        let Ok(flag_key) = std::str::from_utf8(&fk) else {
+            return;
+        };
+        let Ok(bucketing_key) = std::str::from_utf8(&bk) else {
+            return;
+        };
+        let out = hash(flag_key, bucketing_key, modulus);
+        if modulus == 0 {
+            assert!(out == 0);
+        } else {
+            assert!(out < modulus);
+        }
+    }
+
+    /// For every valid set of up to 3 percentages passing validation and every hash value, the chosen bucket index is inside the table and points to a positive share.
+    #[kani::proof]
+    #[kani::unwind(4)]
+    fn bucket_index_inside_variation_table() {
+        let p0: f64 = kani::any();
+        let p1: f64 = kani::any();
+        let p2: f64 = kani::any();
+        let shares = [p0, p1, p2];
+        for pct in shares {
+            kani::assume(pct.is_finite() && pct >= 0.0);
+        }
+        let sum = (p0 + p1) + p2;
+        kani::assume(sum.is_finite() && sum > 0.0);
+        kani::assume(sum * MULTIPLIER <= f64::from(u32::MAX));
+
+        let mut start = 0.0_f64;
+        let mut last = None;
+        let mut ranges = [(0_u32, 0_u32); 3];
+        let mut i = 0;
+        while i < 3 {
+            let pct = shares[i];
+            let (end, range) = bucket_step(start, pct);
+            ranges[i] = range;
+            if pct > 0.0 {
+                last = Some(i);
+            }
+            start = end;
+            i += 1;
+        }
+        let modulus = trunc_u32(sum * MULTIPLIER);
+        let raw: u32 = kani::any();
+        let bucket = raw.checked_rem(modulus).unwrap_or(0);
+        let mut found = None;
+        let mut j = 0;
+        while j < 3 {
+            if in_range(ranges[j], bucket) {
+                found = Some(j);
+                break;
+            }
+            j += 1;
+        }
+        let chosen = found.or(last);
+        assert!(chosen.is_some());
+        if let Some(idx) = chosen {
+            assert!(idx < 3);
+            assert!(shares[idx] > 0.0);
+        }
     }
 }
