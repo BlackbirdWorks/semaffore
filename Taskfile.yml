@@ -79,6 +79,13 @@ tasks:
     cmds:
       - CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-target}/loom" RUSTFLAGS="--cfg loom" cargo test --locked --release -p semaffore-breaker -p semaffore-claims --test loom
       - CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-target}/loom" RUSTFLAGS="--cfg loom" cargo clippy --locked -p semaffore-breaker -p semaffore-claims --lib --test loom -- -D warnings
+  kani:
+    desc: Bounded model checks of pure arithmetic with Kani (workflow kani-weekly; needs cargo-kani 0.69.0). Uses a target directory of its own
+    cmds:
+      - CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-target}/kani" cargo kani -p semaffore-breaker --output-format terse
+      - CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-target}/kani" cargo kani -p semaffore-eval --output-format terse
+      - CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-target}/kani" cargo kani -p semaffore-config --output-format terse
+      - CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-target}/kani" cargo kani -p semaffore-rules --output-format terse
   complexity:
     desc: Functions, tests included, over cognitive complexity 15 by the published definition (lists them; CI fails on any)
     cmds:

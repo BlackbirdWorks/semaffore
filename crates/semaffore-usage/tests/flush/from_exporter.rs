@@ -39,6 +39,17 @@ fn bootstrap(keys: &str) -> Bootstrap {
         ..FlushSettings::default()
     }
 )]
+#[case::max_elapsed_past_flush_timeout(
+    ", retry: {maxElapsed: 2m}",
+    FlushSettings {
+        timeout: Duration::from_secs(120),
+        retry: RetrySettings {
+            max_elapsed: Duration::from_secs(120),
+            ..RetrySettings::default()
+        },
+        ..FlushSettings::default()
+    }
+)]
 fn from_exporter(#[case] keys: &str, #[case] want: FlushSettings) {
     let got = FlushSettings::from_exporter(&bootstrap(keys).exporters["u"]);
     assert_eq!(got, Ok::<_, ExporterSettingError>(want));

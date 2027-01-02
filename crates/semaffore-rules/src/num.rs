@@ -250,3 +250,46 @@ fn scale(value: u128, exponent: i64) -> f64 {
     }
     result
 }
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    /// For every `i64`, `int_to_float` is finite and never panics; for `|v| <= 2^53`, it round-trips through `float_to_int` unchanged.
+    #[kani::proof]
+    fn int_to_float_finite_and_exact() {
+        let value: i64 = kani::any();
+        let float = int_to_float(value);
+        assert!(float.is_finite());
+        let limit = 1_i64 << 53;
+        if value >= -limit && value <= limit {
+            assert!(float_to_int(float) == Some(value));
+        }
+    }
+
+    /// For every `f64` and `i64`, `cmp_float_int` never panics, returns `None` iff `f` is NaN, and matches `k.cmp(&i)` when `f` is an exact integer float in range.
+    #[kani::proof]
+    fn cmp_float_int_total_and_consistent() {
+        let float: f64 = kani::any();
+        let int: i64 = kani::any();
+        let got = cmp_float_int(float, int);
+        assert!(got.is_none() == float.is_nan());
+        if float.is_finite()
+            && let Some(whole) = float_to_int(float)
+            && int_to_float(whole) == float
+        {
+            assert!(got == Some(whole.cmp(&int)));
+        }
+    }
+
+    /// For every `u128` and bounded exponent in `-2000..=2000`, `scale` never panics or shifts out of range.
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn scale_never_panics() {
+        let value: u128 = kani::any();
+        let exponent: i64 = kani::any();
+        kani::assume((-2000..=2000).contains(&exponent));
+        let out = scale(value, exponent);
+        assert!(!out.is_nan());
+    }
+}
