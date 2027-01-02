@@ -117,7 +117,8 @@ git grep -n -E 'Atomic(U|I|Bool|Usize|Ptr)[0-9a-z]*|Mutex|RwLock|OnceLock|Notify
 `ArcSwap`, `DashMap`, `watch` and `moka` were searched too. `semaffore-testhelpers` (test doubles) is left out.
 
 Read for this part and left: `segments/flight.rs` keeps the whole claim in `DashMap` and `watch` (a lead that is
-dropped takes its entry out and closes the channel, so a waiter is answered); `SharedQueries` of `eval` does its
+dropped takes its entry out and closes the channel, so a waiter is answered; what it promises is covered by
+`core/tests/segments/coalescing.rs` and `inflight.rs`, at the interleavings those reach); `SharedQueries` of `eval` does its
 look-up-or-insert and its sweep each under one `std` mutex, and what is left is the race of `Weak::upgrade` with the
 last drop, which loom does not model; `AnswerSlot` and the values of a `FlagSetState` are `OnceLock`, which loom has
 not; the flush of `usage` is one task for each exporter, and its drain and hand-out to the queues are under one lock.

@@ -98,6 +98,25 @@ async fn concurrent_lookups_of_one_id_share_the_call(
     assert_eq!((store.calls.load(Ordering::SeqCst), got), (calls, want));
 }
 
+/// The call belongs to no caller: when the one that started it is dropped, the one that waits still gets its answer.
+#[rstest]
+#[tokio::test]
+async fn an_asker_that_goes_away_does_not_strand_a_waiter() {
+    let (store, segments) = gated();
+    let ids = [("s", "alice")];
+    let mut first = Box::pin(segments.prefetch_traced(&ids, OFF));
+    let mut second = pin!(segments.prefetch_traced(&ids, OFF));
+    start(first.as_mut()).await;
+    start(second.as_mut()).await;
+    drop(first);
+    store.gate.add_permits(1);
+    let got = told(&second.await, "alice");
+    assert_eq!(
+        (store.calls.load(Ordering::SeqCst), got),
+        (1, (Member, 0, 1, None))
+    );
+}
+
 /// The part of an answer that the store gave reaches the caller and the waiters, and the segment that was answered is
 /// not counted as failed by its breaker.
 #[rstest]
