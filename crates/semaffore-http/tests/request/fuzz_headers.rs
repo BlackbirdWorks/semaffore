@@ -9,7 +9,6 @@ mod rows {
     use std::fmt::Write as _;
     use std::sync::Arc;
     use std::sync::atomic::AtomicU64;
-    use std::time::Duration;
 
     use axum::body::Body;
     use axum::extract::Request;
@@ -24,10 +23,9 @@ mod rows {
     use semaffore_http::Target;
     use semaffore_http::{AppState, Settings, router};
     use semaffore_testhelpers::FixedClock;
-    use semaffore_testhelpers::gofuzz;
+    use semaffore_testhelpers::{gofuzz, test_timeout};
     use tower::ServiceExt;
 
-    const LIMIT: Duration = Duration::from_secs(20);
     const STACK: usize = 2 * 1024 * 1024;
 
     struct Answer {
@@ -55,7 +53,7 @@ mod rows {
 
     /// One bulk evaluation with these header lines, on a bounded thread of the size of a worker.
     fn bulk(lines: Vec<(HeaderName, Vec<u8>)>) -> Answer {
-        gofuzz::bounded(LIMIT, STACK, move || {
+        gofuzz::bounded(test_timeout(), STACK, move || {
             let mut request = Request::post("/ofrep/v1/evaluate/flags")
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(r#"{"context":{"targetingKey":"k"}}"#))

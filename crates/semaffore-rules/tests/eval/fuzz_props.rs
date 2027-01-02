@@ -2,21 +2,18 @@
 //! no stack overflow on any text, and the answers are stable. The seed is the Go corpus entry plus the queries of the
 //! Go table rows; a crash found by a run becomes a named `#[case]` here.
 
-use std::time::Duration;
-
 use proptest::prelude::{Just, Strategy, any, prop, prop_oneof, proptest};
 use rstest::rstest;
 use semaffore_rules::{EvalContext, Query};
-use semaffore_testhelpers::gofuzz;
+use semaffore_testhelpers::{gofuzz, test_timeout};
 use serde_json::{Map, Value};
 
-const LIMIT: Duration = Duration::from_secs(20);
 /// The stack of a tokio worker thread, where the OFREP handlers and the flag loader run.
 const STACK: usize = 2 * 1024 * 1024;
 
 /// Parse `text` both ways and evaluate it against `context`; the answers must be the same twice.
 fn exercise(text: String, context: Map<String, Value>) {
-    gofuzz::bounded(LIMIT, STACK, move || {
+    gofuzz::bounded(test_timeout(), STACK, move || {
         for parsed in [Query::parse(&text), Query::parse_rule(&text)] {
             let Ok(query) = parsed else { continue };
             for key in ["", "user-1"] {

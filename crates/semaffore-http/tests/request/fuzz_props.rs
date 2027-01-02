@@ -4,7 +4,6 @@
 
 use std::fmt::Write as _;
 use std::sync::Arc;
-use std::time::Duration;
 
 use proptest::prelude::{
     Just, ProptestConfig, Strategy, TestCaseError, any, prop, prop_assert, prop_assert_eq,
@@ -13,10 +12,9 @@ use proptest::prelude::{
 use rstest::rstest;
 use semaffore_http::Target;
 use semaffore_http::decode_eval_context;
-use semaffore_testhelpers::gofuzz;
+use semaffore_testhelpers::{gofuzz, test_timeout};
 use serde_json::{Map, Value, json};
 
-const LIMIT: Duration = Duration::from_secs(20);
 const STACK: usize = 2 * 1024 * 1024;
 
 /// Bodies that crashed or hung a run, by name.
@@ -24,7 +22,7 @@ const REGRESSIONS: &[(&str, &[u8])] = &[];
 
 /// What `work` gives on a bounded thread; a hang fails the test.
 fn in_time<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
-    gofuzz::bounded(LIMIT, STACK, work).unwrap()
+    gofuzz::bounded(test_timeout(), STACK, work).unwrap()
 }
 
 /// The context the evaluation routes read from `body`, as one object: the key is its `targetingKey` again.
@@ -150,7 +148,7 @@ proptest! {
 
     #[test]
     fn a_query_is_a_target_or_nothing(raw in "\\PC{0,200}") {
-        let target = gofuzz::bounded(LIMIT, STACK, move || Target::from_query(&raw)).unwrap();
+        let target = gofuzz::bounded(test_timeout(), STACK, move || Target::from_query(&raw)).unwrap();
         if let Some(target) = target {
             // asking the question never panics, whatever the version and the date
             let _ = target.behind("v1", None);
