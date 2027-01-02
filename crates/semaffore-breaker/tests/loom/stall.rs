@@ -8,7 +8,7 @@ use semaffore_breaker::Stall;
 
 /// A call that waited this long counts alone.
 const LONG: Duration = Duration::from_secs(5);
-const LATER: Duration = Duration::from_secs(60);
+const LATER: Duration = Duration::from_mins(1);
 
 /// Property: of two calls that each ask for a new client exactly one gets the claim.
 #[test]

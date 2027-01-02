@@ -26,6 +26,8 @@ use crate::sync::{AtomicBool, AtomicU64};
 #[must_use = "dropping the retry says that the try had no answer"]
 pub struct Retry {
     of: Arc<Recheck>,
+    /// The time this try was due, given back when it had no answer.
+    due: u64,
     answered: bool,
 }
 
@@ -53,7 +55,6 @@ impl Retry {
             .saturating_mul(2)
             .min(recheck.cap);
         recheck.arm(now, wait);
-        recheck.probing.store(false, Ordering::Release);
     }
 
     /// The try ran: the feature is in use again.
@@ -73,7 +74,6 @@ impl Retry {
         self.answered = true;
         self.of.tries.fetch_add(1, Ordering::Relaxed);
         self.of.on.store(true, Ordering::Relaxed);
-        self.of.probing.store(false, Ordering::Release);
     }
 }
 
@@ -81,7 +81,7 @@ impl Drop for Retry {
     fn drop(&mut self) {
         if !self.answered {
             self.of.tries.fetch_add(1, Ordering::Relaxed);
-            self.of.probing.store(false, Ordering::Release);
+            self.of.due_ms.store(self.due, Ordering::Release);
         }
     }
 }
@@ -108,13 +108,17 @@ impl Drop for Retry {
 #[derive(Debug)]
 pub struct Recheck {
     on: AtomicBool,
+    /// When the next try is due, or [`NOT_ARMED`]. The claim is the compare-and-swap that takes this word, so a try
+    /// is claimed only for the very time that was found due.
     due_ms: AtomicU64,
     wait_ms: AtomicU64,
-    probing: AtomicBool,
     tries: AtomicU64,
     first: Duration,
     cap: Duration,
 }
+
+/// No try is due: the feature is in use or was never refused, or a try is claimed.
+const NOT_ARMED: u64 = u64::MAX;
 
 fn millis(time: Duration) -> u64 {
     u64::try_from(time.as_millis()).unwrap_or(u64::MAX)
@@ -135,9 +139,8 @@ impl Recheck {
     pub fn new(on: bool, first: Duration, cap: Duration) -> Arc<Self> {
         Arc::new(Self {
             on: AtomicBool::new(on),
-            due_ms: AtomicU64::new(0),
+            due_ms: AtomicU64::new(NOT_ARMED),
             wait_ms: AtomicU64::new(0),
-            probing: AtomicBool::new(false),
             tries: AtomicU64::new(0),
             first,
             cap,
@@ -197,8 +200,9 @@ impl Recheck {
     fn arm(&self, now: Duration, wait: Duration) {
         let ms = millis(wait);
         self.wait_ms.store(ms, Ordering::Relaxed);
-        self.due_ms
-            .store(millis(now).saturating_add(ms), Ordering::Relaxed);
+        let due = millis(now).saturating_add(ms).min(NOT_ARMED - 1);
+        // released to the claimant, which then reads this wait
+        self.due_ms.store(due, Ordering::Release);
     }
 
     /// Is a try due at `now`? The one caller that gets it makes it.
@@ -212,15 +216,17 @@ impl Recheck {
     /// ```
     #[must_use]
     pub fn claim(self: &Arc<Self>, now: Duration) -> Option<Retry> {
-        let due = !self.on.load(Ordering::Relaxed)
-            && millis(now) >= self.due_ms.load(Ordering::Relaxed)
-            && self
-                .probing
-                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
-                .is_ok();
-        due.then(|| Retry {
-            of: Arc::clone(self),
-            answered: false,
-        })
+        let due = self.due_ms.load(Ordering::Acquire);
+        if due == NOT_ARMED || millis(now) < due {
+            return None;
+        }
+        self.due_ms
+            .compare_exchange(due, NOT_ARMED, Ordering::AcqRel, Ordering::Relaxed)
+            .ok()
+            .map(|due| Retry {
+                of: Arc::clone(self),
+                due,
+                answered: false,
+            })
     }
 }

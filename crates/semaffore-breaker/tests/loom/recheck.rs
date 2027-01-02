@@ -8,8 +8,8 @@ use std::time::Duration;
 use loom::thread;
 use semaffore_breaker::Recheck;
 
-const FIRST: Duration = Duration::from_secs(60);
-const CAP: Duration = Duration::from_secs(900);
+const FIRST: Duration = Duration::from_mins(1);
+const CAP: Duration = Duration::from_mins(15);
 
 /// Refused at time zero.
 fn refused() -> Arc<Recheck> {
@@ -47,6 +47,40 @@ fn a_released_try_does_not_block_the_next() {
         let next = early.or_else(|| recheck.claim(FIRST));
         assert!(next.is_some());
         assert_eq!(recheck.tries(), 1);
+    });
+}
+
+/// Property: after a try that failed, no claim is given before the next try is due.
+#[test]
+fn a_failed_try_is_not_claimed_again_before_it_is_due() {
+    loom::model(|| {
+        let recheck = refused();
+        let try_once = |recheck: &Arc<Recheck>| {
+            if let Some(retry) = recheck.claim(FIRST) {
+                retry.failed(FIRST);
+            }
+        };
+        let other = {
+            let recheck = Arc::clone(&recheck);
+            thread::spawn(move || try_once(&recheck))
+        };
+        try_once(&recheck);
+        other.join().unwrap();
+        assert_eq!(recheck.tries(), 1, "one try was due");
+    });
+}
+
+/// Property: a feature that is being turned off is not tried before the first wait.
+#[test]
+fn a_refusal_is_not_claimed_before_the_first_wait() {
+    loom::model(|| {
+        let recheck = Recheck::new(true, FIRST, CAP);
+        let refusing = {
+            let recheck = Arc::clone(&recheck);
+            thread::spawn(move || recheck.refuse(Duration::ZERO))
+        };
+        assert!(recheck.claim(Duration::ZERO).is_none());
+        assert!(refusing.join().unwrap());
     });
 }
 
