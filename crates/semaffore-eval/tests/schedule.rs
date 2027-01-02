@@ -268,8 +268,11 @@ fn stepped() -> Flag {
 }
 
 fn served(flag: &Flag) -> (Option<String>, Option<String>) {
-    let variation = flag.default_rule.as_ref().and_then(|r| r.variation.clone());
-    (variation, flag.version.clone())
+    let variation = flag
+        .default_rule
+        .as_ref()
+        .and_then(|r| r.variation.as_deref().map(str::to_owned));
+    (variation, flag.version.as_deref().map(str::to_owned))
 }
 
 #[rstest]

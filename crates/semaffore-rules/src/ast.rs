@@ -1,6 +1,7 @@
 //! The typed tree of a parsed query.
 
 use crate::jsonlogic::JsonLogic;
+use memchr::memmem::Finder;
 use semver::Version;
 
 /// An attribute path: `a.b.c` is `["a", "b", "c"]`.
@@ -38,13 +39,11 @@ pub enum Literal {
     Bool(bool),
     /// `null`
     Null,
-    /// A string; the text keeps its escapes as written, as in semaphore.
-    Str {
-        /// The text between the quotes.
-        text: String,
-        /// The lower case form, which every comparison but `in` uses.
-        folded: String,
-    },
+    /// A string in lower case, which is what every comparison of a single string uses: the text between the quotes,
+    /// its escapes as written (as in semaphore).
+    Str(Box<str>),
+    /// The string of a `co` comparison, in lower case as [`Literal::Str`] is, kept as its searcher.
+    Contains(Needle),
     /// An integer.
     Int(i64),
     /// A decimal number.
@@ -58,6 +57,49 @@ pub enum Literal {
     /// A list of strings.
     Strs(StrList),
 }
+
+/// The text that `co` looks for, with its search tables made once, when the rule is parsed.
+///
+/// # Examples
+///
+/// ```
+/// use semaffore_rules::Needle;
+///
+/// let needle = Needle::from("corp");
+/// assert!(needle.is_in("a@corp.example") && !needle.is_in("a@example.com"));
+/// ```
+#[derive(Debug, Clone)]
+pub struct Needle(Box<Finder<'static>>);
+
+impl Needle {
+    /// Whether `text` holds the needle, in this case of letters. Every text holds the empty needle.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_rules::Needle;
+    ///
+    /// assert!(Needle::from("").is_in(""));
+    /// ```
+    #[must_use]
+    pub fn is_in(&self, text: &str) -> bool {
+        self.0.find(text.as_bytes()).is_some()
+    }
+}
+
+impl From<&str> for Needle {
+    fn from(text: &str) -> Self {
+        Self(Box::new(Finder::new(text).into_owned()))
+    }
+}
+
+impl PartialEq for Needle {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.needle() == other.0.needle()
+    }
+}
+
+impl Eq for Needle {}
 
 /// The strings of a list literal. They are sorted when the list is made, since a membership is searched by halves; repeats
 /// stay, as each element is a step of the budget of an evaluation.

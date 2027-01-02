@@ -20,12 +20,13 @@ use semaffore_config::check_span_header;
 use semaffore_config::require_yaml;
 use semaffore_config::valid_name;
 use semaffore_core::FlagMap;
+use semaffore_core::FlagTerms;
 use semaffore_core::Object;
 use semaffore_eval::FlagFinding;
 use semaffore_eval::PreparedFlag;
 use semaffore_eval::Queries;
+use semaffore_eval::SharedQueries;
 use semaffore_eval::validate_flag_file;
-use semaffore_rules::SegmentTerm;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -36,11 +37,10 @@ pub(super) fn parse_set(object: Object, key: &str) -> (Object, SetParsed) {
 }
 
 /// The `segment()` terms of each flag that has some.
-pub(super) fn terms_of(flags: &FlagMap, queries: &Queries) -> BTreeMap<String, Vec<SegmentTerm>> {
+pub(super) fn terms_of(flags: &FlagMap) -> FlagTerms {
     flags
         .iter()
-        .map(|(key, flag)| (key.clone(), queries.segment_terms(flag)))
-        .filter(|(_, terms)| !terms.is_empty())
+        .filter_map(|(key, flag)| Some((key.clone(), Arc::clone(flag.shared_segment_terms()?))))
         .collect()
 }
 
@@ -85,8 +85,9 @@ pub(super) fn prepare_flags(
     body: &[u8],
     refused: &[String],
     since: (&FlagMap, i128),
+    shared: &SharedQueries,
 ) -> Result<Parsed, Refusal> {
-    let (flags, unknown, queries, rejected) = read_flags(body, refused)?;
+    let (flags, unknown, queries, rejected) = read_flags(body, refused, shared)?;
     Ok(Parsed {
         flags: Arc::new(shared_flags(flags, &queries, since)),
         queries: Arc::new(queries),
@@ -100,15 +101,20 @@ pub(super) fn parse_flags(
     key: &str,
     refused: &[String],
     since: (&FlagMap, i128),
+    shared: &SharedQueries,
 ) -> (Object, Result<Parsed, Refusal>) {
     let parsed = require_yaml(key)
         .map_err(|_| Refusal::NotYaml)
-        .and_then(|()| prepare_flags(&object.body, refused, since));
+        .and_then(|()| prepare_flags(&object.body, refused, since, shared));
     (object, parsed)
 }
 
 /// The flags of a flag file, as the source gave it or as the cache directory kept it.
-pub(super) fn read_flags(body: &[u8], refused: &[String]) -> Result<FlagsParsed, Refusal> {
+pub(super) fn read_flags(
+    body: &[u8],
+    refused: &[String],
+    shared: &SharedQueries,
+) -> Result<FlagsParsed, Refusal> {
     semaffore_core::document(body)
         .ok_or(Refusal::NotUtf8)
         .and_then(|text| Flags::from_yaml_noting(&text).map_err(|e| Refusal::Document(redact(&e))))
@@ -124,7 +130,7 @@ pub(super) fn read_flags(body: &[u8], refused: &[String]) -> Result<FlagsParsed,
                         .all(|name| check_span_header(name, refused).is_ok())
                 })
             });
-            let queries = Queries::for_flags(flags.0.values());
+            let queries = Queries::for_flags_sharing(flags.0.values(), shared);
             let rejected = written.saturating_sub(flags.0.len());
             Ok((flags, unknown, queries, rejected))
         })

@@ -17,6 +17,7 @@ use semaffore_eval::{Clock, Context, EvalInputs, Folds, Outcome, evaluate, evalu
 use semaffore_rules::{
     EvalContext, SegmentAnswer, SegmentLookup, SegmentState, SegmentStatus, SegmentTerm, Subject,
 };
+use smallvec::SmallVec;
 
 use crate::{
     segments::{Prefetched, Segments},
@@ -534,14 +535,9 @@ impl<'a, 'c> BulkEvaluation<'a, 'c> {
         }
         let content = self.set.pre_tag(self.wanted)?;
         let eval_ctx = self.ctx.eval_context();
-        // more distinct terms than the array holds are asked flag by flag: no list for the request
-        let answers = if self.wanted.is_empty()
-            && let Some(whole) = self.set.whole_looked_up()
-            && whole.unique.len() <= SHARED_TERMS
-        {
-            self.whole_tag_answers(whole, &eval_ctx)
-        } else {
-            self.chosen_tag_answers(&eval_ctx)
+        let answers = match self.set.whole_looked_up() {
+            Some(whole) if self.wanted.is_empty() => self.whole_tag_answers(whole, &eval_ctx),
+            _ => self.chosen_tag_answers(&eval_ctx),
         };
         Some(TagInputs {
             content,
@@ -568,10 +564,12 @@ impl<'a, 'c> BulkEvaluation<'a, 'c> {
         eval_ctx: &EvalContext<'_>,
     ) -> String {
         let mut answers = String::with_capacity(whole.order.len().saturating_mul(2));
-        let mut resolved = [['-', '-']; SHARED_TERMS];
-        for ((segments, term), slot) in whole.unique.iter().zip(&mut resolved) {
-            *slot = self.resolve_one_tag_answer(segments.as_ref(), term, eval_ctx);
-        }
+        // each distinct term is asked once, whatever the number of flags that name it
+        let resolved: SmallVec<[[char; 2]; SHARED_TERMS]> = whole
+            .unique
+            .iter()
+            .map(|(segments, term)| self.resolve_one_tag_answer(segments.as_ref(), term, eval_ctx))
+            .collect();
         for &idx in &whole.order {
             let pair = usize::try_from(idx)
                 .ok()
@@ -657,8 +655,8 @@ pub struct TagInputs {
     pub answers: String,
 }
 
-/// The distinct segment terms of a whole flag set that a bulk tag asks once each.
-const SHARED_TERMS: usize = 8;
+/// The answers to distinct terms that a bulk tag holds on the stack; a set with more holds them in one list.
+const SHARED_TERMS: usize = 64;
 
 /// One letter for the membership and one for how it was had: an answer shows both.
 const fn letters(answer: SegmentAnswer) -> [char; 2] {

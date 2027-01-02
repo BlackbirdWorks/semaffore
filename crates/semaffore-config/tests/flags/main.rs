@@ -11,4 +11,5 @@ mod flag_variation_rows;
 mod flags;
 mod fuzz_flags;
 mod metadata;
+mod percentages;
 mod variations;

@@ -29,7 +29,8 @@ struct Held {
 /// What the publishers of flag sets and the drain share; no request touches it.
 #[derive(Debug, Default)]
 struct Book {
-    slots: BTreeMap<String, BTreeMap<String, Held>>,
+    /// The flag keys are the ones that the published [`SetCounters`] hold.
+    slots: BTreeMap<String, BTreeMap<Arc<str>, Held>>,
     sets: Vec<Arc<SetCounters>>,
 }
 
@@ -109,11 +110,14 @@ impl UsageLedger {
     ) -> Arc<SetCounters> {
         let mut book = self.book.lock();
         let held_flags = book.slots.entry(flag_set.to_owned()).or_default();
-        let set = Arc::new(SetCounters::new(flag_set, flags, |flag| {
-            let held = held_flags.entry(flag.to_owned()).or_default();
+        let set = Arc::new(SetCounters::sharing_keys(flag_set, flags, |flag| {
+            let key = held_flags
+                .get_key_value(flag)
+                .map_or_else(|| Arc::from(flag), |(key, _)| Arc::clone(key));
+            let held = held_flags.entry(Arc::clone(&key)).or_default();
             held.refs = held.refs.saturating_add(1);
             held.idle = false;
-            Arc::clone(&held.slot)
+            (key, Arc::clone(&held.slot))
         }));
         // here and not only in a drain, so that reloads do not pile up sets while nothing drains
         book.release_unheld();
@@ -209,7 +213,7 @@ impl UsageLedger {
                     held.idle = false;
                     out.push(UsageRecord {
                         flag_set: flag_set.clone(),
-                        flag: flag.clone(),
+                        flag: flag.to_string(),
                         count,
                         last_used: held.taken.min(now),
                     });

@@ -170,6 +170,7 @@ pub struct Status {
     ignored_reloads: ArcSwap<IgnoredReloads>,
     rejected_reloads: ArcSwap<RejectedReloads>,
     lane_stats: ArcSwap<Lanes>,
+    held_query_texts: AtomicUsize,
 }
 
 /// What the lanes of the loader counted.
@@ -292,6 +293,7 @@ impl Default for Status {
             ignored_reloads: ArcSwap::default(),
             rejected_reloads: ArcSwap::default(),
             lane_stats: ArcSwap::default(),
+            held_query_texts: AtomicUsize::new(0),
         }
     }
 }
@@ -383,6 +385,28 @@ impl Status {
             last: Some(now),
             generation,
         });
+    }
+
+    /// The query texts the loader holds an entry for, as of the end of the last pass: one for each distinct text over
+    /// every flag set. The text of a removed flag set is gone after the first pass that finds nothing holding it.
+    ///
+    /// ```
+    /// assert_eq!(semaffore_core::Status::new().held_query_texts(), 0);
+    /// ```
+    #[must_use]
+    pub fn held_query_texts(&self) -> usize {
+        self.held_query_texts.load(Ordering::Relaxed)
+    }
+
+    /// Keep the count of the held query texts; the loader tells it after each pass.
+    ///
+    /// ```
+    /// let status = semaffore_core::Status::new();
+    /// status.record_held_query_texts(2);
+    /// assert_eq!(status.held_query_texts(), 2);
+    /// ```
+    pub fn record_held_query_texts(&self, count: usize) {
+        self.held_query_texts.store(count, Ordering::Relaxed);
     }
 
     /// Keep what the lane of `place` has counted, unless a reload removed it.

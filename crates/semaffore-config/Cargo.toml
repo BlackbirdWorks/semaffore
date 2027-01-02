@@ -8,6 +8,8 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+# a buffer of fixed size on the stack: the digest of a bulk tag is taken on the request path
+arrayvec = { version = "0.7", default-features = false }
 # SHA-256 of the digests that bulk tags are made of; already in the tree through TLS
 aws-lc-rs.workspace = true
 jiff.workspace = true

@@ -12,7 +12,7 @@ pub use registry::DEFINED_TWICE;
 pub use snapshot::Followed;
 mod status;
 
-pub use flag_set::{FlagEntry, FlagMap, FlagSetState, PUBLIC_NAME, SegmentsHandle};
+pub use flag_set::{FlagEntry, FlagMap, FlagSetState, FlagTerms, PUBLIC_NAME, SegmentsHandle};
 pub use loading::{
     ConfigCheck, DefaultSet, LaneCount, LoaderStats, ReloadedPlaces, RunningChecks, SetSource,
 };

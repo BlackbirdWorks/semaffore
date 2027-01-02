@@ -55,7 +55,7 @@ fn set_of(flags: &str, segments: Option<&str>, keyed: bool) -> FlagSetState {
     let queries = Queries::for_flags(flags.values());
     let terms: BTreeMap<_, _> = flags
         .iter()
-        .map(|(key, flag)| (key.clone(), queries.segment_terms(flag)))
+        .map(|(key, flag)| (key.clone(), Arc::<[_]>::from(queries.segment_terms(flag))))
         .filter(|(_, terms)| !terms.is_empty())
         .collect();
     let handle = segments.map(|text| {

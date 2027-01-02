@@ -1,6 +1,7 @@
 //! Domain-separated framing over SHA-256: every part is told by a type tag, and every part of variable size by its
 //! length, so two different inputs never give one stream of bytes.
 
+use arrayvec::ArrayVec;
 use aws_lc_rs::digest::{Context, SHA256};
 
 /// The SHA-256 of a sequence of typed, length-prefixed parts.
@@ -17,7 +18,13 @@ use aws_lc_rs::digest::{Context, SHA256};
 /// };
 /// assert_ne!(digest(["ab", "c"]), digest(["a", "bc"]));
 /// ```
-pub struct Framed(Context);
+pub struct Framed {
+    hash: Context,
+    /// Most parts are a few bytes and each call into the hash has its own cost. On the stack: a request makes one.
+    held: ArrayVec<u8, HELD>,
+}
+
+const HELD: usize = 512;
 
 impl std::fmt::Debug for Framed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -29,20 +36,39 @@ impl Framed {
     /// A stream for one purpose: `domain` is its first part.
     #[must_use]
     pub fn new(domain: &str) -> Self {
-        let mut framed = Self(Context::new(&SHA256));
+        let mut framed = Self {
+            hash: Context::new(&SHA256),
+            held: ArrayVec::new(),
+        };
         framed.text(domain);
         framed
     }
 
+    fn push(&mut self, bytes: &[u8]) {
+        if self.held.try_extend_from_slice(bytes).is_err() {
+            self.flush();
+            // what is longer than the whole buffer goes straight in
+            if self.held.try_extend_from_slice(bytes).is_err() {
+                self.hash.update(bytes);
+            }
+        }
+    }
+
+    /// Hands what is held to the hash: no buffer of `std` or of a crate does that step without a heap allocation.
+    fn flush(&mut self) {
+        self.hash.update(&self.held);
+        self.held.clear();
+    }
+
     /// The kind of what follows.
     pub fn tag(&mut self, tag: u8) {
-        self.0.update(&[tag]);
+        self.push(&[tag]);
     }
 
     /// A number of fixed size, big endian.
     pub fn number(&mut self, value: u64) {
         self.tag(b'u');
-        self.0.update(&value.to_be_bytes());
+        self.push(&value.to_be_bytes());
     }
 
     /// A count of the parts that follow.
@@ -53,7 +79,7 @@ impl Framed {
     /// A signed number of fixed size.
     pub fn signed(&mut self, value: i128) {
         self.tag(b'i');
-        self.0.update(&value.to_be_bytes());
+        self.push(&value.to_be_bytes());
     }
 
     /// A float by its bits. Every NaN is one value; the infinities and both zeros have their own.
@@ -64,7 +90,7 @@ impl Framed {
         } else {
             value.to_bits()
         };
-        self.0.update(&bits.to_be_bytes());
+        self.push(&bits.to_be_bytes());
     }
 
     /// A truth value.
@@ -76,7 +102,7 @@ impl Framed {
     pub fn bytes(&mut self, bytes: &[u8]) {
         self.tag(b'b');
         self.count(bytes.len());
-        self.0.update(bytes);
+        self.push(bytes);
     }
 
     /// Text, after its length.
@@ -146,9 +172,10 @@ impl Framed {
 
     /// The digest of the parts.
     #[must_use]
-    pub fn finish(self) -> [u8; 32] {
+    pub fn finish(mut self) -> [u8; 32] {
+        self.flush();
         let mut out = [0; 32];
-        out.copy_from_slice(self.0.finish().as_ref());
+        out.copy_from_slice(self.hash.finish().as_ref());
         out
     }
 }

@@ -37,7 +37,7 @@ fn counted(segment: Segment) -> (FlagSetState, Arc<MemoryStore>) {
         .iter()
         .filter_map(|(key, flag)| {
             let found = queries.segment_terms(flag);
-            (!found.is_empty()).then(|| (key.clone(), found))
+            (!found.is_empty()).then(|| (key.clone(), Arc::<[_]>::from(found)))
         })
         .collect();
     let store = Arc::new(MemoryStore::new());
@@ -178,7 +178,7 @@ async fn tag_inputs_of_flags_that_share_terms(#[case] names: &[&str]) {
     let queries = Queries::for_flags(flags.values());
     let terms: BTreeMap<_, _> = flags
         .iter()
-        .map(|(key, flag)| (key.clone(), queries.segment_terms(flag)))
+        .map(|(key, flag)| (key.clone(), Arc::<[_]>::from(queries.segment_terms(flag))))
         .collect();
     let store = Arc::new(MemoryStore::new());
     store.put_set("s", &["ann"]);

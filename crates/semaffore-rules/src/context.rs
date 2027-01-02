@@ -63,7 +63,19 @@ impl<'a> EvalContext<'a> {
     #[must_use]
     pub fn attribute(&self, name: &str) -> Option<&'a Value> {
         self.enrichment
-            .and_then(|layer| layer.get(name))
-            .or_else(|| self.attributes.get(name))
+            .and_then(|layer| found(layer, name))
+            .or_else(|| found(self.attributes, name))
     }
+}
+
+/// The most keys of a map that is searched key by key. An equality test reads the bytes of keys of the wanted length
+/// only, while the search of the tree orders them, and a context has few keys.
+const SCANNED_KEYS: usize = 16;
+
+fn found<'a>(map: &'a Map<String, Value>, name: &str) -> Option<&'a Value> {
+    if map.len() > SCANNED_KEYS {
+        return map.get(name);
+    }
+    map.iter()
+        .find_map(|(key, value)| (key == name).then_some(value))
 }

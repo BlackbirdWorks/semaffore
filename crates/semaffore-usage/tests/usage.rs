@@ -299,3 +299,17 @@ fn count_all(#[case] times: &[i64], #[case] counted: i64, #[case] last: i64) {
     }
     assert_eq!(ledger.drain_at(i64::MAX), [record("s", "a", counted, last)]);
 }
+
+/// Two generations of one flag set, and the ledger itself, hold one copy of a flag key.
+#[rstest]
+#[case::while_the_first_generation_is_held(true)]
+#[case::after_the_first_generation_is_dropped(false)]
+fn retain_shares_the_flag_keys(#[case] first_held: bool) {
+    let ledger = UsageLedger::new();
+    let first = ledger.retain("default", std::iter::once("feature-a"));
+    let key = first.flags().next().map(str::as_ptr);
+    let first = first_held.then_some(first);
+    let second = ledger.retain("default", std::iter::once("feature-a"));
+    assert_eq!(second.flags().next().map(str::as_ptr), key);
+    drop(first);
+}

@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 
 use crate::common::sample_value;
+use crate::files::Files;
 use axum::Extension;
 use axum::body::{Body, to_bytes};
 use axum::extract::{Request, State};
@@ -17,9 +18,9 @@ use jiff::Timestamp;
 use rstest::rstest;
 use semaffore_config::{ApiKey, Layout};
 use semaffore_core::{
-    Attr, BoxFuture, CallBound, ConnStates, Due, FlagSetState, Object, ObjectInfo, Parent,
-    Registry, SegmentSetup, Segments, SegmentsHandle, SetSource, Snapshot, Source, SourceError,
-    Span, SpanEnd, SpanKind, Status, Trace, Version, default_key,
+    Attr, CallBound, ConnStates, Due, FlagSetState, Parent, Registry, SegmentSetup, Segments,
+    SegmentsHandle, SetSource, Snapshot, Source, Span, SpanEnd, SpanKind, Status, Trace,
+    default_key,
 };
 use semaffore_eval::{Clock, Queries};
 use semaffore_http::evaluate_bulk;
@@ -81,7 +82,7 @@ fn over(name: &str, keys: &[&str], yaml: &str, segments: Segments) -> FlagSetSta
         .iter()
         .filter_map(|(key, flag)| {
             let found = queries.segment_terms(flag);
-            (!found.is_empty()).then(|| (key.clone(), found))
+            (!found.is_empty()).then(|| (key.clone(), Arc::<[_]>::from(found)))
         })
         .collect();
     semaffore_testhelpers::flag_set(
@@ -855,52 +856,6 @@ async fn post_ofrep_v1_evaluate_flags_etag_after_a_change(
     relay.state.registry.store(served(yaml, members));
     let got = relay.send(ask(VIP), Some(&issued.tag)).await;
     assert_eq!((got.status, got.remembered), want);
-}
-
-/// A store of documents held in memory; the version of an object is its content.
-#[derive(Clone, Default)]
-struct Files(Arc<Mutex<BTreeMap<String, String>>>);
-
-impl Files {
-    fn put(&self, key: &str, body: &str) {
-        let mut held = self.0.lock();
-        held.insert(key.to_owned(), body.to_owned());
-    }
-
-    fn get(&self, key: &str) -> Option<String> {
-        let held = self.0.lock();
-        held.get(key).cloned()
-    }
-}
-
-impl Source for Files {
-    fn list<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
-        Box::pin(async move {
-            let held = self.0.lock();
-            Ok(held
-                .iter()
-                .filter(|(key, _)| key.starts_with(prefix))
-                .map(|(key, body)| ObjectInfo {
-                    key: key.clone(),
-                    version: Version::new(body.clone()),
-                    size: u64::try_from(body.len()).ok(),
-                    modified: None,
-                })
-                .collect())
-        })
-    }
-
-    fn read<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Object, SourceError>> {
-        Box::pin(async move {
-            let body = self.get(key).ok_or(SourceError::NotFound)?;
-            Ok(Object {
-                key: key.to_owned(),
-                version: Version::new(body.clone()),
-                body: body.into_bytes(),
-                modified: None,
-            })
-        })
-    }
 }
 
 const MEMBERS: &str =

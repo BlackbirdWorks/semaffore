@@ -12,6 +12,8 @@ license.workspace = true
 icu_properties = { version = "2", default-features = false, features = ["compiled_data"] }
 # finds a segment() call in a rule that does not parse
 regex-lite = "0.1"
+# substring search of `co`, with the searcher of a literal made once; vector code chosen at run time
+memchr = "2.8"
 # version literals of rules and their order
 semver.workspace = true
 # float to integer only where the value fits, without `as`

@@ -564,7 +564,8 @@ lines to 1 s.
   another context with the same values (a `flagList` in another order or with a repeat: the list is read by rules as
   sent, so it is hashed as sent), is a 200. Flags that the date decides keep the tag of the body. Two steps of the
   OFREP scenarios expect 200 for this where the Go relay answers 304 (`TAG_OF_INPUTS` in `provider_scenarios.rs`).
-- `flagsetDigests` of `/info` (the content digest of each flag set served) is an addition of this relay.
+- `flagsetDigests` (the content digest of each flag set served) and `heldQueryTexts` (the distinct rule query texts held
+  parsed) of `/info` are additions of this relay.
 - semaphore has no OpenTelemetry metrics of its own state; [the metrics](../userguide/relay-proxy/probes-and-observability.md#opentelemetry-metrics) are an addition of this relay.
 
 - The command line flags are those of semaphore, with four differences: a refusal never repeats a value (an unexpected

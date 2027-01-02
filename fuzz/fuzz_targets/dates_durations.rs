@@ -126,7 +126,7 @@ fn check_date(date: &Date) {
     for scalar in [format!("\"{text}\""), text] {
         let file = format!("f: {{experimentation: {{start: {scalar}}}}}");
         let start = Flags::from_yaml_noting(&file).ok().and_then(|(flags, _)| {
-            let window = flags.0.get("f")?.experimentation?;
+            let window = flags.0.get("f")?.experimentation.as_deref().copied()?;
             window.start.map(UtcTime::unix_nanos)
         });
         assert_eq!(start, want, "the date in {file:?}");

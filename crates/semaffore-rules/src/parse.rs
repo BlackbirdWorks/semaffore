@@ -8,7 +8,7 @@ use std::ops::Range;
 
 use thiserror::Error;
 
-use crate::ast::{CompareOp, Link, Literal, Node, Path, Query, SegmentTerm};
+use crate::ast::{CompareOp, Link, Literal, Needle, Node, Path, Query, SegmentTerm};
 use crate::limits::{
     Limit, LimitError, MAX_LIST_ELEMENTS, MAX_NESTING_DEPTH, MAX_PATH_DEPTH, MAX_QUERY_BYTES,
     MAX_SEGMENT_NAME_LEN, MAX_SEGMENT_TERMS, MAX_TOKENS,
@@ -29,7 +29,11 @@ impl Elements {
         let Self { ints, floats, strs } = self;
         match (ints.is_empty(), floats.is_empty(), strs.is_empty()) {
             (false, true, true) => Some(Literal::Ints(ints.into())),
-            (true, false, true) => Some(Literal::Floats(floats)),
+            (true, false, true) => {
+                let mut floats = floats;
+                floats.shrink_to_fit();
+                Some(Literal::Floats(floats))
+            }
             (true, true, false) => Some(Literal::Strs(strs.into())),
             _ => None,
         }
@@ -188,7 +192,9 @@ pub(crate) fn read_rule(text: &str) -> Result<ReadRule, ParseError> {
     if parser.pos != normal.len() {
         return Err(parser.syntax("unexpected input"));
     }
-    let (terms, spans) = (parser.terms, parser.spans);
+    let (mut terms, spans) = (parser.terms, parser.spans);
+    // a parsed query is kept as long as its flags: no vector in it keeps the room of its growth
+    terms.shrink_to_fit();
     Ok(ReadRule {
         query: Query { root, terms },
         spans,
@@ -338,6 +344,7 @@ impl Parser<'_> {
         if rest.is_empty() {
             return Ok(first);
         }
+        rest.shrink_to_fit();
         Ok(Node::Logical {
             first: Box::new(first),
             rest,
@@ -407,6 +414,7 @@ impl Parser<'_> {
             if self.eat('.') {
                 self.token()?;
             } else {
+                path.shrink_to_fit();
                 return Ok(path);
             }
         }
@@ -450,7 +458,12 @@ impl Parser<'_> {
             self.spans.push(from..self.pos);
             return Ok(term);
         }
-        let value = self.value()?;
+        let mut value = self.value()?;
+        if op == CompareOp::Co
+            && let Literal::Str(text) = &value
+        {
+            value = Literal::Contains(Needle::from(text.as_ref()));
+        }
         Ok(Node::Compare { path, op, value })
     }
 
@@ -528,10 +541,7 @@ impl Parser<'_> {
         match self.peek() {
             Some('"') => {
                 let text = self.string()?;
-                Ok(Literal::Str {
-                    folded: crate::fold::lower(&text),
-                    text,
-                })
+                Ok(Literal::Str(crate::fold::lower(&text).into_boxed_str()))
             }
             Some('[') => self.list(),
             _ => {
@@ -610,7 +620,8 @@ impl Parser<'_> {
             Literal::Int(_)
             | Literal::Bool(_)
             | Literal::Null
-            | Literal::Str { .. }
+            | Literal::Str(_)
+            | Literal::Contains(_)
             | Literal::Version(_)
             | Literal::Ints(_)
             | Literal::Floats(_)

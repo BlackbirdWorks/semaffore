@@ -422,25 +422,29 @@ struct Made {
 /// (semaphore: `unit.good`).
 #[derive(Debug, Clone, Default)]
 struct Good {
-    flags: BTreeMap<ObjectId, CachedFlags>,
-    segments: BTreeMap<ObjectId, SegmentCopy>,
+    // boxed: a node of a B-tree has room for eleven values whatever it holds, and most flag sets have one file of each
+    flags: BTreeMap<ObjectId, Box<CachedFlags>>,
+    segments: BTreeMap<ObjectId, Box<SegmentCopy>>,
 }
 
 impl Good {
     fn keyed(&self) -> bool {
-        self.flags.values().any(CachedFlags::keyed) || self.segments.values().any(|copy| copy.keyed)
+        self.flags.values().any(|cached| cached.keyed())
+            || self.segments.values().any(|copy| copy.keyed)
     }
 
     /// The build that used this content has API keys.
     fn mark_keyed(&mut self) {
-        self.flags.values_mut().for_each(CachedFlags::mark_keyed);
+        self.flags
+            .values_mut()
+            .for_each(|cached| cached.mark_keyed());
         self.segments
             .values_mut()
             .for_each(|copy| copy.keyed = true);
     }
 
     fn unknown(&self) -> Vec<UnknownFields> {
-        let flags = self.flags.values().map(CachedFlags::unknown);
+        let flags = self.flags.values().map(|cached| cached.unknown());
         let segments = self.segments.values().map(|copy| copy.unknown.as_ref());
         flags.chain(segments).flatten().cloned().collect()
     }
@@ -452,7 +456,7 @@ impl Good {
 struct KeptSegments {
     provider: Provider,
     ids: BTreeSet<ObjectId>,
-    files: BTreeMap<ObjectId, SegmentCopy>,
+    files: BTreeMap<ObjectId, Box<SegmentCopy>>,
 }
 
 /// A segment provider: segment content, so it carries what [`CachedFlags::keyed`] does for flags.

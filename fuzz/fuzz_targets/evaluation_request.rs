@@ -106,7 +106,7 @@ fn flag_set(name: &str, api_keys: Vec<ApiKey>, failures: &Arc<RuleFailureLog>) -
     let queries = Queries::for_flags(flags.values());
     let terms: BTreeMap<_, _> = flags
         .iter()
-        .map(|(key, flag)| (key.clone(), queries.segment_terms(flag)))
+        .map(|(key, flag)| (key.clone(), Arc::<[_]>::from(queries.segment_terms(flag))))
         .filter(|(_, terms)| !terms.is_empty())
         .collect();
     let flags = flags
