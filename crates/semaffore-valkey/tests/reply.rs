@@ -4704,3 +4704,124 @@ async fn usage_cluster_readonly_returns_readonly_without_cluster_retry_timeout()
         "probe passed and usage write reached the shard"
     );
 }
+
+/// With a password file and one server, a served lookup stands for a probe that got no answer, and the reconnect ends:
+/// the lookups go through the one client themselves. The `EXISTS` of the lookup and of its probe lose the connection.
+#[rstest]
+#[tokio::test]
+async fn a_served_lookup_ends_the_reconnect_of_one_server_with_a_password_file() {
+    let log = capture_logs();
+    let fake = Fake::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("password");
+    std::fs::write(&file, semaffore_testhelpers::word_of("pass word")).unwrap();
+    let extra = format!(
+        ", atomic: false, {WORD_FIELD}: {{fromFile: \"{}\"}}",
+        file.display()
+    );
+    let client = connected(store(fake.port, &extra).await).await;
+    fake.set(Script {
+        hang_up_on: Some("EXISTS"),
+        ..Script::default()
+    });
+    let lost = [Command::Exists {
+        key: "lost".to_owned(),
+    }];
+    let served = [Command::Members {
+        key: "served".to_owned(),
+        ids: vec!["alice".to_owned()],
+    }];
+    let started = wait_until(Duration::from_millis(20), async || {
+        drop(client.round_trip(&lost).await);
+        log.lines_with("opening the lost connection again") > 0
+    });
+    assert!(started.await, "{}", log.text());
+    let open = wait_until(Duration::from_millis(20), async || {
+        drop(client.round_trip(&served).await);
+        log.lines_with("the connection is open again") > 0
+    });
+    assert!(open.await, "{}", log.text());
+}
+
+/// With replica reads every key of a poll is a request of its own, and the poll is one command, as with primary reads.
+#[rstest]
+#[case::answered(None, false)]
+#[case::one_key_refused(Some("meta-b"), true)]
+#[tokio::test]
+async fn a_poll_with_replica_reads_records_one_command(
+    #[case] refused: Option<&str>,
+    #[case] failed: bool,
+) {
+    let fake = Fake::start_as(true).await;
+    let told = Arc::new(Told::default());
+    let options = GlideOptions {
+        cluster: true,
+        read_from: Some(semaffore_valkey::ReadFrom::PreferReplica),
+        ..GlideOptions::default()
+    };
+    options.pass_trace.calls().set(Arc::<Told>::clone(&told));
+    let store = connected(store_in_cluster_of(fake.port, TIMEOUTS, "", &options).await).await;
+    fake.set(Script {
+        key_raw: refused.map(|key| (key.to_owned(), WRONG_TYPE.as_bytes().to_vec())),
+        ..Script::default()
+    });
+    told.0.lock().clear();
+    let keys = ["meta-a", "meta-b", "meta-c"].map(str::to_owned);
+    assert_eq!(store.metadata(&keys).await.map(|got| got.len()), Ok(3));
+    assert_eq!(*told.0.lock(), [failed]);
+}
+
+/// `CLUSTER SLOTS` of two nodes that do not know their own addresses: the cluster client takes the host it asked, and
+/// no slot has a known owner.
+fn unowned_slots(first: u16, second: u16, end: u16) -> String {
+    split_slots(first, second, end).replace("$9\r\n127.0.0.1\r\n", "$0\r\n\r\n")
+}
+
+/// `#570`: with no known owner each slot is a request of its own, and more slots of a silent node than a cluster call
+/// has batches in flight do not use up the time of the poll for the slots after them.
+#[rstest]
+#[tokio::test]
+async fn many_unowned_slots_of_a_silent_node_leave_the_other_slots_answered() {
+    let end = 8191;
+    let mut keys: Vec<String> = (0..100).map(|n| format!("unowned-{n}")).collect();
+    // the requests go in the order of the slots: those of the silent node first
+    keys.sort_by_key(|key| slot_of(key));
+    let silent_keys = keys.iter().filter(|key| slot_of(key) <= end).count();
+    assert!(
+        silent_keys > 16 && silent_keys < keys.len(),
+        "{silent_keys}"
+    );
+    let (silent, healthy) = (Fake::start_as(true).await, Fake::start_as(true).await);
+    let slots = Some(unowned_slots(silent.port, healthy.port, end));
+    silent.set(Script {
+        slots: slots.clone(),
+        ..Script::default()
+    });
+    let absent = format!("*10\r\n{}", "$-1\r\n".repeat(10)).into_bytes();
+    healthy.set(Script {
+        slots: slots.clone(),
+        raw: Some(("HMGET", absent)),
+        ..Script::default()
+    });
+    let timeouts = "lookupTimeout: 1s, timeouts: {connect: 1m, io: 5s}";
+    let store = connected(store_in_cluster_with(healthy.port, timeouts, "").await).await;
+    silent.set(Script {
+        slots,
+        dead: true,
+        ..Script::default()
+    });
+    let got = tokio::time::timeout(semaffore_testhelpers::test_timeout(), store.metadata(&keys))
+        .await
+        .unwrap()
+        .unwrap();
+    let want: Vec<MetaRead> = (0..keys.len())
+        .map(|at| {
+            if at < silent_keys {
+                MetaRead::Failed
+            } else {
+                MetaRead::Absent
+            }
+        })
+        .collect();
+    assert_eq!(got, want);
+}
