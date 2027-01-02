@@ -4,7 +4,7 @@ Hexagonal core owning all ports (small consumer traits) and runtime application 
 
 ## Dependency boundary
 
-- **Depends on**: `semaffore-breaker`, `semaffore-config`, `semaffore-eval`, `semaffore-rules`, `arc-swap`, `dashmap`, `governor`, `moka`, `tokio` (`fs`, `macros`, `rt`, `sync`, `time`), `tokio-util` (`rt`).
+- **Depends on**: `semaffore-breaker`, `semaffore-claims` (the usage counters), `semaffore-config`, `semaffore-eval`, `semaffore-rules`, `arc-swap`, `dashmap`, `governor`, `moka`, `tokio` (`fs`, `macros`, `rt`, `sync`, `time`), `tokio-util` (`rt`).
 - **Depended on by**: `semaffore-usage`, `semaffore-segments`, `semaffore-loader`, `semaffore-file`, `semaffore-s3`, `semaffore-valkey`, `semaffore-stream`, `semaffore-http`, `semaffore-otel`, `semaffore`.
 - **Excludes**: HTTP/axum servers, AWS SDK, Valkey/GLIDE client, OpenTelemetry exporters, and direct environment/clock globals.
 

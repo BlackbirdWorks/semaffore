@@ -42,25 +42,36 @@ pub fn to_vec_sized(value: &impl Serialize, capacity: usize) -> Result<Vec<u8>, 
 
 struct GoFormatter;
 
+/// Whether Go writes `value` without scientific notation (`0`, `-0`, or `1e-6 <= |value| < 1e21`).
+fn uses_plain_form(value: f64) -> bool {
+    let abs = value.abs();
+    abs == 0.0 || (1e-6..1e21).contains(&abs)
+}
+
 /// Write a finite float as Go's `floatEncoder` does; the usual range is what `Display` writes, so nothing is built
 /// for it.
 fn write_go_float<W: ?Sized + Write>(writer: &mut W, value: f64) -> io::Result<()> {
-    let abs = value.abs();
-    if abs == 0.0 || (1e-6..1e21).contains(&abs) {
+    if uses_plain_form(value) {
         return write!(writer, "{value}");
     }
     writer.write_all(go_exponent(value).as_bytes())
 }
 
+/// Byte index right after `'e'` when Go inserts an explicit `'+'` for a non-negative exponent.
+fn exponent_plus_at(text: &str) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let at = bytes.iter().position(|&b| b == b'e')?;
+    let next = at.checked_add(1)?;
+    (bytes.get(next) != Some(&b'-')).then_some(next)
+}
+
 /// The exponent form Go gives a very large or very small float.
 fn go_exponent(value: f64) -> String {
-    let text = format!("{value:e}");
-    match text.split_once('e') {
-        Some((mantissa, exponent)) if !exponent.starts_with('-') => {
-            format!("{mantissa}e+{exponent}")
-        }
-        _ => text,
+    let mut text = format!("{value:e}");
+    if let Some(at) = exponent_plus_at(&text) {
+        text.insert(at, '+');
     }
+    text
 }
 
 impl Formatter for GoFormatter {
@@ -105,5 +116,49 @@ impl Formatter for GoFormatter {
             start = at.saturating_add(c.len_utf8());
         }
         CompactFormatter.write_string_fragment(writer, fragment.get(start..).unwrap_or_default())
+    }
+}
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    /// For every `f64`, `uses_plain_form` never panics, accepts `0.0`/`-0.0` and `[1e-6, 1e21)`, and rejects non-finite values and exponents outside that range.
+    #[kani::proof]
+    fn go_float_range_classifier_exact() {
+        let value: f64 = kani::any();
+        let plain = uses_plain_form(value);
+        let abs = value.abs();
+        if !value.is_finite() {
+            assert!(!plain);
+        } else if abs == 0.0 || (abs >= 1e-6 && abs < 1e21) {
+            assert!(plain);
+        } else {
+            assert!(!plain);
+        }
+    }
+
+    /// For every bounded ASCII text up to 6 bytes (the output of `{value:e}` is ASCII), `exponent_plus_at` never panics and returns an index `1..=text.len()` right after `'e'` when and only when the exponent does not start with `'-'`.
+    #[kani::proof]
+    #[kani::unwind(8)]
+    fn go_exponent_sign_insert_no_panic() {
+        let mut raw: [u8; 6] = kani::any();
+        for byte in &mut raw {
+            *byte &= 0x7f;
+        }
+        let len: usize = kani::any();
+        kani::assume(len <= raw.len());
+        let slice = raw.get(..len).unwrap_or_default();
+        let Ok(text) = std::str::from_utf8(slice) else {
+            return;
+        };
+        if let Some(at) = exponent_plus_at(text) {
+            assert!(at >= 1 && at <= text.len());
+            assert!(text.as_bytes().get(at - 1) == Some(&b'e'));
+            assert!(text.as_bytes().get(at) != Some(&b'-'));
+        } else {
+            let first = text.bytes().position(|b| b == b'e');
+            assert!(first.is_none_or(|e| text.as_bytes().get(e + 1) == Some(&b'-')));
+        }
     }
 }

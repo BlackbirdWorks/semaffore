@@ -262,16 +262,28 @@ impl Bindings {
     pub fn cache_entries<'a>(
         segments: impl IntoIterator<Item = &'a Segments>,
     ) -> BTreeMap<String, usize> {
-        let mut counted = HashSet::new();
-        let mut entries = BTreeMap::<String, usize>::new();
-        let holders = segments.into_iter().flat_map(holders);
-        for (_, seg) in holders.flat_map(loaded_lookups) {
-            if counted.insert(Arc::as_ptr(&seg.kept).addr()) {
-                let sum = entries.entry(seg.spec.connection.clone()).or_default();
-                *sum = sum.saturating_add(seg.cache.len());
-            }
-        }
-        entries
+        sum_by_connection(segments, |seg| {
+            (Arc::as_ptr(&seg.kept).addr(), seg.cache.len())
+        })
+    }
+
+    /// The ids of lookup segments whose store call runs now, by connection: askers of the same id wait for that one
+    /// call. It falls back to zero when no call runs; a value that stays above zero for longer than `lookupTimeout`
+    /// means lookups that never ended. Segments that share their calls are counted once. Not part of
+    /// [`Bindings::add`]: only the metrics ask.
+    ///
+    /// ```
+    /// use semaffore_core::Bindings;
+    ///
+    /// assert!(Bindings::lookups_in_flight([]).is_empty());
+    /// ```
+    #[must_use]
+    pub fn lookups_in_flight<'a>(
+        segments: impl IntoIterator<Item = &'a Segments>,
+    ) -> BTreeMap<String, usize> {
+        sum_by_connection(segments, |seg| {
+            (Arc::as_ptr(&seg.flights).addr(), seg.flights.len())
+        })
     }
 
     /// The number of bindings in use.
@@ -285,6 +297,28 @@ impl Bindings {
     pub const fn snapshots(&self) -> &BTreeMap<String, HeldSets> {
         &self.snapshots
     }
+}
+
+/// The sum over the lookup segments of each connection of what `read` gives: the address of what is counted, so that
+/// what several segments share is added once, and its size.
+fn sum_by_connection<'a>(
+    segments: impl IntoIterator<Item = &'a Segments>,
+    read: impl Fn(&LookupSegment) -> (usize, usize),
+) -> BTreeMap<String, usize> {
+    let mut counted = HashSet::new();
+    let mut sums = BTreeMap::<String, usize>::new();
+    for (_, seg) in segments
+        .into_iter()
+        .flat_map(holders)
+        .flat_map(loaded_lookups)
+    {
+        let (shared, size) = read(seg);
+        if counted.insert(shared) {
+            let sum = sums.entry(seg.spec.connection.clone()).or_default();
+            *sum = sum.saturating_add(size);
+        }
+    }
+    sums
 }
 
 /// What holds the segments of one flag set: what a binding holds that no flag set does is in memory too, until the

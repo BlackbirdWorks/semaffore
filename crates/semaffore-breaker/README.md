@@ -43,5 +43,5 @@ flowchart LR
 
 ## Testing & links
 
-- Scripted tests, no emulator: `tests/breaker.rs`, `tests/recovery.rs`, `tests/stall.rs`.
+- Scripted tests, no emulator: `tests/breaker.rs`, `tests/recovery.rs`, `tests/recheck.rs`, `tests/stall.rs`.
 - Repo architecture docs: [docs/dev/architecture.md](../../docs/dev/architecture.md) · [docs/dev/README.md](../../docs/dev/README.md).

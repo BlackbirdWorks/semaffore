@@ -84,51 +84,90 @@ pub(crate) struct PercentagePlan {
     last: Option<usize>,
 }
 
+fn bucket_step(start: f64, pct: f64) -> (f64, (u32, u32)) {
+    // two rounded steps, as semaphore: a fused `mul_add` can move a bucket edge
+    let width = pct * MULTIPLIER;
+    let end = start + width;
+    (end, (trunc_u32(start), trunc_u32(end)))
+}
+
+const fn in_range((start, end): (u32, u32), hash: u32) -> bool {
+    start <= hash && end > hash
+}
+
+/// The modulus of a plan: the shares, given in walk order, summed and cut once.
+#[inline]
+fn modulus_of(shares: impl Iterator<Item = f64>) -> u32 {
+    let mut sum = 0.0_f64;
+    for pct in shares {
+        sum += pct;
+    }
+    trunc_u32(sum * MULTIPLIER)
+}
+
+/// What the walk over the shares carries from one name to the next.
+#[derive(Default)]
+struct Walk {
+    start: f64,
+    /// The place of the last name with a share above zero.
+    last: Option<usize>,
+}
+
+impl Walk {
+    /// The bucket range of the name at `place`.
+    #[inline]
+    fn take(&mut self, place: usize, pct: f64) -> (u32, u32) {
+        let (end, range) = bucket_step(self.start, pct);
+        if pct > 0.0 {
+            self.last = Some(place);
+        }
+        self.start = end;
+        range
+    }
+}
+
+/// The place of the first range that holds `hash`, else `last`.
+#[inline]
+fn place_of(
+    mut ranges: impl Iterator<Item = (u32, u32)>,
+    hash: u32,
+    last: Option<usize>,
+) -> Option<usize> {
+    ranges.position(|range| in_range(range, hash)).or(last)
+}
+
 impl PercentagePlan {
     pub(crate) fn new<'a>(
         percentages: impl DoubleEndedIterator<Item = (&'a str, f64)> + ExactSizeIterator + Clone,
         variations: Option<&Variations>,
     ) -> Self {
-        let mut sum = 0.0_f64;
-        for (_, pct) in percentages.clone().rev() {
-            sum += pct;
-        }
-        let mut start = 0.0_f64;
-        let mut last = None;
+        let modulus = modulus_of(percentages.clone().rev().map(|(_, pct)| pct));
+        let mut walk = Walk::default();
         let entries = percentages
             .rev()
             .enumerate()
             .map(|(place, (name, pct))| {
-                // two rounded steps, as semaphore: a fused `mul_add` can move a bucket edge
-                let width = pct * MULTIPLIER;
-                let end = start + width;
-                let range = (trunc_u32(start), trunc_u32(end));
-                if pct > 0.0 {
-                    last = Some(place);
-                }
-                start = end;
+                let (start, end) = walk.take(place, pct);
                 let index = variations.and_then(|v| v.position(name));
                 PercentageEntry {
-                    start: range.0,
-                    end: range.1,
+                    start,
+                    end,
                     name: name.into(),
                     index,
                 }
             })
             .collect();
         Self {
-            modulus: trunc_u32(sum * MULTIPLIER),
+            modulus,
             entries,
-            last,
+            last: walk.last,
         }
     }
 
     fn serving_place(&self, flag_key: &str, bucketing_key: &str) -> Option<usize> {
         let hash = hash(flag_key, bucketing_key, self.modulus);
-        self.entries
-            .iter()
-            .position(|entry| entry.start <= hash && entry.end > hash)
-            .or(self.last)
+        let ranges = self.entries.iter().map(|entry| (entry.start, entry.end));
+        place_of(ranges, hash, self.last)
     }
 
     /// The variation name, its pre-resolved position and the place in the plan served for `(flag_key, bucketing_key)`.
@@ -141,5 +180,76 @@ impl PercentagePlan {
         self.entries
             .get(place)
             .map(|entry| (entry.name.as_ref(), entry.index, place))
+    }
+}
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    /// For every `f64`, `trunc_u32` never panics, returns 0 for NaN or non-positive values, and saturates at `u32::MAX` above range.
+    #[kani::proof]
+    fn trunc_u32_never_panics_and_saturates() {
+        let value: f64 = kani::any();
+        let out = trunc_u32(value);
+        if value.is_nan() || value <= 0.0 {
+            assert!(out == 0);
+        } else if value >= f64::from(u32::MAX) {
+            assert!(out == u32::MAX);
+        }
+    }
+
+    /// For the flag key `a`, every one-byte ASCII bucketing key and every `modulus`, `hash` never overflows, gives 0 when `modulus == 0`, and stays below `modulus` otherwise.
+    #[kani::proof]
+    #[kani::unwind(4)]
+    fn hash_in_modulus_range() {
+        let fk = [b'a'];
+        let bk = [kani::any::<u8>() & 0x7f];
+        let modulus: u32 = kani::any();
+        let Ok(flag_key) = std::str::from_utf8(&fk) else {
+            return;
+        };
+        let Ok(bucketing_key) = std::str::from_utf8(&bk) else {
+            return;
+        };
+        let out = hash(flag_key, bucketing_key, modulus);
+        if modulus == 0 {
+            assert!(out == 0);
+        } else {
+            assert!(out < modulus);
+        }
+    }
+
+    /// For every valid set of up to 3 percentages passing validation and every hash value, the chosen bucket index is inside the table and points to a positive share.
+    #[kani::proof]
+    #[kani::unwind(4)]
+    fn bucket_index_inside_variation_table() {
+        let p0: f64 = kani::any();
+        let p1: f64 = kani::any();
+        let p2: f64 = kani::any();
+        let shares = [p0, p1, p2];
+        for pct in shares {
+            kani::assume(pct.is_finite() && pct >= 0.0);
+        }
+        let sum = (p0 + p1) + p2;
+        kani::assume(sum.is_finite() && sum > 0.0);
+        kani::assume(sum * MULTIPLIER <= f64::from(u32::MAX));
+
+        let mut walk = Walk::default();
+        let mut ranges = [(0_u32, 0_u32); 3];
+        let mut i = 0;
+        while i < 3 {
+            ranges[i] = walk.take(i, shares[i]);
+            i += 1;
+        }
+        let modulus = modulus_of(shares.into_iter());
+        let raw: u32 = kani::any();
+        let bucket = raw.checked_rem(modulus).unwrap_or(0);
+        let chosen = place_of(ranges.into_iter(), bucket, walk.last);
+        assert!(chosen.is_some());
+        if let Some(idx) = chosen {
+            assert!(idx < 3);
+            assert!(shares[idx] > 0.0);
+        }
     }
 }

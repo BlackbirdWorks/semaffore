@@ -695,6 +695,55 @@ fn is_dynamic(rule: &Rule) -> bool {
     })
 }
 
+/// Go: `Time.Sub` saturates a `Duration` (int64 nanoseconds), then `Seconds()` adds the whole seconds and the rest.
+fn progressive_seconds(from: i128, to: i128) -> f64 {
+    let nanos = i64::try_from(to.saturating_sub(from)).unwrap_or(if to < from {
+        i64::MIN
+    } else {
+        i64::MAX
+    });
+    int_to_float(nanos.saturating_div(1_000_000_000))
+        + int_to_float(nanos.checked_rem(1_000_000_000).unwrap_or(0)) / 1e9
+}
+
+/// `current` held to `0..=100_000` and, against float rounding past a step, between the two endpoints. The Go relay
+/// has the first bound only.
+fn clamp_progressive(initial_pct: f64, end_pct: f64, current: f64) -> f64 {
+    let full = 100.0 * MULTIPLIER;
+    // two NaN endpoints would be NaN bounds, on which `f64::clamp` panics
+    if !(initial_pct.is_finite() && end_pct.is_finite()) {
+        return current.clamp(0.0, full);
+    }
+    let low = initial_pct.min(end_pct).clamp(0.0, full);
+    let high = initial_pct.max(end_pct).clamp(0.0, full);
+    current.clamp(low, high)
+}
+
+/// The scaled percentage (`0.0..=100_000.0`) of a progressive rollout at `now`, or `None` when the window is empty.
+fn progressive_current(
+    (initial_date, end_date): (i128, i128),
+    (raw_initial, raw_end): (f64, f64),
+    now: i128,
+) -> Option<f64> {
+    if end_date <= initial_date {
+        return None;
+    }
+    let initial_pct = raw_initial * MULTIPLIER;
+    let mut end_pct = raw_end;
+    if end_pct == 0.0 || end_pct > 100.0 {
+        end_pct = 100.0;
+    }
+    end_pct *= MULTIPLIER;
+    let current = if now >= end_date {
+        end_pct
+    } else {
+        let total = progressive_seconds(initial_date, end_date);
+        let ramp = progressive_seconds(initial_date, now) * ((end_pct - initial_pct) / total);
+        ramp + initial_pct
+    };
+    Some(clamp_progressive(initial_pct, end_pct, current))
+}
+
 fn progressive<'a>(rule: &'a Rule, flag_key: &str, key: &str, now: i128) -> Option<&'a str> {
     let rollout = rule.progressive_rollout.as_ref()?;
     let (initial, end) = (rollout.initial.as_ref()?, rollout.end.as_ref()?);
@@ -706,30 +755,14 @@ fn progressive<'a>(rule: &'a Rule, flag_key: &str, key: &str, now: i128) -> Opti
     if now < initial_date {
         return Some(initial_variation);
     }
-    let initial_pct = initial.percentage.unwrap_or(0.0) * MULTIPLIER;
-    let mut end_pct = end.percentage.unwrap_or(0.0);
-    if end_pct == 0.0 || end_pct > 100.0 {
-        end_pct = 100.0;
-    }
-    end_pct *= MULTIPLIER;
-    // Go: `Time.Sub` saturates a `Duration` (int64 nanoseconds), then `Seconds()` adds the whole seconds and the rest
-    let seconds = |from: i128, to: i128| -> f64 {
-        let nanos = i64::try_from(to.saturating_sub(from)).unwrap_or(if to < from {
-            i64::MIN
-        } else {
-            i64::MAX
-        });
-        int_to_float(nanos.saturating_div(1_000_000_000))
-            + int_to_float(nanos.checked_rem(1_000_000_000).unwrap_or(0)) / 1e9
-    };
-    let current = if now >= end_date {
-        end_pct
-    } else {
-        let total = seconds(initial_date, end_date);
-        let ramp = seconds(initial_date, now) * ((end_pct - initial_pct) / total);
-        ramp + initial_pct
-    };
-    let current = current.clamp(0.0, 100.0 * MULTIPLIER);
+    let current = progressive_current(
+        (initial_date, end_date),
+        (
+            initial.percentage.unwrap_or(0.0),
+            end.percentage.unwrap_or(0.0),
+        ),
+        now,
+    )?;
     let bucket = hash(flag_key, key, trunc_u32(100.0 * MULTIPLIER));
     Some(if bucket < trunc_u32(current) {
         end_variation
@@ -1200,5 +1233,84 @@ fn on_stage<'a, 'c>(
     match chosen {
         Ok(chosen) => served(stage, chosen, tally),
         Err(Unservable) => failed(stage, ErrorCode::FlagConfig, tally),
+    }
+}
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    /// For every `from < to` across all `i128`, `progressive_seconds` is finite and positive (`1e-9..=9_223_372_037.0`), so rollout interpolation never divides by zero.
+    #[kani::proof]
+    fn progressive_seconds_positive_and_finite() {
+        let from: i128 = kani::any();
+        let to: i128 = kani::any();
+        kani::assume(to > from);
+        let secs = progressive_seconds(from, to);
+        assert!(secs.is_finite());
+        assert!(secs >= 1e-9 && secs <= 9_223_372_037.0);
+    }
+
+    /// For every valid scaled endpoint pair in `f64` and every non-NaN `current`, `clamp_progressive` never panics, is finite, lies between the endpoints in `[0, 100_000]`, and `trunc_u32` is `<= 100_000`.
+    #[kani::proof]
+    fn progressive_clamp_bounds() {
+        let initial_pct: f64 = kani::any();
+        let end_pct: f64 = kani::any();
+        let current: f64 = kani::any();
+        kani::assume(initial_pct.is_finite() && (0.0..=100_000.0).contains(&initial_pct));
+        kani::assume(end_pct.is_finite() && (initial_pct..=100_000.0).contains(&end_pct));
+        kani::assume(!current.is_nan());
+        let out = clamp_progressive(initial_pct, end_pct, current);
+        assert!(out.is_finite());
+        assert!(out >= initial_pct && out <= end_pct);
+        assert!(trunc_u32(out) <= 100_000);
+    }
+
+    /// For boundary windows (`0`, `1 ns`, `1 s`, `100_000_000 s`, `i64::MAX`, `i64::MAX + 2`), boundary percentages (`0.0`, `1e-6`, `1.013`, `33.333`, `50.0`, `99.999`, `100.0`, `150.0`), and every `now` in `0..=i64::MAX + 2`, `progressive_current` returns `None` iff `end_date <= initial_date`, stays finite between the effective endpoints in `[0, 100_000]`, and `trunc_u32(current) <= 100_000`.
+    #[kani::proof]
+    fn progressive_interpolation_bounds() {
+        let max_i64 = i128::from(i64::MAX);
+        let windows = [
+            0_i128,
+            1,
+            1_000_000_000,
+            100_000_000_000_000_000,
+            max_i64,
+            max_i64.saturating_add(2),
+        ];
+        let initial_opts = [0.0_f64, 1e-6, 1.013, 33.333, 50.0, 99.999, 100.0];
+        let end_opts = [0.0_f64, 1e-6, 1.013, 33.333, 50.0, 99.999, 100.0, 150.0];
+        let w_idx: usize = kani::any();
+        let i_idx: usize = kani::any();
+        let e_idx: usize = kani::any();
+        kani::assume(w_idx < windows.len());
+        kani::assume(i_idx < initial_opts.len());
+        kani::assume(e_idx < end_opts.len());
+        let initial_date: i128 = 0;
+        let end_date = windows[w_idx];
+        let raw_initial = initial_opts[i_idx];
+        let raw_end = end_opts[e_idx];
+        kani::assume(raw_end >= raw_initial);
+        let now: i128 = kani::any();
+        kani::assume((0..=max_i64.saturating_add(2)).contains(&now));
+
+        let result = progressive_current((initial_date, end_date), (raw_initial, raw_end), now);
+        if end_date <= initial_date {
+            assert!(result.is_none());
+            return;
+        }
+        assert!(result.is_some());
+        if let Some(current) = result {
+            let eff_initial = raw_initial * MULTIPLIER;
+            let eff_end = if raw_end == 0.0 || raw_end > 100.0 {
+                100.0
+            } else {
+                raw_end
+            } * MULTIPLIER;
+            assert!(current.is_finite());
+            assert!(current >= 0.0 && current <= 100.0 * MULTIPLIER);
+            assert!(current >= eff_initial && current <= eff_end);
+            assert!(trunc_u32(current) <= 100_000);
+        }
     }
 }

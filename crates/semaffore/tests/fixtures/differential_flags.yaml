@@ -87,3 +87,9 @@ lines-flag:
         targetingKey in segment("beta")
       variation: in
   defaultRule: {name: default, variation: out}
+ramp-edge:
+  variations: {old: 1, new: 2}
+  defaultRule:
+    progressiveRollout:
+      initial: {variation: old, percentage: 0, date: 2030-01-01T00:00:00Z}
+      end: {variation: new, percentage: 1.013, date: 2033-03-03T09:46:40Z}
