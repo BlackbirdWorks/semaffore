@@ -564,9 +564,15 @@ impl Segments {
         match verdict {
             Verdict::StillOff => return false,
             Verdict::Denied => {
-                let unread: HashSet<&String> = failed.union(&denied).collect();
+                // the mark of a segment whose read was refused or failed stays (semaphore `disableMeta`)
+                let unread: HashSet<String> = failed.union(&denied).cloned().collect();
                 self.forget_denied(&mut table, connection);
-                self.keep_formats(&mut table, segs, &unread, &unsupported);
+                let read = Answered {
+                    connection,
+                    segs,
+                    failed: &unread,
+                };
+                self.note_formats(&mut table, &read, &unsupported);
                 return false;
             }
             Verdict::Read => {}
@@ -598,32 +604,12 @@ impl Segments {
 
     /// Drop what was read of the metadata of a connection that refuses to give it: of every followed segment, not
     /// only of those the refused call asked about (semaphore `disableMeta` starts its table over). The formats are
-    /// [`Self::keep_formats`]'s.
+    /// [`Self::note_formats`]'s.
     pub(super) fn forget_denied(&self, table: &mut MetaTable, connection: &str) {
         for name in self.followed(connection) {
             table.seen.remove(name);
             table.failed.remove(name);
             table.bad.remove(name);
-        }
-    }
-
-    /// What the refused call leaves of the unsupported formats (semaphore `disableMeta`): the mark of a segment whose
-    /// read was refused or failed stays, one that the same call read in a format the relay does not read is marked,
-    /// and one that it read otherwise is unmarked.
-    fn keep_formats(
-        &self,
-        table: &mut MetaTable,
-        segs: &Keys,
-        unread: &HashSet<&String>,
-        unsupported: &HashMap<String, (Option<u64>, bool)>,
-    ) {
-        for (name, _) in segs.iter().filter(|(name, _)| !unread.contains(name)) {
-            let found = unsupported.get(name);
-            match found {
-                Some(format) => table.unsupported.insert(name.clone(), *format),
-                None => table.unsupported.remove(name),
-            };
-            self.set_unsupported(name, found.is_some());
         }
     }
 
