@@ -22,8 +22,8 @@ dashmap.workspace = true
 governor.workspace = true
 # a list that stays on the stack while it is short (already in the tree)
 smallvec = "1"
-# lower-case hex of digests and tags (already in the tree through the AWS SDK)
-hex = "0.4"
+# lower-case hex of digests and tags, SIMD when the CPU has it (already in the tree through the OTLP exporter)
+const-hex = "1"
 # the 64-bit FNV-1a that semaphore names a flag configuration with
 fnv = "1"
 # a faster hasher than SipHash, only for maps whose keys come from configuration (already in the tree through the AWS SDK)
