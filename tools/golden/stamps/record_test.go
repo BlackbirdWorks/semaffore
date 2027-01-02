@@ -1,6 +1,7 @@
-// Records what semaphore's `stampOf` writes for the dates of crates/semaffore-core/tests/fixtures/golden/stamps.jsonl,
+// Records the stamp semaphore writes for each of the dates of crates/semaffore-core/tests/fixtures/golden/stamps.jsonl,
 // one {"name","seconds","nanos","want"} object a line. It is copied into semaphore's `internal/relay/flagruntime`,
-// since the function is not exported (`golden.yaml`).
+// to build a `FlagSet` from its flags (`golden.yaml`). It asks through `FlagSet.Stamp`, so that it builds against every
+// semaphore commit recorded at, wherever the function that writes the date lives.
 package flagruntime
 
 import (
@@ -11,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/blackbirdworks/semaphore/flagspec"
+	"github.com/blackbirdworks/semaphore/modules/core/flagdef"
 	"github.com/stretchr/testify/require"
 )
 
@@ -39,7 +42,12 @@ func TestRecordStamps(t *testing.T) {
 
 		require.NoError(t, json.Unmarshal(lines.Bytes(), &row))
 
-		row.Want = stampOf(time.Unix(row.Seconds, row.Nanos))
+		date := time.Unix(row.Seconds, row.Nanos)
+		step := flagdef.ScheduledStep{Date: &flagspec.UTCTime{Time: date}}
+		set := &FlagSet{Flags: map[string]*flagdef.InternalFlag{
+			"dated": {Scheduled: &[]flagdef.ScheduledStep{step}},
+		}}
+		row.Want = set.Stamp(date)
 		require.NoError(t, enc.Encode(row))
 	}
 

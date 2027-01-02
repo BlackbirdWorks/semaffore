@@ -285,7 +285,7 @@ tool copied to `zz_golden/valkey_client`:
 
 ## Schedule stamps
 
-`stamps/record_test.go` writes what semaphore's `stampOf` gives for each date of
+`stamps/record_test.go` writes what semaphore's `FlagSet.Stamp` gives for a flag set dated at each date of
 `crates/semaffore-core/tests/fixtures/golden/stamps.jsonl`; `golden.yaml` copies it into semaphore's tree and runs it.
 
 ## Shared scenario files
