@@ -18,6 +18,8 @@ arc-swap.workspace = true
 base64.workspace = true
 dashmap.workspace = true
 governor.workspace = true
+# a list that stays on the stack while it is short (already in the tree)
+smallvec = "1"
 # lower-case hex of digests and tags (already in the tree through the AWS SDK)
 hex = "0.4"
 # the 64-bit FNV-1a that semaphore names a flag configuration with
