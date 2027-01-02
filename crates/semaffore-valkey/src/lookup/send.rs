@@ -112,7 +112,13 @@ impl ValkeyStore {
         let mut got = tries.next().await;
         while !got.as_ref().is_none_or(server_answered) {
             match tries.next().await {
-                Some(next) => got = Some(next),
+                // an error reply of a node stays: a silent node that ends later says less
+                Some(next)
+                    if server_answered(&next) || !got.as_ref().is_some_and(server_replied) =>
+                {
+                    got = Some(next);
+                }
+                Some(_) => {}
                 None => break,
             }
         }
@@ -1038,6 +1044,11 @@ fn server_answered(got: &Result<Result<Vec<ValkeyValue>, GlideError>, Elapsed>) 
         Ok(Err(err)) => Failure::is_denied(err),
         Err(_) => false,
     }
+}
+
+/// Did the server send a reply, if only an error?
+fn server_replied(got: &Result<Result<Vec<ValkeyValue>, GlideError>, Elapsed>) -> bool {
+    matches!(got, Ok(Err(err)) if reply_code(err).is_some())
 }
 
 /// A failure of a cluster client that logs in from a file and is no reply of the server: the password may have changed.

@@ -5,3 +5,4 @@
 mod data_contract;
 mod deadline;
 mod down_node;
+mod ping;
