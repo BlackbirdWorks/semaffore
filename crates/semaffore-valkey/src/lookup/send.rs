@@ -93,6 +93,15 @@ impl ValkeyStore {
         }
     }
 
+    /// The measure of one command, which counts as failed unless told otherwise.
+    fn timed_command(&self) -> Option<Timed<'_>> {
+        self.pass_trace.calls().timer().map(|timer| Timed {
+            timer,
+            started: timer.now(),
+            failed: true,
+        })
+    }
+
     /// `PING` to all of `shards` at once, ended by the first that answers. The ones still under way then are dropped
     /// and leave no trace: no command counted as failed, no unanswered call, no dial. The whole is one command.
     pub(crate) async fn ping_shards(
@@ -100,11 +109,7 @@ impl ValkeyStore {
         shards: &[Arc<Shard<GlideNode>>],
         limit: Duration,
     ) -> Result<Result<Vec<ValkeyValue>, GlideError>, Elapsed> {
-        let mut timed = self.pass_trace.calls().timer().map(|timer| Timed {
-            timer,
-            started: timer.now(),
-            failed: true,
-        });
+        let mut timed = self.timed_command();
         let mut tries: FuturesUnordered<_> = shards
             .iter()
             .map(|shard| self.ping_shard(shard, limit))
@@ -185,11 +190,7 @@ impl ValkeyStore {
         probes: usize,
     ) -> Result<Vec<ValkeyValue>, GlideError> {
         self.phases.ready(self.io_timeout).await?;
-        let mut timed = self.pass_trace.calls().timer().map(|timer| Timed {
-            timer,
-            started: timer.now(),
-            failed: true,
-        });
+        let mut timed = self.timed_command();
         // of a node batch the caller sends a redirected command again: the node answered, so the call did not fail
         let resent = matches!(via, Via::Node(_));
         let result = self.send(pipeline, inline, via).await;
@@ -382,6 +383,8 @@ impl ValkeyStore {
         let deadline = Instant::now()
             .checked_add(self.io_timeout)
             .unwrap_or_else(Instant::now);
+        // one command, as semaphore's one `DoMulti`, whatever the shards and the resends
+        let mut timed = self.timed_command();
         let groups = self.primary_groups(words);
         let calls = groups
             .into_iter()
@@ -392,6 +395,12 @@ impl ValkeyStore {
             .await;
         let (any_answered, timed_out, out) = Self::collect_primary_outcomes(words.len(), outcomes);
         Self::settle_primary_span(&mut call, any_answered, timed_out, &out);
+        if let Some(timed) = &mut timed {
+            timed.failed = out
+                .iter()
+                .any(|reply| matches!(reply, Err(_) | Ok(ValkeyValue::ServerError(_))));
+        }
+        drop(timed);
         if !any_answered {
             let err = out
                 .into_iter()
@@ -498,7 +507,7 @@ impl ValkeyStore {
             .collect();
         let pipeline = of_words(&group_words);
         let via = owner.as_deref().map_or(Via::Cluster, Via::Node);
-        let outcome = tokio::time::timeout_at(deadline, self.run_mode(&pipeline, true, via)).await;
+        let outcome = tokio::time::timeout_at(deadline, self.send(&pipeline, true, via)).await;
         match outcome {
             Ok(Ok(values)) if values.len() == indexes.len() => {
                 let (expired, entries) = self
@@ -574,8 +583,7 @@ impl ValkeyStore {
                 .collect();
             let pipeline = of_words(&group_words);
             let outcome =
-                tokio::time::timeout_at(deadline, self.run_mode(&pipeline, true, Via::Cluster))
-                    .await;
+                tokio::time::timeout_at(deadline, self.send(&pipeline, true, Via::Cluster)).await;
             match outcome {
                 Ok(Ok(values)) if values.len() == indexes.len() => (
                     false,
