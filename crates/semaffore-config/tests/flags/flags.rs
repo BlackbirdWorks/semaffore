@@ -99,10 +99,14 @@ fn from_yaml_noting_flag_names(#[case] text: &str, #[case] want: &[&str]) {
     assert_eq!(names.as_slice(), want);
 }
 
+/// The levels of the bomb. Under Miri one, which reads: Miri takes tens of milliseconds for an event, so no run of it
+/// ends that reaches the bound of 2,000,000 replayed events.
+const LEVELS: u8 = if cfg!(miri) { 1 } else { 9 };
+
 /// Each anchor repeats the one before it nine times.
 fn alias_bomb() -> String {
     let mut text = "f:\n  metadata:\n    a0: &a0 [x, x, x, x, x, x, x, x, x]\n".to_owned();
-    for level in 1..=9_u8 {
+    for level in 1..=LEVELS {
         let before = level.saturating_sub(1);
         let items = vec![format!("*a{before}"); 9].join(", ");
         writeln!(text, "    a{level}: &a{level} [{items}]").unwrap();
@@ -119,12 +123,12 @@ fn nested(levels: usize) -> String {
 }
 
 #[rstest]
-#[case::an_alias_bomb(alias_bomb())]
-#[case::nesting_over_the_bound(nested(70))]
-#[case::json_nesting_over_the_bound(format!("{{\"f\": {}{}}}", "[".repeat(200), "]".repeat(200)))]
-fn from_yaml_noting_bounds(#[case] text: String) {
+#[case::an_alias_bomb(alias_bomb(), !cfg!(miri))]
+#[case::nesting_over_the_bound(nested(70), true)]
+#[case::json_nesting_over_the_bound(format!("{{\"f\": {}{}}}", "[".repeat(200), "]".repeat(200)), true)]
+fn from_yaml_noting_bounds(#[case] text: String, #[case] refused: bool) {
     let got = Flags::from_yaml_noting(&text);
-    assert!(matches!(got, Err(ConfigError::Yaml(_))), "{got:?}");
+    assert_eq!(matches!(got, Err(ConfigError::Yaml(_))), refused, "{got:?}");
 }
 
 /// An error never holds the value it refuses, nor a line of the file.
@@ -151,20 +155,24 @@ fn lines_of(#[case] text: &str, #[case] want: &[(&str, Option<usize>)]) {
     assert_eq!(got, want);
 }
 
+/// The flags of the large files. Under Miri a handful: it reads about a kilobyte a minute, and the size is what normal
+/// builds test.
+const LARGE: usize = if cfg!(miri) { 20 } else { 100_000 };
+
 /// A large normal file is within the bounds of the reader, also when every flag merges one shared block.
 #[rstest]
-#[case::written_out("", "  variations: {on: true, off: false}\n", 100_000)]
+#[case::written_out("", "  variations: {on: true, off: false}\n", LARGE)]
 #[case::one_shared_block(
     "shared: &v\n  variations: {on: true, off: false}\n  defaultRule: {variation: on}\n",
     "  <<: *v\n",
-    100_001
+    LARGE + 1
 )]
-fn from_yaml_noting_reads_a_file_of_100_000_flags(
+fn from_yaml_noting_reads_a_large_file(
     #[case] first: &str,
     #[case] body: &str,
     #[case] want: usize,
 ) {
-    let text = (0..100_000).fold(first.to_owned(), |mut text, n| {
+    let text = (0..LARGE).fold(first.to_owned(), |mut text, n| {
         writeln!(text, "f{n}:\n{body}  defaultRule: {{variation: on}}").expect("a string");
         text
     });

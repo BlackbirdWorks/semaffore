@@ -74,11 +74,25 @@ jobs:
         if: matrix.crate == 'semaffore-config' && matrix.tests == 'sc[!h]*'
         run: cargo miri test --locked -p semaffore-config --lib
 
-  # AddressSanitizer with leak detection over the whole workspace and the emulator targets.
+  # AddressSanitizer with leak detection over the whole workspace and the emulator targets, in shards for the wall time:
+  # the two packages that take the longest are alone, and the last shard takes every other, so a new crate is in it.
   asan:
-    name: asan
+    name: asan (${{ matrix.shard }})
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: semaffore
+            packages: "-p semaffore"
+            emulator: "-p semaffore --test emulator --test valkey_cluster --test valkey_read_only --test valkey_usage --test valkey_start_refused --test valkey_fallback_spans"
+          - shard: semaffore-config
+            packages: "-p semaffore-config"
+            emulator: ""
+          - shard: others
+            packages: "--workspace --exclude semaffore --exclude semaffore-config"
+            emulator: "-p semaffore-valkey --test valkey"
     permissions:
       contents: read
     env:
@@ -107,14 +121,20 @@ jobs:
           test -x "$symbolizer"
           echo "ASAN_SYMBOLIZER_PATH=$symbolizer" >> "$GITHUB_ENV"
       - name: Test under AddressSanitizer
-        run: cargo test --locked --workspace --no-fail-fast -Zbuild-std --target x86_64-unknown-linux-gnu
+        env:
+          PACKAGES: ${{ matrix.packages }}
+        run: |
+          read -ra packages <<< "$PACKAGES"
+          cargo test --locked "${packages[@]}" --no-fail-fast -Zbuild-std --target x86_64-unknown-linux-gnu
       - name: Install toolkit
+        if: matrix.emulator != ''
         uses: BlackbirdWorks/toolkit/actions/setup@d4fee7ed9ea09d4e47a0f6ae90217ce846c06b0214781ca65d26ad86035d4b51 # v0.3.1
         with:
           version: ${{ env.TOOLKIT_VERSION }}
           checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
           require-checksum: "true"
       - name: Pull the images of the emulator tests
+        if: matrix.emulator != ''
         run: |
           # gopherstack 1.10.4 and valkey 9.1, by digest
           toolkit docker pull --fail-on-error \
@@ -122,17 +142,32 @@ jobs:
             docker.io/valkey/valkey@sha256:92ba8a0e8a8830667bf251bf1784f154bbe9ac3087d80d2c65463ac079f4397e
       # the targets behind the `emulator` feature, as the CI job `emulator` runs them; the containers are not instrumented
       - name: Test against the emulators under AddressSanitizer
+        if: matrix.emulator != ''
+        env:
+          EMULATOR: ${{ matrix.emulator }}
         run: |
-          run() { cargo test --locked --no-fail-fast -Zbuild-std --target x86_64-unknown-linux-gnu --features emulator "$@"; }
-          run -p semaffore --test emulator --test valkey_cluster --test valkey_read_only --test valkey_usage --test valkey_start_refused --test valkey_fallback_spans
-          run -p semaffore-valkey --test valkey
+          read -ra targets <<< "$EMULATOR"
+          cargo test --locked --no-fail-fast -Zbuild-std --target x86_64-unknown-linux-gnu --features emulator "${targets[@]}"
 
   # ThreadSanitizer, the data race detector, over the whole workspace and the emulator targets. Nothing is excluded: the
-  # tests of every crate build with the instrumented standard library.
+  # tests of every crate build with the instrumented standard library. The shards are those of `asan`.
   tsan:
-    name: tsan
+    name: tsan (${{ matrix.shard }})
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: semaffore
+            packages: "-p semaffore"
+            emulator: "-p semaffore --test emulator --test valkey_cluster --test valkey_read_only --test valkey_usage --test valkey_start_refused --test valkey_fallback_spans"
+          - shard: semaffore-config
+            packages: "-p semaffore-config"
+            emulator: ""
+          - shard: others
+            packages: "--workspace --exclude semaffore --exclude semaffore-config"
+            emulator: "-p semaffore-valkey --test valkey"
     permissions:
       contents: read
     env:
@@ -162,14 +197,20 @@ jobs:
           test -x "$symbolizer"
           echo "TSAN_SYMBOLIZER_PATH=$symbolizer" >> "$GITHUB_ENV"
       - name: Test under ThreadSanitizer
-        run: cargo test --locked --workspace --no-fail-fast -Zbuild-std --target x86_64-unknown-linux-gnu
+        env:
+          PACKAGES: ${{ matrix.packages }}
+        run: |
+          read -ra packages <<< "$PACKAGES"
+          cargo test --locked "${packages[@]}" --no-fail-fast -Zbuild-std --target x86_64-unknown-linux-gnu
       - name: Install toolkit
+        if: matrix.emulator != ''
         uses: BlackbirdWorks/toolkit/actions/setup@d4fee7ed9ea09d4e47a0f6ae90217ce846c06b0214781ca65d26ad86035d4b51 # v0.3.1
         with:
           version: ${{ env.TOOLKIT_VERSION }}
           checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
           require-checksum: "true"
       - name: Pull the images of the emulator tests
+        if: matrix.emulator != ''
         run: |
           # gopherstack 1.10.4 and valkey 9.1, by digest
           toolkit docker pull --fail-on-error \
@@ -177,10 +218,12 @@ jobs:
             docker.io/valkey/valkey@sha256:92ba8a0e8a8830667bf251bf1784f154bbe9ac3087d80d2c65463ac079f4397e
       # the targets behind the `emulator` feature, as the CI job `emulator` runs them; the containers are not instrumented
       - name: Test against the emulators under ThreadSanitizer
+        if: matrix.emulator != ''
+        env:
+          EMULATOR: ${{ matrix.emulator }}
         run: |
-          run() { cargo test --locked --no-fail-fast -Zbuild-std --target x86_64-unknown-linux-gnu --features emulator "$@"; }
-          run -p semaffore --test emulator --test valkey_cluster --test valkey_read_only --test valkey_usage --test valkey_start_refused --test valkey_fallback_spans
-          run -p semaffore-valkey --test valkey
+          read -ra targets <<< "$EMULATOR"
+          cargo test --locked --no-fail-fast -Zbuild-std --target x86_64-unknown-linux-gnu --features emulator "${targets[@]}"
 
   # The tests as built without instrumentation: a pull request runs them only under `cargo llvm-cov` (ci.yaml).
   plain:

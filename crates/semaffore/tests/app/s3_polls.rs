@@ -215,7 +215,11 @@ impl Relay {
                 .replace("@endpoint@", &endpoint)
                 .replace("@secret@", &secret.to_string())
                 .replace("@port@", &port.to_string())
-                .replace("@ops@", &ops.to_string()),
+                .replace("@ops@", &ops.to_string())
+                .replace(
+                    "@start_timeout@",
+                    &format!("{}ms", test_timeout().as_millis()),
+                ),
         )
         .unwrap();
         let log = dir.path().join("relay.log");

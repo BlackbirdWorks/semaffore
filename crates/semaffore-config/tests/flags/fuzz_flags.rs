@@ -109,14 +109,18 @@ fn explosive(levels: usize, fan: usize) -> String {
     lines.concat()
 }
 
+/// The levels of the first refused explosion. Under Miri few, which read: Miri takes tens of milliseconds for an event,
+/// so no run of it ends that reaches the bound of 2,000,000 replayed events.
+const EXPLOSIVE_LEVELS: usize = if cfg!(miri) { 3 } else { 10 };
+
 /// Small expansions are read, large ones are refused: both reach the aliases.
 #[rstest]
 #[case::levels_2_fan_2(2, 2, true)]
-// Miri runs one accepted and one refused case: an attribute above a `#[case]` applies to that case only, one below
+// Miri runs two accepted cases: an attribute above a `#[case]` applies to that case only, one below
 // the last case would apply to all of them
 #[cfg_attr(miri, ignore = "slow under Miri; the other cases reach the same code")]
 #[case::levels_4_fan_5(4, 5, true)]
-#[case::levels_10_fan_5(10, 5, false)]
+#[case::levels_10_fan_5(EXPLOSIVE_LEVELS, 5, cfg!(miri))]
 #[cfg_attr(miri, ignore = "slow under Miri; the other cases reach the same code")]
 #[case::levels_11_fan_5(11, 5, false)]
 fn an_alias_explosion_is_expanded_up_to_a_bound(
@@ -183,7 +187,7 @@ proptest! {
     }
 
     #[test]
-    fn an_alias_explosion_is_bounded(levels in 1usize..if cfg!(miri) { 8 } else { 12 }, fan in 2usize..6) {
+    fn an_alias_explosion_is_bounded(levels in 1usize..if cfg!(miri) { 4 } else { 12 }, fan in 2usize..6) {
         read(explosive(levels, fan));
     }
 
@@ -212,10 +216,17 @@ fn a_nesting_of_the_longest_length_is_bounded(#[case] open: &str) {
     read(format!("f: {}", nested(open, NESTING_BYTES)));
 }
 
+/// The lines of a regression that are read. Under Miri the first few levels of the merge bomb: the whole of it replays
+/// events up to the bound, which no run under Miri ends.
+const REGRESSION_LINES: usize = if cfg!(miri) { 6 } else { usize::MAX };
+
 #[rstest]
 fn the_seeds_and_the_regressions_never_panic() {
     let mut texts = seeds();
-    texts.extend(REGRESSIONS.iter().map(|(_, text)| (*text).to_owned()));
+    texts.extend(REGRESSIONS.iter().map(|(_, text)| {
+        let lines: Vec<&str> = text.lines().take(REGRESSION_LINES).collect();
+        lines.join("\n")
+    }));
     let accepted = texts.into_iter().filter(|text| read(text.clone())).count();
     assert!(
         accepted >= 5,
