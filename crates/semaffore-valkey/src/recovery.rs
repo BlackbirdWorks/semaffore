@@ -253,9 +253,10 @@ impl Lifeline<Command> for Reconnect {
     }
 
     // With a password file, the probes are also what has the cluster client made again after a rotation: no lookup of
-    // a node that has a client of its own goes to it. A served lookup must not end them.
+    // a node that has a client of its own goes to it. A served lookup must not end them. One server has one client,
+    // which the lookups use themselves.
     fn ends_by_served(&self) -> bool {
-        !matches!(self.link.login, Login::File { .. })
+        !(self.cluster() && matches!(self.link.login, Login::File { .. }))
     }
 
     fn report(&self, note: Note) {
