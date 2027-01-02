@@ -3064,3 +3064,204 @@ fn a_caller_dropped_before_the_bound_starts_no_second_read_of_the_password() {
         assert_eq!(log.lines_with(&word), 0, "{}", log.text());
     });
 }
+
+/// `#563`: when a cluster client is remade node-by-node past a silent node, the existing healthy shard connection
+/// is kept in place (no new connection accepted on the healthy primary).
+#[rstest]
+#[tokio::test]
+async fn node_by_node_remake_preserves_healthy_shard_connections() {
+    let log = capture_logs();
+    let first = Fake::start_as(true).await;
+    let second = Fake::start_as(true).await;
+    let healthy = Script {
+        slots: Some(split_slots(first.port, second.port, 8191)),
+        ..Script::default()
+    };
+    first.set(healthy.clone());
+    second.set(healthy.clone());
+    let options = GlideOptions {
+        cluster: true,
+        ..GlideOptions::default()
+    };
+    let client = connected(
+        store_at_with(
+            &[first.port, second.port],
+            "lookupTimeout: 1s, timeouts: {connect: 1s, io: 6s}",
+            "",
+            &options,
+        )
+        .await,
+    )
+    .await;
+    // Warm up the healthy shard before triggering remake.
+    assert_eq!(
+        client
+            .round_trip(&[Command::Exists {
+                key: "bar".to_owned(),
+            }])
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    second.set(Script {
+        dead: true,
+        ..healthy
+    });
+    assert!(slot_of("foo") > 8191);
+    let command = ["SET", "foo", "v"].map(str::to_owned).to_vec();
+    drop(client.transaction_by(&[command], None).await);
+    let made = wait_until(Duration::from_millis(10), async || {
+        log.lines_with("made again node by node") == 1
+    });
+    assert!(made.await, "{}", log.text());
+    let after_remake = first.accepted.load(Ordering::SeqCst);
+    // Serving the healthy shard after remake reuses the existing shard connection (zero new accepts).
+    let commands = [Command::Exists {
+        key: "bar".to_owned(),
+    }];
+    assert_eq!(
+        client
+            .round_trip(&commands)
+            .await
+            .unwrap()
+            .into_iter()
+            .next(),
+        Some(Ok(Reply::Exists(true)))
+    );
+    assert_eq!(
+        first.accepted.load(Ordering::SeqCst),
+        after_remake,
+        "healthy shard should not reconnect after remake"
+    );
+}
+
+/// `#567`: `Shards::read` queries known non-down shards concurrently so a silent shard does not delay slot refresh
+/// from a healthy shard.
+#[rstest]
+#[tokio::test]
+async fn slot_refresh_finishes_promptly_from_healthy_shard_past_silent_shard() {
+    let end = 8191;
+    let moved_key = (0..2000)
+        .map(|n| format!("slot-read-{n}"))
+        .find(|k| slot_of(k) > end)
+        .unwrap();
+    let (silent, healthy) = (Fake::start_as(true).await, Fake::start_as(true).await);
+    let initial = split_slots(silent.port, healthy.port, end);
+    let moved = split_slots(healthy.port, healthy.port, end);
+    silent.set(Script {
+        slots: Some(initial.clone()),
+        ..Script::default()
+    });
+    healthy.set(Script {
+        slots: Some(initial),
+        ..Script::default()
+    });
+    let timeouts = "lookupTimeout: 500ms, timeouts: {connect: 5s, io: 5s}";
+    let store = connected(store_in_cluster_with(healthy.port, timeouts, "").await).await;
+    // Silence the first shard and make the second shard report all slots moved to it.
+    silent.set(Script {
+        slots: Some(moved.clone()),
+        dead: true,
+        ..Script::default()
+    });
+    healthy.set(Script {
+        slots: Some(moved),
+        only_key: Some("slot-read-"),
+        element: Some(format!(
+            "-MOVED {} 127.0.0.1:{}\r\n",
+            slot_of(&moved_key),
+            healthy.port
+        )),
+        ..Script::default()
+    });
+    let started = tokio::time::Instant::now();
+    let _ = store
+        .round_trip(&[Command::Exists { key: moved_key }])
+        .await;
+    // The healthy shard should answer well before the 5 s silent-shard timeout.
+    let key_on_first = (0..2000)
+        .map(|n| format!("first-now-healthy-{n}"))
+        .find(|k| slot_of(k) <= end)
+        .unwrap();
+    let moved_over = wait_until(Duration::from_millis(20), async || {
+        matches!(
+            store
+                .round_trip(&[Command::Exists {
+                    key: key_on_first.clone(),
+                }])
+                .await
+                .as_deref(),
+            Ok([Ok(Reply::Exists(true))])
+        )
+    })
+    .await;
+    assert!(moved_over);
+    assert!(
+        started.elapsed() < Duration::from_secs(4),
+        "elapsed {:?}",
+        started.elapsed()
+    );
+}
+
+async fn serve_empty_second_slots(listener: TcpListener, port: u16, calls: Arc<AtomicUsize>) {
+    let mut chunk = [0_u8; 4096];
+    while let Ok((mut socket, _)) = listener.accept().await {
+        let calls = Arc::clone(&calls);
+        tokio::spawn(async move {
+            let mut pending = Vec::new();
+            while let Ok(n @ 1..) = socket.read(&mut chunk).await {
+                pending.extend_from_slice(&chunk[..n]);
+                while let Some((words, used)) = parse(&pending) {
+                    pending.drain(..used);
+                    let cmd = words
+                        .first()
+                        .map_or_else(String::new, |w| w.to_ascii_uppercase());
+                    let reply = empty_second_reply(&cmd, port, &calls);
+                    if socket.write_all(reply.as_bytes()).await.is_err() {
+                        return;
+                    }
+                }
+            }
+        });
+    }
+}
+
+fn empty_second_reply(cmd: &str, port: u16, calls: &AtomicUsize) -> String {
+    match cmd {
+        "HELLO" => hello(true),
+        "PING" => "+PONG\r\n".to_owned(),
+        // 1st call: real slots (GLIDE connects); 2nd: empty (table stays None); 3rd+: real.
+        "CLUSTER" if calls.fetch_add(1, Ordering::SeqCst) == 1 => "*0\r\n".to_owned(),
+        "CLUSTER" => slots_of(port),
+        "EXISTS" => ":1\r\n".to_owned(),
+        _ => "+OK\r\n".to_owned(),
+    }
+}
+
+/// `#572`: when the initial `Shards::load` gets an empty `CLUSTER SLOTS` reply (so no table is installed),
+/// subsequent lookups still trigger a slot-table reload once slots are answered.
+#[rstest]
+#[tokio::test]
+async fn missing_slot_table_triggers_reload_on_subsequent_lookup() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let slots_calls = Arc::new(AtomicUsize::new(0));
+    let server = tokio::spawn(serve_empty_second_slots(
+        listener,
+        port,
+        Arc::clone(&slots_calls),
+    ));
+    let store = connected(store_in_cluster(port, "").await).await;
+    let reloaded = wait_until(Duration::from_millis(50), async || {
+        let _ = store
+            .round_trip(&[Command::Exists {
+                key: "after-reload".to_owned(),
+            }])
+            .await;
+        slots_calls.load(Ordering::SeqCst) >= 3
+    })
+    .await;
+    server.abort();
+    assert!(reloaded, "calls={}", slots_calls.load(Ordering::SeqCst));
+}

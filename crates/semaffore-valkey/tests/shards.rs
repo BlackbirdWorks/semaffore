@@ -326,6 +326,28 @@ async fn close(#[case] closed: bool, #[case] dials: u64) {
     assert_eq!(node.0.dials.load(Ordering::SeqCst), dials);
 }
 
+/// `#568`: a shard that refuses connections returns `GlideError::Connection` (classifying as `Unavailable`), not
+/// `GlideError::Timeout`.
+#[rstest]
+#[tokio::test(start_paused = true)]
+async fn refused_shard_returns_connection_error_not_timeout() {
+    let shard = Shard::new(
+        Double::new(Behaviour::Refuses),
+        Arc::new(ManualWaiter::new()),
+    );
+    let pipeline = glide::pipe();
+    let first = shard.send(&pipeline).await;
+    assert!(matches!(
+        first,
+        Sent::Answer(Err(GlideError::Connection(_)))
+    ));
+    let second = shard.send(&pipeline).await;
+    assert!(matches!(
+        second,
+        Sent::Answer(Err(GlideError::Connection(_)))
+    ));
+}
+
 /// A retry waiter that counts what it is asked and throws a [`Bomb`].
 #[derive(Default)]
 struct Throws(AtomicU64);

@@ -255,6 +255,8 @@ type Address = (String, u16);
 
 /// The node client of GLIDE, and the relay's own dial of its address.
 struct GlideNode {
+    /// Stable id for this primary address (starting at `SLOTS` so it never collides with unowned slot numbers).
+    id: usize,
     /// Made again when its calls are not answered.
     client: ArcSwap<Client>,
     address: Address,
@@ -280,6 +282,8 @@ struct Shards {
     stale: AtomicBool,
     loading: LoadGate,
     loaded: Mutex<Option<Instant>>,
+    /// Stable numeric ids assigned to primary addresses across shard rebuilds.
+    ids: Mutex<HashMap<Address, usize>>,
     /// Told of every new table: it forgets what it counted for the nodes that are gone.
     revival: Arc<Recovery<semaffore_core::Command>>,
     waiter: Arc<dyn Waiter>,
