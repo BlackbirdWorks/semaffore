@@ -22,34 +22,59 @@ const SPAN: Duration = Duration::from_secs(1);
 /// a replica yet.
 const PAUSE: Duration = Duration::from_secs(10);
 
-/// The counted calls and the time of the first: the count in the high 16 bits, the milliseconds below.
+/// The counted calls, how far apart they lie and when the last one was counted, in one word: the count in the high 4
+/// bits, the spread below it in 12 bits, the time in milliseconds in the 48 below. One word, so that a call decides
+/// about the ones before it and counts itself in one step: with the time of the last call in a word of its own, a call
+/// that came with the first one after a long quiet was added to the stale count.
 #[derive(Clone, Copy)]
 struct Tally {
-    count: u32,
-    first: u64,
+    count: u64,
+    /// From the first counted call to the last, no further than [`SPAN`]: only whether it is reached matters.
+    spread: u64,
+    last: u64,
 }
 
-const FIRST_BITS: u32 = 48;
-const FIRST_MASK: u64 = (1 << FIRST_BITS) - 1;
+const LAST_BITS: u32 = 48;
+const SPREAD_BITS: u32 = 12;
+const LAST_MASK: u64 = (1 << LAST_BITS) - 1;
+const SPREAD_MASK: u64 = (1 << SPREAD_BITS) - 1;
+
+fn millis(time: Duration) -> u64 {
+    u64::try_from(time.as_millis()).unwrap_or(u64::MAX)
+}
 
 impl Tally {
-    fn of(word: u64) -> Self {
+    const fn of(word: u64) -> Self {
         Self {
-            count: u32::try_from(word >> FIRST_BITS).unwrap_or(u32::MAX),
-            first: word & FIRST_MASK,
+            count: word >> (LAST_BITS + SPREAD_BITS),
+            spread: (word >> LAST_BITS) & SPREAD_MASK,
+            last: word & LAST_MASK,
         }
     }
 
-    fn word(self) -> u64 {
-        (u64::from(self.count.min(u32::from(u16::MAX))) << FIRST_BITS) | (self.first & FIRST_MASK)
+    const fn word(self) -> u64 {
+        (self.count << (LAST_BITS + SPREAD_BITS))
+            | (self.spread << LAST_BITS)
+            | (self.last & LAST_MASK)
     }
 
-    /// One more call counted at `at`; `fresh` drops what was counted before.
-    const fn add(self, add: u32, at: u64, fresh: bool) -> Self {
-        let before = if fresh { 0 } else { self.count };
+    /// One more call counted at `at`, as `add` calls; one long after the last drops what was counted before.
+    fn add(self, add: u32, at: u64) -> Self {
+        let since = at.saturating_sub(self.last);
+        let stale = self.count == 0 || since > millis(FORGET);
+        let (before, spread, last) = if stale {
+            (0, 0, at)
+        } else {
+            (
+                self.count,
+                self.spread.saturating_add(since).min(millis(SPAN)),
+                self.last.max(at),
+            )
+        };
         Self {
-            count: before.saturating_add(add),
-            first: if before == 0 { at } else { self.first },
+            count: before.saturating_add(u64::from(add)).min(u64::from(CALLS)),
+            spread,
+            last,
         }
     }
 }
@@ -58,15 +83,12 @@ impl Tally {
 /// time since a start that the caller keeps.
 #[derive(Debug, Default)]
 pub struct Stall {
-    /// The count and when the first call of it was counted, in one word ([`Tally`]): two words could be read
-    /// half updated.
+    /// What was counted ([`Tally`]).
     tally: AtomicU64,
     /// A new client is being made.
     running: AtomicBool,
     /// When the last one was begun, in milliseconds after the start, plus one; zero for never.
     made: AtomicU64,
-    /// When the last unanswered call was counted, in the same form.
-    last: AtomicU64,
 }
 
 /// The claim on the one new client that is being made: given back when it is dropped, however the making ends.
@@ -157,19 +179,16 @@ impl Stall {
         let at = u64::try_from(now.as_millis())
             .unwrap_or(u64::MAX)
             .saturating_add(1);
-        let last = self.last.swap(at, Ordering::Relaxed);
-        let fresh = last != 0 && u128::from(at.saturating_sub(last)) > FORGET.as_millis();
         let add = if waited >= LONG { CALLS } else { 1 };
         // the closure always gives a value, so the update cannot be refused
         let (Ok(before) | Err(before)) =
             self.tally
                 .try_update(Ordering::Relaxed, Ordering::Relaxed, |word| {
-                    Some(Tally::of(word).add(add, at, fresh).word())
+                    Some(Tally::of(word).add(add, at).word())
                 });
-        let counted = Tally::of(before).add(add, at, fresh);
-        let spread = u128::from(at.saturating_sub(counted.first));
-        if counted.count < CALLS
-            || (waited < LONG && spread < SPAN.as_millis())
+        let counted = Tally::of(before).add(add, at);
+        if counted.count < u64::from(CALLS)
+            || (waited < LONG && counted.spread < millis(SPAN))
             // a compare-and-swap, not a swap: a caller that loses the claim writes nothing
             || self
                 .running

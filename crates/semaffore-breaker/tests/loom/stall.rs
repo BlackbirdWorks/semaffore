@@ -38,3 +38,21 @@ fn an_ended_claim_does_not_block_the_next() {
         assert!(next.is_some());
     });
 }
+
+/// Property: a call long after the ones before it does not count with them, also when another one comes with it.
+#[test]
+fn calls_of_long_ago_count_for_nothing() {
+    loom::model(|| {
+        let stall = Arc::new(Stall::default());
+        let short = Duration::from_millis(100);
+        assert!(stall.unanswered(Duration::ZERO, short).is_none());
+        assert!(stall.unanswered(Duration::ZERO, short).is_none());
+        let hours = Duration::from_hours(2);
+        let other = {
+            let stall = Arc::clone(&stall);
+            thread::spawn(move || stall.unanswered(hours, short).is_some())
+        };
+        let mine = stall.unanswered(hours, short).is_some();
+        assert_eq!((mine, other.join().unwrap()), (false, false));
+    });
+}
