@@ -285,6 +285,21 @@ struct Shards {
     waiter: Arc<dyn Waiter>,
 }
 
+impl Shards {
+    /// All shards currently in the slot table that are not known to be down.
+    pub(crate) fn up_shards(&self) -> Vec<Arc<Shard<GlideNode>>> {
+        let Some(table) = self.table.load_full() else {
+            return Vec::new();
+        };
+        table
+            .shards
+            .values()
+            .filter(|shard| !shard.is_down())
+            .cloned()
+            .collect()
+    }
+}
+
 /// The client of a standalone connection and whether it is a read-only endpoint, shared with the late look for a
 /// primary.
 struct Endpoint {
@@ -455,6 +470,8 @@ struct Link {
     connect_timeout: Duration,
     /// The roots the client trusts as PEM texts: set when TLS is on.
     tls: Option<Vec<Vec<u8>>>,
+    /// The parsed roots for the relay's own diagnostic dial on node remake.
+    roots: Option<Roots>,
     login: connect::Login,
     db: i64,
     read_only_endpoint: bool,

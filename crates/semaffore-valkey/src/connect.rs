@@ -213,10 +213,21 @@ fn retries_of(conn: &ValkeyConnection) -> bool {
     conn.retry.is_some_and(|r| r.attempts != Some(0))
 }
 
-/// The request timeout of the client: the connection's `timeouts.io`, else the default of the deployment.
-fn io_timeout_of(set: Option<semaffore_config::Duration>, options: &GlideOptions) -> Duration {
+/// The request timeout of the client: the connection's `timeouts.io`, else the deployment default, else ten lookup
+/// timeouts clamped to `[1s, 60s]` (semaphore `DefaultConnWriteTimeout`).
+fn io_timeout_of(
+    set: Option<semaffore_config::Duration>,
+    options: &GlideOptions,
+    lookup_timeout: Duration,
+) -> Duration {
     set.map_or_else(
-        || options.default_io_timeout.unwrap_or(DEFAULT_IO_TIMEOUT),
+        || {
+            options.default_io_timeout.unwrap_or_else(|| {
+                lookup_timeout
+                    .saturating_mul(10)
+                    .clamp(DEFAULT_IO_TIMEOUT, Duration::from_secs(60))
+            })
+        },
         semaffore_config::Duration::get,
     )
 }
@@ -513,6 +524,7 @@ impl ValkeyStore {
         conn: &ValkeyConnection,
         options: &GlideOptions,
         var: &Lookup,
+        lookup_timeout: Duration,
     ) -> Result<(Link, Option<dial::Dial>), ValkeyBuildError> {
         let addresses = conn
             .addresses
@@ -531,9 +543,10 @@ impl ValkeyStore {
         let link = Link {
             addresses,
             read_from: options.read_from.clone().unwrap_or_default(),
-            io_timeout: io_timeout_of(timeouts.and_then(|t| t.io), options),
+            io_timeout: io_timeout_of(timeouts.and_then(|t| t.io), options, lookup_timeout),
             connect_timeout,
             tls: roots.as_ref().map(dial::Roots::pems),
+            roots,
             login,
             db: conn.db.unwrap_or(0),
             read_only_endpoint: options.read_only_endpoint,
@@ -631,7 +644,7 @@ impl ValkeyStore {
         let lookup_timeout = conn
             .lookup_timeout
             .map_or(DEFAULT_LOOKUP_TIMEOUT, semaffore_config::Duration::get);
-        let (link, dial) = Self::link(name, conn, options, var).await?;
+        let (link, dial) = Self::link(name, conn, options, var, lookup_timeout).await?;
         let (io_timeout, connect_timeout) = (link.io_timeout, link.connect_timeout);
         let broken = || ValkeyBuildError::Client(name.to_owned());
         let reconnect = link.reconnect(options.cluster).map_err(|_| broken())?;

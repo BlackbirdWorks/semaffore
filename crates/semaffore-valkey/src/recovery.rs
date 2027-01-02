@@ -203,6 +203,14 @@ impl Lifeline<Command> for Reconnect {
             if !matches!(result, Err(GlideError::Timeout(_))) {
                 call.remake = None;
             }
+            if let Err(err) = &result
+                && matches!(*client, Client::Cluster(_))
+                && matches!(self.link.login, crate::connect::Login::File { .. })
+                && !matches!(err, GlideError::Timeout(_))
+                && reply_code(err).is_none()
+            {
+                self.remake.refused(&client, call.sent.elapsed());
+            }
             match result {
                 Err(err) if unanswered(&classify(&err)) => Probed::Silent,
                 Err(err) => probed(reply_code(&err).as_deref()),

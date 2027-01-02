@@ -28,16 +28,59 @@ impl ValkeyStore {
     /// }
     /// ```
     pub async fn ping(&self) -> bool {
-        let mut pipeline = pipe();
-        pipeline.cmd("PING");
-        let answered = tokio::time::timeout(
-            self.io_timeout.max(Duration::from_secs(1)),
-            self.run(&pipeline),
-        )
-        .await
-        .is_ok_and(|r| r.is_ok());
+        let answered = self
+            .ping_via_shards(self.io_timeout.max(Duration::from_secs(1)))
+            .await
+            .is_ok_and(|r| r.is_ok());
         self.note(answered);
         answered
+    }
+
+    async fn ping_via_shards(
+        &self,
+        limit: Duration,
+    ) -> Result<Result<Vec<ValkeyValue>, GlideError>, tokio::time::error::Elapsed> {
+        let mut ping = pipe();
+        ping.cmd("PING");
+        let shards = if self.reads_primary()
+            && matches!(**self.endpoint.client.load(), Client::Cluster(_))
+        {
+            self.endpoint.shards.up_shards()
+        } else {
+            Vec::new()
+        };
+        if shards.is_empty() {
+            return tokio::time::timeout(limit, self.run(&ping)).await;
+        }
+        let mut tries: FuturesUnordered<_> = shards
+            .iter()
+            .map(|shard| {
+                let mut ping = pipe();
+                ping.cmd("PING");
+                async move {
+                    tokio::time::timeout(limit, self.run_mode(&ping, false, Via::Slot(shard))).await
+                }
+            })
+            .collect();
+        let mut last = None;
+        while let Some(got) = tries.next().await {
+            if matches!(&got, Ok(Ok(_))) || matches!(&got, Ok(Err(err)) if Failure::is_denied(err))
+            {
+                return got;
+            }
+            last = Some(got);
+        }
+        if let Some(last) = last {
+            return last;
+        }
+        tokio::time::timeout(limit, self.run(&ping)).await
+    }
+
+    fn keyed_owner(&self, key: &str) -> Option<std::sync::Arc<super::Shard<super::GlideNode>>> {
+        if !self.reads_primary() || !matches!(**self.endpoint.client.load(), Client::Cluster(_)) {
+            return None;
+        }
+        self.endpoint.shards.owner(super::slot_of(key))
     }
 
     /// One try of the start-up check (semaphore `Provider.Init`): `PING` (a user that may not run it is not refused for
@@ -82,7 +125,9 @@ impl ValkeyStore {
             let pipeline = pipeline_of(&[owned]);
             let name = words.first().copied().unwrap_or_default();
             let listed = [words];
-            let send = tokio::time::timeout(self.io_timeout, self.run(&pipeline));
+            let shard = self.keyed_owner(key);
+            let via = shard.as_deref().map_or(Via::Cluster, Via::Slot);
+            let send = tokio::time::timeout(self.io_timeout, self.run_mode(&pipeline, false, via));
             if let Ok(Err(err)) = self.reported(&listed, false, 0, send).await
                 && Failure::is_denied(&err)
             {
@@ -134,10 +179,8 @@ impl ValkeyStore {
         {
             return Check::Failed(self.failed_class(&self.phases.why()).await, "");
         }
-        let mut ping = pipe();
-        ping.cmd("PING");
         let limit = self.io_timeout.max(Duration::from_secs(1));
-        let send = tokio::time::timeout(limit, self.run(&ping));
+        let send = self.ping_via_shards(limit);
         match self.reported(&[vec!["PING"]], false, 0, send).await {
             Ok(Ok(_)) => {
                 self.note(true);
@@ -196,10 +239,9 @@ impl ValkeyStore {
         let mut pipeline = pipe();
         pipeline.cmd("HMGET").arg(&key).arg("version");
         let words = [vec!["HMGET", key.as_str(), "version"]];
-        let send = tokio::time::timeout(
-            self.io_timeout,
-            self.run_mode(&pipeline, true, Via::Cluster),
-        );
+        let owner = self.keyed_owner(&key);
+        let via = owner.as_deref().map_or(Via::Cluster, Via::Slot);
+        let send = tokio::time::timeout(self.io_timeout, self.run_mode(&pipeline, true, via));
         match self.reported(&words, false, 0, send).await {
             Ok(Ok(values)) => match values.first() {
                 Some(ValkeyValue::ServerError(err)) => {
@@ -299,7 +341,9 @@ impl ValkeyStore {
         for (name, words) in probe_commands(plan, false) {
             let pipeline = pipeline_of(std::slice::from_ref(&words));
             let listed = [words.iter().map(String::as_str).collect()];
-            let send = tokio::time::timeout(self.io_timeout, self.run(&pipeline));
+            let owner = words.get(1).and_then(|key| self.keyed_owner(key));
+            let via = owner.as_deref().map_or(Via::Cluster, Via::Slot);
+            let send = tokio::time::timeout(self.io_timeout, self.run_mode(&pipeline, false, via));
             match self.reported(&listed, false, 0, send).await {
                 Ok(Ok(_)) => {}
                 Ok(Err(err)) if Failure::is_denied(&err) => {
@@ -332,7 +376,12 @@ impl ValkeyStore {
                 .iter()
                 .map(|words| words.iter().map(String::as_str).collect())
                 .collect();
-            let send = tokio::time::timeout(self.io_timeout, self.run(&pipeline));
+            let owner = group
+                .first()
+                .and_then(|words| words.get(1))
+                .and_then(|key| self.keyed_owner(key));
+            let via = owner.as_deref().map_or(Via::Cluster, Via::Slot);
+            let send = tokio::time::timeout(self.io_timeout, self.run_mode(&pipeline, false, via));
             self.reported(&listed, true, 0, send).await
         });
         let mut denied = false;

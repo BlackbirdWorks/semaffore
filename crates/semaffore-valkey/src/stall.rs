@@ -66,7 +66,7 @@ async fn answers(
     let answered =
         match tokio::time::timeout(PING_BOUND, ValkeyStore::run_on(client, &ping, false)).await {
             Ok(Ok(_)) => true,
-            Ok(Err(err)) => reply_code(&err).is_some(),
+            Ok(Err(err)) => matches!(client, Client::Standalone(_)) && reply_code(&err).is_some(),
             Err(_) => false,
         };
     end_span(span, (!answered).then_some(Class::Timeout));
@@ -139,7 +139,10 @@ impl Remaker {
         self.task.keep(runtime.spawn(async move {
             let connection = name.clone();
             guarded(&connection, async move {
-                if semaffore_breaker::Stall::asks_first(waited)
+                let cluster_replica_read = matches!(*old, Client::Cluster(_))
+                    && !matches!(link.read_from, crate::ReadFrom::Primary);
+                if !cluster_replica_read
+                    && semaffore_breaker::Stall::asks_first(waited)
                     && answers(&old, tracer.as_ref(), link.addresses.first()).await
                 {
                     endpoint.stall.answered();
@@ -220,7 +223,7 @@ impl Remaker {
         // the client tells no cause: the relay's own dial does
         match Dial::of(
             std::slice::from_ref(&node.address),
-            None,
+            link.roots.clone(),
             link.connect_timeout,
         ) {
             Some(dial) => Some(dial.class().await.unwrap_or(Class::Timeout)),
