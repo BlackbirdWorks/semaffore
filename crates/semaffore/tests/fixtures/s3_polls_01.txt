@@ -1,4 +1,6 @@
 version: 2
+# the rows wait on readiness; the first read of 2,000 flag sets is slower than the default bound under a sanitizer
+startTimeout: @start_timeout@
 connections:
   store:
     type: s3
