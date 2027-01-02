@@ -825,3 +825,70 @@ async fn max_elapsed_above_thirty_seconds_is_honored_from_exporter() {
     // 8s * 9 attempts + backoffs (0.2 + 0.4 + 0.8 + 1.6 + 3.2 + 5 + 5 + 5 = 21.2s) fits in 90s, far past the old 30s cap (3 attempts).
     assert_eq!(sink.0.load(Ordering::SeqCst), 9);
 }
+
+/// Cancelling `stop` while a periodic flush waits to retry ends the wait promptly so the final shutdown flush runs.
+#[rstest]
+#[tokio::test(start_paused = true)]
+async fn shutdown_cancels_long_retry_wait_and_runs_final_flush() {
+    struct FailAThenWriteB {
+        tried_a: Arc<tokio::sync::Notify>,
+        wrote_b: AtomicBool,
+    }
+    impl UsageSink for FailAThenWriteB {
+        fn kind(&self) -> &'static str {
+            "valkey"
+        }
+        fn export<'a>(
+            &'a self,
+            records: &'a [UsageRecord],
+            _index: usize,
+        ) -> BoxFuture<'a, Result<(), UsageError>> {
+            let set = records.first().map(|r| r.flag_set.clone()).unwrap();
+            Box::pin(async move {
+                if set == "a" {
+                    self.tried_a.notify_one();
+                    return Err(UsageError::Unavailable);
+                }
+                self.wrote_b.store(true, Ordering::SeqCst);
+                Ok(())
+            })
+        }
+    }
+    let ledger = Arc::new(UsageLedger::new());
+    let tried_a = Arc::new(tokio::sync::Notify::new());
+    let sink = Arc::new(FailAThenWriteB {
+        tried_a: Arc::clone(&tried_a),
+        wrote_b: AtomicBool::new(false),
+    });
+    let settings = FlushSettings {
+        interval: Duration::from_secs(1),
+        timeout: Duration::from_secs(90),
+        drain_timeout: Duration::from_secs(5),
+        retry: RetrySettings {
+            max_attempts: 10,
+            initial_backoff: Duration::from_secs(30),
+            max_backoff: Duration::from_secs(30),
+            max_elapsed: Duration::from_secs(90),
+            on_exhausted: OnExhausted::Keep,
+        },
+        ..FlushSettings::default()
+    };
+    let flusher = Arc::new(Flusher::new(
+        "usage",
+        Arc::clone(&ledger),
+        Arc::<FailAThenWriteB>::clone(&sink),
+        settings,
+    ));
+    count(&ledger, "a", 10);
+    let stop = CancellationToken::new();
+    let run = {
+        let flusher = Arc::clone(&flusher);
+        let stop = stop.clone();
+        tokio::spawn(async move { flusher.run(&TimerWaiter, stop).await })
+    };
+    tried_a.notified().await;
+    count(&ledger, "b", 10);
+    stop.cancel();
+    run.await.unwrap();
+    assert!(sink.wrote_b.load(Ordering::SeqCst));
+}

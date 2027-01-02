@@ -653,7 +653,7 @@ impl UsageSink for ValkeyUsageSink {
 }
 
 impl ValkeyUsageSink {
-    /// Checks `MULTI`/`DISCARD` before sending any counts, keeping records owed if the user lacks `+multi`.
+    /// Checks `MULTI`/`EXEC` before sending any counts, keeping records owed if transactions are refused.
     async fn ensure_transactions(
         &self,
         flag_set: &str,
@@ -785,9 +785,12 @@ impl ValkeyUsageSink {
             Ok(replies) => self.finish_committed(&built, marker.is_some(), replies, now),
             Err(WriteError::ReadOnly) => Err(UsageError::ReadOnly),
             Err(WriteError::Refused { code, command }) if command.as_deref() == Some("multi") => {
-                // Valkey already ran subsequent commands outside a transaction; do not double-count or report lost.
+                // Commands may or may not have run outside a transaction: settle via the marker when present instead
+                // of assuming success, and pause further writes until the probe passes again.
                 self.note_multi_refused(&code);
-                Ok(())
+                Err(marker.map_or(UsageError::Refused, |marker| {
+                    UsageError::Lost(self.open_attempt(marker, now))
+                }))
             }
             Err(WriteError::Refused { .. }) => Err(UsageError::Refused),
             Err(WriteError::Owed) => Err(UsageError::Unavailable),

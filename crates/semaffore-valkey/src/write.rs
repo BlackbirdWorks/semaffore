@@ -23,7 +23,7 @@ fn slot_of_commands(commands: &[Vec<String>]) -> Option<u16> {
 }
 
 impl ValkeyStore {
-    /// Checks that `MULTI`/`DISCARD` are allowed on the primary for `slot` without writing anything (Go `Probe`).
+    /// Checks that `MULTI`/`EXEC` are allowed on the primary for `slot` without writing anything.
     pub(crate) async fn probe_transactions(
         &self,
         slot: u16,
@@ -32,16 +32,16 @@ impl ValkeyStore {
         let limit = self.write_limit(deadline).await?;
         let mut pipeline = pipe();
         pipeline.cmd("MULTI");
-        pipeline.cmd("DISCARD");
+        pipeline.cmd("EXEC");
         let owner = self.write_owner(Some(slot));
         let via = self.write_via(owner.as_deref(), Via::Primary(slot))?;
         match tokio::time::timeout(limit, self.run_mode(&pipeline, true, via)).await {
             Ok(Ok(values)) => {
-                let (Some(multi), Some(discard)) = (values.first(), values.get(1)) else {
+                let (Some(multi), Some(exec)) = (values.first(), values.get(1)) else {
                     return Err(WriteError::Owed);
                 };
                 self.check_reply_error(multi)?;
-                self.check_reply_error(discard)
+                self.check_reply_error(exec)
             }
             Ok(Err(err)) => {
                 let err = self.write_refusal(classify_write(&err));

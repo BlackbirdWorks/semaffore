@@ -439,7 +439,7 @@ async fn usage_is_written_with_the_keys_and_commands_of_semaphore(#[case] text: 
     }
 }
 
-/// Drops the `MULTI`/`DISCARD` probe pair, matching `tools/golden/data_contract/main.go`.
+/// Drops the empty `MULTI`/`EXEC` transaction probe pair before comparing recorded commands.
 fn without_probe(sent: &[Words]) -> Vec<Words> {
     let mut out = Vec::with_capacity(sent.len());
     let mut index = 0;
@@ -453,7 +453,7 @@ fn without_probe(sent: &[Words]) -> Vec<Words> {
                 .get(index.saturating_add(1))
                 .and_then(|words| words.first())
                 .map(String::as_str)
-                == Some("DISCARD");
+                == Some("EXEC");
         if is_probe {
             index = index.saturating_add(2);
             continue;

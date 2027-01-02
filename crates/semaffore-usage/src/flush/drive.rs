@@ -283,16 +283,16 @@ impl Flusher {
                 biased;
                 () = stop.cancelled() => break,
                 () = &mut tick => {
-                    self.flush(waiter).await;
+                    self.flush_within(waiter, self.settings.timeout, true, Some(stop.clone())).await;
                     tick = waiter.wait(self.settings.interval);
                 }
-                () = self.queue.early.notified() => self.flush_early(waiter).await,
+                () = self.queue.early.notified() => self.flush_early(waiter, Some(stop.clone())).await,
             }
         }
         // the drain window bounds the last flush and so the shares of it (Go `flushLast`: the context of Stop)
         let window = self.settings.drain_timeout;
         let last = async {
-            self.flush_within(waiter, self.settings.timeout.min(window), true)
+            self.flush_within(waiter, self.settings.timeout.min(window), true, None)
                 .await;
             self.sink.finish().await;
         };
@@ -301,7 +301,7 @@ impl Flusher {
 
     /// The flush that `maxEventInMemory` asks for. After one that did not send everything, none starts for a while: a
     /// store that fails is not asked again at every drain (Go `flushNow`, `flushPause`).
-    pub(super) async fn flush_early(&self, waiter: &dyn Waiter) {
+    pub(super) async fn flush_early(&self, waiter: &dyn Waiter, stop: Option<CancellationToken>) {
         // a tick may have sent them meanwhile
         if self.queue.owed.lock().len() < self.queue.early_at {
             return;
@@ -317,7 +317,7 @@ impl Flusher {
             *pause = (failures, now.checked_add(self.early_pause_after(failures)));
         }
         let failed = self
-            .flush_within(waiter, self.settings.timeout, false)
+            .flush_within(waiter, self.settings.timeout, false, stop)
             .await;
         let mut pause = self.early_pause.lock();
         // the pause counts from the failure, however long the store took to fail (Go `pauseUntil`)
@@ -452,7 +452,8 @@ impl Flusher {
 
     /// One flush: the lost answers of before, then the counts owed and the ledger, in chunks of one flag set.
     pub async fn flush(&self, waiter: &dyn Waiter) {
-        self.flush_within(waiter, self.settings.timeout, true).await;
+        self.flush_within(waiter, self.settings.timeout, true, None)
+            .await;
     }
 
     /// [`Flusher::flush`] that has `bound` for all of it and drains the ledger only with `drain`. True when it did not
@@ -462,6 +463,7 @@ impl Flusher {
         waiter: &dyn Waiter,
         bound: Duration,
         drain: bool,
+        stop: Option<CancellationToken>,
     ) -> bool {
         let mut span = semaffore_core::BackgroundSpan::start(
             self.tracer.get(),
@@ -483,7 +485,7 @@ impl Flusher {
         // the lines of this flush carry the IDs of its span
         let link = span.trace().link();
         let (failed, unreached) = self
-            .flush_once(waiter, (bound, drain), &mut span)
+            .flush_once(waiter, (bound, drain, stop), &mut span)
             .instrument(semaffore_core::ids_span(link))
             .await;
         span.finish(failed);
@@ -495,7 +497,7 @@ impl Flusher {
     pub(super) async fn flush_once(
         &self,
         waiter: &dyn Waiter,
-        (bound, drain): (Duration, bool),
+        (bound, drain, stop): (Duration, bool, Option<CancellationToken>),
         span: &mut semaffore_core::BackgroundSpan,
     ) -> (bool, bool) {
         self.stats.flushes.fetch_add(1, Ordering::Relaxed);
@@ -507,6 +509,7 @@ impl Flusher {
             slept: Duration::ZERO,
             cut_short: false,
             read_only: false,
+            stop,
         };
         // a flush that only settles lost answers asks the store too
         let had_parked = !self.parked.lock().is_empty();

@@ -338,9 +338,9 @@ async fn evaluations_are_written_as_semaphores_keys_and_the_request_path_writes_
         ),
         (1, 0, 0)
     );
-    // (d) one flag set, one transaction: one MULTI and one EXEC
-    assert_eq!(server.calls("multi"), 1);
-    assert_eq!(server.calls("exec"), 1);
+    // (d) one flag set, one empty MULTI/EXEC probe plus one write transaction
+    assert_eq!(server.calls("multi"), 2);
+    assert_eq!(server.calls("exec"), 2);
     // (a) alpha: 2 single + bulk + 304; beta: bulk + 304; the answers were at 23:59:59, so the hour is 23 and the day
     // is the 31st
     for (key, field, want) in [
@@ -383,7 +383,7 @@ async fn evaluations_are_written_as_semaphores_keys_and_the_request_path_writes_
     );
     // a second flush with nothing counted is no transaction
     relay.flusher.flush(&waiter).await;
-    assert_eq!(server.calls("multi"), 1);
+    assert_eq!(server.calls("multi"), 2);
     relay.stop().await;
 }
 
@@ -687,7 +687,10 @@ impl Proxy {
         let (mut from_server, mut to_server) = server.split();
         let (mut up, mut down) = (vec![0_u8; 1 << 16], vec![0_u8; 1 << 16]);
         let mut waiting_for_reply = false;
+        let mut in_write = false;
         let mut tail: Vec<u8> = Vec::new();
+        const WRITE: &[u8] = b"\r\nHINCRBY\r\n";
+        let keep = WRITE.len().max(EXEC.len());
         loop {
             tokio::select! {
                 n = from_client.read(&mut up) => {
@@ -695,8 +698,11 @@ impl Proxy {
                     let chunk = up.get(..n).unwrap();
                     let mut window = std::mem::take(&mut tail);
                     window.extend_from_slice(chunk);
-                    tail = window.get(window.len().saturating_sub(EXEC.len())..).unwrap().to_vec();
-                    if has(&window, EXEC) {
+                    tail = window.get(window.len().saturating_sub(keep)..).unwrap().to_vec();
+                    // Ignore the empty MULTI/EXEC probe; arm only for a real write transaction.
+                    in_write |= has(&window, WRITE);
+                    if in_write && has(&window, EXEC) {
+                        in_write = false;
                         let armed = fault.swap(Fault::None.code(), Ordering::SeqCst);
                         if armed == Fault::DropRequest.code() {
                             fired.fetch_add(1, Ordering::SeqCst);
@@ -768,8 +774,8 @@ async fn a_lost_answer_is_settled_by_the_marker_and_never_counted_twice(#[case] 
     ] {
         assert_eq!(counts(&server, key, field), want, "{key} {field}");
     }
-    // one EXEC ran on the server in both cases: not sent again when applied, sent once when it never arrived
-    assert_eq!(server.calls("exec"), 1);
+    // one empty MULTI/EXEC probe plus one write EXEC ran in both cases
+    assert_eq!(server.calls("exec"), 2);
     assert!(server.calls("get") >= 1, "the marker was asked for");
     assert_eq!(markers(&server).len(), 1, "the marker is there");
     relay.stop().await;
@@ -831,7 +837,7 @@ async fn a_command_refused_inside_an_applied_transaction_drops_only_its_own_coun
         last,
         "{broken}"
     );
-    assert_eq!(server.calls("exec"), 1, "{broken}: nothing is sent again");
+    assert_eq!(server.calls("exec"), 2, "{broken}: nothing is sent again");
     assert_eq!(log.lines_with("refused some of its commands"), 1);
     relay.stop().await;
 }
@@ -870,7 +876,7 @@ async fn more_than_500_flags_of_one_set_are_two_transactions_with_two_markers() 
         ),
         (2, 501, 0)
     );
-    assert_eq!(server.calls("exec"), 2);
+    assert_eq!(server.calls("exec"), 3);
     assert_eq!(server.cli(&["HLEN", HOUR_KEY]), "501");
     assert_eq!(server.cli(&["HLEN", DAY_KEY]), "501");
     assert_eq!(server.cli(&["ZCARD", LAST_KEY]), "501");
