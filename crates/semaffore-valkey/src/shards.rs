@@ -277,6 +277,20 @@ impl Drop for Loading<'_> {
     }
 }
 
+/// Restores `stale` if `Shards::load` is dropped mid-read before finishing.
+struct StaleGuard<'a> {
+    stale: &'a AtomicBool,
+    finished: bool,
+}
+
+impl Drop for StaleGuard<'_> {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.stale.store(true, Ordering::Release);
+        }
+    }
+}
+
 impl Shards {
     /// Is the reply one command's `MOVED` or `ASK`?
     pub(super) fn is_redirect(value: &ValkeyValue) -> bool {
@@ -325,7 +339,8 @@ impl Shards {
             return true;
         };
         table.shards.values().any(|shard| shard.id() == node)
-            || u16::try_from(node).is_ok_and(|slot| self.owner(slot).is_none())
+            || u16::try_from(node)
+                .is_ok_and(|slot| slot < crate::SLOTS && self.owner(slot).is_none())
     }
 
     /// Ends and joins the dialling task of every shard.
@@ -346,7 +361,7 @@ impl Shards {
 
     /// Is a read of the slots due? The one caller that gets true makes it, with [`Self::load`].
     pub(super) fn claim(&self) -> bool {
-        if !self.stale.load(Ordering::Acquire) && self.table.load().is_some() {
+        if !self.stale.load(Ordering::Acquire) {
             return false;
         }
         let recent = self
@@ -377,6 +392,10 @@ impl Shards {
         }
         // Clear before reading so a concurrent `doubt()` arriving during the read is not lost.
         self.stale.store(false, Ordering::Release);
+        let mut restore = StaleGuard {
+            stale: &self.stale,
+            finished: false,
+        };
         let previous = self.table.load_full();
         if let Some(ranges) = Self::read(previous.as_deref(), cluster, bound).await {
             let mut expected: Vec<Address> = ranges.iter().map(|(_, _, a)| a.clone()).collect();
@@ -391,6 +410,7 @@ impl Shards {
             self.stale.store(true, Ordering::Release);
         }
         *self.loaded.lock() = Some(Instant::now());
+        restore.finished = true;
     }
 
     /// Makes the table from the first seed or known live primary that says the slots, all asked at once, each within
@@ -435,6 +455,7 @@ impl Shards {
                 return true;
             }
         }
+        self.stale.store(true, Ordering::Release);
         false
     }
 

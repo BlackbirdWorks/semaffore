@@ -533,7 +533,7 @@ impl ValkeyStore {
 
     /// Starts a read of the slots when one is due; no evaluation waits for it.
     fn start_reload(&self) {
-        if !self.endpoint.shards.claim() {
+        if !self.reads_primary() || !self.endpoint.shards.claim() {
             return;
         }
         let link = self.cluster_link.clone();

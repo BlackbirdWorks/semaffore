@@ -88,6 +88,10 @@ struct Script {
     cursors: Arc<Mutex<Vec<String>>>,
     /// The reply to the command of this name, as bytes.
     raw: Option<(&'static str, Vec<u8>)>,
+    /// How many `CLUSTER` commands arrived (counted before checking `dead`).
+    slots_calls: Arc<AtomicUsize>,
+    /// Connection IDs that served `EXISTS` commands, in order.
+    exists_conns: Arc<Mutex<Vec<usize>>>,
     /// While it holds `false` no command is answered: the handshake of a dial does not end.
     gate: Option<tokio::sync::watch::Receiver<bool>>,
 }
@@ -129,8 +133,13 @@ impl Fake {
         let count = Arc::clone(&accepted);
         let task = tokio::spawn(async move {
             while let Ok((socket, _)) = listener.accept().await {
-                count.fetch_add(1, Ordering::SeqCst);
-                tokio::spawn(serve(socket, Arc::clone(&shared), cluster.then_some(port)));
+                let conn_id = count.fetch_add(1, Ordering::SeqCst);
+                tokio::spawn(serve(
+                    socket,
+                    conn_id,
+                    Arc::clone(&shared),
+                    cluster.then_some(port),
+                ));
             }
         });
         Self {
@@ -345,6 +354,8 @@ fn refused_when_queued(script: &Script, name: &str, lookup: bool) -> Option<Stri
 /// What a connection to the scripted server holds between two commands.
 #[derive(Default)]
 struct Session {
+    /// Connection ID assigned by `Fake::start_as`.
+    conn_id: usize,
     /// The commands of the open transaction.
     queued: Option<Vec<Vec<String>>>,
     aborted: bool,
@@ -433,6 +444,12 @@ impl Session {
 /// The row's script as it stands when a command arrives, after its gate is open and its note is counted.
 async fn script_for(shared: &Shared, words: &[String], session: &mut Session) -> Script {
     let script = shared.lock().clone();
+    if words
+        .first()
+        .is_some_and(|w| w.eq_ignore_ascii_case("CLUSTER"))
+    {
+        script.slots_calls.fetch_add(1, Ordering::SeqCst);
+    }
     if let Some(mut gate) = script.gate.clone() {
         drop(gate.wait_for(|open| *open).await);
     }
@@ -459,6 +476,9 @@ async fn answer(
     let name = words
         .first()
         .map_or_else(String::new, |w| w.to_ascii_uppercase());
+    if name == "EXISTS" {
+        script.exists_conns.lock().push(session.conn_id);
+    }
     match session.scripted_line(&script, &name, &words) {
         Some(LostAnswer::Close) => return false,
         Some(LostAnswer::Reply(raw)) => return socket.write_all(&raw).await.is_ok(),
@@ -470,9 +490,12 @@ async fn answer(
     }
 }
 
-async fn serve(mut socket: TcpStream, shared: Shared, cluster: Option<u16>) {
+async fn serve(mut socket: TcpStream, conn_id: usize, shared: Shared, cluster: Option<u16>) {
     let mut pending = Vec::new();
-    let mut session = Session::default();
+    let mut session = Session {
+        conn_id,
+        ..Session::default()
+    };
     let mut chunk = [0_u8; 4096];
     loop {
         let Ok(n) = socket.read(&mut chunk).await else {
@@ -3073,11 +3096,15 @@ async fn node_by_node_remake_preserves_healthy_shard_connections() {
     let log = capture_logs();
     let first = Fake::start_as(true).await;
     let second = Fake::start_as(true).await;
+    let first_conns = Arc::new(Mutex::new(Vec::new()));
     let healthy = Script {
         slots: Some(split_slots(first.port, second.port, 8191)),
         ..Script::default()
     };
-    first.set(healthy.clone());
+    first.set(Script {
+        exists_conns: Arc::clone(&first_conns),
+        ..healthy.clone()
+    });
     second.set(healthy.clone());
     let options = GlideOptions {
         cluster: true,
@@ -3093,7 +3120,7 @@ async fn node_by_node_remake_preserves_healthy_shard_connections() {
         .await,
     )
     .await;
-    // Warm up the healthy shard before triggering remake.
+    // Record the exact connection ID serving the healthy shard before triggering remake.
     assert_eq!(
         client
             .round_trip(&[Command::Exists {
@@ -3104,6 +3131,7 @@ async fn node_by_node_remake_preserves_healthy_shard_connections() {
             .len(),
         1
     );
+    let before_conn = *first_conns.lock().last().unwrap();
     second.set(Script {
         dead: true,
         ..healthy
@@ -3115,8 +3143,7 @@ async fn node_by_node_remake_preserves_healthy_shard_connections() {
         log.lines_with("made again node by node") == 1
     });
     assert!(made.await, "{}", log.text());
-    let after_remake = first.accepted.load(Ordering::SeqCst);
-    // Serving the healthy shard after remake reuses the existing shard connection (zero new accepts).
+    // Serving the healthy shard after remake must reuse the exact same shard connection.
     let commands = [Command::Exists {
         key: "bar".to_owned(),
     }];
@@ -3129,10 +3156,10 @@ async fn node_by_node_remake_preserves_healthy_shard_connections() {
             .next(),
         Some(Ok(Reply::Exists(true)))
     );
+    let after_conn = *first_conns.lock().last().unwrap();
     assert_eq!(
-        first.accepted.load(Ordering::SeqCst),
-        after_remake,
-        "healthy shard should not reconnect after remake"
+        after_conn, before_conn,
+        "healthy shard must reuse the same connection across remake"
     );
 }
 
@@ -3160,8 +3187,10 @@ async fn slot_refresh_finishes_promptly_from_healthy_shard_past_silent_shard() {
     let timeouts = "lookupTimeout: 500ms, timeouts: {connect: 5s, io: 5s}";
     let store = connected(store_in_cluster_with(healthy.port, timeouts, "").await).await;
     // Silence the first shard and make the second shard report all slots moved to it.
+    let silent_slots = Arc::new(AtomicUsize::new(0));
     silent.set(Script {
         slots: Some(moved.clone()),
+        slots_calls: Arc::clone(&silent_slots),
         dead: true,
         ..Script::default()
     });
@@ -3197,6 +3226,10 @@ async fn slot_refresh_finishes_promptly_from_healthy_shard_past_silent_shard() {
     })
     .await;
     assert!(moved_over);
+    assert!(
+        silent_slots.load(Ordering::SeqCst) >= 1,
+        "expected CLUSTER SLOTS to be dispatched to silent shard concurrently"
+    );
     assert!(
         started.elapsed() < Duration::from_secs(4),
         "elapsed {:?}",
