@@ -247,7 +247,7 @@ pub struct ValkeyUsageSink {
     markers: Mutex<MarkerState>,
     /// True until the retentions note is tried (Go `Engine.announce`).
     announce: AtomicBool,
-    /// True after a `MULTI`/`DISCARD` probe passed on the connection.
+    /// True after a `MULTI`/`EXEC` probe passed on the connection.
     tx_probed: AtomicBool,
     /// True while a refused `MULTI` warning has been logged and not yet cleared.
     tx_refused_logged: AtomicBool,

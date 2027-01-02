@@ -892,3 +892,60 @@ async fn shutdown_cancels_long_retry_wait_and_runs_final_flush() {
     run.await.unwrap();
     assert!(sink.wrote_b.load(Ordering::SeqCst));
 }
+
+/// Cancelling `stop` between two chunks of a healthy periodic flush does not count or log a failure.
+#[rstest]
+#[tokio::test(start_paused = true)]
+async fn shutdown_mid_healthy_flush_does_not_report_failure() {
+    struct CancelAfterFirst {
+        stop: CancellationToken,
+        calls: std::sync::atomic::AtomicUsize,
+    }
+    impl UsageSink for CancelAfterFirst {
+        fn kind(&self) -> &'static str {
+            "valkey"
+        }
+        fn export<'a>(
+            &'a self,
+            records: &'a [UsageRecord],
+            _index: usize,
+        ) -> BoxFuture<'a, Result<(), UsageError>> {
+            let first = records.first().map(|r| r.flag_set.clone()).unwrap();
+            Box::pin(async move {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                if first == "a" {
+                    self.stop.cancel();
+                }
+                Ok(())
+            })
+        }
+    }
+    let log = capture_logs();
+    let ledger = Arc::new(UsageLedger::new());
+    let stop = CancellationToken::new();
+    let sink = Arc::new(CancelAfterFirst {
+        stop: stop.clone(),
+        calls: std::sync::atomic::AtomicUsize::new(0),
+    });
+    let settings = FlushSettings {
+        interval: Duration::from_secs(1),
+        timeout: Duration::from_secs(30),
+        drain_timeout: Duration::from_secs(5),
+        ..FlushSettings::default()
+    };
+    let flusher = Arc::new(Flusher::new(
+        "usage",
+        Arc::clone(&ledger),
+        Arc::<CancelAfterFirst>::clone(&sink),
+        settings,
+    ));
+    count(&ledger, "a", 10);
+    count(&ledger, "b", 10);
+    let flusher_task = Arc::clone(&flusher);
+    let run = tokio::spawn(async move { flusher_task.run(&TimerWaiter, stop).await });
+    run.await.unwrap();
+    assert_eq!(sink.calls.load(Ordering::SeqCst), 2);
+    assert_eq!(flusher.state().flush_failures, 0);
+    assert_eq!(log.lines_with("the export failed"), 0);
+    assert_eq!(log.lines_with("the exporter exports again"), 0);
+}

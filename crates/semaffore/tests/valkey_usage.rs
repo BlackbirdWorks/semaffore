@@ -680,6 +680,7 @@ impl Proxy {
         fault: Arc<AtomicU8>,
         fired: Arc<AtomicUsize>,
     ) {
+        const WRITE: &[u8] = b"\r\nHINCRBY\r\n";
         let Ok(mut server) = TcpStream::connect(("127.0.0.1", target)).await else {
             return;
         };
@@ -689,7 +690,6 @@ impl Proxy {
         let mut waiting_for_reply = false;
         let mut in_write = false;
         let mut tail: Vec<u8> = Vec::new();
-        const WRITE: &[u8] = b"\r\nHINCRBY\r\n";
         let keep = WRITE.len().max(EXEC.len());
         loop {
             tokio::select! {

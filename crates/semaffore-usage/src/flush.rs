@@ -513,8 +513,16 @@ impl Pass {
             .is_some_and(tokio_util::sync::CancellationToken::is_cancelled)
     }
 
+    fn timed_out(&self) -> bool {
+        Instant::now() >= self.deadline
+    }
+
     fn over(&self) -> bool {
-        Instant::now() >= self.deadline || self.stopped()
+        self.timed_out() || self.stopped()
+    }
+
+    fn failed_over(&self) -> bool {
+        !self.stopped() || self.timed_out()
     }
 
     /// Waits for `delay` unless shutdown cancels this flush first. Returns `true` when the wait finished normally.
@@ -726,7 +734,7 @@ impl Flusher {
     /// Keep what `/info` says of a flush, and tell the operator when the exporter starts to fail and when it works
     /// again (Go `logFailure`, `failures.end`): one line for each change, not one for each failure.
     fn note(&self, failed: bool, unreached: bool, pass: &Pass, dropped: bool) {
-        let timed_out = pass.over() || pass.cut_short;
+        let timed_out = pass.timed_out() || pass.cut_short;
         self.timed_out.store(timed_out, Ordering::Relaxed);
         self.last_failed.store(failed, Ordering::Relaxed);
         self.refused_read_only

@@ -41,6 +41,15 @@ impl ValkeyStore {
                     return Err(WriteError::Owed);
                 };
                 self.check_reply_error(multi)?;
+                if let ValkeyValue::ServerError(err) = exec
+                    && err.err_code() == "EXECABORT"
+                    && err.details().is_some_and(|d| d.contains("NOPERM"))
+                {
+                    return Err(WriteError::Refused {
+                        code: "NOPERM".to_owned(),
+                        command: Some("exec".to_owned()),
+                    });
+                }
                 self.check_reply_error(exec)
             }
             Ok(Err(err)) => {

@@ -3106,15 +3106,33 @@ fn a_caller_dropped_before_the_bound_starts_no_second_read_of_the_password() {
     });
 }
 
-/// `#580`: missing `+multi` stops at the empty `MULTI`/`EXEC` probe before writing any counts; once allowed again,
-/// exports resume and log it.
+/// `#580`: missing `+multi` or `+exec` stops at the empty `MULTI`/`EXEC` probe before writing any counts; once
+/// allowed again, exports resume and log it.
 #[rstest]
+#[case::multi_denied(
+    Some("-NOPERM User u has no permissions to run the 'multi' command\r\n"),
+    None
+)]
+#[case::exec_noperm(
+    None,
+    Some("-NOPERM User u has no permissions to run the 'exec' command\r\n")
+)]
+#[case::exec_abort_noperm(
+    None,
+    Some(
+        "-EXECABORT Transaction discarded because of previous errors: NOPERM User u has no permissions to run the 'exec' command\r\n"
+    )
+)]
 #[tokio::test]
-async fn usage_probe_stops_before_writing_when_multi_is_denied() {
+async fn usage_probe_stops_before_writing_when_multi_or_exec_is_denied(
+    #[case] multi: Option<&str>,
+    #[case] exec: Option<&str>,
+) {
     let fake = Fake::start().await;
     let writes = Arc::new(AtomicUsize::new(0));
     fake.set(Script {
-        multi: Some("-NOPERM User u has no permissions to run the 'multi' command\r\n".to_owned()),
+        multi: multi.map(str::to_owned),
+        exec: exec.map(str::to_owned),
         writes: Arc::clone(&writes),
         ..Script::default()
     });

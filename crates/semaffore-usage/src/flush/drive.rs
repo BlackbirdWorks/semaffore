@@ -596,7 +596,7 @@ impl Flusher {
             }
             // the time of the flush is over: this chunk and the rest were not sent and stay owed
             if pass.over() {
-                unreached = true;
+                unreached |= pass.failed_over();
                 stopped_at = position;
                 cut = true;
                 resume.cut_at(chunk, go_first(chunks, position, first == flag_set));
