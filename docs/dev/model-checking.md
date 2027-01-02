@@ -24,7 +24,7 @@ unanswered calls and of tries), `Acquire`,
 task loom
 ```
 
-This is `cargo test --release -p semaffore-breaker --test loom` with `RUSTFLAGS="--cfg loom"` and a target directory of
+This is `cargo test --release -p semaffore-breaker -p semaffore-claims --test loom` with `RUSTFLAGS="--cfg loom"` and a target directory of
 its own. The flag is for the model build only, never for a build that ships. `task loom` and the CI job `loom` also run
 Clippy on that build, with warnings denied. The job is not part of `ci-ok` until it has been stable for a week.
 
@@ -37,7 +37,8 @@ claims with `compare_exchange`, where a loser writes nothing.
 
 ## The switch
 
-`crates/semaffore-breaker/src/sync.rs` is where the sync types of the crate come from. The shipped build re-exports the
+`crates/semaffore-breaker/src/sync.rs` is where the sync types of the breaker crate come from; `semaffore-claims` has
+atomics alone and picks `std` or loom where it imports them. The shipped build re-exports the
 `std`, `parking_lot` and `arc-swap` types. Under `cfg(loom)` the atomics are loom's, and `Mutex` and `ArcSwap` are
 stand-ins built on a loom mutex, because the two crates do not run under loom. loom is a dependency under `cfg(loom)`
 alone.
@@ -45,14 +46,15 @@ alone.
 ## What can be built for a model
 
 The flag reaches every dependency, and tokio under `cfg(loom)` has no `net` and no `fs`. So a crate builds for a model
-only when nothing below it needs those: today `semaffore-breaker` alone. `semaffore-core` uses `tokio::fs`, so neither
+only when nothing below it needs those: today `semaffore-breaker` and `semaffore-claims` alone. `semaffore-core` uses `tokio::fs`, so neither
 it nor a crate on top of it builds (`usage`, `loader`, `segments`, `stream`, `file`, `valkey`); `semaffore-s3` (AWS SDK)
 and `semaffore-otel` (hyper) do not build either. A decision of such a crate is modelled by giving it to
-`semaffore-breaker` as a plain type with no I/O, as was done for the two of the Valkey store.
+`semaffore-breaker` as a plain type with no I/O, as was done for the two of the Valkey store, or, where it is no
+matter of a breaker or a store connection, to `semaffore-claims`, as was done for the usage counter of the core.
 
 ## What is checked
 
-Every model is in `crates/semaffore-breaker/tests/loom/`, goes through the public API of the crate, and is explored
+Every model is in `tests/loom/` of `semaffore-breaker` or `semaffore-claims`, goes through the public API of the crate, and is explored
 with no preemption bound, with two or three threads.
 
 Store recovery (`recovery.rs`):
@@ -87,7 +89,14 @@ The new client for unanswered calls (`stall.rs`):
 - of two calls that ask for a new client one gets the claim, and one that ends does not block the next;
 - a call long after the counted ones does not count with them.
 
-The two-thread models of `recheck.rs` and `stall.rs` have no preemption bound either.
+The usage counter of a flag (`semaffore-claims`, `usage.rs`):
+
+- a use counted beside two takes is taken once, and the take that has it has its time;
+- of the uses of two requests none is lost;
+- when the slower of two requests has the earlier time, the later time is still in a take that reports uses, also after
+  a take that found none.
+
+The models above take at most two takes while two requests count, as one drain at a time does.
 
 ## What is not checked
 
@@ -107,6 +116,12 @@ git grep -n -E 'Atomic(U|I|Bool|Usize|Ptr)[0-9a-z]*|Mutex|RwLock|OnceLock|Notify
 
 `ArcSwap`, `DashMap`, `watch` and `moka` were searched too. `semaffore-testhelpers` (test doubles) is left out.
 
+Read for this part and left: `segments/flight.rs` keeps the whole claim in `DashMap` and `watch` (a lead that is
+dropped takes its entry out and closes the channel, so a waiter is answered); `SharedQueries` of `eval` does its
+look-up-or-insert and its sweep each under one `std` mutex, and what is left is the race of `Weak::upgrade` with the
+last drop, which loom does not model; `AnswerSlot` and the values of a `FlagSetState` are `OnceLock`, which loom has
+not; the flush of `usage` is one task for each exporter, and its drain and hand-out to the queues are under one lock.
+
 "yes": `std` or `parking_lot` atomics and locks alone, loom can model it. "partly": the atomics and locks can be
 modelled once what is beside them is stood in or split off. "no": the logic is the tokio, `moka` or `DashMap` type.
 loom has no `OnceLock`; one needs a stand-in.
@@ -119,6 +134,7 @@ Checked here:
 | `breaker/src/recovery.rs` | reconnect claim, noted nodes, failure streak | yes, `Mutex` stood in |
 | `breaker/src/recheck.rs` | claim of the one try of a refused transaction, its try count (was `valkey/src/transaction.rs`) | yes, atomics alone |
 | `breaker/src/stall.rs` | unanswered calls, claim of the one new client (was in `valkey/src/stall.rs`) | yes, atomics alone |
+| `claims/src/usage.rs` | uses and last use of a flag between two takes (was in `core/src/usage.rs`) | yes, atomics alone |
 
 Left. "yes" here speaks of the primitives; none of these crates builds for a model (see above), so each needs its
 decision moved first:
@@ -136,7 +152,7 @@ decision moved first:
 | `core/src/rulefail.rs` | log budget and counters of failed rules | yes |
 | `core/src/ratelimit.rs` | refused count of the request limit | yes |
 | `core/src/events.rs` | ingestion counters | yes |
-| `core/src/usage.rs` | usage counts between a count and a flush | yes |
+| `core/src/usage.rs` | the fold of whole-set answers into the flags, under the ledger's lock (its counter is `claims`) | yes |
 | `core/src/trace.rs` | open flag source passes | yes |
 | `core/src/calls.rs`, `pretag.rs`, `scheduled.rs`, `state/flag_set.rs` | values set once | partly (`OnceLock`) |
 | `core/src/cache.rs` | reload notices | no (`watch`) |

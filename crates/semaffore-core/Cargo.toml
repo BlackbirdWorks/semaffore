@@ -11,6 +11,8 @@ license.workspace = true
 parking_lot.workspace = true
 # the breaker of a segment, a unit of its own that the store adapters use too
 semaffore-breaker = { path = "../semaffore-breaker" }
+# the usage counters, a unit of its own that the model checker can build
+semaffore-claims = { path = "../semaffore-claims" }
 # the schema of an answer that this crate writes, for the OpenAPI document
 utoipa = "6"
 moka.workspace = true

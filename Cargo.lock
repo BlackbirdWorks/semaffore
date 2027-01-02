@@ -3777,6 +3777,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "semaffore-claims"
+version = "0.1.0"
+dependencies = [
+ "loom",
+ "rstest",
+]
+
+[[package]]
 name = "semaffore-config"
 version = "0.1.0"
 dependencies = [
@@ -3820,6 +3828,7 @@ dependencies = [
  "radix_fmt",
  "rstest",
  "semaffore-breaker",
+ "semaffore-claims",
  "semaffore-config",
  "semaffore-eval",
  "semaffore-rules",

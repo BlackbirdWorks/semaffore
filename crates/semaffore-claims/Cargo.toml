@@ -1,0 +1,18 @@
+[package]
+name = "semaffore-claims"
+description = "The counters of semaffore that a request adds to and a background pass takes, with no I/O"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+# the model checker, in a model build alone (`task loom`)
+[target.'cfg(loom)'.dependencies]
+loom.workspace = true
+
+[dev-dependencies]
+rstest.workspace = true
+
+[lints]
+workspace = true
