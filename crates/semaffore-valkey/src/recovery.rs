@@ -81,7 +81,7 @@ fn beside(key: &str) -> Option<String> {
     cand.push_str(key);
     cand.push('#');
     let base = cand.len();
-    for n in 0..65_536_u32 {
+    for n in 0..(1_u32 << 20) {
         cand.truncate(base);
         let _ = write!(cand, "{n}");
         if slot_of(&cand) == slot {

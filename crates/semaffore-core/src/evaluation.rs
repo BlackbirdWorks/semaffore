@@ -400,18 +400,18 @@ impl<'a, 'c> Batches<'a, 'c> {
 
     fn answer_to(
         &self,
-        segments: Option<&SegmentsHandle>,
+        segments: Option<&Arc<Segments>>,
         term: &SegmentTerm,
         eval_ctx: &EvalContext<'_>,
     ) -> Option<SegmentAnswer> {
-        let handle = segments?;
+        let segments = segments?;
         match self {
             Self::Empty => None,
-            Self::One(only_seg, one) => std::ptr::eq(Arc::as_ptr(&handle.0), *only_seg)
+            Self::One(only_seg, one) => std::ptr::eq(Arc::as_ptr(segments), *only_seg)
                 .then(|| one.answer_to(term, eval_ctx))?,
-            Self::OnePrefetched(only_seg, got) => std::ptr::eq(Arc::as_ptr(&handle.0), *only_seg)
+            Self::OnePrefetched(only_seg, got) => std::ptr::eq(Arc::as_ptr(segments), *only_seg)
                 .then(|| got.answer_to(term, eval_ctx))?,
-            Self::Many(groups) => groups.get(&handle.0)?.answer_to(term, eval_ctx),
+            Self::Many(groups) => groups.get(segments)?.answer_to(term, eval_ctx),
         }
     }
 }
@@ -615,7 +615,7 @@ impl<'a, 'c> BulkEvaluation<'a, 'c> {
         eval_ctx: &EvalContext<'_>,
     ) -> &'static str {
         self.batches
-            .answer_to(segments, term, eval_ctx)
+            .answer_to(segments.map(|handle| &handle.0), term, eval_ctx)
             .map_or("--", letters)
     }
 
@@ -650,16 +650,7 @@ impl<'a, 'c> BulkEvaluation<'a, 'c> {
                 segments.is_none_or(|segments| segments.static_digest(&term.name).is_none())
             });
             for term in looked_up {
-                let answer = segments.and_then(|segments| match &self.batches {
-                    Batches::Empty => None,
-                    Batches::One(only_seg, one) => std::ptr::eq(Arc::as_ptr(segments), *only_seg)
-                        .then(|| one.answer_to(term, eval_ctx))?,
-                    Batches::OnePrefetched(only_seg, got) => {
-                        std::ptr::eq(Arc::as_ptr(segments), *only_seg)
-                            .then(|| got.answer_to(term, eval_ctx))?
-                    }
-                    Batches::Many(groups) => groups.get(segments)?.answer_to(term, eval_ctx),
-                });
+                let answer = self.batches.answer_to(segments, term, eval_ctx);
                 answers.push_str(answer.map_or("--", letters));
             }
         }
@@ -680,7 +671,7 @@ impl<'a, 'c> BulkEvaluation<'a, 'c> {
                 [(_, only)] if has_single_segments => Some(only),
                 _ => None,
             },
-            _ => None,
+            Batches::One(..) | Batches::OnePrefetched(..) => None,
         };
         let mut out = Vec::with_capacity(self.flag_count());
         let mut spent = 0_usize;

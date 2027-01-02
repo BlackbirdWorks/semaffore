@@ -79,12 +79,12 @@ const KNOWN_DIFFERENCES: &[(&[&str], &[&str], &str)] = &[
     (
         &["method/options-preflight"],
         &["status", "headers"],
-        "CORS uses tower-http's Cors middleware: preflights answer 200 with comma-joined Access-Control-Allow-Methods and without preflight-only Vary names; Go answers 204 with space-separated methods and preflight Vary",
+        "CORS uses tower-http's Cors middleware: preflights answer 200 with comma-joined Access-Control-Allow-Methods and without preflight-only Vary names, multiple Origin headers receive a grant, and the 64-name / 4096-byte reflected-header bounds are removed; Go answers 204 with space-separated methods and preflight Vary, refuses multiple Origin headers, and enforces those bounds",
     ),
     (
         &["cors/origin-on-post"],
         &["headers"],
-        "CORS uses tower-http's Cors middleware: Access-Control-Expose-Headers is lowercased without spaces (etag,retry-after); Go sends ETag, Retry-After",
+        "CORS uses tower-http's Cors middleware: Access-Control-Expose-Headers is lowercased without spaces (etag,retry-after) and multiple Origin headers receive a grant; Go sends ETag, Retry-After and refuses multiple Origin headers",
     ),
 ];
 

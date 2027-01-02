@@ -228,3 +228,91 @@ fn decode_eval_context_for_matches_full(
         }
     }
 }
+
+struct StubClock;
+
+impl semaffore_eval::Clock for StubClock {
+    fn now(&self) -> jiff::Timestamp {
+        jiff::Timestamp::UNIX_EPOCH
+    }
+}
+
+struct BetaSegments;
+
+impl semaffore_rules::SegmentLookup for BetaSegments {
+    fn answer(&self, segment: &str, subject: Option<&Value>) -> semaffore_rules::SegmentAnswer {
+        let member = segment == "beta" && subject.and_then(Value::as_str) == Some("u42");
+        semaffore_rules::SegmentAnswer {
+            state: if member {
+                semaffore_rules::SegmentState::Member
+            } else {
+                semaffore_rules::SegmentState::NotMember
+            },
+            status: semaffore_rules::SegmentStatus::Healthy,
+        }
+    }
+}
+
+#[rstest]
+#[case::native_query(
+    r#"f: {variations: {off: false, on: true}, targeting: [{query: 'plan eq "pro"', variation: on}], defaultRule: {variation: off}}"#,
+    br#"{"context":{"targetingKey":"u1","plan":"pro","unused":{"x":1}}}"#,
+    true,
+)]
+#[case::json_logic(
+    r#"f: {variations: {off: false, on: true}, targeting: [{query: '{"==":[{"var":"tier"},"gold"]}', variation: on}], defaultRule: {variation: off}}"#,
+    br#"{"context":{"targetingKey":"u1","tier":"gold","unused":9}}"#,
+    true,
+)]
+#[case::nested_json_logic(
+    r#"f: {variations: {off: false, on: true}, targeting: [{query: '{"and":[{"==":[{"var":"a.b"},1]},{"in":["x",{"var":"tags"}]}]}', variation: on}], defaultRule: {variation: off}}"#,
+    br#"{"context":{"targetingKey":"u1","a":{"b":1},"tags":["x","y"],"extra":"ignored"}}"#,
+    true,
+)]
+#[case::segment_term_path(
+    r#"f: {variations: {off: false, on: true}, targeting: [{query: 'user.id in segment("beta")', variation: on}], defaultRule: {variation: off}}"#,
+    br#"{"context":{"targetingKey":"other","user":{"id":"u42"},"ignored":true}}"#,
+    true,
+)]
+#[case::dotted_bucketing_key(
+    r#"f: {variations: {a: "a", b: "b"}, bucketingKey: "org.id", defaultRule: {percentage: {a: 50, b: 50}}}"#,
+    br#"{"context":{"targetingKey":"u1","org":{"id":"acme-42"},"ignored":[1,2,3]}}"#,
+    true,
+)]
+#[case::date_reading_flag_falls_back(
+    r"f: {variations: {off: false, on: true}, defaultRule: {variation: off}, scheduledRollout: [{date: 2030-01-01T00:00:00Z, defaultRule: {variation: on}}]}",
+    br#"{"context":{"targetingKey":"u1","semaphore":{"currentDateTime":"2031-01-01T00:00:00Z"}}}"#,
+    false,
+)]
+fn decode_eval_context_for_evaluation_parity(
+    #[case] yaml: &str,
+    #[case] body: &[u8],
+    #[case] expect_selective: bool,
+) {
+    let flag_def = semaffore_config::Flags::from_yaml_noting(yaml)
+        .unwrap()
+        .0
+        .0
+        .remove("f")
+        .unwrap();
+    let queries = semaffore_eval::Queries::for_flags([&flag_def]);
+    let flag = semaffore_eval::PreparedFlag::new_at(flag_def, &queries, 0).with_flag_key("f");
+    let needed = flag.needed_attributes();
+    assert_eq!(needed.is_some(), expect_selective);
+    let enrichment = Arc::default();
+    let full = decode_eval_context(body, true, false, &enrichment)
+        .unwrap()
+        .unwrap()
+        .0;
+    let inputs = semaffore_eval::EvalInputs::new(&StubClock, &BetaSegments);
+    let expected = semaffore_eval::evaluate(&flag, "f", &full, inputs);
+    if let Some(needed) = needed {
+        let fast = semaffore_http::decode_eval_context_for(body, true, &enrichment, needed)
+            .unwrap()
+            .unwrap();
+        let actual = semaffore_eval::evaluate(&flag, "f", &fast, inputs);
+        assert_eq!(actual.variation, expected.variation);
+        assert_eq!(actual.reason, expected.reason);
+        assert_eq!(actual.value, expected.value);
+    }
+}

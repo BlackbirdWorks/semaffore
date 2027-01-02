@@ -753,9 +753,10 @@ Deliberate differences from semaphore:
 - CORS on requests with a non-empty `Origin` uses `tower-http`'s `Cors` middleware: preflights return `200` instead of
   `204`/`403`, any `OPTIONS` with a non-empty `Origin` is answered as a preflight, `Access-Control-Allow-Methods` and
   `Access-Control-Expose-Headers` use `tower-http`'s comma-joined spelling (`GET,HEAD,PUT,PATCH,POST,DELETE` and
-  `etag,retry-after`), and `Vary` omits the preflight-only names (`Access-Control-Request-Method`,
-  `Access-Control-Request-Headers`). Requests without an `Origin` header skip the CORS layer and match semaphore's
-  headers directly.
+  `etag,retry-after`), `Vary` omits the preflight-only names (`Access-Control-Request-Method`,
+  `Access-Control-Request-Headers`), requests with multiple `Origin` headers receive a grant, and the 64-name /
+  4096-byte reflected-header bounds are not enforced. Requests without an `Origin` header skip the CORS layer and match
+  semaphore's headers directly.
 - A slow read is forgotten under a prefix that was listed completely also when another place had trouble; semaphore
   forgets nothing then.
 
