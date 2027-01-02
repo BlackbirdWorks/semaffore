@@ -51,7 +51,8 @@ the crate graph (a core crate does not depend on an adapter, so a wrong import d
   `semaffore-segments` (segment watcher and held-set refresh),
   `semaffore-loader` (loader, lanes, poll loop, config-sync checks),
   `semaffore-stream` (the cap on open change streams, its shares and the drain; no HTTP type),
-  `semaffore-breaker` (circuit breaker of a lookup segment and store recovery decisions; no I/O).
+  `semaffore-breaker` (circuit breaker of a lookup segment, store recovery decisions, the claim of the retry of a
+  refused transaction and the count of a stalled client's unanswered calls; no I/O).
 - Adapters, each depends on `semaffore-core` and `semaffore-config` (http also on eval, rules, usage and stream;
   valkey also on breaker; `semaffore-otel` depends on core, config, eval, usage and stream): `semaffore-file`, `semaffore-s3` (AWS SDK), `semaffore-valkey` (the official GLIDE client), `semaffore-http` (axum: OFREP routes, probes, key authentication).
 - Wiring: the `semaffore` crate (`wire.rs`: bootstrap to adapters, startup modes; `app.rs` and `app/`: run and shutdown order).

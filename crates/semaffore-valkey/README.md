@@ -42,7 +42,7 @@ flowchart TB
 | `src/lib.rs`, `src/errors.rs` | `ValkeyStore`, `GlideOptions`, error mapping to `StoreError` / `UsageError` |
 | `src/connect.rs`, `src/connector.rs`, `src/dial.rs` | Connection lifecycle, `Endpoint::rebuild`, `{fromFile}` secret reload, `valkey.dial` span & retry waiter |
 | `src/topology.rs`, `src/slots.rs`, `src/shards.rs` | Standalone/cluster detection, slot range table, per-primary `Shard` pool |
-| `src/lookup.rs`, `src/transaction.rs`, `src/reply.rs`, `src/probe.rs`, `src/stall.rs` | Lookup batching, `MULTI`/`EXEC` fallback, reply decoding, `CLIENT ID`/`INFO` scan probe, `PING` stall check |
+| `src/lookup.rs`, `src/transaction.rs`, `src/reply.rs`, `src/probe.rs`, `src/stall.rs` | Lookup batching, `MULTI`/`EXEC` fallback, reply decoding, `CLIENT ID`/`INFO` scan probe, `PING` stall check; when to make a client again and when to try a refused transaction are decided in `semaffore-breaker` |
 | `src/usage.rs`, `src/write.rs` | Transactional usage counter writes, retention, and optional `SET`/`GET` delivery markers |
 
 ## Differences from Semaphore

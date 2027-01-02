@@ -329,7 +329,7 @@ impl ValkeyStore {
             trace, deadline, ..
         } = call;
         self.start_retry();
-        let transaction = !plain && self.tx.on.load(Ordering::Relaxed);
+        let transaction = !plain && self.tx.recheck.on();
         let pipeline = Self::batch(commands, transaction);
         let mut call = ClientCall::new(client_span(trace, Some(span_names(transaction)), commands));
         self.sends.fetch_add(1, Ordering::Relaxed);
@@ -429,7 +429,7 @@ impl ValkeyStore {
             // a connection that is not made is refused at once, whatever the retry block says: the read retries are for
             // a connection that was made
             if !self.read_retry
-                || (!plain && self.tx.on.load(Ordering::Relaxed))
+                || (!plain && self.tx.recheck.on())
                 || self.phases.now() != connector::Phase::Up
             {
                 break;
@@ -485,7 +485,7 @@ impl ValkeyStore {
             return Ok(values.into_iter().map(Ok).collect());
         }
         self.start_reload();
-        let (checked, plain) = cluster_groups(commands, self.tx.on.load(Ordering::Relaxed));
+        let (checked, plain) = cluster_groups(commands, self.tx.recheck.on());
         let mut calls = Vec::with_capacity(checked.len());
         for indexes in checked {
             calls.push(self.group(commands, indexes, call).boxed());
